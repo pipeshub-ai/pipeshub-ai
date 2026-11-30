@@ -24,6 +24,9 @@ on:
       - main
     paths:
       - 'deployment/neo4j/**'
+      - 'backend/python/app/services/graph_db/**'
+      - 'backend/python/tests/support/query_vocabulary.*'
+      - 'backend/python/tests/unit/services/graph_db/test_query_text_vocabulary.py'
       - 'deployment/docker-compose/neo4j/**'
       - 'deployment/docker-compose/tests/neo4j_memory_test.sh'
       - 'backend/python/app/services/graph_db/common/chunk_budget.py'
@@ -50,6 +53,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  vocabulary:
+    # The closed-text rule over the graph store modules, proved against every caller in the application (about a minute). It runs here, on
+    # pull requests that touch the graph store or the checker, and nightly; the unit tier runs the checker's fast probes.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: No value is written into Cypher text
+        working-directory: backend/python
+        env:
+          PIPESHUB_VOCABULARY_SCAN: '1'
+        run: |
+          pytest tests/unit/services/graph_db/test_query_text_vocabulary.py --timeout=600 --junitxml="$RUNNER_TEMP/vocabulary-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/vocabulary-junit.xml" --min-tests 40
+
   settings:
     runs-on: ubuntu-latest
     timeout-minutes: 20

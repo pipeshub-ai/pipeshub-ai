@@ -14,6 +14,7 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -28,7 +29,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-@pytest.mark.timeout(300)  # the analysis reads the graph store modules and what they call: about 30 s the first time
+# The scan of the real graph store modules proves each callee and caller across the whole application: about 45 s, mostly parsing. It runs in
+# the neo4j-memory workflow on pull requests that touch the graph store or this checker, and nightly (PIPESHUB_VOCABULARY_SCAN=1); everywhere
+# else the probes below, which are fast, hold the rule. Run it by hand with the variable set.
+scan_only = pytest.mark.skipif(os.environ.get("PIPESHUB_VOCABULARY_SCAN") != "1", reason="the whole-application scan runs in the neo4j-memory workflow (PIPESHUB_VOCABULARY_SCAN=1)")
+
+
+@scan_only
+@pytest.mark.timeout(600)
 def test_no_value_is_interpolated_into_cypher_text() -> None:
     found = query_vocabulary.violations()
     assert not found, (
@@ -43,15 +51,16 @@ def _violations_of(source: str, tmp_path: Path) -> list[str]:
     source = re.sub(r"\bf\(", "zz_probe(", re.sub(r"\bdef f\(", "def zz_probe(", source)).replace("def g(", "def zz_other(")
     source = re.sub(r"\bg\(", "zz_other(", source)
     (tmp_path / "q.py").write_text(source)
-    saved = (query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING)
+    saved = (query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING, query_vocabulary.WHOLE_APP)
     query_vocabulary.reset()
     try:
         query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], tmp_path
+        query_vocabulary.WHOLE_APP = False  # a probe's own source: callers and helpers are looked for in it alone, which keeps the probes fast
         query_vocabulary.LISTING = tmp_path / "none.json"
         (tmp_path / "none.json").write_text("{}")
         return query_vocabulary.violations()
     finally:
-        query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING = saved
+        query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING, query_vocabulary.WHOLE_APP = saved
         query_vocabulary.reset()
 
 
@@ -103,7 +112,8 @@ def test_text_from_a_closed_set_passes_by_proof(name: str, tmp_path: Path) -> No
     assert _violations_of(CLOSED[name], tmp_path) == []
 
 
-@pytest.mark.timeout(300)
+@scan_only
+@pytest.mark.timeout(600)
 def test_every_entry_of_the_review_record_is_still_needed() -> None:
     """The record holds what the analysis cannot prove. An entry the analysis now proves, or one whose code is gone, is dropped."""
     stale = query_vocabulary.stale()

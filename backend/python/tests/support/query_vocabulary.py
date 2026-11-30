@@ -60,6 +60,8 @@ STR_METHODS = {"join", "lower", "upper", "strip", "lstrip", "rstrip", "replace",
 PURE_CALLS = {"str", "sorted", "tuple", "list", "set", "frozenset", "dict", "len", "min", "max", "repr", "reversed", "zip", "enumerate", "range"}
 
 _MAX_DEPTH = 40
+# Whether callers and helpers are looked for in the whole application (the real scan) or only in the files under test (a test's own source).
+WHOLE_APP = True
 
 
 def _walk(tree: ast.AST) -> Iterator[tuple[ast.AST, ast.AST | None]]:
@@ -102,37 +104,61 @@ def _tree(path: Path) -> ast.Module | None:
         return None
 
 
-@cache
-def _app_call_index(path: Path) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
-    return _build_index(_tree(path))
+def _hit_lines(text: str, name: str, *, call: bool) -> list[int]:
+    """Line numbers where ``name(`` is called (``call``) or ``def name(`` is defined: one regex pass, no parsing."""
+    pattern = re.compile(rf"(?<![\w])def\s+{re.escape(name)}\s*\(" if not call else rf"(?<![\w]){re.escape(name)}\s*\(")
+    lines: set[int] = set()
+    line, at = 1, 0
+    for m in pattern.finditer(text):  # matches come in order: count only the newlines since the last one
+        line += text.count("\n", at, m.start())
+        at = m.start()
+        lines.add(line)
+    return sorted(lines)
 
 
-def _build_index(tree: ast.Module | None) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
-    index: dict[str, list[tuple[ast.Call, ast.AST | None]]] = {}
-    for node, fn in _walk(tree) if tree is not None else ():
-        if isinstance(node, ast.Call):
-            called = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
-            if called:
-                index.setdefault(called, []).append((node, fn))
-    return index
-
-
-def _call_index(path: Path) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
-    """Every call in a file, by the name of the function or method called (a call through ``getattr`` is not seen)."""
-    return _app_call_index(path) if path in _texts() else _build_index(_tree(path))
+def _covering(body: list[ast.stmt], lines: list[int]) -> list[ast.stmt]:
+    """The smallest statements (a function or a class-level statement) that contain a hit line: a class is entered, a function is not."""
+    out: list[ast.stmt] = []
+    for stmt in body:
+        end = getattr(stmt, "end_lineno", stmt.lineno)
+        if not any(stmt.lineno <= line <= end for line in lines):
+            continue
+        if isinstance(stmt, ast.ClassDef):
+            out.extend(_covering(stmt.body, lines))
+        elif isinstance(stmt, (ast.If, ast.Try, ast.With)) and not isinstance(stmt, ast.FunctionDef):
+            inner = [x for field in ("body", "orelse", "finalbody") for x in getattr(stmt, field, [])]
+            out.extend(_covering(inner, lines) or [stmt])
+        else:
+            out.append(stmt)
+    return out
 
 
 @cache
 def _search_paths() -> list[Path]:
-    """The files whose calls and definitions can prove a parameter or a helper closed: the files under test, then the whole application."""
+    """The files whose calls and definitions can prove a parameter or a helper closed: the files under test, then (WHOLE_APP) the application."""
     scanned = [(ROOT / name).resolve() for name in FILES]
-    return list(dict.fromkeys([*scanned, *sorted(ROOT.rglob("*.py")), *_texts()]))
+    return list(dict.fromkeys([*scanned, *sorted(ROOT.rglob("*.py")), *(_texts() if WHOLE_APP else ())]))
+
+
+def _calls_in(path: Path, name: str) -> list[tuple[ast.Call, ast.AST | None]]:
+    """Every call of ``name`` in a file. Only the statements that mention it are walked."""
+    lines = _hit_lines(_text(path), name, call=True)
+    tree = _tree(path)
+    if not lines or tree is None:
+        return []
+    found: list[tuple[ast.Call, ast.AST | None]] = []
+    for stmt in _covering(tree.body, lines):
+        for node, fn in _walk(ast.Module(body=[stmt], type_ignores=[])):
+            if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == name) or (isinstance(node.func, ast.Attribute) and node.func.attr == name)):
+                found.append((node, fn))
+    return found
 
 
 @cache
 def _calls_of(name: str) -> list[tuple[ast.Call, ast.AST | None, Path]]:
-    """Every call of a function or method called ``name`` in the application."""
-    return [(call, fn, path) for path in _search_paths() if name in _text(path) for call, fn in _call_index(path).get(name, [])]
+    """Every call of a function or method called ``name`` (a call through ``getattr`` is not seen)."""
+    # ``name(`` as a plain substring first (C speed over the whole application), then the exact pattern in the few files that have it
+    return [(call, fn, path) for path in _search_paths() if f"{name}(" in _text(path) for call, fn in _calls_in(path, name)]
 
 
 @cache
@@ -148,10 +174,15 @@ def _def_paths() -> dict[str, list[Path]]:
 @cache
 def _defs_of(name: str) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
     found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = []
-    for path in dict.fromkeys([*_def_paths().get(name, []), *(p for p in _search_paths() if f"def {name}(" in _text(p))]):
+    scanned = [(ROOT / n).resolve() for n in FILES]
+    candidates = dict.fromkeys([*(_def_paths().get(name, []) if WHOLE_APP else []), *(p for p in scanned if f"def {name}" in _text(p))])
+    for path in candidates:
+        lines = _hit_lines(_text(path), name, call=False)
         tree = _tree(path)
-        if tree is not None:
-            found.extend((n, path) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+        if not lines or tree is None:
+            continue
+        for stmt in _covering(tree.body, lines):
+            found.extend((n, path) for n in ast.walk(stmt) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
     return found
 
 
@@ -197,29 +228,38 @@ def _targets(target: ast.AST) -> set[str]:
 
 
 def _writes(scope_node: ast.AST | None, name: str) -> list[ast.AST | None]:
-    """The expressions assigned to ``name`` in a function or module body: None stands for a write nothing here can prove closed."""
-    if scope_node is None:
-        return []
-    out: list[ast.AST | None] = []
+    return _write_index(scope_node).get(name, []) if scope_node is not None else []
+
+
+@cache
+def _write_index(scope_node: ast.AST) -> dict[str, list[ast.AST | None]]:
+    """Every write in a function or module, by name, found in one walk (a name nothing here proves closed is None)."""
+    out: dict[str, list[ast.AST | None]] = {}
     body = scope_node.body if isinstance(scope_node, ast.Module) else scope_node
     for n in ast.walk(body if not isinstance(body, list) else ast.Module(body=body, type_ignores=[])):
-        if isinstance(n, ast.Assign) and any(name in _targets(t) for t in n.targets):
-            simple = any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
-            out.append(n.value if simple else None)
-        elif isinstance(n, ast.AnnAssign) and name in _targets(n.target):
-            out.append(n.value if isinstance(n.target, ast.Name) and n.value is not None else None)
-        elif isinstance(n, ast.AugAssign) and name in _targets(n.target):
-            out.append(ast.BinOp(left=n.target, op=n.op, right=n.value))  # ``x += y``: closed when x and y are
-        elif isinstance(n, ast.NamedExpr) and name in _targets(n.target):
-            out.append(n.value)
-        elif isinstance(n, (ast.For, ast.AsyncFor)) and name in _targets(n.target):
-            out.append(ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.iter], keywords=[]))
-        elif isinstance(n, ast.comprehension) and name in _targets(n.target):
-            out.append(ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.iter], keywords=[]))
-        elif isinstance(n, (ast.With, ast.AsyncWith)) and any(i.optional_vars is not None and name in _targets(i.optional_vars) for i in n.items):
-            out.append(None)
-        elif isinstance(n, ast.ExceptHandler) and n.name == name:
-            out.append(None)
+        for name, value in _writes_of(n):
+            out.setdefault(name, []).append(value)
+    return out
+
+
+def _writes_of(n: ast.AST) -> list[tuple[str, ast.AST | None]]:
+    out: list[tuple[str, ast.AST | None]] = []
+    if isinstance(n, ast.Assign):
+        for t in n.targets:
+            simple = isinstance(t, ast.Name)
+            out.extend((name, n.value if simple else None) for name in _targets(t))
+    elif isinstance(n, ast.AnnAssign):
+        out.extend((name, n.value if isinstance(n.target, ast.Name) and n.value is not None else None) for name in _targets(n.target))
+    elif isinstance(n, ast.AugAssign):
+        out.extend((name, ast.BinOp(left=n.target, op=n.op, right=n.value)) for name in _targets(n.target))  # ``x += y``: closed when x and y are
+    elif isinstance(n, ast.NamedExpr):
+        out.extend((name, n.value) for name in _targets(n.target))
+    elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+        out.extend((name, ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.iter], keywords=[])) for name in _targets(n.target))
+    elif isinstance(n, (ast.With, ast.AsyncWith)):
+        out.extend((name, None) for i in n.items if i.optional_vars is not None for name in _targets(i.optional_vars))
+    elif isinstance(n, ast.ExceptHandler) and n.name:
+        out.append((n.name, None))
     return out
 
 
@@ -412,9 +452,15 @@ def interpolations(path: Path) -> Iterator[tuple[int, str, str, str, ast.AST | N
         yield expr.lineno, (fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""), ast.unparse(expr), before, fn
 
 
-def _segment(source: str, expr: ast.expr) -> str:
-    """The expression as written in the file: stable across Python versions, unlike ``ast.unparse``."""
-    return " ".join((ast.get_source_segment(source, expr) or ast.unparse(expr)).split())
+def _segment(lines: list[bytes], expr: ast.expr) -> str:
+    """The expression as written in the file: stable across Python versions, unlike ``ast.unparse`` (columns are UTF-8 byte offsets)."""
+    if expr.end_lineno is None or expr.end_col_offset is None:
+        return " ".join(ast.unparse(expr).split())
+    if expr.lineno == expr.end_lineno:
+        text = lines[expr.lineno - 1][expr.col_offset : expr.end_col_offset]
+    else:
+        text = b"\n".join([lines[expr.lineno - 1][expr.col_offset :], *lines[expr.lineno : expr.end_lineno - 1], lines[expr.end_lineno - 1][: expr.end_col_offset]])
+    return " ".join(text.decode("utf-8", "replace").split())
 
 
 def listing() -> dict[str, dict[str, list[str]]]:
@@ -430,11 +476,12 @@ def _unproven_in(files: tuple[str, ...], root: Path) -> list[tuple[str, ast.expr
         source = path.read_text()
         tree = ast.parse(source)
         lines = source.splitlines()
+        raw = source.encode("utf-8").split(b"\n")
         for expr, before, fn in _written_in(tree):
             fn_name = fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
             if fn_name in OPEN_FOR_NQ or _has_pragma(lines, expr.lineno) or _closed(expr, _Scope(tree, fn), frozenset()):
                 continue
-            found.append((name, expr, before, fn_name, _segment(source, expr)))
+            found.append((name, expr, before, fn_name, _segment(raw, expr)))
     return found
 
 
