@@ -32,13 +32,23 @@ def _world(seed: int, now: int) -> FakeRecordGraph:
         status = rng.choice(["QUEUED", "NOT_STARTED"])
         queued = now - int(rng.choice([0.2, 0.9, 1.0, 1.1, 2.0, 30.0, 400.0]) * HOUR) + rng.randint(-1000, 1000)
         fields: dict = {"queuedAtTimestamp": queued, "updatedAtTimestamp": queued - rng.choice([0, HOUR, 90 * HOUR])}
-        kind = rng.choice(["connector"] * 6 + ["deferred", "spent", "restored", "pushed", "plain_upload", "placeholder"])
+        kind = rng.choice(["connector"] * 6 + ["deferred", "spent", "restored", "pushed", "plain_upload", "placeholder", "legacy_deferred", "legacy_deferred_no_clock"])
         if kind == "connector":
             if rng.random() < 0.4:
                 fields["lastRepublishedAt"] = now - int(rng.choice([0.1, 0.5, 1.5, 5.0, 40.0]) * HOUR)
                 fields["republishCount"] = rng.choice([1, 2, 3])
         elif kind == "deferred":
             fields.update(retryNotBefore=now + rng.choice([-2 * HOUR, -1000, 5000, 3 * HOUR]), rateLimitedSince=queued, deferralPending=True)
+        elif kind == "legacy_deferred":
+            # written by a release before the flag: a wait pending (or just ended), no deferralPending, a queue time before it
+            fields.update(retryNotBefore=now + rng.choice([-2 * HOUR, -1000, 5000, 3 * HOUR]), rateLimitedSince=queued)
+            fields["queuedAtTimestamp"] = fields["retryNotBefore"] - rng.choice([HOUR, 10 * HOUR])
+            queued = fields["queuedAtTimestamp"]
+        elif kind == "legacy_deferred_no_clock":
+            # no queue time at all, and an update time after the wait ends: the repaired clock must not void the wait
+            fields.update(retryNotBefore=now - rng.choice([2 * HOUR, 1000]), rateLimitedSince=now - 30 * HOUR)
+            fields["queuedAtTimestamp"] = None
+            fields["updatedAtTimestamp"] = now - 100
         elif kind == "spent":
             fields.update(retryNotBefore=now - 5 * HOUR, rateLimitedSince=queued - HOUR, lastRepublishedAt=now - 4 * HOUR, republishCount=1)
         elif kind == "restored":
@@ -56,6 +66,8 @@ def _world(seed: int, now: int) -> FakeRecordGraph:
         graph.add_queued(key, connector, queued, **fields)
         graph.records[key]["indexingStatus"] = status
         graph.records[key].update({k: v for k, v in fields.items() if k in ("queuedAtTimestamp", "origin")})
+        if graph.records[key].get("queuedAtTimestamp") is None:
+            graph.records[key].pop("queuedAtTimestamp", None)
     return graph
 
 
@@ -78,12 +90,24 @@ async def _sent(graph: FakeRecordGraph, monkeypatch: pytest.MonkeyPatch, *, lega
     return {c.kwargs["key"] for c in producer.send_event.await_args_list}
 
 
+async def _backfill(graph: FakeRecordGraph, now: int) -> None:
+    """One finished backfill cycle, as the sweep runs it (a few pages a pass) before the legacy walk is turned off."""
+    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+
+    connectors = ["c1", "c2"]
+    state = BackfillState()
+    while not state.cycle_done(connectors):
+        await backfill_waiting_markers(graph, MagicMock(), "org-1", connectors, state, page_size=7, max_pages=5, now_ms=now)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_the_seeks_alone_send_what_the_walk_of_the_waiting_set_sends(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
     now = get_epoch_timestamp_in_ms()
     walk = await _sent(_world(seed, now), monkeypatch, legacy=True, split=False)
-    seeks = await _sent(_world(seed, now), monkeypatch, legacy=False, split=True)
+    backfilled = _world(seed, now)
+    await _backfill(backfilled, now)
+    seeks = await _sent(backfilled, monkeypatch, legacy=False, split=True)
     assert walk, "the world sends nothing: the case would pass for any seek"
     assert seeks == walk, f"missed by the seeks: {sorted(walk - seeks)}; sent only by them: {sorted(seeks - walk)}"
 

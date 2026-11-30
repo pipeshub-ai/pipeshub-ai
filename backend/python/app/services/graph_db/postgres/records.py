@@ -49,6 +49,8 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.core.db import Tx
 
 _RECORDS = CollectionNames.RECORDS.value
@@ -122,6 +124,15 @@ _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, d
 
 # The most rows one call of graph.records_waiting_page returns (the range of its p_limit).
 _WAITING_FUNCTION_MAX = 1000
+
+
+async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  # noqa: ANN401
+    """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
+    is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
+    primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
+    whatever the statistics say. ``SET LOCAL`` ends with the transaction, so nothing else sees it."""
+    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SET LOCAL enable_sort = off")
+    return await tx.fetch(*call)
 
 
 class RecordsMixin(PgBase):
@@ -453,9 +464,9 @@ class RecordsMixin(PgBase):
                         rows += await plain(after, n - len(rows))
                         break
                     take = min(_WAITING_FUNCTION_MAX, n - len(rows))
-                    page = await self._q(lambda tx, take=take, after=after: tx.fetch(
+                    page = await self._q(lambda tx, take=take, after=after: _ordered_by_the_index(tx, (
                         "/* pipeshub:graph.records_waiting_page */ SELECT node_id AS id, doc FROM graph.records_waiting_page($1, $2, $3, $4)",
-                        connector_id, status, after, take), None)
+                        connector_id, status, after, take)), None)
                     rows += page
                     if len(page) < take:
                         break
@@ -468,7 +479,7 @@ class RecordsMixin(PgBase):
         # Row-level security shows only the org's own partition: a row of another org is never seen here, so none is counted.
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
-    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
         """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0028 hold only numeric ones); no marker."""
         if not rows:
             return 0
@@ -476,11 +487,12 @@ class RecordsMixin(PgBase):
         try:
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
-                SET doc = n.doc || jsonb_build_object('queuedAtTimestamp', v.clock)
+                SET doc = n.doc || CASE WHEN coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' THEN jsonb_build_object('queuedAtTimestamp', v.clock) ELSE '{}'::jsonb END
+                               || CASE WHEN n.id = ANY($4::text[]) THEN jsonb_build_object('deferralPending', true) ELSE '{}'::jsonb END
                 FROM unnest($2::text[], $3::bigint[]) AS v(id, clock)
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = v.id AND n.doc->>'indexingStatus' IN ('QUEUED', 'NOT_STARTED')
-                  AND coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' RETURNING n.id""",
-                org, [k for k, _ in rows], [int(c) for _, c in rows]), None, write=True)
+                  AND (coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' OR n.id = ANY($4::text[])) RETURNING n.id""",
+                org, [k for k, _ in rows], [int(c) for _, c in rows], list(deferring)), None, write=True)
         except Exception as e:
             raise GraphQueryError("Could not mark the waiting records") from e
         return len(out)
@@ -503,9 +515,9 @@ class RecordsMixin(PgBase):
         try:
             while len(rows) < n:
                 take = min(_WAITING_FUNCTION_MAX, n - len(rows))
-                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: tx.fetch(
+                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: _ordered_by_the_index(tx, (
                     "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
-                    kind, connector_id or "", status, bound, clock, after_id, take), None)
+                    kind, connector_id or "", status, bound, clock, after_id, take)), None)
                 rows += page
                 if len(page) < take:
                     break

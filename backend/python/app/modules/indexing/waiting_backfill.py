@@ -7,6 +7,10 @@ had to repair. The clock of a row repaired: its own numeric string, else ``updat
 the repair: never later than now, and the rule's decisions for the row change only through its back-off count restarting (a repaired queue time is after its last
 re-send when it comes from ``lastRepublishedAt``-less rows).
 
+Cycles that repair nothing are a hint that the records are marked, not proof that no replica of an earlier release is still writing unmarked ones: one that writes
+now and then can leave any number of cycles clean. The operator's precondition, every replica on a release that keeps the marker, is the gate for turning the legacy
+walk off; the count only tells the sweep when to stop walking once that is done.
+
 The walk is resumable (the cursor of each connector and status is kept in the state), bounded per call (``max_pages``), and idempotent: marking a marked record
 writes the same values.
 """
@@ -33,7 +37,18 @@ def _number(value: object) -> float | None:
 
 
 def backfill_clock(record: dict[str, Any], now_ms: int) -> float:
-    """The queue time to give a waiting record whose own is not a number."""
+    """The queue time to give a waiting record whose own is not a number.
+
+    A record with a rate-limit wait pending (``retryNotBefore`` a number) keeps its wait due: the rule reads a queue time at or after ``retryNotBefore`` as "something
+    acted on the record since", so the clock is held below it."""
+    clock = _synthesized_clock(record, now_ms)
+    not_before = _number(record.get("retryNotBefore"))
+    if not_before is not None and clock >= not_before:
+        clock = not_before - 1
+    return clock
+
+
+def _synthesized_clock(record: dict[str, Any], now_ms: int) -> float:
     queued = record.get("queuedAtTimestamp")
     if isinstance(queued, str):
         try:
@@ -47,6 +62,19 @@ def backfill_clock(record: dict[str, Any], now_ms: int) -> float:
         if value is not None:
             return min(value, float(now_ms))
     return float(now_ms)
+
+
+def needs_deferral_flag(record: dict[str, Any], clock: float) -> bool:
+    """Whether a record written without ``deferralPending`` has a rate-limit wait the sweep must still end: a numeric ``retryNotBefore`` that neither the queue time
+    (the record's own when numeric, else the repaired ``clock``) nor the last re-send has reached."""
+    not_before = _number(record.get("retryNotBefore"))
+    if not_before is None or record.get("deferralPending") is True:
+        return False
+    queued = _number(record.get("queuedAtTimestamp"))
+    for later in (queued if queued is not None else clock, _number(record.get("lastRepublishedAt"))):
+        if later is not None and later >= not_before:
+            return False
+    return True
 
 
 @dataclass
@@ -97,10 +125,14 @@ async def backfill_waiting_markers(
                 pages += 1
                 unmarked = set(getattr(page, "unmarked", None) or ())            # rows the store says lack the marker, even with a numeric queue time
                 needs = [r for r in page if (r.get("_key") or r.get("id")) and (_number(r.get("queuedAtTimestamp")) is None or (r.get("_key") or r.get("id")) in unmarked)]
+                # rows that need nothing for their queue time but carry a pending wait without the flag are repaired too
+                flagged = [r for r in page if (r.get("_key") or r.get("id")) and r not in needs and needs_deferral_flag(r, float(_number(r.get("queuedAtTimestamp")) or 0))]
+                needs = needs + flagged
                 rows = [((r.get("_key") or r.get("id")), backfill_clock(r, now_ms)) for r in needs]
+                deferring = [key for r, (key, clock) in zip(needs, rows) if needs_deferral_flag(r, clock)]
                 if rows:
                     try:
-                        await graph.mark_waiting_records(org_id, rows)
+                        await graph.mark_waiting_records(org_id, rows, deferring)
                     except Exception as exc:
                         logger.warning("Waiting-marker backfill could not write connector %s (%s): %s", connector_id, status, type(exc).__name__)
                         break

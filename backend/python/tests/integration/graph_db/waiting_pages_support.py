@@ -6,6 +6,7 @@ can build 100,000 of them. Every record of a run carries the run's own organisat
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -187,3 +188,50 @@ async def _world(store: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[W
 
 def json_default(value: object) -> str:
     return json.dumps(value, sort_keys=True)
+
+
+async def analyze_as_owner(world: World, *, leaves_autovacuum: bool | None = None) -> None:  # noqa: F811
+    """``ANALYZE graph.nodes`` as the table's owner (PG_ADMIN_URL): the connectors login's ANALYZE is refused with a warning and changes nothing, so a test that sets
+    the statistics through it measures whatever autovacuum left. Asserts that some leaf was analyzed by the call. ``leaves_autovacuum`` False/True turns autovacuum
+    off/on for the leaves (reloption), so the statistics stay as set until the test says otherwise."""
+    import asyncpg
+
+    url = os.environ.get("PG_ADMIN_URL")
+    if not url:
+        message = "PG_ADMIN_URL (a login that owns graph.nodes) is needed to set the statistics of the table"
+        if os.environ.get("CI"):
+            pytest.fail(message)
+        pytest.skip(message)
+    con = await asyncpg.connect(url.replace("postgresql+psycopg://", "postgresql://"))
+    try:
+        leaves = [r["relname"] for r in await con.fetch(
+            "SELECT c.relname FROM pg_partition_tree('graph.nodes') t JOIN pg_class c ON c.oid = t.relid WHERE t.isleaf")]
+        if leaves_autovacuum is not None:
+            for leaf in leaves:
+                await con.execute(f"ALTER TABLE graph.{leaf} SET (autovacuum_enabled = {'true' if leaves_autovacuum else 'false'})")
+        before = await con.fetchval("SELECT coalesce(extract(epoch from max(last_analyze)), 0)::float8 FROM pg_stat_user_tables WHERE schemaname = 'graph' AND relname = ANY($1)", leaves)
+        await con.execute("ANALYZE graph.nodes")
+        for _ in range(50):                       # the statistics collector reports it a moment later
+            after = await con.fetchval("SELECT coalesce(extract(epoch from max(last_analyze)), 0)::float8 FROM pg_stat_user_tables WHERE schemaname = 'graph' AND relname = ANY($1)", leaves)
+            if after > before:
+                return
+            await asyncio.sleep(0.2)
+        raise AssertionError("ANALYZE graph.nodes as the owner did not analyze any leaf")
+    finally:
+        await con.close()
+
+
+async def restore_autovacuum(world: World) -> None:  # noqa: F811
+    """Autovacuum back on for the leaves of graph.nodes (``analyze_as_owner(..., leaves_autovacuum=False)`` turned it off)."""
+    import asyncpg
+
+    url = os.environ.get("PG_ADMIN_URL")
+    if not url:
+        return
+    con = await asyncpg.connect(url.replace("postgresql+psycopg://", "postgresql://"))
+    try:
+        for r in await con.fetch(
+            "SELECT c.relname FROM pg_partition_tree('graph.nodes') t JOIN pg_class c ON c.oid = t.relid WHERE t.isleaf"):
+            await con.execute(f"ALTER TABLE graph.{r['relname']} RESET (autovacuum_enabled)")
+    finally:
+        await con.close()

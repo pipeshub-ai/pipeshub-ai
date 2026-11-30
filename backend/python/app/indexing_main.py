@@ -1982,7 +1982,8 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
 
 
 # Per organisation: where the waiting-marker backfill is (waiting_backfill.py). A cycle that finishes with nothing to repair, twice in a row, is what lets the
-# legacy walk go quiet when the operator has turned it off; the first cycle after a start always runs, so a restart cannot hide an unmarked record.
+# legacy walk go quiet when the operator has turned it off. The count is a hint, not proof that no replica of an earlier release is writing: a sporadic older writer
+# can leave two cycles clean. The operator's precondition (every replica runs a release that keeps the marker) is the gate; turn the walk off only after it; the first cycle after a start always runs, so a restart cannot hide an unmarked record.
 _BACKFILL_STATES: dict[str, BackfillState] = {}
 _BACKFILL_CLEAN_CYCLES: dict[str, int] = {}
 
@@ -2345,6 +2346,11 @@ async def _republish_stranded_records(
         if state.cycle_done(active):
             state.restart()
             _BACKFILL_CLEAN_CYCLES[org_id] = _BACKFILL_CLEAN_CYCLES.get(org_id, 0) + 1 if state.last_cycle_repaired == 0 else 0
+            logger.info(
+                "Waiting-marker backfill cycle finished: %s record(s) repaired; %s clean cycle(s) in a row. This count is a hint only: the legacy walk may be turned off "
+                "(STRANDED_SWEEP_LEGACY_WALK) once every replica runs a release that keeps the marker, which no count can show.",
+                state.last_cycle_repaired, _BACKFILL_CLEAN_CYCLES[org_id],
+            )
 
     async def _pages_split(status_value: str, seen: set[str]) -> AsyncGenerator[list[dict], None]:
         """The records of the org waiting in ``status_value`` that the rule can send, read from the indexes that hold only them: those queued at or before the age cutoff

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.graph_db import test_waiting_record_pages_real_backends as shared
-from tests.integration.graph_db.waiting_pages_support import world_fixture
+from tests.integration.graph_db.waiting_pages_support import analyze_as_owner, record_doc, restore_autovacuum, world_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -17,3 +17,54 @@ world = world_fixture(("postgres",))
 
 # Every case of the shared file, by name, so that a case added there runs here too.
 globals().update({name: case for name, case in vars(shared).items() if name.startswith("test_")})
+
+
+async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_load_leaves(world) -> None:  # noqa: ANN001, F811
+    """The statistics say the table is empty (analyzed as its owner before the load, autovacuum off for the leaves, nothing after): the planner then takes a scan
+    of the primary key and sorts every record of the org per page, thousands of buffers where the walk of the partial index reads dozens. Called as they are (no
+    setting), the functions do that; through the provider's call path (sorting off for the transaction) they keep the walk of the index. Both are asserted, so a
+    store whose statistics did not go stale fails the case instead of passing it."""
+    import json
+    import os
+    import time
+
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres.records import _ordered_by_the_index
+
+    c = world.connector("c1")
+    now = int(time.time() * 1000)
+    try:
+        await analyze_as_owner(world, leaves_autovacuum=False)
+        docs = [record_doc(world.key(f"q{i:05d}"), world.org, c, "QUEUED", queuedAtTimestamp=now - 7_200_000 + i) for i in range(2000)]
+        docs += [record_doc(world.key(f"d{i:05d}"), world.org, world.connector(f"c{i % 5}"), "QUEUED", queuedAtTimestamp=now, retryNotBefore=now - 1000 - i, deferralPending=True) for i in range(2000)]
+        docs += [record_doc(world.key(f"u{i:05d}"), world.org, c, "NOT_STARTED", queuedAtTimestamp=now, strandRepublish=True, origin="UPLOAD") for i in range(2000)]
+        docs += [record_doc(world.key(f"f{i:07d}"), world.org if i % 2 else world.other_org, world.connector(f"c{i % 20}"), "COMPLETED", queuedAtTimestamp=now - 9_000_000) for i in range(int(os.environ.get("WAITING_PLAN_FILLER", "120000")))]
+        docs += [record_doc(world.key(f"w{i:06d}"), world.org, world.connector(f"c{i % 20}"), "QUEUED", queuedAtTimestamp=now) for i in range(20_000)]
+        await world.seed(docs)
+        calls = {
+            "page": ("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", (c,)),
+            "due": ("SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, 0, '', 100)", (c, float(now - 3_600_000))),
+            "deferral": ("SELECT node_id FROM graph.records_waiting_split('deferral', '', 'QUEUED', $1, 0, '', 100)", (float(now),)),
+            "upload": ("SELECT node_id FROM graph.records_waiting_split('upload', $1, 'NOT_STARTED', 0, 0, '', 100)", (c,)),
+        }
+
+        async def buffers(sql: str, args: tuple, ordered: bool) -> int:
+            best = None
+            for _ in range(3):
+                with for_org(world.org, job="t"):
+                    if ordered:
+                        rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)), None)
+                    else:
+                        rows = await world.provider._q(lambda tx: tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args), None)
+                plan = (json.loads(rows[0][0]) if isinstance(rows[0][0], str) else rows[0][0])[0]["Plan"]
+                b = int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
+                best = b if best is None else min(best, b)
+            return best
+
+        bound = 3 * 100 + 50
+        plain = {k: await buffers(sql, a, False) for k, (sql, a) in calls.items()}
+        ordered = {k: await buffers(sql, a, True) for k, (sql, a) in calls.items()}
+        assert any(v > bound for v in plain.values()), f"the statistics were not stale: no read took the sorting plan ({plain})"
+        assert all(v <= bound for v in ordered.values()), f"a read through the provider's call path read too much: {ordered} (as called: {plain})"
+    finally:
+        await restore_autovacuum(world)

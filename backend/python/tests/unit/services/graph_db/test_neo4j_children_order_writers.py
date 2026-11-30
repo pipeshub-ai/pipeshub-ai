@@ -80,6 +80,7 @@ UNTOUCHED = {
     "store_page_token": "PageToken nodes",
     "take_back_kept_record_group": "a group's deleted-at-source flags",
     "transition_unsupported": "a record's indexing status and reason",
+    "mark_waiting_records": "a record's waiting label and queue time (the backfill)",
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",

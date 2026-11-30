@@ -17825,7 +17825,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own), unmarked=unmarked)
 
     @override
-    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
         if not rows:
             return 0
         waiting = ", ".join(f"'{s}'" for s in WAITING_RECORD_STATUSES)
@@ -17840,11 +17840,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 REMOVE r.{_MATCH_LOCK}
                 WITH r, row WHERE r.indexingStatus IN [{waiting}]
                 SET r:{_WAITING_LABEL}
+                SET r.deferralPending = CASE WHEN r.id IN $deferring THEN true ELSE r.deferralPending END
                 SET r.queuedAtTimestamp = CASE WHEN r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL
                                                THEN r.queuedAtTimestamp ELSE row.clock END
                 RETURN count(r) AS written
                 """,
-                parameters={"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id},
+                parameters={"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "deferring": list(deferring)},
             )
         except Exception as e:
             raise GraphQueryError("Could not mark the waiting records") from e

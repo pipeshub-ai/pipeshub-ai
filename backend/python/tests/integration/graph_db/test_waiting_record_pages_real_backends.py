@@ -20,7 +20,9 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
     RECORDS,
     World,
+    analyze_as_owner,
     record_doc,
+    restore_autovacuum,
     world,
 )
 
@@ -369,6 +371,31 @@ async def test_the_backfill_marks_legacy_waiting_rows_so_the_due_seek_finds_them
         assert doc["queuedAtTimestamp"] == old - 5          # from its updatedAt
 
 
+async def test_the_backfill_keeps_a_pending_rate_limit_wait_due_on_every_store(world: World) -> None:  # noqa: F811
+    """A record an earlier release queued with a wait pending has no deferralPending, or has no queue time and an update time after the end of the wait. The backfill
+    sets the flag and holds the repaired clock below the end of the wait, so the deferral seek finds the record and the rule still reads its wait as due."""
+    from app.modules.indexing.rate_limit_deferral import deferral_due
+    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+
+    c = world.connector("wait")
+    now = int(time.time() * 1000)
+    ended = now - 1000
+    rows = [
+        record_doc(world.key("flagless"), world.org, c, QUEUED, queuedAtTimestamp=ended - 7_200_000, retryNotBefore=ended),
+        record_doc(world.key("noclock"), world.org, c, QUEUED, retryNotBefore=ended, updatedAtTimestamp=now - 100),
+    ]
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        assert await _walk_split(world, "deferral", QUEUED, None, float(now), 100) == []
+        state = BackfillState()
+        while not state.cycle_done([c]):
+            await backfill_waiting_markers(world.provider, __import__("logging").getLogger("bf"), world.org, [c], state, page_size=5, max_pages=3, now_ms=now)
+        assert sorted(await _walk_split(world, "deferral", QUEUED, None, float(now), 100)) == sorted([world.key("flagless"), world.key("noclock")])
+        for name in ("flagless", "noclock"):
+            doc = await world.provider.get_document(world.key(name), RECORDS)
+            assert doc["deferralPending"] is True and deferral_due(doc, now) is True, (name, doc.get("queuedAtTimestamp"), doc.get("retryNotBefore"))
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""
@@ -495,8 +522,7 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
         # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
         await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
-        with for_org(world.org, job="test"):
-            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await analyze_as_owner(world, leaves_autovacuum=False)          # as the owner: the connectors login's ANALYZE is refused
 
         async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
             await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
@@ -513,8 +539,11 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
 async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
     """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
     with for_org(world.org, job="test"):
-        rows = await world.provider._q(lambda tx: tx.fetch(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or ""), None)
+        from app.services.graph_db.postgres.records import _ordered_by_the_index
+
+        # Through the provider's own call path (sorting off for the read).
+        rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, (
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or "")), None)
     plan = rows[0][0]
     plan = json.loads(plan) if isinstance(plan, str) else plan
     root = plan[0]["Plan"]
@@ -579,6 +608,7 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
         # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
         # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
         # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
+        await restore_autovacuum(world)
         assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records"
     else:
         assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
