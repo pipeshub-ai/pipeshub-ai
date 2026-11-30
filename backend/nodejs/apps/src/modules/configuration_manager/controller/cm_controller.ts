@@ -3036,6 +3036,8 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
 /**
  * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
  * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
@@ -3056,10 +3058,9 @@ const throwUnlessHealthy = (
       healthCheckFailureMessage(response?.data, fallback);
     // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
     // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
-    const code = (response?.data as { details?: { error_code?: unknown } } | undefined)
-      ?.details?.error_code;
-    const detailReason = (response?.data as { details?: { reason?: unknown } } | undefined)
-      ?.details?.reason;
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
     const metadata =
       typeof code === 'string' || typeof detailReason === 'string'
         ? {
