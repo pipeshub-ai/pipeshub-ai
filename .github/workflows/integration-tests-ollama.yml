@@ -75,6 +75,22 @@ jobs:
           ref: ${{ github.event.inputs.commit_hash || github.sha }}
           persist-credentials: false
 
+      # commit_hash can name a commit from before the integration stacks moved into
+      # deployment/docker-compose/integration/, and this workflow comes from the default branch:
+      # every Compose call takes the folder from the tree checked out above.
+      - name: Select the Compose layout
+        run: |
+          base=deployment/docker-compose
+          if [ -f "$base/integration/docker-compose.integration.neo4j.yml" ]; then
+            dir=integration
+          elif [ -f "$base/docker-compose.integration.neo4j.yml" ]; then
+            dir=.
+          else
+            echo "::error::No docker-compose.integration.neo4j.yml under $base in this checkout"
+            exit 1
+          fi
+          echo "IT_COMPOSE=$dir" >> "$GITHUB_ENV"
+
       # Spot runners share addresses, so anonymous pulls run into Docker Hub's
       # hourly cap. The token is read-only: PR code on the runner can read it.
       - name: Log in to Docker Hub (read-only)
@@ -101,7 +117,7 @@ jobs:
 
       - name: Build the stack
         working-directory: deployment/docker-compose
-        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml build
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -118,15 +134,15 @@ jobs:
 
       - name: Start services
         working-directory: deployment/docker-compose
-        run: docker compose -f integration/docker-compose.integration.neo4j.yml up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml up -d
 
       - name: Pull the Ollama models
         working-directory: deployment/docker-compose
         run: |
           for model in "$TEST_OLLAMA_LLM_MODEL" "$TEST_OLLAMA_EMBEDDING_MODEL"; do
-            timeout 900 docker compose -f integration/docker-compose.integration.neo4j.yml exec -T ollama ollama pull "$model"
+            timeout 900 docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml exec -T ollama ollama pull "$model"
           done
-          docker compose -f integration/docker-compose.integration.neo4j.yml exec -T ollama ollama list
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml exec -T ollama ollama list
 
       - name: Wait for the stack
         run: |
@@ -183,15 +199,15 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs
-          for svc in $(docker compose -f integration/docker-compose.integration.neo4j.yml config --services); do
-            docker compose -f integration/docker-compose.integration.neo4j.yml logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/${svc}.log" 2>&1 || true
           done
 
       - name: Tear down services
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f integration/docker-compose.integration.neo4j.yml down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml down -v
 
       - name: Upload reports artifact
         if: always()
