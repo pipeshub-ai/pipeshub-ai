@@ -13,6 +13,7 @@ import pytest
 
 from app.harness.sandbox.docker_egress import is_pool_overlap
 from tests.cohesion.support import PYTHON_ROOT
+from tests.support.app_tree import sources as app_sources
 from tests.support.docker_networks import create_on_free_subnet
 
 OVERLAP = "Pool overlaps with other one on this address space"
@@ -145,10 +146,10 @@ def test_dn4_no_network_takes_an_address_from_the_daemons_default_pools() -> Non
     rig and every product path names its subnet (``tests/support/docker_networks``, the broker's pools)."""
     found: list[str] = []
     for top in ("app", "harness_core", "harness_engines", "tests"):
-        for file in sorted((PYTHON_ROOT / top).rglob("*.py")):
+        for file, source in app_sources(PYTHON_ROOT / top):
             path = file.relative_to(PYTHON_ROOT).as_posix()
-            source = file.read_text(encoding="utf-8")
-            if "network" not in source:
+            # Each way a network is made names one of: create_network, networks and create, or the quoted word "network" (a CLI call): parse only those files.
+            if not ("create_network" in source or ("networks" in source and "create" in source) or '"network"' in source or "'network'" in source):
                 continue
             found += _creates_without_an_address(path, ast.parse(source))
     assert found == []

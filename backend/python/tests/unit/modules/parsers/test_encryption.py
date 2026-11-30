@@ -20,6 +20,8 @@ from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
 )
+from tests.support.app_tree import may_contain_name
+from tests.support.app_tree import sources as app_sources
 from tests.support.cpu_budget import thread_cpu
 from tests.support.office_samples import (
     ENCRYPTED_BY_EXTENSION,
@@ -274,13 +276,11 @@ class TestPdfiumErrorCodesAreReadInOnePlace:
         return found
 
     def test_no_other_module_reads_pdfiums_error_code(self) -> None:
-        # Parsing every module of the app takes tens of seconds on a loaded runner; only a file that contains one of the names can read it, so only
-        # those are parsed (a name in a comment or a string still costs a parse, and is then cleared by the AST).
-        sources = ((path, path.read_text(encoding="utf-8-sig")) for path in sorted(Path("app").rglob("*.py")) if path != self.ALLOWED)
+        # Only a file that names one of the identifiers can read the code: the shared tree reader prefilters (NFKC-normalised, as the parser reads names).
         offenders = [
             f"{path}:{line}: {name}"
-            for path, source in sources
-            if any(name in source for name in self.NAMES)
+            for path, source in app_sources(Path("app").resolve())
+            if path.relative_to(Path("app").resolve()) != self.ALLOWED.relative_to("app") and may_contain_name(source, *self.NAMES)
             for line, name in self._error_code_reads(source)
         ]
 
