@@ -684,8 +684,8 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     '_upsert_record_with_type_cypher', 'add_taxonomy_aliases', 'backfill_app_org_ids',
     # backfill_code_path_scope and _cypher_code_file_scope: copy a record's own connectorId and recordGroupId onto its code file, and set a
     # group's repoKey (a string computed from its stored name); no caller payload. _stamp_repo_keys_of sets the same repoKey, on the groups a code record
-    # names, after a write of the record; _mark_skipped_orgs_due sets only the retryAt of a sync point (no record or group field)
-    'backfill_block_name_folded', 'backfill_code_path_scope', '_cypher_code_file_scope', '_stamp_repo_keys_of', '_mark_skipped_orgs_due', 'backfill_hierarchy', 'backfill_indexed_copy_flags', 'stamp_external_org_parents', 'batch_create_edges',
+    # names, after a write of the record; cypher_scope_fill copies a record's own connectorId and recordGroupId onto its code file (no caller payload); _mark_skipped_orgs_due sets only the retryAt of a sync point (no record or group field)
+    'backfill_block_name_folded', 'backfill_code_path_scope', '_cypher_code_file_scope', 'cypher_scope_fill', '_stamp_repo_keys_of', '_mark_skipped_orgs_due', 'backfill_hierarchy', 'backfill_indexed_copy_flags', 'stamp_external_org_parents', 'batch_create_edges',
     'batch_create_entity_relations', 'replace_record_entity_relations', 'batch_update_connector_status', 'batch_update_nodes',
     'batch_update_team_member_roles', 'batch_upsert_node_relations', 'batch_upsert_nodes', 'batch_upsert_people',
     'claim_push_record', 'update_indexing_status_for_record_ids', 'update_record_fields_for_ids', '_promote_queued_copies', 'write_attempt_start', 'compare_and_set_indexing_status', 'compare_and_set_record_fields',

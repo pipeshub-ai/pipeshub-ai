@@ -377,3 +377,46 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
         await driver.close()
         for label in ("Record", "Codefiles"):
             await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})
+
+
+async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(store, monkeypatch) -> None:
+    g, strip = store
+    await world_of.many_orgs_beside_a_skipped_org_cost_no_store_wide_read(g, LOG, monkeypatch, lambda org: strip(g, org))
+
+
+async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store) -> None:
+    """Right after bulk writes the fill of one page (20 unscoped code files of a new org) must seek its ids on the code files' id index and its records by id: it
+    started from every record with a connector (300,000 db hits for 20 rows). Several shapes of data, each profiled before anything analyses it."""
+    import uuid as _uuid
+
+    from neo4j import AsyncGraphDatabase
+
+    from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_fill
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    g, _ = store
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    orgs: list[str] = []
+    try:
+        for seed, (orgs_n, per_org) in enumerate(((3, 30000), (4, 15000), (2, 50000), (6, 5000))):
+            ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
+            fresh = _uuid.uuid4().hex[:24]
+            orgs += [*ids, fresh]
+            await g.client.execute_query(
+                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordGroupId: 'g'}) "
+                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'})", {"orgs": ids, "n": per_org})
+            page = [f"{fresh}-{i}" for i in range(20)]
+            await g.client.execute_query(
+                "UNWIND $page AS id CREATE (:Record {id: id, orgId: $o, connectorId: 'c', recordGroupId: 'g'}) CREATE (:Codefiles {id: id, orgId: $o})", {"page": page, "o": fresh})
+            async with driver.session() as session:
+                result = await session.run("PROFILE " + cypher_scope_fill("Codefiles", "Record"), {"ids": page})
+                rows = [r async for r in result]
+                plan = (await result.consume()).profile
+            operators = _operators_with_details(plan)
+            assert rows and rows[0]["updated"] == 20, (seed, rows)
+            assert not any(o.startswith("NodeIndexScan") for o, _ in operators), (seed, operators)
+            assert _db_hits(plan) < 1000, (seed, _db_hits(plan))
+    finally:
+        await driver.close()
+        for label in ("Record", "Codefiles"):
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})

@@ -87,3 +87,11 @@ class TestCodePathScopePending:
         execute = AsyncMock(return_value=[{"pending": True}])
         assert await _provider(execute).code_path_scope_pending() is True
         assert execute.await_count == 1 and "USING INDEX" not in execute.await_args.args[0]
+
+
+class TestCodePathScopeFill:
+    async def test_the_page_fill_names_the_id_indexes_and_has_an_unhinted_twin(self) -> None:
+        from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_fill
+        hinted, unhinted = cypher_scope_fill("Codefiles", "Record"), cypher_scope_fill("Codefiles", "Record", hinted=False)
+        assert "USING INDEX SEEK c:Codefiles(id)" in hinted and "USING INDEX SEEK r:Record(id)" in hinted
+        assert "UNWIND $ids AS id" in hinted and "USING INDEX" not in unhinted

@@ -297,6 +297,14 @@ CODE_FILE_SCOPE_PAGE_SQL = """/* pipeshub:graph.code_file_scope_page */ SELECT i
     WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id > $2 ORDER BY id LIMIT $3"""
 
 
+# The fill of one page: the code files of the page's ids, by the primary key, and their records by the same ids.
+CODE_FILE_SCOPE_FILL_SQL = """/* pipeshub:graph.backfill_code_file_scope_page */ WITH u AS (UPDATE graph.nodes c
+    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+      AND NOT (c.doc ? 'connectorId') AND r.doc->>'connectorId' IS NOT NULL
+    RETURNING 1) SELECT count(*) FROM u"""
+
+
 class CodeGraphMixin(PgBase):
     async def _sweep_orgs(self) -> list[str | None]:
         """``[None]`` under an org context (the ambient org); under a system context (the indexing tick's sweeps) every organisation, through the
@@ -796,11 +804,7 @@ class CodeGraphMixin(PgBase):
                     continue
                 cursor.org, cursor.after = org, ids[-1]
                 left -= len(ids)
-                updated += int(await self._q(lambda tx, org=org, ids=ids: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope_page */ WITH u AS (UPDATE graph.nodes c
-                    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
-                    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
-                      AND NOT (c.doc ? 'connectorId') AND r.doc->>'connectorId' IS NOT NULL
-                    RETURNING 1) SELECT count(*) FROM u""", org, ids), None, write=True) or 0)
+                updated += int(await self._q(lambda tx, org=org, ids=ids: tx.fetchval(CODE_FILE_SCOPE_FILL_SQL, org, ids), None, write=True) or 0)
         self._raise_failed(errors)
         if left == limit:          # no org had a row past the cursor
             cursor.exhausted = True

@@ -752,6 +752,30 @@ def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: boo
             """
 
 
+# The page fill starts from the page's ids (one seek each on the code files' unique id index, then the record by id), whatever the statistics say: right after
+# a bulk write the planner started from every record with a connector, 300,000 db hits to fill 20 rows. The twin without hints runs when the index is not ready.
+_SCOPE_FILL_CODE_FILE_HINT = "USING INDEX SEEK c:Codefiles(id)"
+_SCOPE_FILL_RECORD_HINT = "USING INDEX SEEK r:Record(id)"
+_SCOPE_FILL_INDEX = "codefiles_id_unique"
+
+
+def cypher_scope_fill(code_file: str, record: str, *, hinted: bool = True) -> str:
+    """Copy ``connectorId`` and ``recordGroupId`` from the record onto the code files of ``$ids`` that lack them (a writer's value that committed meanwhile wins:
+    the lock makes the second IS NULL read see it)."""
+    return f"""
+                    UNWIND $ids AS id
+                    MATCH (c:{code_file} {{id: id}}) {_SCOPE_FILL_CODE_FILE_HINT if hinted else ""}
+                    WHERE c.connectorId IS NULL
+                    MATCH (r:{record} {{id: c.id}}) {_SCOPE_FILL_RECORD_HINT if hinted else ""}
+                    WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                    SET c.{_MATCH_LOCK} = true
+                    REMOVE c.{_MATCH_LOCK}
+                    WITH c, r WHERE c.connectorId IS NULL
+                    SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
+                    RETURN count(c) AS updated
+                    """
+
+
 def cypher_scope_page(code_file: str, *, by_org: bool) -> str:
     """The next page of code files lacking ``connectorId``, past ``$after`` in id order. One org: by (orgId, id) through the composite index, so a page reads
     that org's code files and not every org's ids in front of it."""
@@ -11213,17 +11237,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 cursor.exhausted = True
             else:
                 cursor.after = ids[-1]
-                files = await self.client.execute_query(
-                    f"""
-                    MATCH (c:{code_file}) WHERE c.id IN $ids AND c.connectorId IS NULL
-                    MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
-                    SET c.{_MATCH_LOCK} = true
-                    REMOVE c.{_MATCH_LOCK}
-                    WITH c, r WHERE c.connectorId IS NULL
-                    SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
-                    RETURN count(c) AS updated
-                    """,
-                    {"ids": ids},
+                files = await self._execute_hinted(
+                    cypher_scope_fill(code_file, record), cypher_scope_fill(code_file, record, hinted=False), {"ids": ids}, None, index=_SCOPE_FILL_INDEX,
                 )
                 return int(files[0].get("updated") or 0) if files else 0
         elif cursor is None:

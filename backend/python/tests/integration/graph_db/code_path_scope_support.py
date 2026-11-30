@@ -194,12 +194,14 @@ class CallCounter:
 
     def __init__(self, g: IGraphDBProvider, monkeypatch: Any) -> None:  # noqa: ANN401
         self.calls = 0
+        self.store_wide = 0          # the calls that name no org: a walk of the whole store
         for name in ("backfill_code_path_scope", "code_path_scope_pending"):
             monkeypatch.setattr(g, name, self._wrap(getattr(g, name)))
 
     def _wrap(self, real: Any) -> Any:  # noqa: ANN401
         async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
             self.calls += 1
+            self.store_wide += k.get("org_id") is None
             return await real(*a, **k)
         return counted
 
@@ -225,6 +227,45 @@ async def many_orgs_with_nothing_pending_cost_one_pass(g: IGraphDBProvider, logg
     counter.calls = 0
     await backfill(g, logger, fresh=False)
     assert counter.calls == 0, counter.calls
+
+
+async def many_orgs_beside_a_skipped_org_cost_no_store_wide_read(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any, orgs: int = 30,  # noqa: ANN401
+                                                                 count_all: bool = False) -> None:
+    """The shared store already holds a skipped org (an earlier scenario, or another run, left rows nothing can fill): the orgs created next are filled and
+    marked on their own, so the start makes no store-wide read, whatever the skipped org's rows are. ``count_all`` asserts what the scenario asserted before
+    (two reads in all), which a skipped org breaks."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    stuck, connector = _uuid.uuid4().hex[:24], f"conn-{_uuid.uuid4().hex[:6]}"
+    with for_org(stuck, job="code-path-scope-test"):
+        await write_world(g, stuck, connector, 1)
+    await strip(stuck)
+    real = g.code_path_scope_pending
+
+    async def stuck_pending(*, org_id: str | None = None) -> bool:
+        return True if org_id in (None, stuck) else await real(org_id=org_id)
+    monkeypatch.setattr(g, "code_path_scope_pending", stuck_pending)
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    await backfill(g, logger)          # the stuck org is skipped, and the store cannot settle
+    with for_org(stuck, job="code-path-scope-test"):
+        assert await g.get_sync_point(migration.skipped_key(stuck), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+    ids = [_uuid.uuid4().hex[:24] for _ in range(orgs)]
+    for org in ids:
+        with for_org(org, job="code-path-scope-test"):
+            await g.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "beside"}], CollectionNames.ORGS.value)
+    counter = CallCounter(g, monkeypatch)
+    await backfill(g, logger, fresh=False)
+    if count_all:
+        assert counter.calls <= 2, f"{counter.calls} reads of the code files for {orgs} orgs"
+    assert counter.store_wide == 0, f"{counter.store_wide} store-wide reads beside a skipped org"
+    for org in ids:
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
+    # Leave the shared store as found.
+    monkeypatch.setattr(g, "code_path_scope_pending", real)
+    await backfill(g, logger)
 
 
 async def several_orgs_are_filled_and_a_second_start_does_nothing(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401

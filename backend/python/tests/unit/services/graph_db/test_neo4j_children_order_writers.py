@@ -44,6 +44,7 @@ UNTOUCHED = {
     "backfill_block_name_folded": "Block nodes",
     "backfill_code_path_scope": "a code file's connector and group copy, and a record group's repoKey (no name, stub flag or edge)",
     "_stamp_repo_keys_of": "a record group's repoKey (no name, stub flag or edge)",
+    "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
     "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",

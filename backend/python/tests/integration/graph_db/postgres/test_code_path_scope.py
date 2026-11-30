@@ -389,3 +389,36 @@ class _Rollback(Exception):
 
 async def test_a_stamp_in_a_skipped_org_clears_its_wait(pg_provider) -> None:
     await world_of.stamp_clears_the_skipped_record(pg_provider, LOG, _strip)
+
+
+async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(pg_provider, monkeypatch) -> None:
+    await world_of.many_orgs_beside_a_skipped_org_cost_no_store_wide_read(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_page_fill_probes_by_id_before_the_partition_is_analysed(pg_provider) -> None:
+    """The fill of one page of 20 code files, in an org of 20,000 whose partition nothing has analysed yet: a probe by key for each, not a scan of the org."""
+    import re
+
+    import asyncpg
+
+    from app.services.graph_db.postgres.codegraph import CODE_FILE_SCOPE_FILL_SQL
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        async with con.transaction():
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'), '{"filePath": "x"}'::jsonb
+                FROM generate_series(1, 20000) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'f' || lpad(i::text, 6, '0'),
+                '{"connectorId": "c", "recordGroupId": "g"}'::jsonb FROM generate_series(1, 20000) i""", org)
+            plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + CODE_FILE_SCOPE_FILL_SQL.replace("/* pipeshub:graph.backfill_code_file_scope_page */", ""),
+                                                             org, [f"f{i:06d}" for i in range(1, 21)]))
+            raise _Rollback
+    except _Rollback:
+        pass
+    finally:
+        await con.close()
+    assert "Seq Scan" not in plan, plan
+    hit = [int(x) for x in re.findall(r"shared hit=(\d+)", plan)]
+    assert hit and max(hit) < 2000, (hit, plan)
