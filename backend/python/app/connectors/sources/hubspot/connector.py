@@ -366,6 +366,12 @@ class HubSpotConnector(BaseConnector):
             saved = await self.records_sync_point.read_sync_point(IDENTITY_SYNC_KEY)
             # The stored sync point carries timestamps of its own: compare only the identity's fields.
             reread = bool(saved) and {k: saved.get(k) for k in me.fingerprint()} != me.fingerprint()
+            if reread:
+                # Matches no identity: a re-read cut short is done again in full, whatever the next fingerprint.
+                await self.records_sync_point.update_sync_point(IDENTITY_SYNC_KEY, {"reread_pending": True})
+            if not me.super_admin:
+                # Before any CRM work that can stop the sync: a demoted Super Admin loses files first.
+                await self._revoke_files()
             await self._sync_record_groups(directory)
             refused = []
             for spec in OBJECT_SPECS:
@@ -378,7 +384,8 @@ class HubSpotConnector(BaseConnector):
                     self.logger.warning("HubSpot connector %s skipped %s: %s", self.connector_id, spec.name, e)
                     self._coverage_complete = False
                     refused.append(spec.group_name)
-            await self._sync_files(directory, me, reread=reread)
+            if me.super_admin:
+                await self._sync_files(directory, reread=reread)
             if self._coverage_complete:
                 await self.records_sync_point.update_sync_point(IDENTITY_SYNC_KEY, me.fingerprint())
             if refused:
@@ -456,6 +463,15 @@ class HubSpotConnector(BaseConnector):
                     }
         return directory
 
+    async def _withdraw_all_access(self) -> None:
+        """The creator is no longer an active HubSpot user: nobody may read this connector's records.
+
+        The next successful sync gives the creator access again.
+        """
+        users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+        if users:
+            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, users)
+
     async def _find_me(self, directory: Directory) -> Me:
         """The HubSpot user whose email is the creator's, with their owner id and teams."""
         try:
@@ -469,6 +485,8 @@ class HubSpotConnector(BaseConnector):
             if user:
                 break
         if not email or user is None:
+            # The whole user list was read and the creator is not in it (removed from HubSpot).
+            await self._withdraw_all_access()
             raise ConnectorInitError(
                 f"No active HubSpot user has the email of the PipesHub account that set up {self.display_name}. "
                 "Each person connects their own HubSpot user, signed in to PipesHub with the same email."
@@ -478,9 +496,7 @@ class HubSpotConnector(BaseConnector):
         # The users API has no active flag; a deactivated user keeps no active owner.
         if owner_id is None:
             # Deactivated in HubSpot: records an earlier sync stored must stop being readable now.
-            users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
-            if users:
-                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, users)
+            await self._withdraw_all_access()
             raise ConnectorInitError(
                 f"The HubSpot user of the PipesHub account that set up {self.display_name} is deactivated or has no "
                 "HubSpot owner record, so nothing was synced."
@@ -513,7 +529,8 @@ class HubSpotConnector(BaseConnector):
 
     async def _sync_object_type(self, spec: ObjectSpec, directory: Directory, me: Me, *, reread: bool = False) -> None:
         saved = await self.records_sync_point.read_sync_point(spec.name)
-        since = None if reread else (saved or {}).get("lastModifiedMs")
+        saved_since = (saved or {}).get("lastModifiedMs")
+        since = None if reread else saved_since
         mine = access_filters(spec, me)
         # Taken before the listing, so a change made while it runs is read next time.
         started = get_epoch_timestamp_in_ms() - INDEX_LAG_MS
@@ -534,21 +551,30 @@ class HubSpotConnector(BaseConnector):
                 written += await self._write_objects(spec, objects, directory, me)
             except (HubSpotAuthError, HubSpotQuotaError):
                 raise
+            except HubSpotApiError as e:
+                # A linked-record read refused for a missing scope refuses the type, named in the sync's notice.
+                if e.response.status_code == HTTPStatus.FORBIDDEN:
+                    raise
+                self._page_failed(spec, objects, failed, stamps)
             except Exception:
-                self.logger.exception(
-                    "HubSpot connector %s: writing %d %s (ids %s..%s) failed",
-                    self.connector_id, len(objects), spec.name, objects[0].get("id"), objects[-1].get("id"),
-                )
-                self._coverage_complete = False
-                for stamp in stamps:
-                    failed.add(stamp)
+                self._page_failed(spec, objects, failed, stamps)
             newest = max([newest, *[s for s in stamps if s]])
-        # Before the checkpoint moves: a failed sweep is retried with the same cutoff.
-        if since is not None and spec.lists_archived:
-            await self._delete_archived(spec, int(since))
+        # Before the checkpoint moves: a failed sweep is retried with the same cutoff. A re-read lists only
+        # active objects, so it sweeps from the saved checkpoint too.
+        if saved_since is not None and spec.lists_archived:
+            await self._delete_archived(spec, int(saved_since))
         checkpoint = started if since is None else min(newest, started)
         await self.records_sync_point.update_sync_point(spec.name, {"lastModifiedMs": failed.checkpoint(checkpoint)})
         self.logger.info("HubSpot connector %s: %d %s written, %d failed", self.connector_id, written, spec.name, failed.count)
+
+    def _page_failed(self, spec: ObjectSpec, objects: list[dict[str, Any]], failed: FailedItems, stamps: list[int | None]) -> None:
+        self.logger.exception(
+            "HubSpot connector %s: writing %d %s (ids %s..%s) failed",
+            self.connector_id, len(objects), spec.name, objects[0].get("id"), objects[-1].get("id"),
+        )
+        self._coverage_complete = False
+        for stamp in stamps:
+            failed.add(stamp)
 
     async def _search_pages(
         self, spec: ObjectSpec, since: int, access: list[dict[str, Any]] | None = None
@@ -627,11 +653,13 @@ class HubSpotConnector(BaseConnector):
 
     async def _forget(self, external_ids: list[str]) -> None:
         """Delete the stored records among these: they are no longer the user's."""
-        for record_external_id in external_ids:
+        stored = [
+            record_external_id for record_external_id in external_ids
             if await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record_external_id, raise_on_error=True
-            ):
-                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record_external_id)
+            )
+        ]
+        await self._delete_each(stored)
 
     async def _build_records(
         self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory, me: Me
@@ -673,22 +701,29 @@ class HubSpotConnector(BaseConnector):
         if deleted:
             self.logger.info("HubSpot connector %s: deleted %d archived %s", self.connector_id, deleted, spec.name)
 
-    async def _sync_files(self, directory: Directory, me: Me, *, reread: bool = False) -> None:
-        # Files have no owner and the API does not say who may open the file manager: Super Admins only.
-        if not me.super_admin:
-            # Every stored file, not what the file search returns: it hides archived and hidden files.
-            failed_files = 0
-            for record in await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE):
-                try:
-                    await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record.external_record_id)
-                except Exception:
-                    # One file that cannot be deleted must not keep the others readable.
-                    self.logger.exception("HubSpot connector %s: deleting a file record failed", self.connector_id)
-                    failed_files += 1
-            if failed_files:
-                self._coverage_complete = False
-                raise RuntimeError(f"{failed_files} HubSpot file records could not be deleted for a user who is not a Super Admin")
-            return
+    async def _revoke_files(self) -> None:
+        """Files have no owner and the API does not say who may open the file manager: Super Admins only.
+
+        Every stored file goes, not what the file search returns: it hides archived and hidden files.
+        """
+        records = await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE)
+        await self._delete_each([record.external_record_id for record in records])
+
+    async def _delete_each(self, external_ids: list[str]) -> None:
+        """Delete these stored records, trying every one; one that fails must not keep the others readable."""
+        failed = 0
+        for record_external_id in external_ids:
+            try:
+                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record_external_id)
+            except Exception:
+                self.logger.exception("HubSpot connector %s: deleting a record failed", self.connector_id)
+                failed += 1
+        if failed:
+            self._coverage_complete = False
+            # Raised after the others were tried, so the caller's checkpoint stays behind and it is retried.
+            raise RuntimeError(f"{failed} of {len(external_ids)} HubSpot records could not be deleted")
+
+    async def _sync_files(self, directory: Directory, *, reread: bool = False) -> None:
         saved = await self.records_sync_point.read_sync_point(FILES_SYNC_KEY)
         since = None if reread else (saved or {}).get("lastModifiedMs")
         started = get_epoch_timestamp_in_ms() - INDEX_LAG_MS
@@ -830,8 +865,48 @@ class HubSpotConnector(BaseConnector):
         raise ValueError(f"HubSpot has no dynamic filter {filter_key!r}")
 
     async def reindex_records(self, record_results: list[Record]) -> None:
-        if record_results:
-            await self.data_entities_processor.reindex_existing_records(record_results)
+        """Check each record at HubSpot: upsert what changed, re-publish the rest, drop what is no longer the user's."""
+        if not record_results:
+            return
+        await self._rebuild_client()
+        if self._directory is None or self._me is None:
+            self._directory = await self._read_directory()
+            self._me = await self._find_me(self._directory)
+        directory, me = self._directory, self._me
+        changed: list[tuple[Record, list]] = []
+        unchanged: list[Record] = []
+        gone: list[str] = []
+        for record in record_results:
+            kind, _, object_id = record.external_record_id.partition(":")
+            spec = SPECS_BY_TYPE_ID.get(kind)
+            if record.record_type == RecordType.FILE or spec is None:
+                # A file's content is read fresh on every stream; only who may read it can change here.
+                if record.record_type == RecordType.FILE and not me.super_admin:
+                    gone.append(record.external_record_id)
+                else:
+                    unchanged.append(record)
+                continue
+            try:
+                obj = await self._api(f"read {spec.name} {object_id}", "get_object", spec.name, object_id,
+                                      properties=spec.all_properties)
+            except HubSpotApiError as e:
+                if e.response.status_code != HTTPStatus.NOT_FOUND:
+                    raise
+                continue  # Deleted at HubSpot: the sync's archive sweep removes it.
+            if not is_mine(spec, obj.get("properties") or {}, me):
+                gone.append(record.external_record_id)
+                continue
+            [(_, fresh, _)] = await self._build_records(spec, [obj], directory, me)
+            if (fresh.external_revision_id, fresh.record_name) != (record.external_revision_id, record.record_name):
+                changed.append((fresh, []))
+            else:
+                unchanged.append(record)
+        if changed:
+            await self.data_entities_processor.on_new_records(changed, replace_permissions=True)
+        if unchanged:
+            await self.data_entities_processor.reindex_existing_records(unchanged)
+        if gone:
+            await self._forget(gone)
 
     def handle_webhook_notification(self, notification: dict[str, Any]) -> None:
         self.logger.debug("HubSpot connector %s ignores webhooks", self.connector_id)

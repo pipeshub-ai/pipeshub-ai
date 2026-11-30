@@ -406,6 +406,8 @@ async def test_no_hubspot_user_with_the_creators_email_stops_the_sync(
     connector.notify.assert_awaited_once()
     connector.data_entities_processor.on_new_records.assert_not_awaited()
     connector.ensure_creator_user_app_relation.assert_not_awaited()
+    # Removed from HubSpot after an earlier sync: what that sync stored stops being readable.
+    connector.data_entities_processor.withdraw_app_user_access.assert_awaited()
     assert "stranger@acme.com" not in connector.notify.await_args.args[3]
 
 
@@ -723,8 +725,111 @@ async def test_one_failed_file_deletion_does_not_keep_the_other_files(hubspot: F
     delete.side_effect = lambda connector_id, external_id: (_ for _ in ()).throw(RuntimeError("cascade failed")) \
         if external_id == "file:8" else None
 
-    with pytest.raises(RuntimeError, match="1 HubSpot file records could not be deleted"):
+    with pytest.raises(RuntimeError, match="1 of 3 HubSpot records could not be deleted"):
         await connector.run_sync()
 
     assert sorted(c.args[1] for c in delete.await_args_list if c.args[1].startswith("file:")) == ["file:7", "file:8", "file:9"]
     assert "identity" not in connector.records_sync_point.store
+
+
+async def test_a_reread_cut_short_is_done_again_on_the_next_sync(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shared_deals(hubspot)
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com")
+    await connector.run_sync()
+    hubspot.teams = []  # the rep leaves team West: a re-read is due
+    hubspot.failures["batch_read_associations"] = [HubSpotResponse(success=False, status_code=500, error="boom (HTTP 500)")]
+    await connector.run_sync()  # one page fails: the re-read is incomplete
+    assert connector.records_sync_point.store["identity"].get("reread_pending") is True
+    hubspot.calls.clear()
+
+    await connector.run_sync()
+
+    # The fingerprint now matches, but the unfinished re-read is still done in full.
+    assert [c for c in hubspot.calls if c[0] == "list_objects" and c[1] == ("deals",) and not c[2].get("archived")]
+    assert connector.records_sync_point.store["identity"]["team_ids"] == []
+
+
+async def test_files_are_revoked_before_crm_work_can_stop_the_sync(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"file:7"})
+    real_search = hubspot._search_objects
+
+    def search_objects(object_type: str, **kwargs: object) -> HubSpotResponse:
+        if object_type == "deals":
+            return HubSpotResponse(success=False, status_code=429, policy_name="DAILY", error="RATE_LIMIT: daily (HTTP 429)")
+        return real_search(object_type, **kwargs)
+    hubspot._search_objects = search_objects
+
+    with pytest.raises(connector_module.HubSpotQuotaError):
+        await connector.run_sync()
+    assert "file:7" in _deleted(connector)
+
+
+async def test_a_linked_read_refused_for_a_scope_skips_the_type_and_says_so(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hubspot.failures["batch_read_associations"] = [HubSpotResponse(
+        success=False, status_code=403, category="MISSING_SCOPES", error="MISSING_SCOPES (HTTP 403)")]
+    connector = _connector(hubspot, monkeypatch)
+
+    await connector.run_sync()
+
+    assert "0-3:11" not in _written(connector) and "0-5:21" in _written(connector)
+    assert "deals" not in connector.records_sync_point.store  # the checkpoint did not move
+    [notice] = connector.notify.await_args_list
+    assert "Deals" in notice.args[3]
+
+
+async def test_a_reread_still_sweeps_archived_records_from_the_saved_checkpoint(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _shared_deals(hubspot)
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com")
+    await connector.run_sync()
+    since = connector.records_sync_point.store["deals"]["lastModifiedMs"]
+    later = datetime.fromtimestamp(since / 1000 + 60, tz=timezone.utc)
+    hubspot.archived["deals"] = [{"id": "11", "archived": True, "archived_at": later}]
+    hubspot.teams = []  # a re-read, which lists only active deals
+
+    await connector.run_sync()
+
+    assert "0-3:11" in _deleted(connector)
+
+
+async def test_one_failed_revocation_does_not_keep_the_other_records(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"0-3:11", "0-5:21"})
+    await connector.run_sync()
+    since = connector.records_sync_point.store["deals"]["lastModifiedMs"]
+    later = datetime.fromtimestamp(since / 1000 + 60, tz=timezone.utc)
+    hubspot.objects["deals"] = [_obj("11", updated=later, hubspot_owner_id="102"),
+                                _obj("15", updated=later, hubspot_owner_id="102")]
+    delete = connector.data_entities_processor.delete_record_by_external_id
+    delete.side_effect = lambda connector_id, external_id: (_ for _ in ()).throw(RuntimeError("cascade failed")) \
+        if external_id == "0-3:11" else None
+    hubspot.objects["tickets"][0] = _obj("21", updated=later, subject="Login broken", hubspot_owner_id="102")
+
+    await connector.run_sync()
+
+    # The deal's deletion failed, the ticket's was still tried, and the deals checkpoint stayed behind.
+    assert {"0-3:11", "0-5:21"} <= {c.args[1] for c in delete.await_args_list}
+    assert connector.records_sync_point.store["deals"]["lastModifiedMs"] < later.timestamp() * 1000
+    assert not connector.full_sync_coverage().complete
+
+
+async def test_reindex_checks_each_record_at_hubspot(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shared_deals(hubspot)
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"0-3:14"})
+    await connector.run_sync()
+    written = _written(connector)
+    deal, ticket, shared = written["0-3:11"][0], written["0-5:21"][0], written["0-3:14"][0]
+    hubspot.objects["deals"][0]["properties"]["dealname"] = "Fleet rollout v2"  # renamed at HubSpot
+    hubspot.objects["deals"][3]["properties"]["hs_shared_team_ids"] = ""  # 14 no longer shared with West
+    processor = connector.data_entities_processor
+    processor.on_new_records.reset_mock()
+
+    await connector.reindex_records([deal, ticket, shared])
+
+    [upsert] = processor.on_new_records.await_args_list
+    assert [r.record_name for r, _ in upsert.args[0]] == ["Fleet rollout v2"]
+    [republish] = processor.reindex_existing_records.await_args_list
+    assert [r.external_record_id for r in republish.args[0]] == ["0-5:21"]
+    assert "0-3:14" in _deleted(connector)
