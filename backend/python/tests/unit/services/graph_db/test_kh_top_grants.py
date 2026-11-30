@@ -95,7 +95,7 @@ async def _top_grants(monkeypatch: Any, linked: bool) -> tuple[TopGrants, _KgTx]
     monkeypatch.setattr(hierarchy, "answer", answer)
     monkeypatch.setattr(hierarchy, "_served", served)
     provider = kh_listing.KhListingMixin.__new__(kh_listing.KhListingMixin)
-    return await provider._kh_top_grants("o", "app1", "u1", {"a", "z"}, None), tx
+    return await provider._kh_top_grants("o", "app1", "u1", KhGrants(frozenset({"a", "z"})), None), tx
 
 
 async def test_a_viewer_linked_to_a_source_account_hands_the_walk_every_grant(monkeypatch) -> None:
