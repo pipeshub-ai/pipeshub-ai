@@ -3655,6 +3655,7 @@
         "backend/python/tests/unit/harness/sandbox_broker/test_sbxleak_docker.py",
         "backend/python/tests/unit/harness/sandbox_broker/sbxleak_inner.py",
         "backend/python/tests/unit/harness_core/test_bindings_scope.py",
+        "backend/python/tests/unit/harness_core/test_clock.py",
         "backend/python/tests/unit/harness_core/test_failpoints.py",
         "backend/python/tests/cohesion/test_c27_one_record_access_fake.py",
         "backend/python/tests/harness_replay/test_world_fixture.py",

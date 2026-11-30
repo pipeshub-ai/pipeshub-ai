@@ -56,7 +56,9 @@ registry.npmjs.org; with the images loaded it needs none of them. It refuses whi
 harness off (`AGENT_HARNESS_WORKER_ENABLED`, in `.env` or exported; `PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade
 --enable-engines` turns both on) or the sandbox broker is unhealthy. When a new install or an upgrade cannot get the
 images, the stack starts with engines off in `.env` and the summary says so. `./install.sh --disable-engines` turns
-them off.
+them off. `./install.sh --doctor` prints whether engines are ready, one line per check with its fix, and exits 0 ready, 1
+not ready, 2 when the app could not be asked; those runs end with it while engines are on, for information only
+([admin guide](admin-guide.md#turning-the-harness-on)).
 
 Claude Code is the one engine whose image `--enable-engines` cannot build: PipesHub may not ship its binary (D29), so
 the admin supplies it. `./install.sh --add-claude-code [PATH]` finds the binary (PATH, else the newest version under
