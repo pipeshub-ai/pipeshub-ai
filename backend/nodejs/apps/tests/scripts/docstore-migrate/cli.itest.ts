@@ -259,6 +259,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(c.diffCount + c.invariantViolations.length + c.countMismatches.length).to.be.greaterThan(0);
       });
 
+      it('the isolation probe reads as every organisation and names the rows of other organisations it can see', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const orgs = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs'))).rows[0].n);
+        expect((await run(['verify'])).out.isolation).to.deep.equal({ probed: orgs, failures: [] });
+        // a policy that lets the application read every account: each organisation that other organisations' accounts exist for sees them
+        const seeing = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs o WHERE EXISTS (SELECT 1 FROM identity.users u WHERE u.org_id <> o.org_id)'))).rows[0].n);
+        expect(seeing).to.be.greaterThan(0);
+        await stack.admin((c) => c.query('CREATE POLICY probe_leak ON identity.users FOR SELECT TO pipeshub_node USING (true)'));
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => /^identity\.users: organisation \S+ can see \d+ rows of another organisation$/.test(f))).to.have.length(seeing);
+        } finally {
+          await stack.admin((c) => c.query('DROP POLICY probe_leak ON identity.users'));
+        }
+      });
+
       it('preflight refuses a target that is too small', async () => {
         const r = await run(['preflight'], { MIGRATE_PG_FREE_BYTES: '1000' });
         expect(r.code).to.equal(1);

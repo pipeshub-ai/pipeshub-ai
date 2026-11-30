@@ -556,7 +556,11 @@ async function globalChecks(
   return out;
 }
 
-/** For up to 20 organisations, as the application login: the visible rows equal the source count, and another organisation's rows are invisible. */
+/**
+ * For every organisation, as the application login bound to it: the visible rows equal the source count, and no visible row
+ * belongs to another organisation. One read per organisation (every probed table in one statement); under row security each
+ * statement reads only that organisation's rows, so the whole probe reads each row about once.
+ */
 async function isolationProbe(
   rt: MigrationRuntime,
   results: CollectionVerify[],
@@ -567,7 +571,7 @@ async function isolationProbe(
       async (_t, k) =>
         (
           await k.query<{ o: string }>(
-            '/* pipeshub:verify.probe_orgs */ SELECT org_id AS o FROM identity.orgs ORDER BY random() LIMIT 20',
+            '/* pipeshub:verify.probe_orgs */ SELECT org_id AS o FROM identity.orgs ORDER BY org_id',
           )
         ).rows,
       { write: false },
@@ -583,43 +587,45 @@ async function isolationProbe(
       )
     ).rows.map((r) => r.t),
   );
+  const probed = MAPPINGS.filter(
+    (m) =>
+      m.orgCol &&
+      m.collection !== 'org' &&
+      readable.has(m.table) &&
+      results.some((r) => r.collection === m.collection),
+  );
+  if (!probed.length) return { probed: orgs.length, failures };
+  const sql = probed
+    .map((m, i) =>
+      fill(
+        `SELECT ${String(i)} AS i, count(*)::text AS seen, count(*) FILTER (WHERE @{O} <> $1)::text AS foreign FROM @{T}`,
+        { T: ident(m.table), O: ident(m.orgCol as string) },
+      ),
+    )
+    .join(' UNION ALL ');
   for (const org of orgs) {
-    for (const m of MAPPINGS) {
-      if (!m.orgCol || m.collection === 'org' || !readable.has(m.table))
-        continue;
-      const want = results.find((r) => r.collection === m.collection);
-      if (!want) continue;
-      const other = orgs.find((o) => o !== org);
-      const [seen, foreign] = await rt.asOrg(
-        org,
-        async (_tx, k) => {
-          const a = await k.query<{ n: string }>(
-            fill(
-              '/* pipeshub:verify.probe_own */ SELECT count(*)::text AS n FROM @{T}',
-              { T: ident(m.table) },
-            ),
-          );
-          const b = other
-            ? await k.query<{ n: string }>(
-                fill(
-                  '/* pipeshub:verify.probe_foreign */ SELECT count(*)::text AS n FROM @{T} WHERE @{O} = $1',
-                  { T: ident(m.table), O: ident(m.orgCol as string) },
-                ),
-                [other],
-              )
-            : { rows: [{ n: '0' }] };
-          return [Number(a.rows[0]?.n), Number(b.rows[0]?.n)] as const;
-        },
-        { write: false },
-      );
-      if (foreign !== 0)
+    const rows = await rt.asOrg(
+      org,
+      async (_tx, k) =>
+        (
+          await k.query<{ i: number; seen: string; foreign: string }>(
+            `/* pipeshub:verify.probe */ ${sql}`,
+            [org],
+          )
+        ).rows,
+      { write: false },
+    );
+    for (const r of rows) {
+      const m = probed[r.i] as (typeof probed)[number];
+      if (Number(r.foreign) !== 0)
         failures.push(
-          `${m.table}: organisation ${org} can see ${String(foreign)} rows of another organisation`,
+          `${m.table}: organisation ${org} can see ${r.foreign} rows of another organisation`,
         );
-      const expect = want.perOrg[org] ?? 0;
-      if (m.orgPath && seen !== expect)
+      const expect =
+        results.find((x) => x.collection === m.collection)?.perOrg[org] ?? 0;
+      if (m.orgPath && Number(r.seen) !== expect)
         failures.push(
-          `${m.table}: organisation ${org} sees ${String(seen)} rows, the source has ${String(expect)}`,
+          `${m.table}: organisation ${org} sees ${r.seen} rows, the source has ${String(expect)}`,
         );
     }
   }
