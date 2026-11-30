@@ -438,13 +438,19 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
     chart, one row per point)."""
     from pptx.chart.series import XySeries
 
-    with contextlib.suppress(Exception):
+    try:
         if chart.has_title and chart.chart_title.has_text_frame:
             builder.text(slide, f"Chart: {chart.chart_title.text_frame.text}")
+    except MemoryError:
+        raise
+    except Exception:  # a title python-pptx cannot read: the chart's data still follows
+        pass
     try:
         plots = list(chart.plots)
         series = [s for plot in plots for s in plot.series]
         categories = [str(c) for c in plots[0].categories] if plots else []
+    except MemoryError:
+        raise
     except Exception:
         builder.text(slide, f"[chart on slide {slide}]")
         return
@@ -532,6 +538,8 @@ def _smartart(builder: _Builder, slide_part: Any, shape: Any, slide: int) -> boo
         blob = slide_part.related_part(rel_id).blob
         parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
         root = etree.fromstring(blob, parser)
+    except MemoryError:
+        raise
     except Exception:
         builder.text(slide, f"[diagram on slide {slide}]")
         return True

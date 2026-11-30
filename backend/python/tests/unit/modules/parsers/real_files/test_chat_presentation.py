@@ -670,3 +670,44 @@ def test_a_category_chart_without_category_labels_keeps_its_values() -> None:
 
     assert "Point: 1, Sales: 10" in texts
     assert "Point: 2, Sales: 20" in texts
+
+
+@pytest.mark.parametrize("attribute", ["plots", "has_title"])
+def test_running_out_of_memory_while_reading_a_chart_is_a_memory_error(
+    attribute: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A placeholder would report the upload a success and keep the worker that ran out."""
+    from pptx.chart.chart import Chart
+
+    deck = decks.fidelity_deck()
+
+    def refused(_self: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(Chart, attribute, property(refused))
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
+
+
+def test_running_out_of_memory_while_reading_a_diagram_is_a_memory_error() -> None:
+    from types import SimpleNamespace
+
+    from lxml import etree
+
+    from app.modules.parsers.pptx import chat_presentation
+
+    frame = etree.fromstring(
+        f'<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        f'xmlns:a="{chat_presentation._DRAWING_NS}" xmlns:dgm="{chat_presentation._DIAGRAM_URI}" '
+        f'xmlns:r="{chat_presentation._REL_NS}"><a:graphic><a:graphicData uri="{chat_presentation._DIAGRAM_URI}">'
+        '<dgm:relIds r:dm="rId2"/></a:graphicData></a:graphic></p:graphicFrame>'
+    )
+
+    def refused(_rel_id: str) -> None:
+        raise MemoryError
+
+    with pytest.raises(MemoryError):
+        chat_presentation._smartart(
+            chat_presentation._Builder(CAPS), SimpleNamespace(related_part=refused), SimpleNamespace(_element=frame), 1,
+        )
