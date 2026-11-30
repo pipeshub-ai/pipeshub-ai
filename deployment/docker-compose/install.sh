@@ -76,7 +76,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR PG_MONITOR_PASSWORD PIPESHUB_PG_METRICS; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR PG_MONITOR_PASSWORD PIPESHUB_PG_METRICS \
+              PG_BACKUP_EXPORTER_PORT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -3499,13 +3500,16 @@ fi
 # The exporters are on by default now, so a host port another program (or a second copy of PipesHub) holds must not stop the start:
 # move to the next free one and save it. A port saved in .env, or held by this project, is kept.
 if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_ENV_ONLY; then
+  # pg-backup's metrics port is left to it even while free (it may not be started yet).
+  _ep_skip="${PG_BACKUP_EXPORTER_PORT:-$(env_unquoted PG_BACKUP_EXPORTER_PORT 9188)}"
+  _ep_taken() { [[ "$1" == "$_ep_skip" ]] || { port_in_use "$1" 2>/dev/null && ! port_owned_by_project "$1"; }; }
   for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
     _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
     [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
     _ep_max=$(( _ep_port + 20 ))
-    while port_in_use "$_ep_port" 2>/dev/null && ! port_owned_by_project "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
+    while _ep_taken "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
     # Saving a port that is still taken would keep the bind failure on every later run.
-    if port_in_use "$_ep_port" 2>/dev/null && ! port_owned_by_project "$_ep_port"; then
+    if _ep_taken "$_ep_port"; then
       die "No free port for the metrics exporter in ${_ep#*:}–${_ep_max}. Free one, set ${_ep_name}, or run with PIPESHUB_PG_METRICS=off."
     fi
     if (( _ep_port != ${_ep#*:} )); then
