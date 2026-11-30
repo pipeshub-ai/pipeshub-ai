@@ -117,14 +117,14 @@ jobs:
 
       - name: Build stack images
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml build
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
 
       # A fresh install runs the hardened header set; browser-security-headers.spec.ts checks the UI works under it.
       - name: Start services
         working-directory: deployment/docker-compose
         env:
           STRICT_MODE: 'true'
-        run: docker compose -f docker-compose.integration.neo4j.yml up -d
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml up -d
 
       # Core services first (API, Mongo, Redis, the graph), then the Python
       # services; the second health endpoint answers 200 even while some of
@@ -244,7 +244,7 @@ jobs:
       - name: Dump docker logs
         if: failure()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
 
       - name: Upload smoke report
         if: failure()
@@ -262,4 +262,4 @@ jobs:
       - name: Tear down services
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml down -v
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml down -v

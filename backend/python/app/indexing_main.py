@@ -157,6 +157,7 @@ from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import error_class
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.indexing_workers import indexing_worker_count
@@ -166,6 +167,7 @@ from app.utils.loop_lag_monitor import LoopLagMonitor
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
+from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
@@ -779,9 +781,10 @@ async def recover_in_progress_records(
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
         unowned_connectors: list[str] = []
+        owned_by_org: dict[str, list[str]] = {}
         if org_ids and messaging_env.stranded_record_republish_after_seconds > 0:
             try:
-                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size)
+                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size, owned_by_org)
             except Exception as exc:
                 # Said, not silent: the records of those connectors wait for the next pass, which asks again.
                 logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
@@ -790,6 +793,7 @@ async def recover_in_progress_records(
                 with for_org(org_id, job="stranded_republish"):
                     total_records += await _republish_stranded_records(
                         unowned_connectors=unowned_connectors,
+                        owned_connectors=owned_by_org.get(org_id),
                         graph_provider=graph_provider,
                         logger=logger,
                         producer=retry_producer,
@@ -1092,6 +1096,7 @@ async def _sweep_pipeline_stages(
                 is_job_active=is_job_active,
             )
     except GraphIndexNotReady:
+        INDEX_NOT_READY_SKIPS.inc("stage_states")
         return 0          # the stage states' index is missing or populating: the sweep waits for the next pass (the provider said so, once)
     if report.republished or report.reclaimed:
         logger.info(
@@ -1295,6 +1300,7 @@ async def _sweep_orphaned_virtual_record_mappings(
         try:
             page = await graph_provider.get_virtual_record_mappings_page(org_id, after_key, page_size)
         except GraphIndexNotReady:
+            INDEX_NOT_READY_SKIPS.inc("orphan_mappings")
             break           # skipped for this pass (the provider said so, once); the cursor stays
         except Exception as exc:
             # A page that could not be read is not the end of the collection: the cursor stays where it was, and the next tick reads it again.
@@ -1936,7 +1942,18 @@ def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
-async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int) -> list[str]:
+# A recovery scan whose index is missing or populating is skipped for the pass. The provider says so once per index; this counts every skipped pass, so
+# a scan that never runs (an index that never comes online) shows as a rate, not as one old line.
+INDEX_NOT_READY_SKIPS = METRICS_BACKEND.counter(
+    "pipeshub_recovery_index_not_ready_skips_total",
+    "Recovery scans skipped for a pass because the index they seek is missing or still populating",
+    ["sweep"],
+)
+
+
+async def unowned_connector_ids(
+    graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int, owned_by_org: dict[str, list[str]] | None = None,
+) -> list[str]:
     """The ids of the connector instances that belong to no organisation: every app document, minus each org's own (``org_connector_ids``).
 
     A legacy app has no org link and no ``orgId``, yet its records name their org and are swept today (the loop asks the app document, not the org). Skipping
@@ -1945,17 +1962,23 @@ async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Seque
     owned: set[str] = set()
     for org_id in org_ids:
         with for_org(org_id, job="stranded_republish"):
-            owned.update(await org_connector_ids(graph_provider, org_id, page_size))
+            ids = await org_connector_ids(graph_provider, org_id, page_size)
+        owned.update(ids)
+        if owned_by_org is not None:
+            owned_by_org[org_id] = ids      # the org's own walk reads these again: the pass lists them once
     every: set[str] = set()
     after_key = ""
-    with system("recovery_apps"):
-        while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
-            )
-            every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
-            if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
-                break
+    try:
+        with system("recovery_apps"):
+            while True:
+                page = await graph_provider.get_documents_paginated(
+                    CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
+                )
+                every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+                if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+                    break
+    except SystemContextNotAllowed:
+        return []      # a store that refuses the cross-org scan (PostgreSQL) has no app that belongs to no org
     return sorted(every - owned)
 
 
@@ -2024,6 +2047,7 @@ async def _republish_stranded_records(
     org_id: str,
     read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
     unowned_connectors: Sequence[str] = (),
+    owned_connectors: Sequence[str] | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2223,12 +2247,9 @@ async def _republish_stranded_records(
                     record_key, CollectionNames.RECORDS.value, claim, snapshot
                 )
             except Exception as claim_exc:
-                logger.error(
-                    "Could not record a republish claim for stranded "
-                    "record %s; skipping it this tick rather than risk "
-                    "re-sending it every tick: %s",
-                    record_key,
-                    claim_exc,
+                # Skipped this tick rather than risk re-sending it every tick. The class of the failure, not its text (a driver's can carry data).
+                error_class.log_failure(
+                    logger, "stranded_republish.claim_failed", claim_exc, include_error_text=False, record_id=record_key, op="claim",
                 )
                 return False
             if not claimed:
@@ -2302,7 +2323,7 @@ async def _republish_stranded_records(
         if connector_ids is None:
             # The org's connectors, and the connectors that belong to no org at all (a legacy app with no org link and no orgId): their records name
             # their org themselves, and the page read filters on it, so each org sees only its own.
-            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+            connector_ids = sorted({*(owned_connectors if owned_connectors is not None else await org_connector_ids(graph_provider, org_id, page_size)), *unowned_connectors})
         for connector_id in connector_ids:
             if not await _is_active(connector_id):
                 continue
@@ -2313,6 +2334,7 @@ async def _republish_stranded_records(
                         org_id, connector_id, status_value, after_key, page_size, count_foreign=connector_id not in unowned_set,
                     )
                 except GraphIndexNotReady:
+                    INDEX_NOT_READY_SKIPS.inc("stranded_waiting")
                     return          # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 except Exception as exc:
                     logger.warning(
@@ -2423,16 +2445,20 @@ async def _republish_stranded_records(
             # it has one.
             after_key = ""
             while True:
-                page = await graph_provider.get_documents_paginated(
-                    CollectionNames.RECORDS.value,
-                    limit=page_size,
-                    # Only the turn-off's reason: AUTO_INDEX_OFF from a
-                    # connector's indexing filters has none.
-                    filters=_parked_while_off_filters(connector_id),
-                    sort_field="_key",
-                    raise_on_error=False,
-                    after_key=after_key,
-                )
+                try:
+                    page = await graph_provider.get_documents_paginated(
+                        CollectionNames.RECORDS.value,
+                        limit=page_size,
+                        # Only the turn-off's reason: AUTO_INDEX_OFF from a
+                        # connector's indexing filters has none.
+                        filters=_parked_while_off_filters(connector_id),
+                        sort_field="_key",
+                        raise_on_error=False,
+                        after_key=after_key,
+                    )
+                except GraphIndexNotReady:
+                    INDEX_NOT_READY_SKIPS.inc("stranded_parked")
+                    break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
@@ -3405,6 +3431,12 @@ async def _bind_fleet_state(app_container: Any, logger: logging.Logger) -> Fleet
     # Trial leases are renewed from this (main) loop, so a stall of the worker loop cannot lapse one.
     get_trial_renewer().start()
     logger.info("Fleet breaker and pause budget bound to Redis (namespace %r)", fleet.namespace)
+    if uses_pg_state():
+        # The state Redis is in-process here (PostgreSQL as KV store and broker): the send budget is this process's own.
+        logger.warning(
+            "The per-document send cap is kept in this process (REDIS_MODE=postgres): with several indexing replicas "
+            "each allows its own 3 sends, and a restart starts every document's budget again"
+        )
     return fleet
 
 
@@ -3980,6 +4012,8 @@ async def health_check(request: Request) -> JSONResponse:
                 container.logger().warning("Resource governor stats failed: %s", stats_error)
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
+
+        content["spool"] = spool_status()
 
         if parse_wiring.classes_enabled():
             # Per cost class: how many wait, how many run, how long the oldest waiter has waited.

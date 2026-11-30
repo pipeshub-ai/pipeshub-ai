@@ -14,7 +14,7 @@ from app.config.constants.arangodb import (
     CollectionNames,
     ProgressStatus,
 )
-from app.core.org_context import current_org_id
+from app.core.org_context import current_org_id, system_unscoped
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import Record
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
@@ -531,6 +531,7 @@ class RecordsMixin(PgBase):
         clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
 
+    @system_unscoped
     async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
         """A key page of the mapping documents: ``get_documents_paginated``'s primary-key keyset, so a cross-org page is refused under a system scope as there."""
         return await self.get_documents_paginated(

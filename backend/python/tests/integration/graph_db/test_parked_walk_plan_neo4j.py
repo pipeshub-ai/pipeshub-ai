@@ -52,6 +52,7 @@ async def _seed(w: World, matches: int) -> str:
     off, reason = ProgressStatus.AUTO_INDEX_OFF.value, CONNECTOR_OFF
     await w.seed([record_doc(w.key(f"r{i:05d}"), w.org, c, off, reason=reason) for i in range(matches)]
                  + [record_doc(w.key(f"o{i:05d}"), w.other_org, c, off, reason=reason) for i in range(matches)])
+    await w.provider.client.execute_query("CALL db.awaitIndexes(86400)")      # a populating index is not used by the planner
     return c
 
 

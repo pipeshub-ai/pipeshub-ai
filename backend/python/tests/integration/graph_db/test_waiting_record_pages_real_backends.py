@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -62,8 +62,13 @@ async def test_the_walk_returns_every_waiting_record_of_the_org_once_in_key_orde
         if status not in (QUEUED, NOT_STARTED):
             continue
         got = await world.walk(org, connector, status, limit)
-        # ArangoDB sorts and compares keys by its collation, not by bytes: the order is the store's own, and the walk is exact in it.
-        assert got == (got if world.store == "arango" else by_store_order(world, keys)), (org, connector, status, limit)
+        # ArangoDB sorts and compares keys by its collation, not by bytes: the order is the store's own, asked of the store.
+        expected = by_store_order(world, keys)
+        if world.store == "arango":
+            expected = await world.provider.http_client.execute_aql(
+                "FOR r IN @@c FILTER r.orgId == @o AND r.connectorId == @c AND r.indexingStatus == @s SORT r._key RETURN r._key",
+                {"@c": CollectionNames.RECORDS.value, "o": org, "c": connector, "s": status})
+        assert got == expected, (org, connector, status, limit)
         assert sorted(got) == sorted(keys) and len(got) == len(set(got)), (org, connector, status, limit)
 
 

@@ -132,3 +132,26 @@ async def test_an_unraced_sweep_still_sends_and_claims(monkeypatch: pytest.Monke
     assert await _sweep(graph, producer) == 1
     assert producer.send_event.await_count == 1
     assert graph.records["rec-1"]["republishCount"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_fails_is_logged_without_the_drivers_text_and_the_record_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _RacingGraph()
+    producer = _world(monkeypatch, graph)
+    logger = MagicMock()
+
+    async def failing(*_a: object, **_k: object) -> bool:
+        raise RuntimeError("password=hunter2 at bolt://db")
+
+    graph.update_node_fields_if_match = failing  # type: ignore[method-assign]
+
+    async def run_coordination(coro) -> object:
+        return await coro
+
+    sent = await _republish_stranded_records(
+        graph_provider=graph, logger=logger, producer=producer, run_coordination=run_coordination, concurrency_manager=None,
+        page_size=50, org_id="org-1",
+    )
+    assert sent == 0
+    producer.send_event.assert_not_awaited()
+    assert "hunter2" not in str(logger.method_calls) and "hunter2" not in str(logger.mock_calls)

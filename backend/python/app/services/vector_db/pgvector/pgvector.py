@@ -364,12 +364,17 @@ class PgVectorService(IVectorDBService):
             return True
         return identity is not None and identity == current_identity
 
-    async def org_holds_points(self) -> bool:
-        db, _ = self._assert_connected()
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        db, catalog = self._assert_connected()
         org = require_org(ambient_org())
+        skipped = await catalog.collection(except_collection) if except_collection else None
+        skip_id = skipped.collection_id if skipped else 0      # collection ids start at 1
 
         async def read(tx: Tx) -> bool:
-            return await tx.fetchval("/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1)", org)
+            return await tx.fetchval(
+                "/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1 AND collection_id <> $2)",
+                org, skip_id,
+            )
 
         with org_scope(org):
             return bool(await db.run(read, custom_plan=True))

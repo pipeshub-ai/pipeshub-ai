@@ -3,7 +3,7 @@ to its member sender and recipients through the real typed-record read and
 entity-relation write, on Neo4j 5.26 and ArangoDB 3.12, and a second run
 leaves the same edges.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_people_real_backends.py -m integration
 """
