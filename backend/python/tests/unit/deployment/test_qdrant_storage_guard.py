@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,6 +33,8 @@ COMPOSE_DIR = REPO / "deployment" / "docker-compose"
 INSTALLER = COMPOSE_DIR / "install.sh"
 MARKER = ".pipeshub-qdrant-version"
 OPENED = ".pipeshub-qdrant-opened"
+DRAINED = ".pipeshub-qdrant-drained"
+DRAIN_LOCK = ".pipeshub-qdrant-drain.flock"
 
 SHELLS = [s for s in ("sh", "bash", "dash") if shutil.which(s)]
 
@@ -491,10 +494,15 @@ def test_1_16_is_finished_and_ready_only_once_rocksdb_holds_no_data(tmp_path: Pa
     (storage / OPENED).write_text("1.15.5\n")
     ready = _Readyz(200)
     try:
+        first = _record_opened(storage, ready.port)
+        assert first.returncode != 0  # the scan runs beside the probe, which does not wait for it
+        assert _drain_recorded(storage, seconds=15 if drained else 1) is drained
+        assert _settled(storage)
         out = _record_opened(storage, ready.port)
     finally:
         ready.close()
     assert (out.returncode == 0) is drained, out.stderr
+    assert _recorded(storage, DRAINED) == ("1.16.3" if drained else None)
     assert _recorded(storage, OPENED) == ("1.16.3" if drained else "1.15.5")
 
 
@@ -507,11 +515,14 @@ def test_a_rocksdb_scan_that_fails_is_not_taken_as_drained(tmp_path: Path) -> No
     (storage / OPENED).write_text("1.15.5\n")
     ready = _Readyz(200)
     try:
-        out = _record_opened(storage, ready.port, **_failing(tmp_path, "find", "-maxdepth"))
+        failing = _failing(tmp_path, "find", "-maxdepth")
+        _record_opened(storage, ready.port, **failing)
+        assert _settled(storage)
+        out = _record_opened(storage, ready.port, **failing)
     finally:
         ready.close()
     assert out.returncode != 0
-    assert _recorded(storage, OPENED) == "1.15.5"
+    assert _recorded(storage, DRAINED) is None and _recorded(storage, OPENED) == "1.15.5"
 
 
 # --- the copies every start path runs ---------------------------------------------------------------------------
@@ -629,6 +640,48 @@ def test_the_chart_readme_steps_through_the_same_releases() -> None:
     assert f"{image['tag']}@{image['digest']}" in section
 
 
+def _readme_loop() -> str:
+    readme = (CHART / "README.md").read_text()
+    loop = readme[readme.index("## Upgrading Qdrant"):]
+    return loop[loop.index("```bash"):loop.index("```", loop.index("```bash") + 3)]
+
+
+def test_the_chart_readme_loop_applies_the_running_minor_again_first() -> None:
+    """The release already running is applied again with this chart, so every pod has this chart's guard and probe
+    (an older chart's probe never scanned for the drain) before a newer release is submitted."""
+    loop = _readme_loop()
+    assert '[ "$minor" -ge "$from" ] || continue' in loop and '[ "$minor" -gt "$from" ]' not in loop
+
+
+def test_the_chart_readme_loop_checks_every_pod_is_drained_before_1_17() -> None:
+    """One replica must not reach 1.17 while another is refused: after the 1.16 rollout the loop reads the drain record
+    on every pod and stops before submitting 1.17 if any lacks it."""
+    loop = _readme_loop()
+    check = loop[loop.index('if [ "$minor" -eq 16 ]; then'):loop.index("done", loop.index('if [ "$minor" -eq 16 ]; then'))]
+    assert loop.index('rollout status "statefulset/$REL-qdrant" --timeout=2h || break') < loop.index('if [ "$minor" -eq 16 ]')
+    assert "{.spec.replicas}" in check and 'seq 0 $(( replicas - 1 ))' in check
+    assert 'exec "$REL-qdrant-$i" -c qdrant' in check and "/qdrant/storage/.pipeshub-qdrant-drained" in check
+    tail = loop[loop.index('if [ "$minor" -eq 16 ]'):]
+    assert "break; }" in tail[:tail.index("fi\ndone") + 7]
+
+
+def test_the_chart_readme_recovery_goes_back_to_the_loops_1_16_release_with_the_check_off() -> None:
+    readme = (CHART / "README.md").read_text()
+    section = readme[readme.index("## Upgrading Qdrant"):]
+    step = re.search(r"(v1\.16\.\d+-unprivileged)@(sha256:[0-9a-f]{64})", _readme_loop())
+    recover = section[section.index("go back to"):]
+    recover = recover[recover.index("```bash"):recover.index("```", recover.index("```bash") + 3)]
+    assert f"qdrant.image.tag={step.group(1)}" in recover and f"qdrant.image.digest={step.group(2)}" in recover
+    assert "qdrant.storageGuard.checkRunningImage=false" in recover
+
+
+def test_the_drain_record_is_one_file_for_the_guard_the_installer_and_the_readme() -> None:
+    name = ".pipeshub-qdrant-drained"
+    assert f'drained="$storage/{name}"' in GUARD.read_text()
+    assert f'QDRANT_DRAINED="/qdrant/storage/{name}"' in INSTALLER.read_text()
+    assert f"/qdrant/storage/{name}" in (CHART / "README.md").read_text()
+
+
 def test_the_chart_readme_loop_waits_for_a_pending_rollout_before_it_reads_the_release() -> None:
     """A run stopped after helm upgrade applied the next template, before its rollout finished, would otherwise read
     that template's release on a rerun, skip the step its pods have not reached, and submit the one after."""
@@ -713,10 +766,11 @@ def test_a_newline_in_a_collection_name_does_not_split_the_scan(tmp_path: Path, 
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
-def test_a_probe_whose_release_is_recorded_is_ready_without_scanning(tmp_path: Path) -> None:
-    """Once 1.16 has recorded its finished open, the readiness probe reads the records only: a slow or failing scan
+def test_a_probe_whose_drain_is_recorded_is_ready_without_scanning(tmp_path: Path) -> None:
+    """Once a scan has recorded 1.16's drain, the readiness probe reads the records only: a slow or failing scan
     cannot turn a Ready pod NotReady."""
     storage = _at_1_16(tmp_path)
+    (storage / DRAINED).write_text("1.16.3\n")
     _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
     ready = _Readyz(200)
     try:
@@ -724,6 +778,102 @@ def test_a_probe_whose_release_is_recorded_is_ready_without_scanning(tmp_path: P
     finally:
         ready.close()
     assert out.returncode == 0, out.stderr
+
+
+def _settled(storage: Path, seconds: float = 15) -> bool:
+    """Whether the background drain scan a probe started has finished (it holds the drain lock while it runs)."""
+    import fcntl
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with open(storage / DRAIN_LOCK, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                pass
+        time.sleep(0.05)
+    return False
+
+
+def _drain_recorded(storage: Path, release: str = "1.16.3", seconds: float = 15) -> bool:
+    """Whether the background scan has recorded ``release``'s drain within ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if _recorded(storage, DRAINED) == release:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _slow(tmp_path: Path, tool: str, seconds: float) -> dict[str, str]:
+    """A PATH whose ``tool`` sleeps ``seconds`` before each run: a large volume whose scan outlasts the probe's timeout."""
+    bin_dir = tmp_path / f"slow-{tool}"
+    bin_dir.mkdir(exist_ok=True)
+    wrapper = bin_dir / tool
+    wrapper.write_text(f'#!/bin/sh\nsleep {seconds}\nexec {shutil.which(tool)} "$@"\n')
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_an_opened_record_an_older_probe_wrote_is_no_proof_of_the_drain(tmp_path: Path) -> None:
+    """An older chart's probe recorded 1.16 as opened without scanning: with RocksDB data left, the pod is not ready
+    and nothing records a drain, however often it is probed."""
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "records", {"000001.sst": "x"})
+    ready = _Readyz(200)
+    try:
+        for _ in range(2):
+            out = _record_opened(storage, ready.port)
+            assert out.returncode != 0
+            assert _settled(storage)
+    finally:
+        ready.close()
+    assert _recorded(storage, DRAINED) is None
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_scan_slower_than_the_probe_finishes_in_the_background_and_the_pod_becomes_ready(tmp_path: Path) -> None:
+    """The probe answers at once while a slow scan runs beside it (it would time out on every try if it waited), and is
+    ready once that scan has recorded the drain."""
+    storage = tmp_path / "storage"
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    (storage / MARKER).write_text("1.16.3\n")
+    (storage / OPENED).write_text("1.15.5\n")
+    ready = _Readyz(200)
+    try:
+        slow = _slow(tmp_path, "find", 2)
+        started = time.monotonic()
+        first = _record_opened(storage, ready.port, **slow)
+        assert first.returncode != 0 and time.monotonic() - started < 1.5  # did not wait for the scan
+        assert _recorded(storage, DRAINED) is None
+        assert _drain_recorded(storage)
+        out = _record_opened(storage, ready.port)
+    finally:
+        ready.close()
+    assert _recorded(storage, DRAINED) == "1.16.3"
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage, OPENED) == "1.16.3"
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_probe_starts_no_second_scan_while_one_runs(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    (storage / MARKER).write_text("1.16.3\n")
+    ready = _Readyz(200)
+    holder = _holder(storage / DRAIN_LOCK, 2)  # a scan already running
+    try:
+        assert _record_opened(storage, ready.port).returncode != 0
+        time.sleep(0.5)
+        assert _recorded(storage, DRAINED) is None  # this probe's scan did not run beside the other
+        holder.wait(timeout=20)
+        _record_opened(storage, ready.port)
+        assert _drain_recorded(storage)
+    finally:
+        holder.kill()
+        ready.close()
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")

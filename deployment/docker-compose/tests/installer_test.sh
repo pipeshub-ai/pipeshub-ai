@@ -1791,7 +1791,7 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   QDRANT_STEP_DEADLINE=""; QDRANT_PROBE_REQUEST_SECS=30
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
   # A wall-clock deadline: short, since sleep is a no-op here and a step that never finishes spins until it.
-  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
   WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks-tree"
   qdrant_volume_write() { echo "$(basename "$3") $4" >>"$WROTE"; }
   stop_qdrant_probe() { :; }
@@ -1818,16 +1818,16 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   segment() { mkdir -p "$TREE/collections/$1/0/segments/s1"; printf '%s' "${3-}" >"$TREE/collections/$1/0/segments/s1/$2"; }
 
   rm -rf "$TREE"; mkdir -p "$TREE"
-  check_exact "a 1.16 step on storage with no collections finishes" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "a 1.16 step on storage with no collections finishes, recording the drain the guard's probe reads" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "an inspection that fails is not taken as drained" "$(EXEC=fail step 1.16.3)" "rc=1 .v 1.16.3 "
-  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "a step past 1.16 does not inspect at all" "$(EXEC=fail step 1.17.1)" "rc=0 .v 1.17.1 .o 1.17.1 "
   segment "docs one" 000001.sst data
   check_exact "an .sst file (in a collection whose name has a space) keeps 1.16 waiting" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log entry
   check_exact "so does a non-empty RocksDB log" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log ""
-  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   # A scan of one segment's logs that fails prints nothing: that is not "no data" (find -exec would have hidden it).
   failbin="$TMP_ROOT/rocks-failbin"; mkdir -p "$failbin"
   printf '#!/bin/sh\ncase "$*" in *-maxdepth*) exit 2 ;; esac\nexec %s "$@"\n' "$(command -v find)" >"$failbin/find"; chmod +x "$failbin/find"
@@ -1872,7 +1872,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   # The waits between tries, recorded: a step must never wait past its deadline.
   SLEEPS="$TMP_ROOT/probe.sleeps"
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { echo "$1 $(( QDRANT_STEP_DEADLINE - SECONDS ))" >>"$SLEEPS"; }
-  PROJECT_NAME=qp; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  PROJECT_NAME=qp; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
   ARGS="$TMP_ROOT/probe.args"
   qdrant_volume_write() { :; }; stop_qdrant_probe() { :; }; qdrant_probe_rocksdb_state() { return 1; }
   # HANG: a Qdrant that accepts the connection and never answers (each request only ends at its timeout, here a
