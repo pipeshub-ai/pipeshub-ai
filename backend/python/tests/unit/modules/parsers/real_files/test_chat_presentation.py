@@ -412,3 +412,148 @@ def test_a_picture_outside_the_media_folder_is_checked_too() -> None:
         presentation_to_blocks(hostile, CAPS)
 
     assert refused.value.reason == "too_heavy"
+
+
+def _with_doctype_in_slide(deck: bytes, encode: Callable[[str], bytes], padding: str = "") -> bytes:
+    with zipfile.ZipFile(io.BytesIO(deck)) as archive:
+        xml = archive.read("ppt/slides/slide1.xml").decode("utf-8")
+    declaration, rest = xml.split("?>", 1)
+    bomb = '<!DOCTYPE p:sld [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+    return decks.rewrite_members(deck, {"ppt/slides/slide1.xml": encode(f"{declaration}?>{padding}{bomb}{rest}")})
+
+
+@pytest.mark.parametrize(
+    "rewritten",
+    [
+        lambda deck: _with_doctype_in_slide(deck, lambda xml: xml.encode("utf-8"), padding=" " * 70_000),
+        lambda deck: _with_doctype_in_slide(
+            deck, lambda xml: xml.replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16"),
+        ),
+        lambda deck: _with_doctype_in_slide(deck, lambda xml: xml.encode("utf-8"), padding="<!-- a comment -->" * 5_000),
+    ],
+    ids=["past-the-first-64-kib", "utf-16", "after-comments"],
+)
+def test_a_dtd_anywhere_before_the_root_element_is_refused(rewritten: Callable[[bytes], bytes]) -> None:
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(rewritten(decks.text_deck(1)), CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_part_in_utf_16_without_a_dtd_is_read() -> None:
+    deck = decks.text_deck(1)
+    with zipfile.ZipFile(io.BytesIO(deck)) as archive:
+        xml = archive.read("ppt/slides/slide1.xml").decode("utf-8")
+    utf16 = xml.replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16")
+
+    container = presentation_to_blocks(decks.rewrite_members(deck, {"ppt/slides/slide1.xml": utf16}), CAPS)
+
+    assert _texts(container)[0] == "Slide 1: Title 1"
+
+
+def test_a_comment_that_mentions_a_doctype_is_not_a_dtd() -> None:
+    deck = decks.text_deck(1)
+    with zipfile.ZipFile(io.BytesIO(deck)) as archive:
+        xml = archive.read("ppt/slides/slide1.xml").decode("utf-8")
+    declaration, rest = xml.split("?>", 1)
+    commented = f"{declaration}?><!-- no <!DOCTYPE here -->{rest}".encode()
+
+    container = presentation_to_blocks(decks.rewrite_members(deck, {"ppt/slides/slide1.xml": commented}), CAPS)
+
+    assert _texts(container)[0] == "Slide 1: Title 1"
+
+
+def test_running_out_of_memory_while_checking_the_xml_parts_is_a_memory_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    deck = decks.text_deck(1)
+
+    def refused(*_a: object, **_k: object) -> bytes:
+        raise MemoryError
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", refused)
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
+
+
+def test_running_out_of_memory_while_checking_the_pictures_is_a_memory_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image
+
+    deck = decks.text_deck(1)  # its thumbnail is the only part the picture check opens; the slides have none
+
+    def refused(*_a: object, **_k: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(Image, "open", refused)
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
+
+
+def test_a_paragraph_keeps_its_line_breaks_and_fields() -> None:
+    from lxml import etree
+    from pptx import Presentation
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Directions"
+    frame = slide.placeholders[1].text_frame
+    first = frame.paragraphs[0]
+    first.add_run().text = "North"
+    first.add_line_break()
+    first.add_run().text = "South"
+    second = frame.add_paragraph()
+    second.add_run().text = "Page "
+    field = etree.SubElement(second._p, "{http://schemas.openxmlformats.org/drawingml/2006/main}fld")
+    field.set("id", "{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}")
+    field.set("type", "slidenum")
+    etree.SubElement(field, "{http://schemas.openxmlformats.org/drawingml/2006/main}t").text = "7"
+    out = io.BytesIO()
+    deck.save(out)
+
+    texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
+
+    assert "North\nSouth" in texts
+    assert "Page 7" in texts
+
+
+def test_an_xy_chart_keeps_each_point() -> None:
+    from pptx import Presentation
+    from pptx.chart.data import XyChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Readings"
+    data = XyChartData()
+    series = data.add_series("Measurements")
+    series.add_data_point(1, 10)
+    series.add_data_point(2.5, 20)
+    slide.shapes.add_chart(XL_CHART_TYPE.XY_SCATTER, Inches(1), Inches(1), Inches(6), Inches(4), data)
+    out = io.BytesIO()
+    deck.save(out)
+
+    texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
+
+    assert "Series: Measurements, X: 1, Y: 10" in texts
+    assert "Series: Measurements, X: 2.5, Y: 20" in texts
+
+
+def test_a_bubble_chart_keeps_each_point_and_its_size() -> None:
+    from pptx import Presentation
+    from pptx.chart.data import BubbleChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Markets"
+    data = BubbleChartData()
+    data.add_series("Regions").add_data_point(3, 4, 12)
+    slide.shapes.add_chart(XL_CHART_TYPE.BUBBLE, Inches(1), Inches(1), Inches(6), Inches(4), data)
+    out = io.BytesIO()
+    deck.save(out)
+
+    texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
+
+    assert "Series: Regions, X: 3, Y: 4, Size: 12" in texts
