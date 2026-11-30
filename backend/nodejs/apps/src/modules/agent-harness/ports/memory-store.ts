@@ -65,8 +65,14 @@ export interface MemoryStore {
   /**
    * Deletes the memory and, transitively, the memories it superseded (FIX-R2 C2): a superseded memory
    * lives only as its correction's history, so it never outlives it or becomes current again.
+   * `expected`: delete only while the memory still holds this content (ADR-MEM-04: a forget buries the words it read,
+   * so an edit landing before the delete must not be what is deleted); false when it changed or is gone.
    */
-  delete(orgId: string, memoryId: string): Promise<boolean>;
+  delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean>;
   /**
    * Every memory derived from the session, whatever its scope (E7 `memories` step), and, transitively,
    * the memories those superseded. Counts every memory removed.

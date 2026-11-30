@@ -78,6 +78,14 @@ describe('ADR-MEM-04: the forget_memory card', () => {
     expect(body).not.toContain('mem_acme');
   });
 
+  it('a memory whose words hide a bidi control shows it as a marker, never reordered', async () => {
+    memories.get.mockResolvedValue({ memoryId: 'mem_acme', scope: 'user', content: 'Works at \u202Eemca' });
+    renderCard(forget());
+    await waitFor(() => expect(screen.getByTestId('memory-forget-summary').textContent).toContain('Works at'));
+    expect(screen.getByTestId('memory-forget-summary').textContent).not.toContain('\u202E');
+    expect(screen.getAllByTestId('display-marker').length).toBeGreaterThan(0);
+  });
+
   it("a conversation memory is said to be this conversation's", async () => {
     memories.get.mockResolvedValue({ memoryId: 'mem_here', scope: 'session', content: 'Release 9.' });
     renderCard(forget('mem_here'));

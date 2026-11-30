@@ -109,8 +109,17 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     return copy(updated);
   }
 
-  async delete(orgId: string, memoryId: string): Promise<boolean> {
-    if (!this.entries.delete(key(orgId, memoryId))) return false;
+  async delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean> {
+    const stored = this.entries.get(key(orgId, memoryId));
+    if (stored === undefined) return false;
+    if (expected !== undefined && stored.content !== expected.content) {
+      return false;
+    }
+    this.entries.delete(key(orgId, memoryId));
     this.eraseSuperseded(orgId, [memoryId]);
     return true;
   }

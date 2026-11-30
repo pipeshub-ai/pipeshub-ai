@@ -2744,7 +2744,8 @@ def memory_forget_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     allowed, it is gone from the person's memories, and the same fact said again waits for their review instead of
     being kept at once (its tombstone). Alone in its group (every run of the person recalls their memories); the
     memories are deleted after."""
-    word = canary(ctx.notes["journey"], "memoryforget")
+    # A fresh fact each time: a run that forgot it left a tombstone, so a rerun on a kept stack would find it held.
+    word = canary(ctx.notes["journey"], f"memoryforget{ctx.marker}")
     item = {"content": f"The person's badge number is {word}.", "kind": "fact", "scope": "user"}
     kept = run_turn(ctx, script(ctx, [f"tool remember {json.dumps({'memories': [item]})}"], f"kept-{ctx.marker}"))
     found: list[Json] = []

@@ -22,6 +22,7 @@ from harness_core.effects.types import (
     consult_policy,
     refresh_policy,
 )
+from harness_core.memories.forget_tool import MAX_MEMORY_ID_CHARS
 from harness_core.memories.types import MemoryRefused, MemoryUnavailable
 
 if TYPE_CHECKING:
@@ -68,7 +69,7 @@ class MemoryAsks:
         if not self._ours(effect):
             return
         memory_id = call.arguments.get("memory_id")
-        if not isinstance(memory_id, str) or not memory_id.strip():
+        if not isinstance(memory_id, str) or not memory_id.strip() or len(memory_id) > MAX_MEMORY_ID_CHARS:
             self._refused[call.id] = "invalid_call"
             return
         try:

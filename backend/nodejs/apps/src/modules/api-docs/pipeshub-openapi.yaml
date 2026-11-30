@@ -89925,6 +89925,7 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run may not change memories, or memory is off" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
+        '429': { description: "More than 30 forget requests for this run in a minute" }
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forget:
@@ -89975,6 +89976,7 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_FORGET_NOT_APPROVED`, or `HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
+        '429': { description: "More than 30 forget requests for this run in a minute" }
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories:

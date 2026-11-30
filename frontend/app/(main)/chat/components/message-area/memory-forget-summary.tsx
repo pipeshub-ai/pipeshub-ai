@@ -4,7 +4,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MemoriesApi, type Memory } from '@/app/(main)/workspace/memories/api';
+import { displaySafe } from '@/lib/utils/display-safe';
 import { parseArgs } from '../../approval-preview';
+import { MarkedText } from './display-safety';
 
 /** The memory a `forget_memory` call names, from its arguments; null when they name none. */
 export function forgetMemoryIdOf(args: string): string | null {
@@ -53,7 +55,8 @@ export function MemoryForgetSummary({ args }: { args: string }) {
       </Text>
       {memory !== null && (
         <Text as="div" size="2" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-          “{memory.content}”
+          {/* As every decision surface: a bidi control or invisible character shows as a marker, never reorders it. */}
+          “<MarkedText text={displaySafe(memory.content, 'prose')} />”
         </Text>
       )}
       <Text as="div" size="1" color="gray" style={{ marginTop: 'var(--space-1)' }}>

@@ -34,7 +34,11 @@ NOT_APPROVED: Final = (
     "Nothing was forgotten: the user's approval of this exact request could not be confirmed. They can delete it on "
     "their Memories page."
 )
-UNAVAILABLE: Final = "Memory is unavailable right now, so nothing was forgotten. Tell the user to try again later."
+NOT_FORGOTTEN: Final = "Memory is unavailable right now, so nothing was forgotten. Tell the user to try again later."
+UNKNOWN: Final = (
+    "Memory did not answer, so it is not known whether the note was forgotten. Tell the user; asking again is safe "
+    "(an already forgotten note answers that it is gone)."
+)
 
 
 def refused_text(refused: MemoryRefused) -> str:
@@ -110,6 +114,14 @@ class ForgetMemoryTool(Tool):
         ctx = current_tool_context()
         if ctx is None:
             return ToolOutput(success=False, error=NOT_HERE, error_code="unavailable")
+        if ctx.interaction_id is None:
+            # Run unasked: the approval policy found it cannot succeed. Say why, not that nobody approved it.
+            try:
+                _ = await self._source.forgettable(memory_id)
+            except MemoryRefused as refused:
+                return ToolOutput(success=False, error=refused_text(refused), error_code="failed")
+            except MemoryUnavailable:
+                return ToolOutput(success=False, error=NOT_FORGOTTEN, error_code="unavailable")
         called = ctx.args_digest or args_digest(dict(kwargs))
         interaction = ctx.interaction_id or approval_interaction_id(EffectKey(ctx.run_id, self._tool_id, called))
         approval = ForgetApproval(interaction, called, ctx.called_as)
@@ -118,7 +130,8 @@ class ForgetMemoryTool(Tool):
         except MemoryRefused as refused:
             return ToolOutput(success=False, error=refused_text(refused), error_code="failed")
         except MemoryUnavailable:
-            return ToolOutput(success=False, error=UNAVAILABLE, error_code="unavailable")
+            # The request may have been made and its answer lost: the note may be forgotten or not.
+            return ToolOutput(success=False, error=UNKNOWN, error_code="unavailable")
         return ToolOutput(success=True, data={"memoryId": memory_id, "result": FORGOTTEN if forgotten else GONE})
 
 

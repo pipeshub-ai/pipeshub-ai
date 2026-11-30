@@ -218,6 +218,21 @@ describe('ADR-MEM-04: a run forgets a memory its person approved forgetting', ()
     expect(await buried(acme)).to.equal(true);
   });
 
+  it('an edit landing before the delete is what gets buried: the words deleted are the words buried', async () => {
+    const acme = await seed({ scope: 'user' });
+    events = asked(acme.memoryId);
+    const real = store.delete.bind(store);
+    store.delete = async (orgId, memoryId, expected) => {
+      store.delete = real;
+      // The person edits it on the Memories page between the forget's read and its delete.
+      await store.update(orgId, memoryId, { content: 'Works at Beta.', updatedAt: 6_000 });
+      return real(orgId, memoryId, expected);
+    };
+    expect(await forget(acme.memoryId)).to.deep.equal({ forgotten: true });
+    expect(await store.get(ORG, acme.memoryId)).to.equal(null);
+    expect(await buried({ ...acme, content: 'Works at Beta.' })).to.equal(true);
+  });
+
   it("getOwn reads one of the caller's own memories for a card; anyone else's is not found", async () => {
     const acme = await seed({ scope: 'user', status: 'pending', label: null });
     expect((await service.getOwn({ orgId: ORG, userId: 'alice', authorization: 'Bearer alice' }, acme.memoryId)).content)

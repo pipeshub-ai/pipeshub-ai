@@ -31,8 +31,10 @@ from harness_core.memories.forget_tool import (
     FORGOTTEN,
     GONE,
     NOT_APPROVED,
+    NOT_FORGOTTEN,
     NOT_HERE,
     NOT_ONE_OF_THEIRS,
+    UNKNOWN,
 )
 from harness_core.memories.types import RecalledMemory
 from harness_core.tools.durable_port import _CALL  # pyright: ignore[reportPrivateUsage]
@@ -134,6 +136,31 @@ async def test_mem04_the_host_s_refusals_reach_the_model_in_words() -> None:
         _CALL.reset(token)
 
 
+async def test_mem04_a_call_run_unasked_says_why_it_cannot_succeed_not_that_nobody_approved() -> None:
+    """The policy let it run unasked because it cannot succeed: the model hears the reason, not "not approved"."""
+    source = _source()
+    tool = ForgetMemoryTool(source, tool_id=FORGET_MEMORY_TOOL_ID)
+    token = _CALL.set(ToolContext("r", "o", "i", "a", "k"))
+    try:
+        done = await tool.execute(memory_id=AGENTS.memory_id)
+        assert not done.success and done.error == NOT_ONE_OF_THEIRS
+        source.down = True
+        down = await tool.execute(memory_id=ACME.memory_id)
+        assert not down.success and down.error == NOT_FORGOTTEN
+    finally:
+        _CALL.reset(token)
+    assert source.forgotten == []
+
+
+async def test_mem04_a_lost_answer_is_reported_as_unknown_never_as_nothing_forgotten(
+    approved: tuple[InMemoryMemorySource, ForgetMemoryTool],
+) -> None:
+    source, tool = approved
+    source.down = True
+    done = await tool.execute(memory_id=ACME.memory_id)
+    assert not done.success and done.error == UNKNOWN and "safe" in UNKNOWN
+
+
 async def test_mem04_an_invalid_id_or_a_call_outside_a_run_forgets_nothing() -> None:
     source = _source()
     tool = ForgetMemoryTool(source, tool_id=FORGET_MEMORY_TOOL_ID)
@@ -174,8 +201,14 @@ async def test_mem04_a_deny_stays_a_deny_and_other_tools_are_untouched() -> None
 
 @pytest.mark.parametrize(
     ("memory_id", "scopes"),
-    [("mem_nobody", ("user", "session")), (AGENTS.memory_id, ("user", "session")), (ACME.memory_id, ("agent",)), ("", ("user",))],
-    ids=["unknown", "agent-scope", "no-own-scope", "empty"],
+    [
+        ("mem_nobody", ("user", "session")),
+        (AGENTS.memory_id, ("user", "session")),
+        (ACME.memory_id, ("agent",)),
+        ("", ("user",)),
+        ("m" * 257, ("user",)),
+    ],
+    ids=["unknown", "agent-scope", "no-own-scope", "empty", "too-long"],
 )
 async def test_mem04_a_forget_that_cannot_succeed_is_not_asked_about(memory_id: str, scopes: tuple[str, ...]) -> None:
     call = _call(memory_id)

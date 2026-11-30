@@ -148,6 +148,9 @@ function forgettableBy(entry: MemoryEntry, run: HarnessRun): boolean {
   return entry.scope === 'user' && run.sessionRole === undefined;
 }
 
+/** How often a delete re-reads a memory an edit keeps changing before it gives up (`deleteBuried`). */
+const DELETE_ATTEMPTS = 3;
+
 /** The worker's `forget_memory` (ADR-MEM-04), as its calls are journaled and approved. */
 export const FORGET_MEMORY_TOOL_ID = 'pipeshub@memory/forget_memory';
 
@@ -1066,15 +1069,13 @@ export class MemoryService {
         `This forget was not approved as asked (${why})`,
       );
     }
-    const entry = await this.store.get(orgId, memoryId);
+    const entry = await this.deleteBuried(orgId, memoryId, (found) =>
+      forgettableBy(found, run),
+    );
     if (entry === null) {
       this.logForgotten(run, null, 'gone');
       return { forgotten: false, reason: 'gone' };
     }
-    if (!forgettableBy(entry, run)) throw memoryNotFound();
-    await this.bury(entry);
-    await this.store.delete(orgId, memoryId);
-    await this.bury(entry);
     this.logForgotten(run, entry.scope, 'forgotten');
     return { forgotten: true };
   }
@@ -1135,15 +1136,43 @@ export class MemoryService {
 
   /** The owner may always delete their own memory, whether or not they may still read it. */
   async deleteOwn(viewer: MemoryViewer, memoryId: string): Promise<void> {
-    const entry = await this.store.get(viewer.orgId, memoryId);
-    if (entry?.ownerId !== viewer.userId || !OWN_SCOPES.includes(entry.scope)) {
-      throw memoryNotFound();
-    }
-    await this.bury(entry);
-    await this.store.delete(viewer.orgId, memoryId);
-    // A review accepting it meanwhile lifts the tombstone: the last of the two to finish leaves it buried.
-    await this.bury(entry);
+    const entry = await this.deleteBuried(
+      viewer.orgId,
+      memoryId,
+      (found) =>
+        found.ownerId === viewer.userId && OWN_SCOPES.includes(found.scope),
+    );
+    if (entry === null) throw memoryNotFound();
     this.logGovernance('memory.deleted', viewer, entry);
+  }
+
+  /**
+   * Deletes `memoryId` with its fact buried (ADR-MEM-03 D4, ADR-MEM-04): the words buried are the words deleted, so
+   * the delete holds only while the memory still has the content read; an edit landing in between is read and
+   * buried in turn. Buried before the delete (a failed bury leaves the memory for a retry) and after it (a review
+   * accepting it meanwhile lifts the tombstone; the last of the two to finish leaves it buried). Null: it is gone.
+   */
+  private async deleteBuried(
+    orgId: string,
+    memoryId: string,
+    owns: (entry: MemoryEntry) => boolean,
+  ): Promise<MemoryEntry | null> {
+    for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
+      const entry = await this.store.get(orgId, memoryId);
+      if (entry === null) return null;
+      if (!owns(entry)) throw memoryNotFound();
+      await this.bury(entry);
+      if (
+        await this.store.delete(orgId, memoryId, { content: entry.content })
+      ) {
+        await this.bury(entry);
+        return entry;
+      }
+    }
+    throw new HarnessMemoryRefusedError(
+      'MEMORY_NOT_REVIEWABLE',
+      'This memory changed meanwhile; reload it',
+    );
   }
 
   /**
@@ -1177,10 +1206,11 @@ export class MemoryService {
       );
     }
     if (decision === 'rejected') {
-      await this.bury(entry);
-      await this.store.delete(viewer.orgId, entry.memoryId);
-      // As deleteOwn: an acceptance of it racing this one may have lifted the tombstone meanwhile.
-      await this.bury(entry);
+      await this.deleteBuried(
+        viewer.orgId,
+        entry.memoryId,
+        (found) => found.ownerId === viewer.userId,
+      );
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }

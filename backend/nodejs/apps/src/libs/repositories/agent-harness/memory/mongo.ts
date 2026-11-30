@@ -104,9 +104,14 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return updated === null ? null : entryOf(updated);
   }
 
-  async delete(orgId: string, memoryId: string): Promise<boolean> {
+  async delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean> {
     const result = await AgentMemoryModel.deleteOne({
       _id: documentId(orgId, memoryId),
+      ...(expected !== undefined ? { content: expected.content } : {}),
     });
     if (result.deletedCount !== 1) return false;
     await this.eraseSuperseded(orgId, [memoryId]);

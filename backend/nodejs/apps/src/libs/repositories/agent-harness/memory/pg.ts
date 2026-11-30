@@ -141,14 +141,27 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  delete(orgId: string, memoryId: string): Promise<boolean> {
+  delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean> {
     return orgOrJobsUnit(
       undefined,
       orgId,
       REASON,
       { write: true },
       async (k) => {
-        const gone = await this.erase(k, orgId, 'memory_id = $2', memoryId);
+        const gone =
+          expected === undefined
+            ? await this.erase(k, orgId, 'memory_id = $2', memoryId)
+            : await this.erase(
+                k,
+                orgId,
+                'memory_id = $2 AND content = $3',
+                memoryId,
+                expected.content,
+              );
         if (gone.length !== 1) return false;
         await this.eraseSuperseded(k, orgId, gone);
         return true;
@@ -312,12 +325,12 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     k: PgKernelTx,
     orgId: string,
     predicate: string,
-    value: string,
+    ...values: string[]
   ): Promise<string[]> {
     const { rows } = await k.query<{ memory_id: string }>(
       `/* pipeshub:harness.memories_erase */ DELETE FROM harness.memories WHERE org_id = $1 AND ${predicate}
         RETURNING memory_id`,
-      [orgId, value],
+      [orgId, ...values],
     );
     return rows.map((row) => row.memory_id);
   }

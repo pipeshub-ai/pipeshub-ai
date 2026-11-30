@@ -186,6 +186,16 @@ export function describeMemoryStoreContract(
       expect(await store.buried(MEMORY_OTHER_ORG, [elsewhere])).to.deep.equal(new Set([elsewhere]));
     });
 
+    it('MS-5b (ADR-MEM-04): a delete that names the content it read removes it only while it still holds that content', async () => {
+      const entry = memoryFixture({ content: 'Works at Acme.' });
+      await store.propose(entry);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Beta.' })).to.equal(false);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.equal(null);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(true);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.equal(null);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(false);
+    });
+
     it('MS-6: session, user and org erasure remove exactly theirs', async () => {
       const fromSession = memoryFixture({ sessionId: 'ses-erased', scope: 'agent', agentKey: 'a', ownerId: 'carol' });
       const sessionScoped = memoryFixture({ sessionId: 'ses-erased', scope: 'session' });
