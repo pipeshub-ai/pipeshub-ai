@@ -2174,7 +2174,7 @@ funcacl graph.records_page_by_connector(text,text,integer) pipeshub_query EXECUT
 funcacl graph.records_unsupported_page(text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
-func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=652cb198331c21c23561aeafad0a27ac ext=-
+func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=1caff3328a9c6807df29f5aa975e509e ext=-
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_connectors EXECUTE
@@ -2407,7 +2407,7 @@ index graph.nodes_record_virtual_rev on graph.nodes unique=false exclusion=false
 index graph.nodes_record_vrid on graph.nodes unique=false exclusion=false valid=true def=c8f1528dde8fa54a9cf01bc2dfd49d53
 index graph.nodes_record_waiting on graph.nodes unique=false exclusion=false valid=true def=51e0db7c92298f8d7e1ba5d4279a180a
 index graph.nodes_record_waiting_upload on graph.nodes unique=false exclusion=false valid=true def=eee3f00b6fdd8470cccfa5934b1a0e57
-index graph.nodes_record_waiting_due on graph.nodes unique=false exclusion=false valid=true def=695956d83b236a3d444a0d220c8150ff
+index graph.nodes_record_waiting_due on graph.nodes unique=false exclusion=false valid=true def=632f7ae201995e617c7ca340cdfd119f
 index graph.nodes_record_waiting_deferral on graph.nodes unique=false exclusion=false valid=true def=3120ec4f9c27306705b3f41cff4c5ece
 index graph.nodes_record_weburl on graph.nodes unique=false exclusion=false valid=true def=5230b5389a54eba9c0541e5258a1bfc6
 index graph.nodes_role_by_external on graph.nodes unique=false exclusion=false valid=true def=353135118a2dd9ecdfe83e015234d030

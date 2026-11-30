@@ -16,7 +16,7 @@ FUNCTIONS = {"records_waiting_split": "text, text, text, numeric, numeric, text,
 _WAITING = "doc->>'indexingStatus' IN ('QUEUED', 'NOT_STARTED')"
 ONLINE_INDEXES = [
     {"table": "graph.nodes", "name": "nodes_record_waiting_due",
-     "cols": "org_id, (doc->>'connectorId'), (doc->>'indexingStatus'), (doc->'queuedAtTimestamp'), (id COLLATE ucs_basic)",
+     "cols": "org_id, (doc->>'indexingStatus'), (doc->>'connectorId'), (doc->'queuedAtTimestamp'), (id COLLATE ucs_basic)",
      "where": f"coll = 'records' AND {_WAITING} AND jsonb_typeof(doc->'queuedAtTimestamp') = 'number'"},
     {"table": "graph.nodes", "name": "nodes_record_waiting_deferral",
      "cols": "org_id, (doc->>'indexingStatus'), (doc->'retryNotBefore'), (id COLLATE ucs_basic)",
