@@ -75,7 +75,7 @@ async def test_opening_a_full_company_record_with_the_option_off_loads_it_off_th
     connector = demo_connector.DemoConnector(
         logging.getLogger("demo-guards"), MagicMock(), MagicMock(), MagicMock(), "demo-1",
     )
-    connector._load_fixture()
+    await connector._load_fixture()
     default_ids = set(demo_connector.render_bodies(load_fixture()))
     volume_only = next(i for i in demo_connector.render_bodies(load_fixture(volume=True)) if i not in default_ids)
     monkeypatch.setattr(demo_connector, "load_fixture", watched)
@@ -86,7 +86,7 @@ async def test_opening_a_full_company_record_with_the_option_off_loads_it_off_th
     assert on_loop == [False]
 
 
-def test_a_relation_type_the_graph_does_not_have_fails_loading_before_the_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_relation_type_the_graph_does_not_have_fails_loading_before_the_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     fx = load_fixture()
     fx["records"][0]["relations"] = [{"type": "RELTAED", "to": fx["records"][1]["id"]}]
     monkeypatch.setattr(demo_connector, "load_fixture", lambda **_: fx)
@@ -94,4 +94,33 @@ def test_a_relation_type_the_graph_does_not_have_fails_loading_before_the_sync(m
         logging.getLogger("demo-guards"), MagicMock(), MagicMock(), MagicMock(), "demo-1",
     )
     with pytest.raises(FixtureError, match="RELTAED"):
-        connector._load_fixture()
+        await connector._load_fixture()
+    assert connector._fixture is None
+
+
+@pytest.mark.parametrize("volume", [False, True], ids=["default", "full_company"])
+async def test_loading_the_company_reads_and_renders_it_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, volume: bool,
+) -> None:
+    on_loop: list[bool] = []
+    real_load, real_render = demo_connector.load_fixture, demo_connector.render_bodies
+
+    def watched_load(*args: Any, **kwargs: Any) -> dict:  # noqa: ANN401
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return real_load(*args, **kwargs)
+
+    def watched_render(*args: Any, **kwargs: Any) -> dict:  # noqa: ANN401
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(demo_connector, "load_fixture", watched_load)
+    monkeypatch.setattr(demo_connector, "render_bodies", watched_render)
+    connector = demo_connector.DemoConnector(
+        logging.getLogger("demo-guards"), MagicMock(), MagicMock(), MagicMock(), "demo-1",
+    )
+    connector._volume = volume
+
+    fx = await connector._load_fixture()
+
+    assert on_loop == [False, False]
+    assert fx["records"] and connector._bodies

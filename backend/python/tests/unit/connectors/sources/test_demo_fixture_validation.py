@@ -76,6 +76,7 @@ def _mail(**fields: object) -> dict:
     ({"records": [_record(parent="pr-404")]}, "r-x.*parent.*pr-404"),
     # A message inside a thread is stored as part of the thread, never on its own.
     ({"records": [_record(relations=[{"type": "RELATED", "to": "m-1"}])]}, "r-x.*relations.*m-1"),
+    ({"records": [_record(parent="m-1")]}, "r-x.*parent.*m-1"),
     # A section that is not a list merged its keys as ids.
     ({"records": {"r-x": {}}}, "00.yaml.*records must be a list"),
     # A record or thread with no container failed with a KeyError, or not until rendering.
@@ -113,8 +114,9 @@ def test_relations_and_parents_may_point_at_a_thread_or_a_later_file(tmp_path: P
     extra = {"records": [
         _record(relations=[{"type": "RELATED", "to": "t-1"}, {"type": "IMPLEMENTS", "to": "pr-2"}], parent="pr-1"),
         _record(id="pr-2"),
+        _record(id="r-in-thread", parent="t-1"),
     ]}
-    assert {r["id"] for r in load_fixture(_write(tmp_path, extra))["records"]} >= {"r-x", "pr-2"}
+    assert {r["id"] for r in load_fixture(_write(tmp_path, extra))["records"]} >= {"r-x", "pr-2", "r-in-thread"}
 
 
 def test_a_groups_members_join_it_without_editing_the_frozen_main_file(tmp_path: Path) -> None:
