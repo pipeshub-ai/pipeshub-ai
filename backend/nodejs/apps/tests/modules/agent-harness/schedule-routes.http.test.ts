@@ -4,6 +4,8 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import sinon from 'sinon';
+import * as edition from '../../../src/edition';
 import express from 'express';
 import { Container } from 'inversify';
 import { AddressInfo } from 'node:net';
@@ -144,6 +146,30 @@ describe('P8a schedule routes (RT)', () => {
     expect((await call('POST', SCHEDULES_PREFIX, BODY)).status).to.not.equal(403);
     caller = { userId: ALICE, orgId: ORG };
   });
+
+  for (const on of [false, true]) {
+    it(`a service account's own token ${on ? 'cannot create or change a schedule where agents run only as the caller' : 'creates and changes a schedule as the identity it names, as before the switch'}`, async () => {
+      const stub = sinon.stub(edition, 'agentsRunAsTheCaller').returns(on);
+      try {
+        const own = { userId: ALICE, orgId: ORG, isOAuth: true, oauthClientId: `svc-system:${ORG}`, oauthScopes: ['agent:execute'] };
+        const mine = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule as { id: string; revision: number };
+        caller = own;
+        const created = await call('POST', SCHEDULES_PREFIX, BODY);
+        const changed = await call('PATCH', `${SCHEDULES_PREFIX}/${mine.id}`, { revision: mine.revision, name: 'Renamed' });
+        if (on) {
+          expect([created.status, created.json.error.code]).to.deep.equal([403, 'HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN']);
+          expect([changed.status, changed.json.error.code]).to.deep.equal([403, 'HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN']);
+        } else {
+          expect(created.status).to.equal(201);
+          expect(created.json.schedule).to.include({ actorId: ALICE });
+          expect(changed.status).to.equal(200);
+        }
+      } finally {
+        stub.restore();
+        caller = { userId: ALICE, orgId: ORG };
+      }
+    });
+  }
 
   it('RT-2: refusals map to their status and code', async () => {
     const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;

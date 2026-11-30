@@ -822,7 +822,7 @@ describe('AuthMiddleware', () => {
     })
 
     for (const on of [false, true]) {
-      it(`a service account's own token is the service to the harness and a delegated one the person (agents run as the caller ${on ? 'on' : 'off'})`, async () => {
+      it(`a service account's own token is the service to the harness only where agents run as the caller, and a delegated one the person (switch ${on ? 'on' : 'off'})`, async () => {
         const runAsCaller = sinon.stub(edition, 'agentsRunAsTheCaller').returns(on)
         sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
         mockOAuthTokenService.verifyAccessToken
@@ -844,8 +844,8 @@ describe('AuthMiddleware', () => {
           const ownNext = createMockNext()
           await authMiddleware.authenticate(own, createMockResponse(), ownNext)
           expect(ownNext.firstCall.args).to.have.length(0)
-          expect(requestVia(own), "the service account's own token").to.equal('service')
-          expect(requestPrincipalKind(own)).to.equal('agent_service')
+          expect(requestVia(own), "the service account's own token").to.equal(on ? 'service' : 'oauth_app')
+          expect(requestPrincipalKind(own)).to.equal(on ? 'agent_service' : 'user')
 
           const delegated = createMockRequest({ headers: { authorization: 'Bearer phsvc_delegated' } })
           const delegatedNext = createMockNext()

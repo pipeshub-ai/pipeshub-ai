@@ -22,6 +22,7 @@ import { AGENT_MODES, type RoutingWorld } from './support/routing-decider-contra
 import { ResolvedRoutingDecider } from '../../../src/modules/agent-harness/application/resolved-routing';
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract';
 import { controlPlaneOfWorld, factsOfWorld } from './support/routing-vectors';
+import * as edition from '../../../src/edition';
 import { agentsRunAsTheCaller } from '../../../src/edition';
 
 describe('LAT1: one request on the existing chat routes', () => {
@@ -120,6 +121,23 @@ describe('LAT1: one request on the existing chat routes', () => {
       expect(logged(http.lines, 'admission.accepted').pop(), identity).to.include({ via, orgId: ORG, actorId: USER });
     }
   });
+
+  for (const on of [false, true]) {
+    it(`a service account's own token on an assistant turn: ${on ? 'refused where agents run only as the caller' : 'admitted as the oauth_app caller it names, as before the switch'}`, async () => {
+      sinon.stub(edition, 'agentsRunAsTheCaller').returns(on);
+      http = await start();
+      const reply = await http.post('/conversations/stream', 'serviceOwn', { query: 'q', chatMode: 'internal_search' });
+      await reply.text();
+      if (on) {
+        // A service account's run needs its own agent (runAttribution); an assistant turn names none.
+        expect(reply.status).to.equal(403);
+        expect(logged(http.lines, 'admission.accepted')).to.have.length(0);
+      } else {
+        expect(reply.status).to.equal(200);
+        expect(logged(http.lines, 'admission.accepted').pop()).to.include({ via: 'oauth_app', orgId: ORG, actorId: USER });
+      }
+    });
+  }
 
   it('OR-5: a follow-up on a durable conversation whose run ended is admitted into it as a new run', async () => {
     http = await start();

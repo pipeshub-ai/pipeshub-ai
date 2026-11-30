@@ -69,10 +69,11 @@ describe('OWD-2 run attribution: principal, initiator and on whose behalf', () =
           expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal(via);
           expect(requestVia(verified(app)), "an OAuth app's user token is the person's").to.equal('oauth_app');
           expect(requestVia(verified({ ...app, isClientCredentials: 'true' })), 'only a verified true').to.equal('oauth_app');
-          // a service account's own token (svc-system: client, no act, so no delegatedBy): the service itself, whatever the switch
+          // a service account's own token (svc-system: client, no act, so no delegatedBy): the service itself with the
+          // switch on; with it off, the oauth_app caller of the identity it names, as before the switch existed
           const own = { userId: 'sa-1', isOAuth: true, oauthClientId: 'svc-system:org-1' };
-          expect(requestVia(verified(own)), "a service account's own token").to.equal('service');
-          expect(requestPrincipalKind(verified(own))).to.equal('agent_service');
+          expect(requestVia(verified(own)), "a service account's own token").to.equal(on ? 'service' : 'oauth_app');
+          expect(requestPrincipalKind(verified(own))).to.equal(on ? 'agent_service' : 'user');
           const delegated = { ...own, userId: 'u1', delegatedBy: 'sa-1' };
           expect(requestVia(verified(delegated)), 'a delegated token is the person').to.equal('oauth_app');
           expect(requestPrincipalKind(verified(delegated))).to.equal('user');

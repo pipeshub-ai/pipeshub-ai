@@ -70,6 +70,8 @@ const identities: Record<string, { user?: Record<string, unknown>; tokenPayload?
       oauthScopes: ['conversation:chat'],
     },
   },
+  // A service account's own OAuth token: minted on the org's service-token client, with no person delegating it.
+  serviceOwn: { user: { orgId: ORG, userId: USER, isOAuth: true, oauthClientId: `svc-system:${ORG}`, oauthScopes: ['conversation:chat'] } },
   // A PAT its owner limited to one collection (main #4451).
   patLimited: {
     user: {

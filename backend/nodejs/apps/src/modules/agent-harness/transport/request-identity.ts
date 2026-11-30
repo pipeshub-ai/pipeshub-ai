@@ -37,13 +37,15 @@ export const KNOWLEDGE_LIMITED_MESSAGE =
 /**
  * A service account's own OAuth token, as the auth middleware verified it: minted on the org's service-token client
  * (`svc-system:`) with no `act` claim, so no person delegated it (`delegatedBy` absent). A delegated token on the same
- * client names the person it acts for and is theirs.
+ * client names the person it acts for and is theirs. Counted only where agents run as the identified caller
+ * (`agentsRunAsTheCaller`); otherwise the token stays the `oauth_app` caller of the identity it names, as it always was.
  */
 function serviceAccountsOwnToken(
   user: Record<string, unknown> | undefined,
 ): boolean {
   const clientId = user?.['oauthClientId'];
   return (
+    agentsRunAsTheCaller() &&
     user?.['isOAuth'] === true &&
     typeof clientId === 'string' &&
     clientId.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX) &&
@@ -53,12 +55,11 @@ function serviceAccountsOwnToken(
 
 /**
  * How the caller authenticated (x.pipeshub `via`, audited), read only from
- * what the auth middleware verified: a scoped service token (the Slack bot),
- * a service-account identity or a service account's own OAuth token is
- * `service`, and so is an application's
- * client_credentials token (it acts as an identity the app names, not for a
- * person) where agents run only as the identified caller
- * (`agentsRunAsTheCaller`); any other OAuth access token is `pat` or
+ * what the auth middleware verified: a scoped service token (the Slack bot)
+ * or a service-account identity is `service`, and so are a service account's
+ * own OAuth token and an application's client_credentials token (it acts as an
+ * identity the app names, not for a person) where agents run only as the
+ * identified caller (`agentsRunAsTheCaller`); any other OAuth access token is `pat` or
  * `oauth_app` by its client; anything else a user session. The body is never
  * consulted.
  */
@@ -87,9 +88,9 @@ export function requestVia(req: Request): RunVia {
 /**
  * Who a run acts as (OWD-2), read only from what the auth middleware
  * verified: a service-account identity (an agent whose service account
- * answers people who reach it, such as through Slack) or a service account's
- * own OAuth token is that service account; anyone else, the person. The body
- * is never consulted.
+ * answers people who reach it, such as through Slack), or a service account's
+ * own OAuth token where agents run only as the caller, is that service account;
+ * anyone else, the person. The body is never consulted.
  */
 export function requestPrincipalKind(req: Request): PrincipalKind {
   const user = (req as Request & { user?: Record<string, unknown> }).user;
