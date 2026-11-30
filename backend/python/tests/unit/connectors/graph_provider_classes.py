@@ -66,6 +66,7 @@ READS = frozenset("""
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent
+    deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people
     get_person_nodes get_record_query_candidates get_record_query_rows get_role_carriers serves
     list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
@@ -75,6 +76,7 @@ READS = frozenset("""
 """.split())
 
 HARMLESS = frozenset("""
+    ensure_record_group_walk_index drop_record_group_walk_index
     stamp_external_org_parents
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids

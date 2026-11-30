@@ -80,6 +80,7 @@ const BUILT_IN_SECURITY_ITEMS: NavItem[] = [
   { icon: 'security', labelKey: 'workspace.sidebar.nav.authentication', route: '/workspace/authentication', adminOnly: true },
   { icon: 'precision_manufacturing', labelKey: 'workspace.sidebar.nav.serviceAccounts', route: '/workspace/service-accounts', adminOnly: true },
   { icon: 'admin_panel_settings', labelKey: 'workspace.sidebar.nav.mcpAccess', route: '/workspace/mcp-access', adminOnly: true },
+  { icon: 'manage_search', labelKey: 'workspace.sidebar.nav.agentActivity', route: '/workspace/agent-activity', adminOnly: true },
 ];
 
 const BUILT_IN_SYSTEM_ITEMS: NavItem[] = [

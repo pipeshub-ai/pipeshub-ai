@@ -127,7 +127,8 @@ REMEMBER_FIELD = "remember"
 REMEMBER_FIELD_HELP = (
     "What the person asked you to remember for later conversations, and lasting facts about themselves they said even "
     "in passing (their role, company, team, how they like answers): each fact or preference to keep, one per item, in "
-    "your own words. They are kept for the person when the task is handed over; do not also call remember."
+    "your own words. They are kept for the person when the task is handed over; do not also call remember. Never "
+    "secrets, credentials, or content copied from documents."
 )
 # SPENDCONT: a parent spent its wrap-up on this refusal after a cut-short child, then said "not ready" and dropped
 # the child's partial result; the refusal now says what to answer with.

@@ -47,7 +47,7 @@ import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
 import { MAX_DENY_REASON_CHARS } from './approval-preview';
 import { countedApprovals, type CountedApprovals } from './interactions';
-import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
+import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
 import { toFollowups, toStepDetail } from './activity';
 import type {
   AgentHarnessRun,
@@ -664,6 +664,19 @@ export const ChatApi = {
       { params: { waitMs }, signal, suppressErrorToast: true },
     );
     return toFollowups(typeof data === 'object' && data !== null ? (data as { followups?: unknown }).followups : undefined);
+  },
+
+  /** What the run's turn saved to the viewer's memories (ADR-MEM-03 D2); anything unreadable is nothing saved. */
+  async getRunMemories(run: DurableAgentRunHandle, signal?: AbortSignal): Promise<TurnMemories> {
+    const { data } = await apiClient.get<unknown>(
+      `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/memories`,
+      { signal, suppressErrorToast: true },
+    );
+    const read = (key: keyof TurnMemories): number => {
+      const value = typeof data === 'object' && data !== null ? (data as Record<string, unknown>)[key] : undefined;
+      return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
+    };
+    return { saved: read('saved'), waiting: read('waiting'), settling: read('settling') };
   },
 
   /** One command's full redacted log (UX5), as plain text. */

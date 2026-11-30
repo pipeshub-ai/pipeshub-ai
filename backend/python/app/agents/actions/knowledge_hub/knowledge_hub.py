@@ -34,6 +34,7 @@ from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
@@ -206,7 +207,7 @@ class KnowledgeHub:
             logger_instance = self.state.get("logger", logger)
             graph_provider = self.state.get("graph_provider")
             org_id = self.state.get("org_id", "")
-            user_id = self.state.get("user_id", "")
+            user_id = knowledge_user_id_of(self.state)
 
             if not graph_provider:
                 return False, json.dumps({

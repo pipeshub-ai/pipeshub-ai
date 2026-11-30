@@ -82,7 +82,8 @@ on the PipesHub network as `salesforce-sim.internal` and published for the test 
 ```bash
 # PipesHub integration stack with the simulator service (image built from connectors-simulator)
 docker build -t pipeshub/connectors-simulator:salesforce-it <connectors-simulator checkout>
-# SECRET_KEY comes from deployment/docker-compose/integration/.env (copy integration/env.template there)
+# SECRET_KEY comes from deployment/docker-compose/integration/.env (copy integration/env.template there
+# and set the value integration-tests/.env.local has)
 cd deployment/docker-compose
 SALESFORCE_SIM_IMAGE=pipeshub/connectors-simulator:salesforce-it docker compose \
   -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.salesforce-sim.yml up -d

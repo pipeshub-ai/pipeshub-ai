@@ -79,6 +79,21 @@ class NodeMemorySource:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
             raise MemoryUnavailable("invalid recall answer from Node") from exc
 
+    async def search(self, query: str) -> Sequence[RecalledMemory]:
+        response = await self._call(
+            lambda: self._route.get(f"{_PATH}/search", params={"q": query}, operation="memory.search")
+        )
+        if response.status_code == 503:
+            raise MemoryUnavailable("memory search is not available here")
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.search")
+        try:
+            items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
+            return [_recalled(item) for item in items]
+        except (KeyError, TypeError, ValueError) as exc:
+            self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.search")
+            raise MemoryUnavailable("invalid search answer from Node") from exc
+
     async def turn_proposals(self) -> Sequence[RecalledMemory]:
         response = await self._call(lambda: self._route.get(_PATH, operation="memory.turn_proposals"))
         if response.status_code != 200:

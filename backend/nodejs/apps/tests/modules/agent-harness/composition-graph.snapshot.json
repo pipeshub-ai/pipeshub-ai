@@ -8191,6 +8191,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -8827,6 +8828,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -9138,6 +9140,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -9472,6 +9475,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -9954,6 +9958,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -10190,6 +10195,7 @@
    },
    "engineImages": {
     "class": "HttpEngineAvailability",
+    "asking": "null",
     "cached": "null",
     "credential": "function",
     "endpoint": "function",
@@ -10483,6 +10489,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -10641,6 +10648,7 @@
     },
     "availability": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -11204,6 +11212,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -11727,6 +11736,7 @@
    },
    "engineImages": {
     "class": "HttpEngineAvailability",
+    "asking": "null",
     "cached": "null",
     "credential": "function",
     "endpoint": "function",
@@ -12248,6 +12258,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -12523,6 +12534,7 @@
       "memories": {
        "class": "MemoryService",
        "access": "SharedCitationService",
+       "actors": "fake:schedules.actors",
        "choices": "undefined",
        "logger": "fake:logger",
        "now": "function",
@@ -12593,6 +12605,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -12937,6 +12950,7 @@
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
+   "actors": "fake:schedules.actors",
    "choices": "undefined",
    "logger": "fake:logger",
    "now": "function",
@@ -13163,6 +13177,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -13871,6 +13886,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -14144,6 +14160,7 @@
      },
      "availability": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -14653,6 +14670,7 @@
       "class": "EngineProfileStep",
       "availability": {
        "class": "HttpEngineAvailability",
+       "asking": "null",
        "cached": "null",
        "credential": "function",
        "endpoint": "function",
@@ -15307,6 +15325,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -15584,6 +15603,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -16244,6 +16264,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -16554,6 +16575,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -17029,6 +17051,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -17267,6 +17290,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -17527,6 +17551,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -18174,6 +18199,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
@@ -18720,6 +18746,7 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
@@ -19052,6 +19079,7 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",

@@ -83,6 +83,17 @@ class MemorySourceContract:
             (made.memory_id, "user", "fact", "Leads the platform team.")
         ]
 
+    async def test_mem03_a_search_finds_what_the_words_match_and_nothing_else(self, memory_world: MemoryWorld) -> None:
+        clean = {"complete": True, "sources": []}
+        role = RecalledMemory("mem-role", "user", "fact", "Is the CTO of PipesHub.", clean)
+        town = RecalledMemory("mem-town", "user", "fact", "Lives in Pune.", clean)
+        source = await memory_world.source([role, town], ["user"])
+        found = list(await source.search("What does the CTO own?"))
+        assert [(m.content, m.scope, m.kind) for m in found] == [("Is the CTO of PipesHub.", "user", "fact")]
+        assert list(await source.search("kafka consumer lag")) == []
+        await memory_world.forget(found[0].memory_id)
+        assert list(await source.search("CTO")) == []
+
     async def test_a_scope_not_granted_is_refused(self, memory_world: MemoryWorld) -> None:
         source = await memory_world.source([], ["session"])
         with pytest.raises(MemoryRefused) as refused:

@@ -325,6 +325,10 @@ function bindMemories(
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
       : {}),
+    // A run's memory search acts as its person, as a schedule's firing does (ADR-MEM-03 D3).
+    ...(dependencies.schedules?.actors !== undefined
+      ? { actors: dependencies.schedules.actors }
+      : {}),
     logger,
   });
   // A run's end settles the memories it proposed with its turn label (P7.3).

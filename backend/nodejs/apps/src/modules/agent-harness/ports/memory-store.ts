@@ -1,3 +1,4 @@
+import type { MemoryTombstone } from '../domain/memory-tombstones';
 import type {
   MemoryEntry,
   MemoryKind,
@@ -76,6 +77,15 @@ export interface MemoryStore {
    * oldest proposal first, at most `limit`: where a settlement was missed.
    */
   pendingRuns(before: number, limit: number): Promise<PendingRun[]>;
+  /**
+   * ADR-MEM-03 D4: remembers that a person deleted a memory, without its words (idempotent). Tombstones are never
+   * memories: no list, count or recall reads them. They go with the person's, the session's and the org's erasure.
+   */
+  bury(tombstone: MemoryTombstone): Promise<void>;
+  /** Which of `tombstoneIds` the org holds. */
+  buried(orgId: string, tombstoneIds: readonly string[]): Promise<Set<string>>;
+  /** Lifts a tombstone: the person kept the same fact again. */
+  unbury(orgId: string, tombstoneId: string): Promise<void>;
 }
 
 /**

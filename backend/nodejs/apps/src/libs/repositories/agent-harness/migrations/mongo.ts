@@ -86,6 +86,11 @@ import {
   PENDING_MEMORIES_INDEX,
 } from '../memory/schema/memory.schema';
 import {
+  AgentMemoryTombstoneModel,
+  TOMBSTONES_BY_OWNER_INDEX,
+  TOMBSTONES_BY_SESSION_INDEX,
+} from '../memory/schema/memory-tombstone.schema';
+import {
   AgentSandboxSnapshotModel,
   SNAPSHOTS_BY_AGE_INDEX,
   SNAPSHOTS_BY_SESSION_INDEX,
@@ -533,6 +538,23 @@ export const MEMORY_SETTLEMENT_MIGRATION = indexMigration('memory-settlement', [
   },
 ]);
 
+const tombstones = AgentMemoryTombstoneModel.collection.collectionName;
+
+/** ADR-MEM-03 D4: a person's or a conversation's erasure takes the tombstones of what they deleted. */
+export const MEMORY_TOMBSTONES_MIGRATION = indexMigration('memory-tombstones', [
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_OWNER_INDEX,
+    key: { orgId: 1, ownerId: 1 },
+  },
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_SESSION_INDEX,
+    key: { orgId: 1, sessionId: 1 },
+    partialFilterExpression: { sessionId: { $type: 'string' } },
+  },
+]);
+
 const nextRuns = AgentNextRunModel.collection.collectionName;
 
 /**
@@ -900,6 +922,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   STRANDED_RUNS_MIGRATION,
   ERASURE_BACKFILL_MIGRATION,
   MEMORY_SETTLEMENT_MIGRATION,
+  MEMORY_TOMBSTONES_MIGRATION,
   AUDIT_PENDING_MIGRATION,
   AUDIT_QUERIES_MIGRATION,
   MEMORY_CORRECTIONS_MIGRATION,

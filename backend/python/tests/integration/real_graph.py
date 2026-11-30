@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import GraphNames
+from app.config.constants.arangodb import CollectionNames, GraphNames
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
@@ -90,7 +90,7 @@ async def connect_arango(logger: logging.Logger, database: str) -> IGraphDBProvi
 
 
 async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
-    """Whether every collection exists with the validation rule the product applies.
+    """Whether every collection exists with the validation rule the product applies, and the unique indexes ``ensure_schema`` builds.
 
     ensure_schema rewrites each collection's properties, which takes the collection's lock even when
     nothing changes. With two test workers on one store that request waits for the other worker's open
@@ -107,6 +107,11 @@ async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
             have = (await resp.json()).get("schema") or {}
         if schema and have.get("rule") != schema.get("rule"):
             return False
+    # A store left by an older run can have the collections and not the indexes the product has since added: the unique edge index
+    # that closes the entityRelations UPSERT race is one, and a test on such a store would run without it.
+    unique = [tuple(i.get("fields") or ()) for i in await client.get_indexes(CollectionNames.ENTITY_RELATIONS.value) if i.get("unique")]
+    if ("_from", "_to", "edgeType") not in unique:
+        return False
     return await client.has_graph(GraphNames.KNOWLEDGE_GRAPH.value)
 
 

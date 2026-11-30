@@ -124,7 +124,11 @@ def inner(report: Path, command: list[str], sample_s: float = 0.05) -> int:
     # anonymous memory seen by a 50 ms sampler (a lower bound of the true anon peak), anon at exit is
     # after the work ended.
     out.update(exit_code=code, wall_s=round(wall, 3), anon_bytes_max_sampled=anon_max, command=command)
-    report.write_text(json.dumps(out, indent=1) + "\n")
+    # Written aside and renamed: the memory cap kills this wrapper with the command, and a kill between the truncate and the write of
+    # ``write_text`` left an empty report, which the outer process could only call unreadable.
+    aside = report.with_name(report.name + ".tmp")
+    aside.write_text(json.dumps(out, indent=1) + "\n")
+    aside.replace(report)
     return code
 
 
@@ -169,7 +173,13 @@ def run_scope(
         try:
             data = json.loads(report.read_text())
         except ValueError:
-            data = {"report_unreadable": True}
+            # Not one this run finished writing: the scope took the wrapper down while it wrote. What killed it is as known as when there is no
+            # report at all.
+            data = {
+                "report_unreadable": True, "killed": killed, "oom_suspected": killed,
+                "oom_kill": ((last_sample or {}).get("oom_kill") or (1 if rc == OOM_SCOPE_EXIT else None)),
+                "last_sample": last_sample,
+            }
         data["scope_exit_code"] = rc
         data["failed_run"] = rc != 0 or bool(data.get("report_unreadable"))
     else:

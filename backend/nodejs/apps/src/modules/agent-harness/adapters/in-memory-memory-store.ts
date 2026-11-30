@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
 import { MemoryEntry, newestFirst } from '../domain/memory';
+import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
   MemoryChange,
   MemoryEraser,
@@ -16,6 +17,31 @@ const copy = (entry: MemoryEntry): MemoryEntry => structuredClone(entry);
 /** The reference `MemoryStore` (tests and single-process use). */
 export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
   private readonly entries = new Map<string, MemoryEntry>();
+  private readonly tombstones = new Map<string, MemoryTombstone>();
+
+  async bury(tombstone: MemoryTombstone): Promise<void> {
+    const id = key(tombstone.orgId, tombstone.tombstoneId);
+    if (!this.tombstones.has(id)) this.tombstones.set(id, { ...tombstone });
+  }
+
+  async buried(
+    orgId: string,
+    tombstoneIds: readonly string[],
+  ): Promise<Set<string>> {
+    return new Set(
+      tombstoneIds.filter((id) => this.tombstones.has(key(orgId, id))),
+    );
+  }
+
+  async unbury(orgId: string, tombstoneId: string): Promise<void> {
+    this.tombstones.delete(key(orgId, tombstoneId));
+  }
+
+  private eraseTombstones(matches: (t: MemoryTombstone) => boolean): void {
+    for (const [id, tombstone] of this.tombstones) {
+      if (matches(tombstone)) this.tombstones.delete(id);
+    }
+  }
 
   async propose(
     entry: MemoryEntry,
@@ -90,6 +116,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
+    this.eraseTombstones((t) => t.orgId === orgId && t.sessionId === sessionId);
     return this.erase(
       (entry) => entry.orgId === orgId && entry.sessionId === sessionId,
     );
@@ -127,12 +154,14 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async eraseUser(orgId: string, userId: string): Promise<number> {
+    this.eraseTombstones((t) => t.orgId === orgId && t.ownerId === userId);
     return this.erase(
       (entry) => entry.orgId === orgId && entry.ownerId === userId,
     );
   }
 
   async eraseOrg(orgId: string): Promise<number> {
+    this.eraseTombstones((t) => t.orgId === orgId);
     return this.erase((entry) => entry.orgId === orgId);
   }
 
