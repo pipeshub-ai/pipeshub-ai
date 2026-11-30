@@ -1302,6 +1302,7 @@ export class MemoryStep implements PolicyStep {
         ...(request.authorization !== undefined
           ? { authorization: request.authorization }
           : {}),
+        query: request.regenerate?.query ?? request.input.query,
         ...(request.trigger !== undefined ? { unattended: true } : {}),
       });
     } catch (error) {

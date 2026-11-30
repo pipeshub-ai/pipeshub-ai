@@ -225,3 +225,18 @@ async def test_the_backfill_edge_cases(store) -> None:
     assert await store.edge("NODE_RELATION", "hb-g2", "hb-v6")
     assert not await store.edge("NODE_RELATION", "hb-g1", "hb-v6")
     assert not await store.edge("NODE_RELATION", "hb-g1", "hb-s7")
+
+
+async def test_the_hierarchy_edges_the_backfill_writes_carry_the_key_every_writer_gives_them(store) -> None:
+    """On ArangoDB a hierarchy edge's key is derived from its ends, so the startup backfill and a sync that write the same edge at once
+    collide on the primary key instead of both inserting. Neo4j and PostgreSQL merge on their own and need none."""
+    if store.provider.deterministic_edge_key("a/1", "b/2", "k") is None:
+        return
+    query = ("FOR e IN nodeRelations FILTER STARTS_WITH(e._from, 'apps/hb-') OR STARTS_WITH(e._from, 'recordGroups/hb-') "
+             "OR STARTS_WITH(e._from, 'records/hb-') RETURN [e._key, e._from, e._to, e.relationshipType]")
+    loaded = {tuple(r[:3]) for r in await store.provider.http_client.execute_aql(query, {})}   # what the fixture wrote, under keys of its own
+    await store.provider.backfill_hierarchy(batch_size=2)
+    rows = [r for r in await store.provider.http_client.execute_aql(query, {}) if tuple(r[:3]) not in loaded]
+    assert rows, "the premise: the backfill wrote hierarchy edges"
+    wrong = [r for r in rows if r[3] == "PARENT_CHILD" and r[0] != store.provider.deterministic_edge_key(r[1], r[2], "PARENT_CHILD")]
+    assert wrong == [], "the AQL key expression must equal deterministic_edge_key"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -227,6 +228,21 @@ class TestAgentToday:
     ])
     def test_the_day_the_agent_is_told_it_is(self, current_time: str, zone: str | None, start: datetime) -> None:
         assert agent_today_start({"current_time": current_time, "timezone": zone}) == start
+
+    @pytest.mark.parametrize(("current_time", "zone", "start"), [
+        ("2026-11-29 (Sunday; date only; the time of day is not available)", "Asia/Kolkata",
+         datetime(2026, 11, 29, tzinfo=ZoneInfo("Asia/Kolkata"))),
+        ("2026-11-29 (Sunday; date only; the time of day is not available)", None, datetime(2026, 11, 29, tzinfo=timezone.utc)),
+        ("2026-12-31 and some words", "America/Los_Angeles", datetime(2026, 12, 31, tzinfo=ZoneInfo("America/Los_Angeles"))),
+    ])
+    def test_a_date_followed_by_words_is_still_the_day_the_agent_is_told_it_is(
+        self, current_time: str, zone: str | None, start: datetime,
+    ) -> None:
+        assert agent_today_start({"current_time": current_time, "timezone": zone}) == start
+
+    def test_a_date_that_is_not_a_date_falls_back_to_the_server_clock(self) -> None:
+        now = datetime(2026, 10, 26, 16, 0, tzinfo=timezone.utc)
+        assert agent_today_start({"current_time": "2026-13-45 (words)"}, now=now) == datetime(2026, 10, 26, tzinfo=timezone.utc)
 
     @pytest.mark.parametrize("state", [{}, {"current_time": None}, {"current_time": ""}, {"current_time": "not a time"},
                                        {"current_time": 1774742400000}, {"timezone": 7}])

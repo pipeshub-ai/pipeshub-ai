@@ -41,6 +41,11 @@
 #   EN-30 engines on without gVisor say so
 #   EN-31 a launch turns engines on only once the broker reports healthy
 #   EN-32 a failed lookup of the proxy stops the run
+#   EN-33 a lookup or inspect that fails stops the run with nothing changed
+#   EN-34 a move to the broker whose lookups fail changes nothing
+#   EN-35 a step that fails after the move restarts the app the way .env now says
+#   EN-36 any failure after the move recovers the app, whichever helper stops the run
+#   EN-37 a proxy restart does not stand in for a broker restart
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -159,6 +164,11 @@ if [[ "$1" == compose ]]; then
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
+      # FAIL_PS_FROM=<service>@<n>: that service's lookups fail from its n-th on.
+      if [[ "${FAIL_PS_FROM:-}" == "$svc@"* ]]; then
+        echo x >>"$STATE/ps-count.$svc"
+        (( $(wc -l <"$STATE/ps-count.$svc") < ${FAIL_PS_FROM#*@} )) || { echo "ps $svc failed" >&2; exit 1; }
+      fi
       # -a: stopped containers (STATE/stopped) too.
       [[ " $* " == *" -a"* ]] && awk -v s="$svc" '$1 == s {print $2}' "$STATE/stopped" 2>/dev/null
       awk -v s="$svc" '$1 == s {print $2}' "$STATE/running"; exit 0 ;;
@@ -171,6 +181,11 @@ if [[ "$1" == compose ]]; then
       (( ${#svcs[@]} > 0 )) || while read -r a _; do svcs+=("$a"); done <"$STATE/config_images"
       for a in "${svcs[@]}"; do
         [[ ",${FAIL_UP:-}," != *",$a,"* ]] || { echo "up $a failed" >&2; exit 1; }
+        # FAIL_UP_FROM=<service>@<n>: that service's starts fail from its n-th on.
+        if [[ "${FAIL_UP_FROM:-}" == "$a@"* ]]; then
+          echo x >>"$STATE/up-count.$a"
+          (( $(wc -l <"$STATE/up-count.$a") < ${FAIL_UP_FROM#*@} )) || { echo "up $a failed" >&2; exit 1; }
+        fi
         cid="c-$a"
         awk -v s="$a" '$1 != s' "$STATE/running" >"$STATE/running.tmp"; mv "$STATE/running.tmp" "$STATE/running"
         echo "$a $cid" >>"$STATE/running"
@@ -205,11 +220,19 @@ case "$1" in
     exit 0 ;;
   inspect)
     cid="${*: -1}"
+    # FAIL_INSPECT=<service>: inspecting that service's container fails.
+    [[ -z "${FAIL_INSPECT:-}" || "$cid" != "c-${FAIL_INSPECT}" ]] || { echo "inspect $cid failed" >&2; exit 1; }
     case "$*" in
       *Health*)
         if [[ "$cid" == c-sandbox-broker && -n "${BROKER_HEALTH:-}" ]]; then echo "$BROKER_HEALTH"; else echo healthy; fi ;;
       *Config.Image*) cat "$STATE/cimage.$cid" 2>/dev/null ;;
-      *Config.Env*) cat "$STATE/cenv.$cid" 2>/dev/null ;;
+      *Config.Env*)
+        # FAIL_INSPECT_FROM=<service>@<n>: reading that service's environment fails from the n-th time on.
+        if [[ "${FAIL_INSPECT_FROM:-}" == "${cid#c-}@"* ]]; then
+          echo x >>"$STATE/inspect-count.$cid"
+          (( $(wc -l <"$STATE/inspect-count.$cid") < ${FAIL_INSPECT_FROM#*@} )) || { echo "inspect $cid failed" >&2; exit 1; }
+        fi
+        cat "$STATE/cenv.$cid" 2>/dev/null ;;
     esac
     exit 0 ;;
   image)
@@ -1054,6 +1077,7 @@ eq "an unhealthy broker: the upgrade goes on" "$RC" "0"
 contains "naming the broker" "$OUT" "the sandbox broker did not become healthy within"
 eq "the app only ever ran with engines off" "$(sort -u "$STATE/app-starts")" "HARNESS_ENGINE_RUNS=false"
 contains "engines are off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
 contains "with the finish hint" "$OUT" "./install.sh --enable-engines turns them on"
 new_install broker-launch-fails repo
 upgrade_ready
@@ -1062,6 +1086,7 @@ run_install --upgrade --enable-engines --no-pull
 RUN_ENV=()
 lacks "a launch that fails: refused" "$RC" "0"
 contains "leaves engines off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
 lacks "and never says they are on" "$OUT" "Coding engines are on"
 
 echo "== EN-32 a failed lookup of the proxy stops the run instead of reading as nothing to recreate =="
@@ -1075,6 +1100,140 @@ lacks "refused (non-zero exit)" "$RC" "0"
 contains "saying the state could not be read" "$OUT" "Could not read how docker-socket-proxy was started"
 eq "engines stay off in .env" "$(same_env)" "same"
 lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+lacks "no credential is printed" "$OUT" "apptoken"
+
+echo "== EN-33 a lookup that fails stops the run with nothing changed =="
+for from in 1 2 3; do
+  new_install "app-lookup-$from" repo
+  cp "$WORK/.env" "$TMP_ROOT/env.before"
+  : >"$DOCKER_LOG"
+  RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@$from")
+  run_install --enable-engines
+  RUN_ENV=()
+  if (( from < 3 )); then
+    lacks "app lookup $from on: refused (non-zero exit)" "$RC" "0"
+    contains "app lookup $from on: saying the state could not be read" "$OUT" "Could not read how pipeshub-ai was started"
+    eq "app lookup $from on: .env unchanged" "$(same_env)" "same"
+    eq "app lookup $from on: nothing restarted" "$(ups)" ""
+  else
+    # Every lookup the decisions need is in the snapshot: there is no third lookup of the app to fail.
+    eq "app lookup 3 on: no later lookup of the app, so the run goes through" "$RC" "0"
+  fi
+done
+for svc in pipeshub-ai docker-socket-proxy sandbox-broker; do
+  new_install "inspect-$svc" repo
+  cp "$WORK/.env" "$TMP_ROOT/env.before"
+  : >"$DOCKER_LOG"
+  RUN_ENV=("FAIL_INSPECT=$svc")
+  run_install --enable-engines
+  RUN_ENV=()
+  lacks "inspect of $svc fails: refused" "$RC" "0"
+  contains "inspect of $svc fails: saying so" "$OUT" "Could not read how $svc was started (docker inspect failed)"
+  eq "inspect of $svc fails: .env unchanged" "$(same_env)" "same"
+  eq "inspect of $svc fails: nothing restarted" "$(ups)" ""
+done
+
+# An install still on SANDBOX_MODE=docker, with the proxy holding the app's credential: --enable-engines moves it.
+docker_mode_install() { # args: name
+  new_install "$1" repo
+  sed -i.bak -e 's/^SANDBOX_MODE=broker$/SANDBOX_MODE=docker/' -e 's/^DOCKER_PROXY_TOKEN=$/DOCKER_PROXY_TOKEN=apptoken/' \
+    "$WORK/.env" && rm -f "$WORK/.env.bak"
+  printf 'HARNESS_ENGINE_RUNS=false\nSANDBOX_MODE=docker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
+}
+
+echo "== EN-34 a move to the broker whose lookups fail changes nothing =="
+docker_mode_install migrate-lookup
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+: >"$DOCKER_LOG"
+RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@2")
+run_install --enable-engines
+RUN_ENV=()
+lacks "refused (non-zero exit)" "$RC" "0"
+eq ".env unchanged: still SANDBOX_MODE=docker, the app's credential kept" "$(same_env)" "same"
+eq "and nothing was started or recreated" "$(ups)" ""
+lacks "no credential is printed" "$OUT" "apptoken"
+
+echo "== EN-35 a step that fails after the move restarts the app the way .env now says =="
+docker_mode_install migrate-proxy-fails
+: >"$DOCKER_LOG"
+rm -f "$STATE/up-count.docker-socket-proxy"
+# The first start (the plane, before the move) works; the restart that drops the app's credential fails.
+RUN_ENV=(FAIL_UP_FROM=docker-socket-proxy@2)
+run_install --enable-engines
+RUN_ENV=()
+lacks "refused (non-zero exit)" "$RC" "0"
+contains "naming the proxy" "$OUT" "Could not restart docker-socket-proxy"
+contains "the move is kept in .env" "$(cat "$WORK/.env")" $'\nSANDBOX_MODE=broker'
+lacks "engines are not on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
+eq "the app is restarted last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+eq "and runs code on the broker, engines off" "$(app_env | grep -E '^(SANDBOX_MODE|HARNESS_ENGINE_RUNS)=' | sort | tr '\n' ' ')" \
+  "HARNESS_ENGINE_RUNS=false SANDBOX_MODE=broker "
+contains "saying so" "$OUT" "restarting the app that way, with coding engines off"
+lacks "no credential is printed" "$OUT" "apptoken"
+
+echo "== EN-36 any failure after the move recovers the app, whichever helper stops the run =="
+# The check of the restarted proxy fails (its second environment read): a die inside the lookup helper.
+docker_mode_install migrate-verify-fails
+rm -f "$STATE/inspect-count.c-docker-socket-proxy"
+: >"$DOCKER_LOG"
+RUN_ENV=(FAIL_INSPECT_FROM=docker-socket-proxy@2)
+run_install --enable-engines
+RUN_ENV=()
+lacks "refused (non-zero exit)" "$RC" "0"
+contains "naming the failed read" "$OUT" "Could not read how docker-socket-proxy was started (docker inspect failed)"
+eq "the app is restarted last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+eq "and runs code on the broker, engines off" "$(app_env | grep -E '^(SANDBOX_MODE|HARNESS_ENGINE_RUNS)=' | sort | tr '\n' ' ')" \
+  "HARNESS_ENGINE_RUNS=false SANDBOX_MODE=broker "
+# The lookup of the restarted proxy fails. A migrating run looks the proxy up twice in the snapshot, once in the plane's
+# health wait and then, after its restart, once to verify it: the 4th.
+docker_mode_install migrate-lookup-fails
+rm -f "$STATE/ps-count.docker-socket-proxy"
+: >"$DOCKER_LOG"
+RUN_ENV=(FAIL_PS_FROM=docker-socket-proxy@4)
+run_install --enable-engines
+RUN_ENV=()
+lacks "the restarted proxy's lookup fails: refused" "$RC" "0"
+eq "the restarted proxy's lookup fails: after its restart" "$(ups | grep -c 'docker-socket-proxy$')" "2"
+contains "the restarted proxy's lookup fails: naming it" "$OUT" "Could not read how docker-socket-proxy was started (docker compose ps failed)"
+eq "the restarted proxy's lookup fails: the app is restarted last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+eq "the restarted proxy's lookup fails: the app runs code on the broker, engines off" \
+  "$(app_env | grep -E '^(SANDBOX_MODE|HARNESS_ENGINE_RUNS)=' | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false SANDBOX_MODE=broker "
+# An exported HARNESS_ENGINE_RUNS=true that .env does not name: Compose would prefer it, so recovery writes off.
+docker_mode_install migrate-exported-on
+sed -i.bak '/^HARNESS_ENGINE_RUNS=/d' "$WORK/.env" && rm -f "$WORK/.env.bak"
+rm -f "$STATE/up-count.docker-socket-proxy"
+: >"$DOCKER_LOG"
+RUN_ENV=(HARNESS_ENGINE_RUNS=true FAIL_UP_FROM=docker-socket-proxy@2)
+run_install --enable-engines
+RUN_ENV=()
+lacks "exported on: refused" "$RC" "0"
+contains "exported on: .env says off" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+eq "exported on: the app runs with engines off" "$(app_env | grep '^HARNESS_ENGINE_RUNS=')" "HARNESS_ENGINE_RUNS=false"
+# A run that succeeds after the move does not run the recovery.
+docker_mode_install migrate-ok
+: >"$DOCKER_LOG"
+run_install --enable-engines
+eq "a move that succeeds: exits 0" "$RC" "0"
+lacks "and does not recover" "$OUT" "restarting the app that way, with coding engines off"
+contains "engines are on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
+
+echo "== EN-37 a proxy restart does not stand in for a broker restart =="
+new_install proxy-and-registry curl
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
+  >"$STATE/cenv.c-pipeshub-ai"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
+printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
+: >"$DOCKER_LOG"
+RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
+run_install --enable-engines
+RUN_ENV=()
+eq "exits 0" "$RC" "0"
+eq "the proxy, then the broker, then the app restart" "$(ups | tr '\n' '|')" \
+  "-d --no-deps docker-socket-proxy|-d --no-deps sandbox-broker|-d --no-deps pipeshub-ai|"
+contains "the broker allows the new names" "$(cat "$STATE/cenv.c-sandbox-broker")" "HARNESS_ENGINE_IMAGE_REGISTRY=$REG2"
 lacks "no credential is printed" "$OUT" "apptoken"
 
 echo "== static =="

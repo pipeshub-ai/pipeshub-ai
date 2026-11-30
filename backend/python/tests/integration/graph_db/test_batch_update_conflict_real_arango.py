@@ -3,7 +3,7 @@
 ``batch_update_nodes`` used to send ``ignoreErrors: true``, so the loser of a
 conflict got a quiet False and went on to commit the rest of its transaction.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_batch_update_conflict_real_arango.py -m integration
 """

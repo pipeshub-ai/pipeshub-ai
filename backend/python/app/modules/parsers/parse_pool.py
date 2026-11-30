@@ -664,6 +664,7 @@ async def submit_dedicated(
     size: int = 0,
     timeout: float | None = None,
     kind: object | None = None,
+    admission_timeout: float | None = None,
 ) -> T:
     """Run ``fn(*args)`` in a worker of the pool *spec* names, never in this process.
 
@@ -671,11 +672,13 @@ async def submit_dedicated(
     ``PARSE_LANES`` and ``PARSE_ADMISSION`` say: no other caller's job queues ahead of it, and it queues ahead of no
     one else's. Cancelling the awaiting coroutine kills the job's worker. Raises ``ParseWorkerError`` when this
     process has no workers (no governor, not POSIX), and as ``submit`` does when the worker dies or overruns.
+    *admission_timeout* bounds the wait for capacity on its own (``ParseAdmissionTimeout`` past it), so a caller with
+    a deadline can tell a job that never started from one that ran too long; it defaults to *timeout*.
     """
     if parse_pool_workers() <= 0:
         raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "no_worker")
     permit = class_pools.lane_permit(kind) if wiring.classes_enabled() else None
-    wait_s = timeout or _LANE_WAIT_S
+    wait_s = admission_timeout if admission_timeout is not None else timeout or _LANE_WAIT_S
     try:
         held = await reserve_or_adopt(permit, _lane_demand(kind, size), deadline_s=wait_s)
     except AdmissionTimeout as exc:
