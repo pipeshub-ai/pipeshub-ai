@@ -137,6 +137,20 @@ export function checkStartup(): void {
 }
 
 /**
+ * The edition this build writes on data it is the first to start on (`enforceDataEdition`, libs/config/data-edition.ts).
+ * Editions keep their configuration in different layouts, so a build reading another edition's data finds it empty.
+ */
+export const DATA_EDITION = 'community';
+
+/**
+ * Whether this build may start on data stamped with `stamp`. An edition that converts another's data on boot (an upgrade)
+ * accepts that edition here and rewrites the stamp itself once the data is converted. This build reads only its own.
+ */
+export function opensDataEditionOf(stamp: string): boolean {
+  return stamp === DATA_EDITION;
+}
+
+/**
  * How the key-value store turns a string value into the string it keeps, and back, given the value's key
  * (`KeyValueStoreService`): `encode` on every write of a string, `decode` on every read and watch of one; any other value is
  * kept and compared as given. `decode(encode(v))` must be `v`, and one stored string must always decode to the same string

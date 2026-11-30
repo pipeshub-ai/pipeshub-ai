@@ -58,6 +58,7 @@ import {
   isTelemetryEnabled,
 } from './libs/services/telemetry/telemetry-impl';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import { enforceDataEdition } from './libs/config/data-edition';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
 import {
   createStorageRouter,
@@ -377,6 +378,11 @@ export class Application {
 
       // Loads configuration
       const configurationManagerConfig = loadConfigurationManagerConfig();
+      // Before anything reads or writes settings: another edition's data would read as empty here.
+      await enforceDataEdition(
+        KeyValueStoreService.getInstance(configurationManagerConfig),
+        this.logger,
+      );
       // Once per process. Existing installs cannot change the key yet, so log and continue.
       if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {
         this.logger.error(
