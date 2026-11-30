@@ -86,9 +86,9 @@ class TestErrorPath:
         )
         assert result["errorDetail"] == "invalid Qwen3.8 reasoning_effort"
 
-    async def test_a_rejected_key_answers_with_the_providers_reason_beside_its_code(self) -> None:
-        """The web app words `auth_error` itself; `errorDetail` is what it shows after those words, so the person
-        sees what the provider said was wrong (here, the key), with the key itself masked."""
+    async def test_a_used_up_budget_answers_with_the_providers_reason_beside_its_code(self) -> None:
+        """The web app words the code itself; `errorDetail` is what it shows after those words, so the person sees
+        what the provider said was wrong (here, which limit), with links and account ids removed."""
         context = make_context()
         finalizer = AnswerFinalizer(context, CitationCollector(context))
         sink = _RecordingSink()
@@ -96,9 +96,31 @@ class TestErrorPath:
         result = await finalizer.run(
             agent_success=False,
             agent_error=(
-                "LLM call failed: OpenAI API error (complete): Error code: 401 - {'error': {'message': "
-                "'Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuvwxyz0123456789. You can find your "
-                "API key at https://platform.openai.com/account/api-keys.', 'type': 'invalid_request_error', "
+                "LLM call failed: OpenAI API error (complete): Error code: 429 - {'error': {'message': "
+                "'You exceeded your current quota for organization org-AbC123xyz, please check your plan and billing "
+                "details. See https://platform.openai.com/docs/guides/error-codes.', 'type': 'insufficient_quota'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "quota_exceeded"
+        assert result["answer"] == _USER_MESSAGES["quota_exceeded"]
+        assert result["errorDetail"].startswith("You exceeded your current quota")
+        assert "org-AbC123xyz" not in result["errorDetail"]
+        assert "platform.openai.com" not in result["errorDetail"]
+        completion = next(e["data"] for e in sink.events if e["event"] == "complete")
+        assert completion["errorDetail"] == result["errorDetail"]
+
+    async def test_a_rejected_key_answers_with_its_codes_words_alone(self) -> None:
+        """A provider can quote the rejected key back, in a shape no mask knows: the answer carries no detail."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: abc.def.ghi.', "
                 "'code': 'invalid_api_key'}}"
             ),
             event_sink=sink,
@@ -106,11 +128,7 @@ class TestErrorPath:
 
         assert result["errorCode"] == "auth_error"
         assert result["answer"] == _USER_MESSAGES["auth_error"]
-        assert result["errorDetail"].startswith("Incorrect API key provided")
-        assert "abcdefghijklmnopqrstuvwxyz0123456789" not in result["errorDetail"]
-        assert "platform.openai.com" not in result["errorDetail"]
-        completion = next(e["data"] for e in sink.events if e["event"] == "complete")
-        assert completion["errorDetail"] == result["errorDetail"]
+        assert "errorDetail" not in result
 
     async def test_a_passing_failure_carries_no_detail(self) -> None:
         context = make_context()

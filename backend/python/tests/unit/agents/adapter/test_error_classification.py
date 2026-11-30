@@ -311,16 +311,11 @@ def test_classify_exception_classifies_other_exceptions_by_text() -> None:
 
 class TestErrorDetail:
     """`error_detail`: the provider's own reason for a failure someone has to fix, which the web app shows beside its
-    words for the answer's code; nothing for a failure that waiting fixes."""
+    words for the answer's code; nothing for a failure that waiting fixes, nor for a rejected key."""
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
         [
-            (
-                "LLM call failed: Anthropic API error (complete): Error code: 401 - {'type': 'error', 'error': "
-                "{'type': 'authentication_error', 'message': 'invalid x-api-key'}}",
-                "invalid x-api-key",
-            ),
             (
                 "LLM call failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please "
                 "check your plan and billing details.', 'type': 'insufficient_quota'}}",
@@ -337,10 +332,10 @@ class TestErrorDetail:
                 "Budget has been exceeded! Current cost: 12.5, Max budget: 10.0",
             ),
             (
-                # Google's genai SDK words its errors `<status> <STATUS>. {...}`, and a bad key is a 400 there.
+                # Google's genai SDK words its errors `<status> <STATUS>. {...}`.
                 "LLM call failed: Gemini transport error (complete): 400 INVALID_ARGUMENT. {'error': {'code': 400, "
-                "'message': 'API key not valid. Please pass a valid API key.', 'status': 'INVALID_ARGUMENT'}}",
-                "API key not valid. Please pass a valid API key.",
+                "'message': 'Model gemini-9 is not found for API version v1beta.', 'status': 'INVALID_ARGUMENT'}}",
+                "Model gemini-9 is not found for API version v1beta.",
             ),
         ],
     )
@@ -355,7 +350,6 @@ class TestErrorDetail:
             "Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have exceeded rate limit.'}}",
             "Error code: 503 - {'error': {'message': 'The engine is currently overloaded on host 10.0.0.4'}}",
             "Request timed out after 30s",
-            "401 Unauthorized: invalid api key",  # no provider body to read a reason from
             "tool exploded",
             "",
             None,
@@ -366,15 +360,39 @@ class TestErrorDetail:
 
         assert error_detail(raw) is None
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "abc123def456ghi789",  # short
+            "abc.def.ghi.jkl",  # dotted
+            "abcdefghijklmnopqrstuvwx",  # letters only
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",  # a known shape
+        ],
+    )
+    def test_a_rejected_key_gives_none_whatever_its_answer_quotes(self, key: str) -> None:
+        """A provider can quote the key back in any shape, and only its value could be masked for sure: a rejected
+        key's answer keeps its code's words alone (the AI model check shows the provider's reason, masked by value)."""
+        from app.agents.agent_loop.error_classification import error_detail
+
+        for raw in (
+            f"Error code: 401 - {{'error': {{'message': 'Incorrect API key provided: {key}.', 'code': 'invalid_api_key'}}}}",
+            "LLM call failed: Anthropic API error (complete): Error code: 401 - {'type': 'error', 'error': "
+            f"{{'type': 'authentication_error', 'message': 'invalid x-api-key {key}'}}}}",
+            f"Error code: 403 - {{'error': {{'message': 'Permission denied for key {key}'}}}}",
+            "401 Unauthorized: invalid api key",
+        ):
+            assert classify_error(raw)[0] == "auth_error", raw
+            assert error_detail(raw) is None, raw
+
     def test_keys_links_and_account_ids_are_removed(self) -> None:
         from app.agents.agent_loop.error_classification import error_detail
 
         detail = error_detail(
-            "Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
-            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 for organization org-AbC123xyz. You can find your API key "
-            "at https://platform.openai.com/account/api-keys.', 'code': 'invalid_api_key'}}"
+            "Error code: 404 - {'error': {'message': 'The model gpt-9 does not exist or the request with "
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 for organization org-AbC123xyz has no access to it. See "
+            "https://platform.openai.com/docs/models.', 'code': 'model_not_found'}}"
         )
-        assert detail is not None and detail.startswith("Incorrect API key provided")
+        assert detail is not None and detail.startswith("The model gpt-9 does not exist")
         assert "abcdefghijklmnopqrstuvwxyz0123456789" not in detail
         assert "org-AbC123xyz" not in detail
         assert "https://" not in detail
@@ -390,22 +408,8 @@ class TestErrorDetail:
     def test_a_bare_key_the_provider_quotes_is_removed(self, key: str) -> None:
         from app.agents.agent_loop.error_classification import error_detail
 
-        detail = error_detail(f"Error code: 401 - {{'error': {{'message': 'Invalid API key: {key}.'}}}}")
-        assert detail == "Invalid API key: [redacted]."
-
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "abcdefghijklmnopqrstuvwx",  # letters only
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",  # letters only, mixed case
-            "abcd-efgh-ijkl-mnop-qrst",  # letters with separators
-        ],
-    )
-    def test_a_rejected_keys_answer_loses_a_key_of_any_shape(self, key: str) -> None:
-        from app.agents.agent_loop.error_classification import error_detail
-
-        detail = error_detail(f"Error code: 401 - {{'error': {{'message': 'Invalid API key: {key}.'}}}}")
-        assert detail == "Invalid API key: [redacted]."
+        detail = error_detail(f"Error code: 400 - {{'error': {{'message': 'Unrecognized request argument: {key}.'}}}}")
+        assert detail == "Unrecognized request argument: [redacted]."
 
     def test_a_bare_key_across_the_length_cap_leaves_no_fragment(self) -> None:
         """The key is masked in the whole message, before the cap: cut first, its first half would match nothing."""
@@ -413,7 +417,7 @@ class TestErrorDetail:
 
         key = "0123456789abcdef0123456789abcdef"
         lead = "word " * 44 + "abc "  # 224 characters of short words: the key starts across the cut
-        detail = error_detail(f"Error code: 401 - {{'error': {{'message': '{lead}{key} and more'}}}}")
+        detail = error_detail(f"Error code: 400 - {{'error': {{'message': '{lead}{key} and more'}}}}")
         assert detail is not None and len(detail) <= 240
         assert "0123456789abcdef" not in detail
         assert detail.startswith(lead + "[redacted]")
@@ -439,7 +443,7 @@ class TestErrorDetail:
     def test_a_long_reason_is_capped(self) -> None:
         from app.agents.agent_loop.error_classification import error_detail
 
-        detail = error_detail("Error code: 401 - {'error': {'message': '" + "bad key " * 100 + "'}}")
+        detail = error_detail("Error code: 400 - {'error': {'message': '" + "bad value " * 100 + "'}}")
         assert detail is not None and len(detail) <= 240 and detail.endswith("…")
 
 

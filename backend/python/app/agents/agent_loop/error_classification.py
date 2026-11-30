@@ -217,9 +217,6 @@ _BARE_KEY_RE = re.compile(
     r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
     r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{31,}\b"
 )
-# A rejected key's answer is where a provider quotes the key, in whatever shape it has (letters only, too): there
-# every run of 20+ letters, digits, `-` or `_` goes. Its words are short; a model name it names goes with them.
-_AUTH_KEY_RE = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9_-]{19,}\b")
 _MAX_PROVIDER_MESSAGE_LEN = 240
 # Provider account metadata that has no business in front of an end user:
 # OpenAI-style organization/project ids ("in organization org-abc123 on
@@ -340,13 +337,15 @@ def classify_error(error_msg: str) -> tuple[str, str]:
     return error_code, _USER_MESSAGES[error_code]
 
 
-# Failures someone has to fix in the model's settings or its provider account: a rejected key, an account out of
-# credit, a model the endpoint doesn't have, a request the model refuses, a usage limit or model access the
-# gateway enforces, or a refusal nothing here recognises. The provider's own words say exactly which, so the
-# answer carries them beside its code. A passing failure (rate limit, provider outage, timeout) carries none:
-# waiting fixes it, and its text changes from call to call.
+# Failures someone has to fix in the model's settings or its provider account: an account out of credit, a model
+# the endpoint doesn't have, a request the model refuses, a usage limit or model access the gateway enforces, or a
+# refusal nothing here recognises. The provider's own words say exactly which, so the answer carries them beside
+# its code. A passing failure (rate limit, provider outage, timeout) carries none: waiting fixes it, and its text
+# changes from call to call. Nor does a rejected key (`auth_error`): a provider can quote the key back in any shape,
+# and only its value, which is not known here, could be masked for sure. Its code already says the key was
+# rejected, and the AI model check in Workspace → AI Models shows the provider's reason with the configured
+# credentials masked by value.
 _DETAIL_CODES = frozenset({
-    "auth_error",
     "quota_exceeded",
     "model_not_found",
     "invalid_request",
@@ -361,20 +360,15 @@ def error_detail(error_msg: str | None) -> str | None:
     """The provider's own reason for a failure an admin has to fix, for the answer's `errorDetail`.
 
     The web app words an error answer from its code, in the reader's language; this is what it shows beside
-    those words, so the person sees why (`Incorrect API key provided`, `Budget has been exceeded`). Read only
+    those words, so the person sees why (`Budget has been exceeded`, `The model gpt-9 does not exist`). Read only
     from the provider's error body (its `error.message`), with links, keys (a bare one too) and account ids
-    removed and the length capped. ``None`` for a passing failure, or when the body has no message.
+    removed and the length capped. ``None`` for a passing failure, a rejected key, or a body with no message.
     """
     if not error_msg:
         return None
-    code = classify_error(error_msg)[0]
-    if code not in _DETAIL_CODES:
+    if classify_error(error_msg)[0] not in _DETAIL_CODES:
         return None
-    return _extract_provider_message(
-        error_msg,
-        payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE),
-        mask=_AUTH_KEY_RE if code == "auth_error" else _BARE_KEY_RE,
-    )
+    return _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE), mask=_BARE_KEY_RE)
 
 
 def _status_phrase(status_code: int) -> str | None:
