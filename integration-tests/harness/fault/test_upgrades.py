@@ -309,9 +309,14 @@ def test_ru4a_a_rolling_deploy_under_load_stalls_no_stream_past_the_bound(
 
 
 # CH-15: the deploy the test scenarios name, with 100 sessions active when it starts: admitted together, each run's
-# model calls slow enough that none is done when the roll begins, and well inside a worker's 45 s drain.
+# model calls slow enough that none is done when the roll begins (three of them, after a few seconds of admission),
+# and each one short enough to finish inside a worker's drain. The drain (DRAIN_S, 30 s in app.harness.worker.claimer)
+# waits for the boundary in progress, then cancels and releases the attempt, so a call that began as the worker got
+# SIGTERM and takes the whole drain is asked for again by the next worker: at least once, by design (drain_timeout
+# expects it). A 30 s call made that the outcome for any run claimed as the roll began; half the drain leaves room
+# for a loaded runner.
 ROLL_SESSIONS = 100
-ROLL_100_MODEL_DELAY_S = 30
+ROLL_100_MODEL_DELAY_S = 15
 # A person holds at most 10 active runs (ADMISSION_QUOTAS.activeRunsPerUser) and an org 200: 100 sessions are ten
 # people's, so each is admitted at once rather than waiting for one person's earlier runs to end.
 ROLL_PEOPLE = tuple(f"66f6a6a6a6a6a6a6a6a6{index:04x}" for index in range(0xd0, 0xd0 + 10))
