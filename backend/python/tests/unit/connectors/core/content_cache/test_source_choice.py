@@ -689,7 +689,7 @@ def _bare_sync() -> object:
     sync._stall_factor, sync._kill_bps, sync._retry_bps, sync._held_listing, sync._size_kb = {}, {}, {}, {}, {}
     sync._dead, sync._given_first_byte = {}, {}
     sync.rates = _seen()  # a healthy account: first bytes under half a second for small repositories
-    sync._last_paths = {}
+    sync._last_paths = {KEY: 1000}  # a repository listed before: the tests below are about its limits
     return sync
 
 

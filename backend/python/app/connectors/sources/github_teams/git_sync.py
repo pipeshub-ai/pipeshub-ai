@@ -142,6 +142,9 @@ _HEARTBEATS = HeartbeatWatcher()
 DELTA_BOOTSTRAP: Final = DeltaRates(delta_per_path_s=0.02, full_listing_s=10.0, full_per_path_s=0.0002)
 # The size assumed for a repository this account has never listed (replaced by the median of the ones it has).
 _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
+# A listing's bytes over the repository's size as the API reports it (KB) until this account has shown its own: live, Chromium
+# 0.28, linux 0.52, flask 1.15 B per KB; a prior like the others, replaced by what the account's listings show.
+_PRIOR_LISTING_BYTES_PER_KB: Final = 2.0
 _PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 bytes a path (linux, chromium); until one is seen
 _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
 class _Stalled:
@@ -369,6 +372,8 @@ class GitSync:
             self.rates.observe("paths_per_kb", entries / self._size_kb[key])
         if fetch is not None:
             size = self._size_kb.get(key)
+            if size and entries > 0 and fetch.bytes_received > 0:
+                self.rates.observe("listing_bytes_per_kb", fetch.bytes_received / size)
             if size and fetch.first_progress_s is not None:
                 typical = self.rates.estimate("connect_s", fetch.first_progress_s, PER_UNIT_QUANTILE)
                 # a first byte within SLACK times the typical latency is latency, not the server enumerating the repository
@@ -444,9 +449,11 @@ class GitSync:
             kill_bps=self._retry_bps.get("listing"), size_kb=self._size_kb.get(key) if first_listing else None,
             first_listing=first_listing,
         )
-        if first_listing:
+        if first_listing and self._size_kb.get(key):
             # the repository's own growth never goes above the slowest honest first listing the priors measure for its size
-            worst = SLACK * (expected / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
+            size = self._size_kb[key]
+            from_size = size * self.rates.estimate("listing_bytes_per_kb", _PRIOR_LISTING_BYTES_PER_KB, 0.5)
+            worst = SLACK * (max(expected, from_size) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
             cap = max(SLACK * PRIOR_FIRST_BYTE_S, worst)
             limits = limits._replace(first_byte_s=min(limits.first_byte_s, cap))
         return limits

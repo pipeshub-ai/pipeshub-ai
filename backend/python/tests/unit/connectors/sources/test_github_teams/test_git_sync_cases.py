@@ -681,9 +681,11 @@ async def test_a_kill_teaches_the_shared_history_nothing_and_a_dead_host_stays_b
         g._learn_listing_stall()
         g._dead_on_first_listing(dead, git_cli.GitFailure("stalled", "first_byte"))
     assert {k: list(v) for k, v in g.rates.to_dict().items()} == history_before, "a kill taught the shared history"
+    g._stall_factor.clear()  # the factor every listing shares is not the history: it is eased by any finished listing
     assert g._listing_limits(healthy).first_byte_s == pytest.approx(healthy_before), "a dead host raised another repository's limit"
     expected = g._listing_limits(dead).expected_bytes
-    worst = 2 * (expected / 1e6 + 12.5)
+    from_size = _CHROMIUM_KB * g.rates.estimate("listing_bytes_per_kb", 2.0, 0.5)  # the listing's bytes the repository's size implies
+    worst = 2 * (max(expected, from_size) / 1e6 + 12.5)
     assert max(waits) <= max(25.0, worst) + 1e-6 and waits[-1] == waits[-2], f"the dead host's wait is unbounded: {waits}"
 
 
@@ -711,3 +713,16 @@ async def test_a_slow_honest_host_gets_git_for_a_repository_without_a_size_by_it
     key = _first_listing_account(g, per_kb_history=False, sized=False)
     out = _syncs_until_git(g, key, 40.0, others=True)
     assert out[-1].startswith("ok") and len([o for o in out if o.startswith("killed")]) <= 2, out
+
+
+async def test_a_first_listings_wait_never_exceeds_the_priors_slowest_honest_case_for_its_size(rig: SyncRig) -> None:
+    """R9-1: even when the history's seconds per KB would price a 69 GB repository at hours, the first listing's wait stops at the
+    slowest honest first listing the priors measure for that size."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=False)
+    for _ in range(4):
+        g.rates.observe("first_byte_per_kb_s", 1e-5)  # a slow server at small sizes: 690 s priced for this repository
+    expected = g._listing_limits(key).expected_bytes
+    from_size = _CHROMIUM_KB * g.rates.estimate("listing_bytes_per_kb", 2.0, 0.5)
+    assert g._listing_limits(key).first_byte_s <= 2 * (max(expected, from_size) / 1e6 + 12.5) + 1e-6
