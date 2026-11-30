@@ -1924,7 +1924,15 @@ class RedisVectorService(IVectorDBService):
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise
-        await self._confirm_complete_after_read(idx, query)
+        try:
+            await self._confirm_complete_after_read(idx, query)
+        except BaseException:
+            # The caller never sees the reply, so a cursor it opened would stay until its idle timeout: close it here.
+            cursor = parse_aggregate_rows(reply)[1] if command == "FT.AGGREGATE" and "WITHCURSOR" in args else 0
+            if cursor:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self.client.execute_command("FT.CURSOR", "DEL", idx, cursor))  # type: ignore
+            raise
         return reply
 
     async def _refuse_if_unknown_field(self, idx: str, error: ResponseError, *queries: str) -> None:
