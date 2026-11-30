@@ -2358,6 +2358,7 @@ index conversation.semantic_searches_by_user on conversation.semantic_searches u
 index conversation.semantic_searches_pkey on conversation.semantic_searches unique=true exclusion=false valid=true def=5afcff0ea8f2d669186c57738eb82fd3
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
+index graph.edges_by_record_group on graph.edges unique=false exclusion=false valid=true def=33f674737139479554d2cc97415d4063
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
 index graph.edges_external_by_app on graph.edges unique=false exclusion=false valid=true def=ed1d4438b02855e755e3dbee88c49050
 index graph.edges_external_by_holder on graph.edges unique=false exclusion=false valid=true def=793e6407deff782124890e80ac8380c9

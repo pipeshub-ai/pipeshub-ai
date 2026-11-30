@@ -1978,6 +1978,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
+        # The code graph's build counter restarts above the highest generation of a repo's edges (``max_edge_generation``):
+        # a seek on the repo's group, not a scan of every link of every organisation.
+        indexes.append("CREATE INDEX code_link_group IF NOT EXISTS FOR ()-[r:RECORD_LINK]-() ON (r.recordGroupId)")
         return indexes
 
     def _generate_fulltext_indexes(self) -> list[str]:

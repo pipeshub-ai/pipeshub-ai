@@ -17,7 +17,7 @@ import os
 import time
 from unittest.mock import MagicMock
 
-ORG, GROUP = "org-probe", "repo-big"
+ORG, GROUP = "0123456789abcdef01234567", "repo-big"
 SOURCE = "code_graph"
 
 
@@ -96,10 +96,10 @@ async def postgres(url: str, n: int, index: bool) -> dict:
         c.execute("DELETE FROM graph.edges WHERE org_id = %s", (ORG,))
         c.execute("ALTER TABLE graph.edges DISABLE TRIGGER USER")
         c.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
-            SELECT %s, 'nodeRelations', 'blocks', 'p' || (i % 2000), 'blocks', 'p' || ((i * 7 + 1) % 2000), 'c' || i,
-                   jsonb_build_object('source', %s, 'orgId', %s, 'recordGroupId', CASE WHEN i % 2 = 0 THEN %s ELSE 'other-' || (i % 50) END,
-                                      'buildGeneration', i % 100, 'relationshipType', 'CALLS')
-            FROM generate_series(0, %s) i""", (ORG, SOURCE, ORG, GROUP, 2 * n - 1))
+            SELECT %s::text, 'nodeRelations', 'blocks', 'p' || (i %% 2000), 'blocks', 'p' || ((i * 7 + 1) %% 2000), 'c' || i,
+                   jsonb_build_object('source', %s::text, 'orgId', %s::text, 'recordGroupId', CASE WHEN i %% 2 = 0 THEN %s::text ELSE 'other-' || (i %% 50) END,
+                                      'buildGeneration', i %% 100, 'relationshipType', 'CALLS')
+            FROM generate_series(0, %s::int) i""", (ORG, SOURCE, ORG, GROUP, 2 * n - 1))
         if index:
             c.execute("CREATE INDEX IF NOT EXISTS edges_by_group ON graph.edges (org_id, coll, (doc->>'recordGroupId')) WHERE doc ? 'buildGeneration'")
         c.execute("ANALYZE graph.edges")

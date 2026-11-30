@@ -11,6 +11,7 @@ ARANGO_IT_URL/ARANGO_IT_PASSWORD). What it pins:
 
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -339,3 +340,34 @@ async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generatio
     assert after == 4, f"{path}: the generation went back to {after}"
     await build(repo, generation=after)
     assert {e["buildGeneration"] for e in await _edge_docs(repo)} == {4}
+
+
+async def test_the_generation_statement_seeks_an_index_not_a_scan(repo: _Repo) -> None:
+    """``max_edge_generation`` runs after every full sync, on the repo's edges at Chromium scale: its plan must seek the repo's
+    group (a scan reads every link of every organisation). Neo4j: a relationship index seek; ArangoDB: an IndexNode."""
+    await _bounded(repo)
+    if repo.backend == "neo4j":
+        driver = repo.graph.client.driver
+        async with driver.session() as session:
+            result = await session.run(
+                "EXPLAIN MATCH ()-[rel:RECORD_LINK]->() WHERE rel.source = $s AND rel.orgId = $o AND rel.recordGroupId = $g "
+                "RETURN max(coalesce(rel.buildGeneration, 0)) AS generation", {"s": CODE_GRAPH_SOURCE, "o": repo.org_id, "g": repo.group_id})
+            summary = await result.consume()
+        operators: list[str] = []
+
+        def walk(plan: dict) -> None:
+            operators.append(plan["operatorType"])
+            for child in plan.get("children", []):
+                walk(child)
+        walk(summary.plan)
+        assert any("RelationshipIndexSeek" in op for op in operators), operators
+    else:
+        import aiohttp
+        base = os.environ["ARANGO_IT_URL"].rstrip("/") + "/_db/code_graph_it"
+        async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass"))) as http:
+            async with http.post(base + "/_api/explain", json={
+                    "query": f"FOR edge IN {RELATIONS} FILTER edge.source == @s AND edge.orgId == @o AND edge.recordGroupId == @g "
+                             "COLLECT AGGREGATE top = MAX(edge.buildGeneration || 0) RETURN top",
+                    "bindVars": {"s": CODE_GRAPH_SOURCE, "o": repo.org_id, "g": repo.group_id}}) as response:
+                plan = await response.json()
+        assert "IndexNode" in [node["type"] for node in plan["plan"]["nodes"]], plan["plan"]["nodes"]
