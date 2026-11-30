@@ -4092,9 +4092,12 @@ ROCKSDB
 # Runs it in the probe: returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the storage could not be
 # inspected (the exec, or any scan in it, failed), which is not "none": 1.17 cannot open storage 1.16 has not moved off
 # RocksDB.
+# The scan gets what is left of the step, like the HTTP probes: a slow or stalled find cannot hold the step past its
+# deadline, and one that runs out of time fails (2), which the step treats as not yet inspected.
 qdrant_probe_rocksdb_state() {
-  local state
-  state="$(docker exec "$(qdrant_probe_name)" sh -c "${QDRANT_ROCKSDB_STATE}"'
+  local state secs
+  secs="$(qdrant_probe_request_secs)" || return 2
+  state="$(docker exec "$(qdrant_probe_name)" timeout "$secs" sh -c "${QDRANT_ROCKSDB_STATE}"'
 storage=/qdrant/storage
 rocksdb_state' 2>/dev/null)" || return 2
   case "$state" in

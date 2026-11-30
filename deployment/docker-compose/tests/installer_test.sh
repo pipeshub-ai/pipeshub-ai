@@ -1782,7 +1782,9 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
   eval "$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1} g{print} g&&/^\)"$/{exit}' "$INNER_INSTALLER")"
   eval "$(extract_fn qdrant_probe_rocksdb_state "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_request_secs "$INNER_INSTALLER")"
   eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  QDRANT_STEP_DEADLINE=""; QDRANT_PROBE_REQUEST_SECS=30
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
   # A wall-clock deadline: short, since sleep is a no-op here and a step that never finishes spins until it.
   PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
@@ -1800,7 +1802,10 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
         if [[ "${EXEC:-real}" == fail ]] || { [[ "${EXEC:-real}" == fail-once ]] && [[ ! -e "$TMP_ROOT/rocks.failed" ]] && : >"$TMP_ROOT/rocks.failed"; }; then
           return 1
         fi
-        sh -c "${5//\/qdrant\/storage/$TREE}" ;;
+        # docker exec <probe> timeout <secs> sh -c <script>: the time the scan was given, then the script itself.
+        [[ "$3" == timeout ]] && echo "$4" >>"$TMP_ROOT/rocks.timeouts"
+        local script="${*: -1}"
+        sh -c "${script//\/qdrant\/storage/$TREE}" ;;
     esac
     return 0
   }
@@ -1823,6 +1828,16 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   failbin="$TMP_ROOT/rocks-failbin"; mkdir -p "$failbin"
   printf '#!/bin/sh\ncase "$*" in *-maxdepth*) exit 2 ;; esac\nexec %s "$@"\n' "$(command -v find)" >"$failbin/find"; chmod +x "$failbin/find"
   check_exact "a RocksDB log scan that fails is not taken as drained" "$(PATH="$failbin:$PATH" step 1.16.3)" "rc=1 .v 1.16.3 "
+  # The scan is bounded by what is left of the step, as the HTTP probes are, and does not run once none is left.
+  rm -rf "$TREE"; mkdir -p "$TREE"; : >"$TMP_ROOT/rocks.timeouts"
+  step 1.16.3 >/dev/null
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given >= 1 && given <= QDRANT_STEP_READY_SECS )) \
+    && pass "the RocksDB scan runs under timeout, within the step's time left" \
+    || fail "the RocksDB scan runs under timeout, within the step's time left (got '${given}')"
+  : >"$TMP_ROOT/rocks.timeouts"
+  spent="$(QDRANT_STEP_DEADLINE=$(( SECONDS - 1 )); qdrant_probe_rocksdb_state; echo "rc=$?")"
+  check_exact "with no time left it reports not inspected, without scanning" "$spent $(wc -l <"$TMP_ROOT/rocks.timeouts" | tr -d ' ')" "rc=2 0"
 )
 
 echo "== The installer and the storage guard finish 1.16 by the same rule (one rocksdb_state) =="
