@@ -9,8 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tests.support.neo4j_walk_fake import WalkClient
-
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.common.utils import (
@@ -18,6 +16,7 @@ from app.services.graph_db.common.utils import (
     ENTITY_CANDIDATE_SCAN_CAP,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 def _provider(rows: list[dict] | Exception | None = None) -> Neo4jProvider:

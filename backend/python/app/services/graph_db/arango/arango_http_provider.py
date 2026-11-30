@@ -202,6 +202,11 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.chunk_budget import (
+    ARANGO_BYTES_PER_KEY,
+    arango_budget_bytes,
+    chunk_keys,
+)
 from app.services.graph_db.common.full_sync_unlink import (
     FULL_SYNC_EDGE_COLLECTIONS,
     split_unseen_by_window,
@@ -223,6 +228,7 @@ from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     aql_team_grant_role,
 )
+from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
@@ -349,8 +355,6 @@ from app.services.graph_db.vector_membership_queries import (
     build_page_records_for_vector_membership_backfill_aql,
     can_use_membership_cleanup,
 )
-from app.services.graph_db.common.chunk_budget import ARANGO_BYTES_PER_KEY, arango_budget_bytes, chunk_keys
-from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.utils import error_class
 from app.utils.db_query_log import expecting
 from app.utils.env_config import env_seconds
@@ -4636,7 +4640,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "nodes": arango_nodes
             }
 
-            aql_query = f"""
+            aql_query = """
                 FOR doc IN @nodes
                     FILTER DOCUMENT(@@collection, doc._key) != null
                     UPDATE doc IN @@collection
@@ -5528,7 +5532,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # `id` has to be projected back out of `_key`, or a caller asking
             # for it gets null and cannot key results to what it requested.
             projected = ", ".join(
-                f"id: doc._key" if f == "id" else f"{f}: doc.{f}"
+                "id: doc._key" if f == "id" else f"{f}: doc.{f}"
                 for f in return_fields
             )
             return_expr = "{" + projected + "}"
@@ -5768,7 +5772,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return self._uncounted_chunk
         try:
             memory = await self.http_client.physical_memory_bytes()
-        except Exception as e:  # noqa: BLE001 - the server would not say: the fallback chunk is exact too, only less tuned
+        except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_uncounted_chunk_size")
             memory = None
         return chunk_keys(arango_budget_bytes(memory), ARANGO_BYTES_PER_KEY)
@@ -14520,7 +14524,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return {
                     "success": False,
                     "code": 403,
-                    "reason": f"You do not have permission to access this knowledge base"
+                    "reason": "You do not have permission to access this knowledge base"
                 }
             # Retired roles read as READER, so only OWNER and WRITER delete.
             if user_role not in ("OWNER", "WRITER"):

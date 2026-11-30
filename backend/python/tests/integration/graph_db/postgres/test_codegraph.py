@@ -10,6 +10,7 @@ import contextvars
 import logging
 import os
 import uuid
+from typing import Any
 
 import pytest
 
@@ -283,12 +284,12 @@ async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(pg_db, m
         def __init__(self, tx) -> None:
             self.tx = tx
 
-        def __getattr__(self, name):
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
             attr = getattr(self.tx, name)
             if name not in ("fetch", "fetchval", "fetchrow", "execute"):
                 return attr
 
-            async def call(sql, *args, **kwargs):
+            async def call(sql: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
                 sent.append(max([len(a) for a in args if isinstance(a, (list, tuple))] or [0]))
                 return await attr(sql, *args, **kwargs)
             return call

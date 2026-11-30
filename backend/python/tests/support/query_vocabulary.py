@@ -21,6 +21,10 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ROOT = Path(__file__).resolve().parents[2] / "app" / "services" / "graph_db"
 LISTING = Path(__file__).with_name("query_vocabulary.json")
@@ -37,9 +41,9 @@ CONSTANT = re.compile(r"^(self\.|cls\.)?_*[A-Z][A-Z0-9_]*(\.[A-Z_][A-Z0-9_]*)*(\
 OPEN_FOR_NQ = {"get_records_by_status"}
 
 
-def _walk(tree: ast.AST):
+def _walk(tree: ast.AST) -> Iterator[tuple[ast.AST, ast.AST | None]]:
     """(node, enclosing function node or None) for every node."""
-    def go(node, fn):
+    def go(node: ast.AST, fn: ast.AST | None) -> Iterator[tuple[ast.AST, ast.AST | None]]:
         for child in ast.iter_child_nodes(node):
             inner = child if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
             yield child, inner
@@ -66,7 +70,7 @@ def _is_clamped(fn: ast.AST | None, expr: ast.expr) -> bool:
     return CONSTANT.match(ast.unparse(expr)) is not None
 
 
-def interpolations(path: Path):
+def interpolations(path: Path) -> Iterator[tuple[int, str, str, str, str, ast.AST | None]]:
     """(line, function name, expression, text before, text after, function node) for each value in a query-looking f-string."""
     for node, fn in _walk(ast.parse(path.read_text())):
         if not isinstance(node, ast.JoinedStr):
@@ -89,7 +93,7 @@ def violations() -> list[str]:
     known = listing()
     found: list[str] = []
     for name in FILES:
-        for line, fn_name, expr, before, after, fn in interpolations(ROOT / name):
+        for line, fn_name, expr, before, _after, fn in interpolations(ROOT / name):
             if fn_name in OPEN_FOR_NQ:
                 continue
             where = f"{name}:{line} ({fn_name}) {{{expr}}}"
@@ -111,7 +115,7 @@ def violations() -> list[str]:
 def regenerate() -> None:
     out: dict[str, dict[str, list[str]]] = {}
     for name in FILES:
-        for _line, fn_name, expr, before, _after, fn in interpolations(ROOT / name):
+        for _line, fn_name, expr, before, _after, _fn in interpolations(ROOT / name):
             if fn_name in OPEN_FOR_NQ or PAGING.search(before) or PATH_BOUND.search(before) or CONSTANT.match(expr) or before.endswith(("'", '"')):
                 continue
             out.setdefault(name, {}).setdefault(fn_name, [])

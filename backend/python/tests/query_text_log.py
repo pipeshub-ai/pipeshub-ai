@@ -51,7 +51,7 @@ def install() -> None:
     # The query log names the caller as the first frame outside the client's own module, so the wrapper must live in that module's
     # namespace or it would be named as the caller of every statement (tests/integration/graph_db/test_query_log_real_backends.py).
     namespace = {"__name__": original.__module__, "original": original, "seen": seen, "path": path, "json": json, "origin": _origin}
-    exec(  # noqa: S102 - a fixed template, no input
+    exec(
         "async def logged(self, query, *args, **kwargs):\n"
         "    if isinstance(query, str) and query not in seen:\n"
         "        seen.add(query)\n"

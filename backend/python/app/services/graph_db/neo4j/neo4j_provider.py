@@ -60,7 +60,11 @@ from app.services.graph_db.common.inheritance_walk import (
     walk_inheritance,
 )
 from app.services.graph_db.common.query_shape import clamp_hops
-from app.services.graph_db.common.uncalled_scan import DEFAULT_CHUNK, Candidate, find_uncalled
+from app.services.graph_db.common.uncalled_scan import (
+    DEFAULT_CHUNK,
+    Candidate,
+    find_uncalled,
+)
 from app.services.graph_db.common.utils import record_status_field
 from app.utils.db_query_log import expecting
 
@@ -4417,8 +4421,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             label = collection_to_label(CollectionNames.BLOCKS.value)
             rel_type = Neo4jRelationshipType.RECORD_LINK.value
             where = (
-                f"b.orgId = $orgId AND b.connectorId = $connectorId AND b.kind IN $kinds AND b.recordId IN $records "
-                f"AND ($after IS NULL OR b.id > $after)"
+                "b.orgId = $orgId AND b.connectorId = $connectorId AND b.kind IN $kinds AND b.recordId IN $records "
+                "AND ($after IS NULL OR b.id > $after)"
             )
             callers = f"(caller)-[e:{rel_type}]->(b) WHERE e.relationshipType IN $relations"
             base = {"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids, "relations": relations}

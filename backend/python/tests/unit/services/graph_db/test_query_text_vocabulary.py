@@ -12,6 +12,8 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 
 from __future__ import annotations
 
+import contextlib
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -60,24 +62,24 @@ async def test_depth_statements_have_a_bounded_number_of_texts(method: str) -> N
     texts: set[str] = set()
     errors: set[str] = set()
 
-    async def run(query, *args, **kwargs):  # noqa: ANN001
+    async def run(query: str, *args: Any, **kwargs: Any) -> list:  # noqa: ANN401
         texts.add(query)
         return []
 
     provider.client = MagicMock()
     provider.client.execute_query = AsyncMock(side_effect=run)
     for depth in [-1, 100, 101, 1000, 10**6, 10**9]:
-        ids = dict(connector_id="c", org_id="o", depth=depth)
+        ids = {"connector_id": "c", "org_id": "o", "depth": depth}
         first = "record_group_id" if method == "get_records_by_record_group" else "parent_record_id"
         try:
             await getattr(provider, method)(**{first: "x"}, **ids)
-        except Exception as exc:  # noqa: BLE001 - only the texts sent matter here
+        except Exception as exc:
             errors.add(repr(exc)[:200])
     assert len(texts) == 1, f"{errors} {len(texts)} texts for 6 depths that all mean the ceiling: the depth reaches the text unclamped"
 
 
 def _client(texts: set[str]) -> MagicMock:
-    async def run(query, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+    async def run(query: str, *args: Any, **kwargs: Any) -> list:  # noqa: ANN401
         texts.add(query)
         return []
 
@@ -108,10 +110,8 @@ async def test_the_statement_text_does_not_depend_on_the_values_it_is_asked_abou
         texts: set[str] = set()
         provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
         provider.client = _client(texts)
-        try:
+        with contextlib.suppress(Exception):
             await CALLS[name](provider, value)
-        except Exception:  # noqa: BLE001, S110 - only the texts sent matter here
-            pass
         sets.append(texts)
     assert sets[0], f"{name} sent no statement: the call is not reaching the client seam"
     assert sets[0] == sets[1] == sets[2], f"{name}: the text changes with the values"

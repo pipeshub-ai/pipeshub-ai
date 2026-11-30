@@ -10,7 +10,6 @@ import json
 import logging
 import re
 from contextlib import contextmanager
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from app.config.constants.arangodb import CollectionNames
@@ -18,8 +17,12 @@ from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id
 from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
+from app.services.graph_db.common.chunk_budget import (
+    POSTGRES_BYTES_PER_KEY,
+    chunk_keys,
+    postgres_budget_bytes,
+)
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
-from app.services.graph_db.common.chunk_budget import POSTGRES_BYTES_PER_KEY, chunk_keys, postgres_budget_bytes
 from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
 from app.services.graph_db.postgres.base import (
@@ -39,7 +42,7 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Sequence
 
     from app.core.db import Tx
 
@@ -683,7 +686,7 @@ class CodeGraphMixin(PgBase):
             return self._uncounted_chunk
         try:
             work_mem = await self._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
-        except Exception as e:  # noqa: BLE001 - not readable: the fallback chunk is exact too, only less tuned
+        except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_uncounted_chunk_size")
             work_mem = None
         return chunk_keys(postgres_budget_bytes(work_mem), POSTGRES_BYTES_PER_KEY)

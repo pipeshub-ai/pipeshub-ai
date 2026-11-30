@@ -18,7 +18,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -469,7 +469,7 @@ def _record_statements(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> list[int
         client, name, key = repo.graph.client, "execute_query", "parameters"
     original = getattr(client, name)
 
-    async def recording(query, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+    async def recording(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         params = kwargs.get(key)
         if params is None and len(args) >= 1:
             params = args[0]
@@ -1012,7 +1012,7 @@ async def _statement_texts(request: pytest.FixtureRequest, monkeypatch: pytest.M
     async with _connected_repo(request, monkeypatch, files) as repo:
         original = repo.graph.client.execute_query
 
-        async def recording(query, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        async def recording(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             texts.add(query)
             return await original(query, *args, **kwargs)
 
