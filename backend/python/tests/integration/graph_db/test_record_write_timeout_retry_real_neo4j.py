@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -96,14 +97,28 @@ class _Env:
         return await self.provider.get_document(record_id, CollectionNames.RECORDS.value)
 
 
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h|d)")
+_DURATION_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
 def _seconds(value: object) -> float:
-    """A Neo4j duration setting ('10s', '2m', '0s' for none) in seconds."""
+    """A Neo4j duration setting in seconds: ``10s``, ``2m``, and the compound form ``SHOW SETTINGS`` prints (``1s500ms``). ``0s`` is no limit (0.0).
+    A value that is not a duration fails the test, not "no limit": that would skip the check this exists for."""
     text = str(value).strip().lower()
-    units = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
-    for unit in ("ms", "s", "m", "h"):
-        if text.endswith(unit) and text[: -len(unit)].replace(".", "", 1).isdigit():
-            return float(text[: -len(unit)]) * units[unit]
-    return 0.0
+    parts = _DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text.replace(" ", ""):
+        pytest.fail(f"cannot read the server's lock acquisition timeout {value!r} as a duration")
+    return sum(float(n) * _DURATION_UNITS[u] for n, u in parts)
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("10s", 10.0), ("1s500ms", 1.5), ("2m", 120.0), ("1h2m3s", 3723.0), ("0s", 0.0), ("250ms", 0.25)])
+def test_a_neo4j_duration_is_read_whole_including_the_compound_form(text: str, seconds: float) -> None:
+    assert _seconds(text) == pytest.approx(seconds)
+
+
+def test_a_value_that_is_not_a_duration_fails_rather_than_meaning_no_limit() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _seconds("soon")
 
 
 @pytest.fixture
