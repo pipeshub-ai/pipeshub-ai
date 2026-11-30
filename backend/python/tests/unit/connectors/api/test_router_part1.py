@@ -1922,7 +1922,7 @@ class TestGetConnectorInstanceConfig:
         })
 
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=Exception("not found"))
+        config_service.get_config = AsyncMock(return_value=None)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
@@ -3084,14 +3084,14 @@ class TestStreamRecordInternal:
             "app.connectors.api.router.generate_jwt", new_callable=AsyncMock, return_value="jwt-tok"
         ) as mock_generate_jwt:
             with patch(
-                "app.connectors.api.router.make_api_call",
+                "app.connectors.api.router.relay_stored_file",
                 new_callable=AsyncMock,
-                return_value={"data": b"file-data"},
+                return_value=Response(content=b"file-data"),
             ):
                 result = await stream_record_internal(
                     request, "rec-1", gp, config_service, claims=self._CLAIMS
                 )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-data"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )

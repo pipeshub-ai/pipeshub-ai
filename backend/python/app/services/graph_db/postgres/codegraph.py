@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id
+from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
@@ -173,13 +174,17 @@ _HOP_PAGE_WHOLE_KEY_SQL = """/* pipeshub:graph.get_neighbors_for_nodes_by_relati
 # With few statistics, or a cursor whose range the planner cannot size, a scan of the edges (or a bitmap of them) and a sort can look cheaper than the ordered index and a page: both are off for
 # the page, and so is a parallel scan (a page is a few rows). The plan is the generic one from the first run (planned once per connection, not on every call; it is as good as a plan for the values,
 # see the test of it). The sort left is the incremental one over the index's order (an expression of the document cannot be an index column under row-level security).
-# The statement returns the four settings as they were, and a page read in a caller's transaction puts them back (``_HOP_RESTORE``); in a unit of its own they end with it.
-_HOP_PROFILE = ("/* pipeshub:graph.hop_page_profile */ SELECT w.b, w.s, w.p, w.m, set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), "
-                "set_config('max_parallel_workers_per_gather', '0', true), set_config('plan_cache_mode', 'force_generic_plan', true) "
+# A full sort is off too: PostgreSQL 18 can skip-scan the other direction's index for the anchor (its id is that index's last column), and a generic plan costs every leaf of the
+# partitioned table, so statistics that say ids repeat (the partitioned parent's, which autovacuum never refreshes) made that scan of every edge of the anchor and a sort of them win.
+# A sort that remains (of the branches' pages, a few pages of rows) still costs ``disable_cost`` on PostgreSQL 17, so JIT is off, or it would compile every page.
+# The statement returns the six settings as they were, and a page read in a caller's transaction puts them back (``_HOP_RESTORE``); in a unit of its own they end with it.
+_HOP_PROFILE = ("/* pipeshub:graph.hop_page_profile */ SELECT w.b, w.s, w.p, w.m, w.o, w.j, set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), "
+                "set_config('max_parallel_workers_per_gather', '0', true), set_config('plan_cache_mode', 'force_generic_plan', true), set_config('enable_sort', 'off', true), "
+                "set_config('jit', 'off', true) "
                 "FROM (SELECT current_setting('enable_bitmapscan') AS b, current_setting('enable_seqscan') AS s, current_setting('max_parallel_workers_per_gather') AS p, "
-                "current_setting('plan_cache_mode') AS m OFFSET 0) w")
+                "current_setting('plan_cache_mode') AS m, current_setting('enable_sort') AS o, current_setting('jit') AS j OFFSET 0) w")
 _HOP_RESTORE = ("/* pipeshub:graph.hop_page_restore */ SELECT set_config('enable_bitmapscan', $1, true), set_config('enable_seqscan', $2, true), "
-                "set_config('max_parallel_workers_per_gather', $3, true), set_config('plan_cache_mode', $4, true)")
+                "set_config('max_parallel_workers_per_gather', $3, true), set_config('plan_cache_mode', $4, true), set_config('enable_sort', $5, true), set_config('jit', $6, true)")
 
 
 # A cursor of the paged read is "v2:" and the seven fields of the row's order (anchor, direction, neighbour collection, neighbour id, type, edge collection, edge key), each with "\\" written "\\\\" and the
@@ -249,7 +254,7 @@ async def _hop_page(tx: Tx, org: str, node_collection: str, node_keys: list[str]
         recs = await tx.fetch(_HOP_PAGE_SQL, *args)
     rows = [{**r, "page_key": _cursor(r)} for r in recs]
     if restore:      # the caller's transaction goes on with the settings it had
-        await tx.fetchval(_HOP_RESTORE, was["b"], was["s"], was["p"], was["m"])
+        await tx.fetchval(_HOP_RESTORE, was["b"], was["s"], was["p"], was["m"], was["o"], was["j"])
     return rows
 
 
@@ -723,6 +728,61 @@ class CodeGraphMixin(PgBase):
                 RETURNING 1) SELECT count(*) FROM u""", org, n), None, write=True) or 0)
         self._raise_failed(errors)
         return done
+
+    async def _code_scope_orgs(self, org_id: str | None) -> list[str | None]:
+        """``org_id`` alone (under an org context it must be the bound org), else every org the sweep reaches."""
+        if org_id is None:
+            return await self._sweep_orgs()
+        if current_or_system().kind == "system":
+            return [org_id]
+        if current_org_id() != org_id:
+            raise ValueError("org_id is not the bound org")
+        return [None]
+
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+        current_or_system()
+        done = 0
+        errors: list[tuple[str, Exception]] = []
+        for sweep_org in await self._code_scope_orgs(org_id):     # ``limit`` bounds the whole pass, as backfill_block_name_folded's
+            if done >= limit:
+                break
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                done += int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
+                SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+                FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id AND NOT (c.doc ? 'connectorId')
+                  AND c.id IN (SELECT f.id FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
+                    WHERE f.org_id = $1 AND f.coll = 'codeFiles' AND NOT (f.doc ? 'connectorId') AND x.doc->>'connectorId' IS NOT NULL LIMIT $2)
+                RETURNING 1) SELECT count(*) FROM u""", org, n), None, write=True) or 0)
+                if done >= limit:
+                    break
+                groups = await self._q(lambda tx, org=org, n=limit - done: tx.fetch("""/* pipeshub:graph.backfill_group_repo_key_page */ SELECT id, doc->>'groupName' AS name
+                    FROM graph.nodes WHERE org_id = $1 AND coll = 'recordGroups' AND NOT (doc ? 'repoKey') AND doc->>'groupName' IS NOT NULL LIMIT $2""", org, n), None)
+                if groups:
+                    ids, names = [g["id"] for g in groups], [g["name"] for g in groups]
+                    # The name is read again in the update: a rename since the page keeps the key its writer gave it.
+                    done += int(await self._q(lambda tx, org=org, ids=ids, names=names: tx.fetchval("""/* pipeshub:graph.backfill_group_repo_key */ WITH u AS (UPDATE graph.nodes g
+                        SET doc = g.doc || jsonb_build_object('repoKey', k.key) FROM unnest($2::text[], $3::text[], $4::text[]) k(id, name, key)
+                        WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = k.id AND g.doc->>'groupName' = k.name AND NOT (g.doc ? 'repoKey')
+                        RETURNING 1) SELECT count(*) FROM u""", org, ids, names, [repo_key(n) for n in names]), None, write=True) or 0)
+        self._raise_failed(errors)
+        return done
+
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        current_or_system()
+        errors: list[tuple[str, Exception]] = []
+        pending = False
+        for sweep_org in await self._code_scope_orgs(org_id):
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                pending = bool(await self._q(lambda tx, org=org: tx.fetchval("""/* pipeshub:graph.code_path_scope_pending */ SELECT
+                    EXISTS (SELECT 1 FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
+                        WHERE f.org_id = $1 AND f.coll = 'codeFiles' AND NOT (f.doc ? 'connectorId') AND x.doc->>'connectorId' IS NOT NULL)
+                    OR EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'recordGroups' AND NOT (doc ? 'repoKey') AND doc->>'groupName' IS NOT NULL)""", org), None))
+            if pending:
+                break
+        self._raise_failed(errors)
+        return pending
 
     # ---- records: revision-guarded write -------------------------------------------------------------------------
     async def compare_and_set_record_fields(self, record_ids: list[str], content_rev: str, fields: dict[str, Any]) -> list[str]:

@@ -4,7 +4,7 @@ Exercises the seams a fake cannot: real consumer groups, a real pending
 entries list, real XACK, and real per-lane stream routing.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 

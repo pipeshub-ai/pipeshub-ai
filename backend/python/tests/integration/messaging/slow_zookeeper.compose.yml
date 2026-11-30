@@ -1,0 +1,5 @@
+# Starts ZooKeeper 55 s late, longer than the 40 s Kafka's start script waits for it. `check_start_order.sh` brings the messaging
+# brokers up with this override: Kafka must still come up, because it starts only once ZooKeeper reports healthy.
+services:
+  zookeeper-messaging-it:
+    entrypoint: ["bash", "-c", "sleep 55 && exec /etc/confluent/docker/run"]

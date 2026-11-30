@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.harness.contracts.generated.pipeshub import enums
 from app.utils.output_language import LOCALE_PATTERN, MAX_LOCALE_CHARS
+from app.utils.time_conversion import UserTimeZone  # noqa: TC001  (pydantic resolves it at runtime)
 from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 
@@ -104,7 +105,7 @@ class RunTriggerWebhook(WireModel):
 class RunTrigger(WireModel):
     """What fired a scheduled run (TR-03): ids and times only. An engine run finds it at ``in/trigger.json``."""
 
-    kind: Literal["cron", "manual", "webhook", "connector"]
+    kind: Literal["cron", "once", "manual", "webhook", "connector"]
     schedule_id: str = Field(alias="scheduleId", pattern=_ID)
     firing_id: str = Field(alias="firingId", pattern=_ID)
     slot_at: str = Field(alias="slotAt", pattern=_ISO)
@@ -124,7 +125,7 @@ class RunInputSnapshot(WireModel):
         default=None, alias="agentCapabilities"
     )
     model: RunModelInput
-    timezone: str | None = None
+    timezone: UserTimeZone = None
     current_time: str | None = Field(default=None, alias="currentTime")
     # G-52: the person's locale (a BCP 47 tag, from the request's Accept-Language); the answer's language. Sent only
     # to a worker that advertises ``output_locale``.

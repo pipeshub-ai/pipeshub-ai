@@ -65,6 +65,8 @@ from app.api.connection_limit import (
 from app.api.middlewares.auth import (
     connection_limit,
     is_request_admin,
+    require_interactive_session,
+    require_interactive_session_except,
     require_scopes,
     require_service_token,
 )
@@ -74,6 +76,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService, delete_config_confirmed
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -205,7 +208,7 @@ from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS, content_tag, if_none_match_matches, preview_pdf_pipeline
 from app.services.permissions.structure_generation import note_structure_change, store_now
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
-from app.utils.api_call import make_api_call
+from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.chat_helpers import (
     accessible_node_ids,
     keep_context_blocks_inside_connection,
@@ -251,6 +254,7 @@ from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_
 from app.modules.indexing import refresh_intent
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
+    await_or_503,
     check_record_access_or_503,
     get_document_or_503,
     get_org_or_503,
@@ -282,6 +286,29 @@ def _setup_failure_message(exc: ValueError) -> str:
 
 
 router = APIRouter()
+
+# What a token may send when it changes or creates a connector: names, sync and filter
+# settings, and which sign-in form the connector uses. Everything else the handlers read
+# (``auth``, ``baseUrl``, ``oauthConfigId``, and any key added later) holds a credential, links
+# an OAuth app or names the host credentials are sent to, so it takes an interactive session.
+# Allowed keys, and why each is safe:
+#   sync, filters: schedules and what to index; neither holds a credential or a host.
+#   connectorType, instanceName, scope: which connector, what to call it, who owns it.
+#   authType: picks the sign-in form; the credentials for it are in ``auth``, which is refused.
+#   connectorId: which saved connector the connection check reads stored settings from.
+#   config (create): only its ``sync`` and ``filters``; ``config.auth`` is refused.
+_CONNECTOR_UPDATE_ALLOWED: dict[str, Any] = {"sync": True, "filters": True}
+_CONNECTOR_AUTH_UPDATE_ALLOWED: dict[str, Any] = {}
+_CONNECTOR_CREATE_ALLOWED: dict[str, Any] = {
+    "connectorType": True, "instanceName": True, "scope": True, "authType": True, "config": ["sync", "filters"],
+}
+_CONNECTOR_TEST_ALLOWED: dict[str, Any] = {"authType": True, "connectorId": True}
+# An off-list key is refused whenever it is present, even empty, because an empty ``auth`` on a
+# save route clears what is stored. These are the empty ones a real caller sends and that store
+# nothing: the SDK connection-check examples send ``auth: {}``, and mcp-server ``add_web_source``
+# and the SDK create examples send ``config: {auth: {}}``.
+_EMPTY_AUTH_OK = ("auth",)
+_EMPTY_CONFIG_AUTH_OK = ("config.auth",)
 
 
 async def _require_vector_store_rebuild_enabled(request: Request) -> None:
@@ -514,6 +541,29 @@ async def _stream_artifact_from_storage(
         "scopes": ["storage:token"],
     }
     storage_token = await generate_jwt(config_service, jwt_payload)
+
+    mime = record.mime_type if record.mime_type else "application/octet-stream"
+
+    needs_conversion = False
+    if convert_to == MimeTypes.PDF.value:
+        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
+            record, mime_type=mime
+        )
+
+    if not needs_conversion:
+        # The file goes through in chunks: this process never holds it whole.
+        try:
+            return await relay_stored_file(
+                buffer_url, storage_token, media_type=mime,
+                headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
+            )
+        except Exception as e:
+            logger.error(
+                "Failed to fetch artifact buffer for record %s: %s",
+                record.id, str(e), exc_info=True,
+            )
+            raise _relay_failure(e) from e
+
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
     except Exception as e:
@@ -531,30 +581,37 @@ async def _stream_artifact_from_storage(
     else:
         buffer = response["data"]
 
-    mime = record.mime_type if record.mime_type else "application/octet-stream"
-
-    if convert_to == MimeTypes.PDF.value:
-        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
-            record, mime_type=mime
+    try:
+        return await convert_buffer_to_pdf_stream(
+            buffer or b"", record_name, file_extension
         )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Error converting artifact to PDF: {str(e)}", exc_info=True
+        )
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail="Failed to convert artifact to PDF",
+        ) from e
 
-        if needs_conversion:
-            try:
-                return await convert_buffer_to_pdf_stream(
-                    buffer or b"", record_name, file_extension
-                )
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(
-                    f"Error converting artifact to PDF: {str(e)}", exc_info=True
-                )
-                raise HTTPException(
-                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail="Failed to convert artifact to PDF",
-                ) from e
 
-    return Response(content=buffer or b"", media_type=mime, headers=untrusted_content_headers(mime))
+def _relay_failure(exc: BaseException) -> HTTPException:
+    """The answer for a stored file that could not be relayed: 413 for a capped type over its limit, else the usual mapping."""
+    if isinstance(exc, ResponseTooLargeError):
+        return HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail="This file is larger than the size limit for its type.",
+        )
+    return to_internal_service_error(exc)
+
+
+def _relay_cap(record: Record) -> int | None:
+    """The size a capped text type (.log, .cfg) is held to, else None: checked against Content-Length before relaying."""
+    name = getattr(record, "record_name", None) or ""
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    return file_types.TEXT_LOG_HARD_LIMIT_BYTES if file_types.is_bounded_text(extension) else None
 
 
 async def get_graph_provider(request: Request) -> IGraphDBProvider:
@@ -1650,23 +1707,18 @@ async def stream_record_internal(
                 "scopes": ["storage:token"],
             }
             token = await generate_jwt(config_service, jwt_payload)
+            # Get the correct MIME type from the record
+            mime_type = get_mime_type_from_record(record)
             try:
-                response = await make_api_call(route=buffer_url, token=token)
+                return await relay_stored_file(
+                    buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
+                )
             except Exception as e:
                 logger.error(
                     "Failed to fetch KB buffer for record %s: %s",
                     record.id, str(e), exc_info=True,
                 )
-                raise to_internal_service_error(e) from e
-            if isinstance(response["data"], dict):
-                data = response['data'].get('data')
-                buffer = bytes(data) if isinstance(data, list) else data
-            else:
-                buffer = response['data']
-
-            # Get the correct MIME type from the record
-            mime_type = get_mime_type_from_record(record)
-            return Response(content=buffer or b'', media_type=mime_type)
+                raise _relay_failure(e) from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
@@ -3424,7 +3476,7 @@ async def reindex_connector(
         # KB collection and the user has OWNER/WRITER/READER role
         if not instance:
             graph_provider = request.app.state.graph_provider
-            app_doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+            app_doc = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
             
             if app_doc and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
                 # This is a KB collection, check KB permissions
@@ -5139,7 +5191,7 @@ async def _prepare_connector_config(
     return prepared_config
 
 
-@router.post("/api/v1/connectors/", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 async def create_connector_instance(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -5601,11 +5653,7 @@ async def get_connector_instance_config(
         config_service = resolve_config_service(container, org_id)
         config_path = _get_config_path_for_instance(connector_id)
 
-        try:
-            config = await config_service.get_config(config_path)
-        except Exception as e:
-            logger.warning(f"No config found for instance {connector_id}: {e}")
-            config = None
+        config = await await_or_503(read_oauth_config(config_service, config_path))
 
         if not config:
             config = {"auth": {}, "sync": {}, "filters": {}}
@@ -5875,7 +5923,7 @@ async def stop_connector_sync(
     }
 
 
-@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_AUTH_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
 async def update_connector_instance_auth_config(
     connector_id: str,
     request: Request,
@@ -6315,7 +6363,7 @@ async def update_connector_instance_filters_sync_config(
         ) from e
 
 
-@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
 async def update_connector_instance_config(
     connector_id: str,
     request: Request,
@@ -8125,7 +8173,7 @@ async def get_connector_instance_filters(
         # Get credentials based on auth type
         config_service = resolve_config_service(container, user_context["org_id"])
         config_path = _get_config_path_for_instance(connector_id)
-        config = await config_service.get_config(config_path)
+        config = await await_or_503(read_oauth_config(config_service, config_path))
 
         auth_type = (instance.get("authType") or "").upper()
         token_or_credentials = None
@@ -8717,7 +8765,7 @@ async def _build_and_store_connector(
         connector_type = connector_type.replace(" ", "").lower()
 
         # Fetch scope and createdBy from database App node
-        connector_doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+        connector_doc = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
         if not connector_doc:
             logger.error(f"Connector {connector_id} not found in database")
             raise HTTPException(
@@ -9008,7 +9056,7 @@ async def toggle_connector_instance(
             auth_type = (instance.get("authType") or "").upper()
             config_service = resolve_config_service(container, org_id)
             config_path = _get_config_path_for_instance(connector_id)
-            config = await config_service.get_config(config_path)
+            config = await await_or_503(read_oauth_config(config_service, config_path))
 
             org_account_type = str(org.get("accountType", "")).lower()
             custom_google_business_logic = (
@@ -9576,7 +9624,7 @@ def _connection_check_class(connector_type: str) -> type[BaseConnector] | None:
 
 @router.post(
     "/api/v1/connectors/registry/{connector_type}/test-connection",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_interactive_session_except(_CONNECTOR_TEST_ALLOWED, _EMPTY_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
 )
 async def check_connector_connection(connector_type: str, request: Request) -> dict[str, Any]:
     """Try the auth settings on the setup form before they are saved.
@@ -10458,7 +10506,7 @@ async def _validate_oauth_app_before_creation(
         )
 
 
-@router.post("/api/v1/oauth/{connector_type}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/api/v1/oauth/{connector_type}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 @inject
 async def create_oauth_config(
     connector_type: str,
@@ -10817,7 +10865,7 @@ async def get_oauth_config_by_id(
         ) from e
 
 
-@router.put("/api/v1/oauth/{connector_type}/{config_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/api/v1/oauth/{connector_type}/{config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 @inject
 async def update_oauth_config(
     connector_type: str,
@@ -10934,7 +10982,7 @@ async def update_oauth_config(
         ) from e
 
 
-@router.delete("/api/v1/oauth/{connector_type}/{config_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE))])
+@router.delete("/api/v1/oauth/{connector_type}/{config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE))])
 @inject
 async def delete_oauth_config(
     connector_type: str,
@@ -11036,7 +11084,7 @@ async def _admin_connector_app(request: Request, connector_id: str, graph_provid
     not_found_error = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
     org_id = current_org_id()
     user_id = request.state.user.get("userId")
-    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value) if is_request_admin(request) else None
+    app = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value) if is_request_admin(request) else None
     if not app or not org_id or not await request.app.state.connector_registry.get_connector_instance(
         connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=True
     ):

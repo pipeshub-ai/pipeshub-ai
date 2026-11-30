@@ -9,6 +9,7 @@ from psycopg import errors as pg
 from db.lib import vetted
 
 from .rls_fixture import ORG_A, ORG_B
+from .test_vetted import KG
 from .test_vetted_pins import (  # noqa: F401  (pdb is the module fixture)
     FNS,
     conn,
@@ -16,7 +17,8 @@ from .test_vetted_pins import (  # noqa: F401  (pdb is the module fixture)
     unit,
 )
 
-WRITERS = sorted(f.qualified for f in FNS.values() if f.schema == "kg")
+# the shipped writers: the kg module's own manifest, not FNS (which also holds what the build's extra locations register)
+WRITERS = sorted(f.qualified for f in vetted.load(KG) if f.schema == "kg")
 R = ([11], [3], ["rec"], [3], [None], [None], [None], [None], [None], [None], ["name"], ["name"], [None], [None], [None], [None], [None], [None], [False], [False], [False])
 CALLS = {   # name -> (arguments of one call, the table, a count query for one org)
     "kg.w_nodes_upsert": (([3], ["needle"]), "kg.node_keys"),
@@ -42,12 +44,14 @@ CALLS = {   # name -> (arguments of one call, the table, a count query for one o
     "kg.w_queue_done": ((9,), "kg.restamp_queue"),
     "kg.w_stamps_set": (([11], [3], ["rec"], [3], [b"\x00" * 8], [None], [False], [False], [False], [False], [None], [True]), "kg.records"),
     "kg.w_r13_set": (([11], [3], ["rec"], [3], [True]), "kg.records"),
+    "kg.w_stamps_r13_set": (([11], [3], ["rec"], [3], [b"\x00" * 8], [None], [False], [False], [False], [False], [None], [True], [False]), "kg.records"),
     "kg.w_scopes_set": (([11], [3], [5], [True], [True], [False], [False]), "kg.scopes"),
     "kg.w_scopes_delete": (([11],), "kg.scopes"),
     "kg.w_listing_set": (([11], [3], ["rec"], [3], [True], [False], [False], [b"\x00r"]), "kg.records"),
     "kg.w_trash_set": (([11], [3], ["rec"], [3], [1790000000000], ["bt1"]), "kg.records"),
     "kg.w_pc_top_set": (([11], [3], ["rec"], [3], [True]), "kg.records"),
     "kg.w_grant_marks_set": (([1], [11], ["USER"], [True], [None]), "kg.scope_members"),
+    "kg.w_grant_parent_set": (([1], [11], ["USER"], [None]), "kg.scope_members"),
     "kg.w_kb_listing_set": (([11], [3], ["rec"], [3], ["COMPLETED"], [None], [10], [20], [30], [1], [False]), "kg.records"),
     "kg.w_counts_add": (([5], [1], [7], [3], [False], [None], [None], [2]), "kg.counts"),
     "kg.w_counts_delete": (([1],), "kg.counts"),
@@ -59,9 +63,12 @@ CASTS = {   # the arguments psycopg cannot type from a list of Nones, or that ar
     "kg.w_trash_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bigint[]", "%s::text[]"],
     "kg.w_pc_top_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]"],
     "kg.w_grant_marks_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::boolean[]", "%s::bigint[]"],
+    "kg.w_grant_parent_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::bigint[]"],
     "kg.w_kb_listing_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::text[]", "%s::text[]", "%s::bigint[]", "%s::bigint[]", "%s::bigint[]",
                             "%s::smallint[]", "%s::boolean[]"],
     "kg.w_r13_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]"],
+    "kg.w_stamps_r13_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bytea[]", "%s::bigint[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]",
+                            "%s::smallint[]", "%s::boolean[]", "%s::boolean[]", "%s"],
     "kg.w_scopes_set": ["%s::bigint[]", "%s::smallint[]", "%s::bigint[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]"],
     "kg.w_fence_rows": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bigint[]", "%s"],
     "kg.w_stamps_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bytea[]", "%s::bigint[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]",
@@ -76,8 +83,8 @@ def marks(args: tuple, name: str | None = None) -> str:
 
 
 # The writers that take the caller's projection code epoch last (kg_0013); call() passes it.
-GUARDED = ("kg.w_stamps_set", "kg.w_fence_rows", "kg.w_queue_touch", "kg.w_queue_done", "kg.w_changes_ack", "kg.w_changes_delete")
-EPOCH = 12
+GUARDED = ("kg.w_stamps_set", "kg.w_stamps_r13_set", "kg.w_fence_rows", "kg.w_queue_touch", "kg.w_queue_done", "kg.w_changes_ack", "kg.w_changes_delete")
+EPOCH = 13
 
 
 def call(c, name: str, org: str | None, args: tuple, *, epoch: int | None = EPOCH):
@@ -102,7 +109,8 @@ def test_the_manifest_has_the_writers_and_the_catalog_is_clean(pdb):
         assert [tuple(r) for r in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         assert vetted.problems(c, FNS) == []
         pins = {r[0] for r in c.execute("SELECT DISTINCT proc::regprocedure::text FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'")}
-        assert len(pins) == len(CALLS) and all(p.startswith("kg.w_") for p in pins)
+        shipped = {p for p in pins if p.split("(")[0] in {w.split("(")[0] for w in CALLS}}      # a build's extra locations may pin more kg writers
+        assert len(shipped) == len(CALLS) and all(p.startswith("kg.w_") for p in shipped)
 
 
 def test_every_kg_table_requires_the_per_org_policy_and_is_plain_with_org_first_in_every_key(pdb):
@@ -122,8 +130,9 @@ def test_every_kg_table_requires_the_per_org_policy_and_is_plain_with_org_first_
         assert keys and [k for k in keys if k[1] != "org_id"] == [], keys
 
 
-# kg.w_grant_marks_set updates rows only (it makes none): its org isolation is test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay
-@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n != "kg.w_grant_marks_set"])
+# kg.w_grant_marks_set and kg.w_grant_parent_set update rows only (they make none): their org isolation is
+# test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay
+@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n not in ("kg.w_grant_marks_set", "kg.w_grant_parent_set")])
 def test_a_set_writes_the_session_org_and_leaves_the_other_orgs_row_as_it_was(pdb, name):
     args, table = CALLS[name]
     with conn(pdb) as c:
@@ -250,10 +259,17 @@ BAD = {
                         ([None], [3], ["s"], [3], [True]), ([11], [3], ["s"], [3], [True, False]), (None, [3], ["s"], [3], [True])],
     "kg.w_grant_marks_set": [([1, 2], [11], ["USER"], [True], [None]), ([None], [11], ["USER"], [True], [None]), ([1], [11], [""], [True], [None]), ([1], [11], ["x" * 65], [True], [None]),
                              ([1], [11], ["USER"], [None], [None]), ([1], [11], ["USER"], [True], [None, 5]), (None, [11], ["USER"], [True], [None])],
+    "kg.w_grant_parent_set": [([1, 2], [11], ["USER"], [None]), ([None], [11], ["USER"], [None]), ([1], [11], [""], [None]), ([1], [11], ["x" * 65], [None]),
+                              ([1], [11], ["USER"], [None, 5]), (None, [11], ["USER"], [None]), ([1], None, ["USER"], [None])],
     "kg.w_stamps_set": [([11, 12], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True]), ([None], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True]),
                         ([11], [4], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True]), ([11], [3], [""], [3], [None], [None], [False], [False], [False], [False], [None], [True]),
                         ([11], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [9], [True]), ([11], [3], ["rec"], [3], [None], [None], [None], [False], [False], [False], [None], [True]),
                         (None, [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True])],
+    "kg.w_stamps_r13_set": [([11, 12], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True], [False]),
+                            ([11], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True], [None]),
+                            ([11], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True], [False, True]),
+                            ([11], [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [9], [True], [False]),
+                            (None, [3], ["rec"], [3], [None], [None], [False], [False], [False], [False], [None], [True], [False])],
     "kg.w_counts_add": [([5, 6], [1], [7], [3], [False], [None], [None], [2]), ([None], [1], [7], [3], [False], [None], [None], [2]), ([5], [3], [7], [3], [False], [None], [None], [2]),
                         ([5], [1], [7], [4], [False], [None], [None], [2]), ([5], [2], [None], [None], [None], ["x" * 65], [None], [2]), ([5], [2], [None], [None], [None], [None], ["bogus"], [2]),
                         ([5], [1], [7], [3], [False], [None], [None], [None]), (None, [1], [7], [3], [False], [None], [None], [2])],
@@ -610,6 +626,15 @@ def test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_col
         # a grant the caller read and another unit deleted since: its marks make no row (a grant with no role, connector or leaf of its own)
         assert call(c, "kg.w_grant_marks_set", ORG_A, ([1, 2], [11, 11], ["USER", "USER"], [False, True], [None, 7])) == [(1,)]
         assert c.execute("SELECT count(*) FROM kg.scope_members WHERE org_id = %s", (ORG_A,)).fetchone()[0] == 1
+        # node_parent (kg_0027) by its own writer: the other marks and columns stay, another org's call finds no row, a gone grant is not made again
+        assert c.execute("SELECT node_parent FROM kg.scope_members WHERE org_id = %s AND principal_sk = 1 AND node_sk = 11", (ORG_A,)).fetchone()[0] is None      # its default
+        assert call(c, "kg.w_grant_parent_set", ORG_A, ([1], [11], ["USER"], [9])) == [(1,)]
+        assert tuple(c.execute("SELECT role, app_sk, leaf, parent_held, node_group, node_parent FROM kg.scope_members WHERE org_id = %s AND principal_sk = 1 AND node_sk = 11",
+                               (ORG_A,)).fetchone()) == ("READER", 5, False, False, None, 9)
+        assert call(c, "kg.w_grant_parent_set", ORG_B, ([1], [11], ["USER"], [None])) == [(0,)]
+        assert call(c, "kg.w_grant_parent_set", ORG_A, ([1, 3], [11, 11], ["USER", "USER"], [None, 9])) == [(1,)]
+        assert tuple(c.execute("SELECT node_parent FROM kg.scope_members WHERE org_id = %s AND principal_sk = 1 AND node_sk = 11", (ORG_A,)).fetchone()) == (None,)
+        assert c.execute("SELECT count(*) FROM kg.scope_members WHERE org_id = %s", (ORG_A,)).fetchone()[0] == 1
         clean(c)
 
 
@@ -687,6 +712,19 @@ def test_r13_is_written_to_the_row_of_the_session_org_and_the_other_stamps_stay(
         assert tuple(got) == (True, b"\x00\x01", True, 4)
         call(c, "kg.w_r13_set", ORG_B, ([11], [3], ["rec-1"], [3], [False]))                                                    # another org's call makes a row of its own
         assert c.execute("SELECT r13 FROM kg.records WHERE org_id = %s AND sk = 11", (ORG_A,)).fetchone()[0] is True
+        clean(c)
+
+
+def test_the_stamps_and_r13_are_written_in_one_upsert_to_the_row_of_the_session_org(pdb):
+    """kg_0028: one call sets the stamp columns and r13 of a record, leaving its other columns; another org's call makes a row of its own."""
+    with conn(pdb) as c:
+        clean(c)
+        call(c, "kg.w_records_upsert", ORG_A, rec_args((11, rec_values())))
+        assert call(c, "kg.w_stamps_r13_set", ORG_A, ([11], [3], ["rec-1"], [3], [b"\x00\x01"], [None], [True], [True], [False], [True], [4], [False], [True])) == [(1,)]
+        got = c.execute("SELECT r13, path, self_lit, legacy_reason, leaf, name FROM kg.records WHERE org_id = %s AND sk = 11", (ORG_A,)).fetchone()
+        assert tuple(got)[:5] == (True, b"\x00\x01", True, 4, False) and got[5] is not None
+        call(c, "kg.w_stamps_r13_set", ORG_B, ([11], [3], ["rec-1"], [3], [None], [None], [False], [False], [False], [False], [None], [True], [False]))
+        assert c.execute("SELECT r13, legacy_reason FROM kg.records WHERE org_id = %s AND sk = 11", (ORG_A,)).fetchone() == (True, 4)
         clean(c)
 
 

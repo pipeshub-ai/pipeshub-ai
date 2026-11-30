@@ -34,6 +34,7 @@ import { RunActivityService } from '../application/run-activity-service';
 import { AgentAccessPolicy } from '../ports/agent-access';
 import {
   AGENT_HARNESS_RUN_ACTIVITY,
+  AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_RUN_FOLLOWUPS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_RUN_STREAMS,
@@ -49,6 +50,8 @@ import {
 } from '../composition';
 import { RunStreamService } from '../projection/stream-service';
 import { RunStreamController } from './stream-controller';
+import { TurnMemoriesController } from './turn-memories-controller';
+import type { MemoryService } from '../application/memory-service';
 import type { RunWatchRegistry } from '../application/run-end-notices';
 import { RunActivityController } from './activity-controller';
 import { RunFollowupsController } from './followups-controller';
@@ -99,8 +102,10 @@ import {
   streamChatSessionRunSchema,
   streamSessionRunSchema,
   runFollowupsSchema,
+  runMemoriesSchema,
   sessionUsageSchema,
   chatRunFollowupsSchema,
+  chatRunMemoriesSchema,
   submitChatSessionRunSchema,
   submitSessionRunSchema,
   markChatSessionSeenSchema,
@@ -452,6 +457,23 @@ function createHarnessSessionRouter(
         { stripUnknown: true },
       ),
       followups.read,
+    );
+  }
+  if (container.isBound(AGENT_HARNESS_MEMORIES)) {
+    const turnMemories = new TurnMemoriesController(
+      runs,
+      container.get<MemoryService>(AGENT_HARNESS_MEMORIES),
+      kind,
+    );
+    router.get(
+      `${sessionPath}/runs/:runId/memories`,
+      auth.authenticate,
+      requireScopes(readScope),
+      ValidationMiddleware.validate(
+        isAgent ? runMemoriesSchema : chatRunMemoriesSchema,
+        { stripUnknown: true },
+      ),
+      turnMemories.read,
     );
   }
   router.get(

@@ -34,7 +34,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import Tx
+from app.core.db.uow import OrgLimits, Tx
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -73,6 +73,21 @@ def test_config_validates_and_derives_from_the_pooler() -> None:
             DbConfig(**{"service": "query", "dsn": "x", **bad})
 
 
+async def test_a_kernel_db_gets_the_editions_org_limits_hook_unless_the_caller_names_one(monkeypatch) -> None:
+    from app import edition
+
+    async def edition_hook(org: str) -> OrgLimits:
+        return OrgLimits(statement_timeout_ms=100)
+
+    async def own(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(edition, "db_org_limits", lambda: edition_hook)
+    assert await _db()._limits("o") == OrgLimits(statement_timeout_ms=100)
+    named = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"), org_limits=own)
+    assert await named._limits("o") is None
+
+
 def test_pooled_connection_sends_no_client_reset() -> None:
     assert PooledConnection.get_reset_query(object()) == ""  # type: ignore[arg-type]
 
@@ -90,7 +105,17 @@ def test_write_prologue_references_the_fence_output_in_the_outer_select() -> Non
 
     outer = uow.PROLOGUE_WRITE.split("FROM pre")[0]
     assert "s.fence" in outer and "kernel.assert_profile_epoch($8) AS fence" in uow.PROLOGUE_WRITE
+    # the org is set in the materialized pre, which the fence's subquery reads, so it is set before the fence runs
+    pre = uow.PROLOGUE_WRITE.split("SELECT pre.r")[0]
+    assert "MATERIALIZED" in pre and "set_config('app.org_id', $2, true) AS org" in pre
+    assert uow.PROLOGUE_WRITE.count("app.org_id") == 1 and "pre.org IS NOT NULL) s" in uow.PROLOGUE_WRITE
     assert "fence" not in uow.PROLOGUE_READ
+
+
+def test_every_prologue_turns_jit_off_for_its_unit() -> None:
+    from app.core.db import uow
+
+    assert all("set_config('jit', 'off', true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
 
 
 def test_request_id_is_sanitised() -> None:

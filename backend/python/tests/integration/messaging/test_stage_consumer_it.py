@@ -6,7 +6,7 @@ job (requeued without an attempt) and a failing one (dead-lettered after
 MAX_DELIVERY_ATTEMPTS). Consumers are built by MessagingFactory, as in production.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 
 import asyncio

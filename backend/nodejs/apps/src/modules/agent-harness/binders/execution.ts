@@ -14,7 +14,7 @@ import {
   HarnessLocalMetrics,
   LocalMetrics,
 } from '../application/harness-local-metrics';
-import { metricsBackend } from '../../../libs/services/telemetry/metrics-backend';
+import { metricsBackend } from '../../../libs/services/telemetry/telemetry-impl';
 import { prometheusWorkerFeatureMetrics } from '../adapters/telemetry/worker-feature-metrics';
 import { HarnessCapabilityService } from '../application/capability-service';
 import {
@@ -324,6 +324,10 @@ function bindMemories(
     runs: executionStore,
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
+      : {}),
+    // A run's memory search acts as its person, as a schedule's firing does (ADR-MEM-03 D3).
+    ...(dependencies.schedules?.actors !== undefined
+      ? { actors: dependencies.schedules.actors }
       : {}),
     logger,
   });

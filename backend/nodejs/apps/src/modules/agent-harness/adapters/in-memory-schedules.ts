@@ -7,12 +7,20 @@ import {
   type FiringOutcome,
   type RunTriggerContext,
   type ScheduleFiring,
+  scheduleApprovalUsed,
   type ScheduleStatus,
   WATCH_GRACE_MS,
+  settledRun,
+  leavesTombstone,
+  type ScheduleChangedFrom,
+  scheduleRevision,
+  scheduleChanged,
+  type ScheduleRunnerKind,
 } from '../domain/schedules';
 import type {
   ScheduleEraser,
   ScheduleLimits,
+  ScheduleChange,
   ScheduleStore,
 } from '../ports/schedules';
 
@@ -24,6 +32,11 @@ const slotOf = (
 /** The reference schedule store; the Mongo store passes the same contract. */
 export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
   private readonly schedules = new Map<string, AgentSchedule>();
+  /** Deleted chat-made schedules' ids (ADR-SCH-01 D3), with whose they were: an id here is never inserted again. */
+  private readonly tombstones = new Map<
+    string,
+    { orgId: string; actorId: string }
+  >();
   private readonly firingsById = new Map<string, ScheduleFiring>();
   private readonly slots = new Map<string, string>();
   private readonly checkedAt = new Map<string, number>();
@@ -42,6 +55,10 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     const org = [...this.schedules.values()].filter(
       (s) => s.orgId === schedule.orgId,
     );
+    if (this.tombstones.has(schedule.id)) throw scheduleApprovalUsed();
+    if (this.schedules.has(schedule.id)) {
+      throw new Error('A schedule with this id exists');
+    }
     if (
       org.length >= limits.perOrg ||
       org.filter((s) => s.actorId === schedule.actorId).length >=
@@ -93,18 +110,29 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
       to: ScheduleStatus;
       reason: string | null;
       nextFireAt: number | null;
+      lastChangedFrom?: ScheduleChangedFrom;
+      expectedRevision?: number;
     },
     now: number,
   ): Promise<AgentSchedule | null> {
     const found = this.schedules.get(id);
-    if (found?.orgId !== orgId || !change.from.includes(found.status)) {
-      return null;
+    if (found?.orgId !== orgId) return null;
+    if (
+      change.expectedRevision !== undefined &&
+      scheduleRevision(found) !== change.expectedRevision
+    ) {
+      throw scheduleChanged();
     }
+    if (!change.from.includes(found.status)) return null;
     const next: AgentSchedule = {
       ...found,
       status: change.to,
       statusReason: change.reason,
       nextFireAt: change.nextFireAt,
+      revision: scheduleRevision(found) + 1,
+      ...(change.lastChangedFrom !== undefined
+        ? { lastChangedFrom: { ...change.lastChangedFrom } }
+        : {}),
       updatedAt: now,
     };
     this.schedules.set(id, next);
@@ -125,14 +153,66 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     ) {
       return null;
     }
-    const next: AgentSchedule = { ...found, agentVersion, updatedAt: now };
+    const next: AgentSchedule = {
+      ...found,
+      agentVersion,
+      revision: scheduleRevision(found) + 1,
+      updatedAt: now,
+    };
     this.schedules.set(id, next);
     return copy(next);
   }
 
-  async delete(orgId: string, id: string): Promise<boolean> {
+  async update(
+    orgId: string,
+    id: string,
+    expectedRevision: number,
+    change: ScheduleChange,
+    now: number,
+  ): Promise<AgentSchedule | 'changed' | null> {
+    const found = this.schedules.get(id);
+    if (found?.orgId !== orgId) return null;
+    if (scheduleRevision(found) !== expectedRevision) return 'changed';
+    const { skipNextAt, ...rest } = structuredClone(change);
+    // A skip marks the slot the cursor is on: a firing that moved it since the read makes this a stale skip.
+    if (
+      typeof skipNextAt === 'number' &&
+      staleSkip(found, change, skipNextAt)
+    ) {
+      return 'changed';
+    }
+    const next: AgentSchedule = {
+      ...found,
+      ...rest,
+      revision: expectedRevision + 1,
+      updatedAt: now,
+    };
+    if (skipNextAt === null) delete next.skipNextAt;
+    else if (skipNextAt !== undefined) next.skipNextAt = skipNextAt;
+    this.schedules.set(id, next);
+    return copy(next);
+  }
+
+  async delete(
+    orgId: string,
+    id: string,
+    expectedRevision?: number,
+  ): Promise<boolean> {
     const found = this.schedules.get(id);
     if (found?.orgId !== orgId) return false;
+    if (
+      expectedRevision !== undefined &&
+      scheduleRevision(found) !== expectedRevision
+    ) {
+      throw scheduleChanged();
+    }
+    if (leavesTombstone(found)) {
+      this.tombstones.set(id, { orgId, actorId: found.actorId });
+    }
+    return this.drop(orgId, id);
+  }
+
+  private drop(orgId: string, id: string): boolean {
     this.schedules.delete(id);
     for (const firing of [...this.firingsById.values()]) {
       if (firing.orgId === orgId && firing.scheduleId === id) {
@@ -148,7 +228,7 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
       .filter(
         (s) =>
           s.status === 'active' &&
-          s.trigger.kind === 'cron' &&
+          (s.trigger.kind === 'cron' || s.trigger.kind === 'once') &&
           s.nextFireAt !== null &&
           s.nextFireAt <= now,
       )
@@ -161,12 +241,17 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     firing: ScheduleFiring,
     expectedNextFireAt: number,
     nextFireAt: number | null,
+    disable?: string,
+    expectedRevision?: number,
   ): Promise<ScheduleFiring | null> {
     const schedule = this.schedules.get(firing.scheduleId);
     if (
       schedule?.orgId !== firing.orgId ||
       schedule.status !== 'active' ||
       schedule.nextFireAt !== expectedNextFireAt ||
+      (expectedRevision !== undefined &&
+        scheduleRevision(schedule) !== expectedRevision) ||
+      (firing.status === 'pending' && schedule.skipNextAt === firing.slotAt) ||
       this.slots.has(slotOf(firing))
     ) {
       return null;
@@ -174,6 +259,14 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     this.schedules.set(schedule.id, {
       ...schedule,
       nextFireAt,
+      ...(disable !== undefined
+        ? {
+            status: 'disabled' as const,
+            statusReason: disable,
+            // Disabling it is a change an edit must see: one read before the claim is refused SCHEDULE_CHANGED.
+            revision: scheduleRevision(schedule) + 1,
+          }
+        : {}),
       updatedAt: firing.createdAt,
     });
     this.insert(firing);
@@ -240,6 +333,7 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
       reason: outcome.status === 'admitted' ? null : outcome.reason,
       watchUntil: outcome.status === 'admitted' ? outcome.watchUntil : null,
       settledAt: now,
+      ...settledRun(outcome),
     });
     return true;
   }
@@ -435,6 +529,24 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     return copy(context);
   }
 
+  async fixRunner(
+    orgId: string,
+    firingId: string,
+    runner: ScheduleRunnerKind,
+    from?: ScheduleRunnerKind,
+  ): Promise<ScheduleRunnerKind | null> {
+    const firing = this.firingsById.get(firingId);
+    if (firing?.orgId !== orgId) return null;
+    if (
+      firing.runner === undefined ||
+      (from !== undefined && firing.runner === from)
+    ) {
+      this.firingsById.set(firingId, { ...firing, runner });
+      return runner;
+    }
+    return firing.runner;
+  }
+
   async countDelivery(
     orgId: string,
     scheduleId: string,
@@ -465,13 +577,16 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     return this.removeAll((s) => s.orgId === orgId);
   }
 
+  /** Erasure leaves nothing, a tombstone included. */
   private async removeAll(
-    match: (s: AgentSchedule) => boolean,
+    match: (s: { orgId: string; actorId: string }) => boolean,
   ): Promise<number> {
     let count = 0;
     for (const schedule of [...this.schedules.values()]) {
-      if (match(schedule) && (await this.delete(schedule.orgId, schedule.id)))
-        count += 1;
+      if (match(schedule) && this.drop(schedule.orgId, schedule.id)) count += 1;
+    }
+    for (const [id, tombstone] of [...this.tombstones]) {
+      if (match(tombstone)) this.tombstones.delete(id);
     }
     return count;
   }
@@ -503,6 +618,8 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
         status: 'paused',
         statusReason: reason,
         nextFireAt: null,
+        // A change an edit must see: one read before it is refused SCHEDULE_CHANGED.
+        revision: scheduleRevision(schedule) + 1,
         updatedAt: now,
       });
       count += 1;
@@ -526,10 +643,27 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
         nextFireAt: null,
         webhookTokenHash: null,
         webhookSigningKey: null,
+        // A change an edit must see: an edit read before it cannot write the erased content back.
+        revision: scheduleRevision(schedule) + 1,
         updatedAt: now,
       });
       count += 1;
     }
     return count;
   }
+}
+
+/** A skip names the slot the cursor is on after the write: this change's cursor, or the stored one while active. */
+function staleSkip(
+  found: AgentSchedule,
+  change: ScheduleChange,
+  skipNextAt: number,
+): boolean {
+  const cursor =
+    change.nextFireAt !== undefined
+      ? change.nextFireAt
+      : found.status === 'active'
+        ? found.nextFireAt
+        : null;
+  return cursor !== skipNextAt;
 }
