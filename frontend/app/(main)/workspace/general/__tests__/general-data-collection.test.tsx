@@ -6,7 +6,11 @@ import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-bu
 // The General page reads the org, its logo and the metrics setting through the session
 // cache, so the HTTP client is faked here and each test starts a new session.
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiClient: api, streamSSERequest: vi.fn() }));
+vi.mock('@/lib/api', () => ({
+  apiClient: api,
+  sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
+  streamSSERequest: vi.fn(),
+}));
 vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: (select: (s: { addToast: () => void }) => unknown) => select({ addToast: () => {} }),
 }));
