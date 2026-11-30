@@ -3047,7 +3047,7 @@ class IGraphDBProvider(ABC):
         (connector, status, key) and its order is the index's, so no store sorts the waiting set. The result carries ``rows_read`` and ``last_key``: where
         the store reads other orgs' rows (Neo4j) a page can hold fewer than ``limit`` of this org's records, or none, and more can follow, so the
         walk ends when ``rows_read`` is below ``limit`` and otherwise continues from ``last_key``. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
-        no org passes it, since every org's rows on such a connector are legitimately another org's. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
+        no org passes it, since every org's rows on such a connector are legitimately another org's. On Neo4j that read filters the org after the seek, so a page of a connector that holds many rows of other orgs ahead of this one's costs those rows: the cost bound of the page holds for a connector of one org, which is every connector but a legacy one that belongs to none. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
         offset. A failure raises ``GraphQueryError`` (an empty page reads as "nothing left", and the sweeps act on that).
         """
         pass

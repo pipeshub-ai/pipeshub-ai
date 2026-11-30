@@ -85,7 +85,7 @@ def offset_reads(source: str, methods: dict[str, tuple[int, str]]) -> collection
     for node in ast.walk(tree):
         name = owner.get(id(node), "<module>")
         if isinstance(node, ast.JoinedStr):
-            text = "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " {} " for v in node.values)
+            text = "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " x " for v in node.values)
             if _STATEMENT.search(text) and _RAW_OFFSET.search(text):
                 found[(name, "raw SKIP/OFFSET in a statement")] += 1
             continue
@@ -172,6 +172,7 @@ BYPASSES = {
     "a lowercase skip in Cypher": "async def job(g):\n    await g.execute_query('match (n) return n skip $k limit 5')\n",
     "an AQL two-argument LIMIT": "async def job(g):\n    await g.execute_aql('FOR d IN c LIMIT @n, 100 RETURN d')\n",
     "getattr by name": "async def job(g):\n    read = getattr(g, 'get_documents_paginated')\n    await read('c', skip=n)\n",
+    "an interpolated AQL LIMIT offset": "async def job(g, offset, limit):\n    await g.execute_aql(f'FOR d IN c LIMIT {offset}, {limit} RETURN d')\n",
     "a raw SKIP in an f-string statement": "async def job(g, where):\n    await g.execute_query(f'MATCH (n){where} RETURN n SKIP $k LIMIT 5')\n",
     "a raw OFFSET statement": "def job(c):\n    c.fetch('SELECT x FROM t OFFSET $1')\n",
 }

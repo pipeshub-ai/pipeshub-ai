@@ -1041,6 +1041,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _UNSUPPORTED_PAGE_INDEX: ("Record", ("connectorId", "indexingStatus", "id")),
     _STAGE_STATE_STALE_INDEX: ("StageState", ("status", "updatedAtMs")),
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
+    "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
 }
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
@@ -2530,8 +2531,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if seek is not None:
                 # Without the hint the planner takes the index's whole range of the filters and filters the cursor above it (a page then
                 # costs every match, not the page): SEEK reads from the cursor.
+                # A walk that can wait a pass: with its index missing or populating it raises ``GraphIndexNotReady`` instead of reading
+                # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
-                    statement(seek[1]), statement(""), parameters, transaction, index=seek[0])
+                    statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
             else:
                 results = await self.client.execute_query(
                     statement(""),
@@ -2551,6 +2554,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             return []
 
+        except GraphIndexNotReady:
+            raise
         except Exception as e:
             if raise_on_error:
                 raise

@@ -2308,16 +2308,19 @@ async def _republish_stranded_records(
             # it has one.
             after_key = ""
             while True:
-                page = await graph_provider.get_documents_paginated(
-                    CollectionNames.RECORDS.value,
-                    limit=page_size,
-                    # Only the turn-off's reason: AUTO_INDEX_OFF from a
-                    # connector's indexing filters has none.
-                    filters=_parked_while_off_filters(connector_id),
-                    sort_field="_key",
-                    raise_on_error=False,
-                    after_key=after_key,
-                )
+                try:
+                    page = await graph_provider.get_documents_paginated(
+                        CollectionNames.RECORDS.value,
+                        limit=page_size,
+                        # Only the turn-off's reason: AUTO_INDEX_OFF from a
+                        # connector's indexing filters has none.
+                        filters=_parked_while_off_filters(connector_id),
+                        sort_field="_key",
+                        raise_on_error=False,
+                        after_key=after_key,
+                    )
+                except GraphIndexNotReady:
+                    break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
