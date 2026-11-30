@@ -291,9 +291,9 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
-One exception: the paid features this repository ships itself, permission sync's readers, the licence check and SAML
-single sign-on. Their code lives in named `ee/` directories and files here (listed under the edition guard below), and
-shared code may import from those and no other `ee/` path.
+One exception: three paid features may live in this repository, permission sync's readers, the licence check and SAML
+single sign-on. Their code goes in named `ee/` directories and files (listed under the edition guard below), and shared
+code may import from those and no other `ee/` path.
 
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
@@ -326,7 +326,7 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
-The paid features this repository ships, each in its own named `ee/` paths, are turned on by a licence key:
+Those three paid features, each in its own named `ee/` paths, are turned on by a licence key:
 permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
 `backend/python/tests/unit/ee/permission_sync/`), the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
 tests in `backend/nodejs/apps/tests/ee/modules/license/`) and SAML single sign-on, which works only while the key
@@ -341,12 +341,13 @@ file without its extension), plus the `LICENSE` file at the top of each `ee/` di
 
 Code in these `ee/` directories is under the PipesHub Enterprise License (the `LICENSE` file in each), not Apache 2.0:
 it is free to develop, test, evaluate and prototype with, and production use needs a licence key. Each file there
-starts with a short header saying so. The root `NOTICE` explains the split. Contributions to it are accepted under the
+starts with a short header saying so, and the guard fails a file there without it: the header, not the folder, is what
+puts a file under that licence. The root `NOTICE` explains the split. Contributions to it are accepted under the
 [Contributor License Agreement](#contributor-license-agreement), like the rest of the repository.
 
 `scripts/edition_guard.py` keeps the repository neutral (CI: `.github/workflows/edition-guard.yml`). It fails a
 change that adds a file under an `ee/` directory (other than those above) or an edition-only build file, adds an
-import of an `ee` package or directory, adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
+import of an `ee` package or directory (other than one that resolves into those directories), adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
 project-tracking document under `docs/agent-harness-v2/`. Run it
 before you push; `scripts/verify.sh` runs it on what you have not committed yet:
 
@@ -386,7 +387,7 @@ runs the full suite on a reviewed commit using *Run workflow* on
 
 ## Contributor License Agreement
 
-Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it.
+Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it. A contribution to an `ee/` directory is released under the PipesHub Enterprise License in that directory, not Apache 2.0.
 
 Signing takes a minute. The CLA Assistant bot comments on your pull request with a link; follow it, sign in with GitHub and select **I agree**. You only sign once.
 

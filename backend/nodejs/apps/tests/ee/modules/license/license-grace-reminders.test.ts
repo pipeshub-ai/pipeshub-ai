@@ -15,6 +15,7 @@ import { licenseSigningInput } from '../../../../src/ee/modules/license/license-
 import {
   dueReminder,
   GRACE_REMINDERS_KEY,
+  graceReminderSubject,
   reminderOutcome,
   resetGraceReminderLog,
   sendGraceReminder,
@@ -78,6 +79,7 @@ interface Sent {
   endsAt: string;
   key: string;
   keyDate: string | null;
+  keyIncludesSync: boolean;
 }
 
 describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => {
@@ -219,20 +221,33 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
   it('names a key dated past the grace, one without permission sync, and one that ended', async () => {
     const after = new Date(ENDS.getTime() + 5 * DAY_MS);
     const before = new Date(ENDS.getTime() - DAY_MS);
-    const cases: Array<[Partial<LicensePayload>, string, string]> = [
-      [{ startDate: after.toISOString() }, 'startsLater', after.toISOString()],
+    const cases: Array<[Partial<LicensePayload>, string, string, boolean]> = [
+      [
+        { startDate: after.toISOString() },
+        'startsLater',
+        after.toISOString(),
+        true,
+      ],
       [
         { startDate: before.toISOString(), features: [] },
         'startsLater',
         before.toISOString(),
+        false,
+      ],
+      [
+        { startDate: after.toISOString(), features: [] },
+        'startsLater',
+        after.toISOString(),
+        false,
       ],
       [
         { endDate: new Date(UPGRADED.getTime() + DAY_MS).toISOString() },
         'ended',
         new Date(UPGRADED.getTime() + DAY_MS).toISOString(),
+        false,
       ],
     ];
-    for (const [over, key, keyDate] of cases) {
+    for (const [over, key, keyDate, keyIncludesSync] of cases) {
       kv = new MemoryKv();
       sent = [];
       await replica().store.write(UPGRADE_KEY, {
@@ -241,8 +256,24 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
       });
       await install(over);
       expect(await sendGraceReminder(replica(), left(7))).to.equal(7);
-      expect(sent[0], key).to.deep.include({ key, keyDate });
+      expect(sent[0], key).to.deep.include({ key, keyDate, keyIncludesSync });
     }
+  });
+
+  it('the subject says the key starts after the grace only for a key that lifts the limit', () => {
+    expect(graceReminderSubject('startsLater', true, 3)).to.equal(
+      'The upgrade grace ends in 3 days, before your license key starts',
+    );
+    // Starting before or after the grace, a key without permission sync never lifts the limit.
+    expect(graceReminderSubject('startsLater', false, 1)).to.equal(
+      'The upgrade grace ends in 1 day: your license key does not include copying access',
+    );
+    expect(graceReminderSubject('missing', false, 7)).to.equal(
+      'The upgrade grace ends in 7 days: install a license key',
+    );
+    expect(graceReminderSubject('ended', false, 14)).to.equal(
+      'The upgrade grace ends in 14 days: your license key has ended',
+    );
   });
 
   it('sends nothing before the first threshold, after the grace, or with no grace', async () => {
@@ -370,17 +401,17 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
         ' ',
       );
     expect(text({ keyMissing: true })).to.contain('No license key is in force');
-    const later = text({ keyStartsLater: true, keyStartsAfterGrace: true });
+    const later = text({ keyStartsLater: true, keyIncludesSync: true });
     expect(later).to.contain(
       'starts on <strong>December 1, 2026</strong>, after the upgrade grace ends',
     );
     expect(later).to.contain(
-      'until a key that includes permission sync is in force',
+      'until a key that includes copying access from sources is in force',
     );
     expect(later).to.not.contain('No license key is in force');
-    expect(
-      text({ keyStartsLater: true, keyStartsAfterGrace: false }),
-    ).to.contain('does not include permission sync');
+    expect(text({ keyStartsLater: true, keyIncludesSync: false })).to.contain(
+      'does not include copying access from sources',
+    );
     const ended = text({ keyEnded: true });
     expect(ended).to.contain(
       'ended on <strong>December 1, 2026</strong>; a new one is required',
