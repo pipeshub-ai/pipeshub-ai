@@ -345,3 +345,35 @@ def test_evicting_costs_nothing_for_the_units_pins(scratch) -> None:
             d[f"k{i}"] = "y" * 50          # each write overshoots the cap, so each one evicts
     assert spent.seconds < 5.0
     assert d["p0"] == "x" and d["p49999"] == "x"
+
+
+def test_a_key_the_table_never_held_costs_no_cold_read_once_the_scan_is_done(scratch) -> None:
+    scratch.cache_bytes = 3_000
+    d, m = scratch.dict(), scratch.multi()
+    for i in range(400):
+        d[f"k{i}"] = "x" * 50
+        m.append(f"m{i}", "a")
+    scratch.freeze()
+    for table in (d, m):
+        before = table.cold_reads
+        assert all(table[f"none{i}"] is None for i in range(300))
+        assert table.cold_reads - before <= 300 * 0.05, "the filter lets a few absent keys through, not most"
+        assert table.bloom_skips >= 285
+    assert all(d[f"k{i}"] == "x" * 50 for i in range(400)), "a key it holds is never answered absent"
+    assert all(m[f"m{i}"] == ["a"] for i in range(400))
+
+
+def test_a_key_written_after_the_filter_was_built_is_found(scratch) -> None:
+    scratch.cache_bytes = 3_000
+    d, m = scratch.dict(), scratch.multi()
+    for i in range(300):
+        d[f"k{i}"] = "x" * 50
+        m.append(f"m{i}", "a")
+    scratch.freeze()
+    d["late"] = "yes"
+    m.append("late", "yes")
+    m.append("m1", "b")
+    d.flush()
+    dict.clear(d)
+    dict.clear(m)
+    assert d["late"] == "yes" and m["late"] == ["yes"] and m["m1"] == ["a", "b"]

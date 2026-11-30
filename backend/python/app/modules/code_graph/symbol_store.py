@@ -208,6 +208,8 @@ class ScratchStore:
     def freeze(self) -> None:
         """The scan is done: writes to a table from here on are counted (``late_sets``), the rows table's should be none."""
         self.frozen = True
+        for table in self.tables:
+            table.build_bloom()
 
     def begin_units(self) -> None:
         """The partitions start: from here a write to a table, or a read of one whole, is counted (``unit_writes``, ``bypassed``)."""
@@ -227,6 +229,7 @@ class ScratchStore:
         out: dict[str, Any] = {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
                                "fallbacks": sum(t.fallbacks for t in self.tables),
                                "cold_reads": sum(t.cold_reads for t in self.tables),
+                               "bloom_skips": sum(t.bloom_skips for t in self.tables),
                                "bypassed": sum(t.bypassed for t in self.tables),
                                "unit_writes": sum(t.unit_writes for t in self.tables),
                                "rows_late_sets": sum(t.late_sets for t in self.tables if t.label == "rows")}
@@ -384,6 +387,35 @@ def _enc(key: Any) -> str:  # noqa: ANN401
     return "\x01" + repr(key)
 
 
+class _Bloom:
+    """The keys a table holds, as a handful of bits each: a key it says is absent is absent, so the cold table is not asked.
+    A table's absent keys are half of what the ladder looks up, and each one cost a query."""
+
+    __slots__ = ("_bits", "_mask")
+
+    def __init__(self, keys: int) -> None:
+        size = 1 << 16
+        while size < keys * 12:
+            size <<= 1
+        self._mask = size - 1
+        self._bits = bytearray(size >> 3)
+
+    def _slots(self, key: str) -> tuple[int, int, int]:
+        h = hash(key) & 0xFFFFFFFFFFFFFFFF
+        step = ((h * 0x9E3779B97F4A7C15) >> 29 | 1) & 0xFFFFFFFFFFFFFFFF
+        m = self._mask
+        return h & m, (h + step) & m, (h + 2 * step) & m
+
+    def add(self, key: str) -> None:
+        bits = self._bits
+        for i in self._slots(key):
+            bits[i >> 3] |= 1 << (i & 7)
+
+    def maybe(self, key: str) -> bool:
+        bits = self._bits
+        return all(bits[i >> 3] & (1 << (i & 7)) for i in self._slots(key))
+
+
 class Table(dict):
     """The in-memory twin of ``SpillDict``: ``t[key]`` is the value or ``None``, and nothing is cached for an absent key.
 
@@ -437,6 +469,8 @@ class SpillDict(dict):
         self._spilled = False    # something left the hot tier: a key missing from it may be in the cold table
         self._dirty: dict[Any, None] = {}    # keys whose value is not yet in the cold table
         self._sz: dict[Any, int] = {}        # charged size of the entries written since they were last evicted
+        self._bloom: _Bloom | None = None    # built once the scan is done (``ScratchStore.freeze``)
+        self.bloom_skips = 0     # cold reads the filter answered
         self._order: deque[Any] = deque()    # keys in the order they entered the hot tier (a key may be listed more than once)
 
     def disk_bytes(self) -> int:
@@ -501,7 +535,27 @@ class SpillDict(dict):
             self.drop()
 
     # -- cold tier
+    def build_bloom(self) -> None:
+        self.flush()
+        with self._s.lock:
+            n = self._s.db.execute(f"SELECT count(*) FROM {self._t}").fetchone()[0]
+            bloom = _Bloom(n)
+            for (k,) in self._s.db.execute(f"SELECT {self._key_column()} FROM {self._t}"):
+                bloom.add(k)
+        self._bloom = bloom
+
+    def _key_column(self) -> str:
+        return "k"
+
+    def _absent_for_sure(self, enc: str) -> bool:
+        if self._bloom is not None and not self._bloom.maybe(enc):
+            self.bloom_skips += 1
+            return True
+        return False
+
     def _cold_one(self, key: Any) -> Any:  # noqa: ANN401
+        if self._absent_for_sure(_enc(key)):
+            return None
         self.cold_reads += 1
         with self._s.lock:
             row = self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=?", (_enc(key),)).fetchone()
@@ -564,6 +618,8 @@ class SpillDict(dict):
         if self._s.units:
             self.unit_writes += 1
         size = self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0)
+        if self._bloom is not None:
+            self._bloom.add(_enc(key))
         old = self._sz.get(key)
         if old is None:
             old = 0
@@ -660,6 +716,13 @@ class SpillDict(dict):
         if not self._spilled:
             return
         want = {_enc(key): key for key in keys if not dict.__contains__(self, key)}
+        if self._bloom is not None:
+            for enc in [e for e in want if not self._bloom.maybe(e)]:
+                absent = want.pop(enc)
+                dict.__setitem__(self, absent, None)
+                self._order.append(absent)
+                self._charge(100)
+                self.bloom_skips += 1
         names = list(want)
         for start in range(0, len(names), 500):
             chunk = names[start:start + 500]
@@ -730,7 +793,12 @@ class SpillMulti(SpillDict):
     def _size(rows: list) -> int:
         return sum(len(v) + 56 for v in rows) + 200
 
+    def _key_column(self) -> str:
+        return "DISTINCT k"
+
     def _cold_one(self, key: Any) -> Any:  # noqa: ANN401
+        if self._absent_for_sure(_enc(key)):
+            return None
         self.cold_reads += 1
         self.flush()
         with self._s.lock:
@@ -743,6 +811,13 @@ class SpillMulti(SpillDict):
 
     def prefetch(self, keys) -> None:  # noqa: ANN001
         want = {_enc(key): key for key in keys if not dict.__contains__(self, key)}
+        if self._bloom is not None:
+            for enc in [e for e in want if not self._bloom.maybe(e)]:
+                absent = want.pop(enc)
+                dict.__setitem__(self, absent, None)
+                self._order.append(absent)
+                self._charge(100)
+                self.bloom_skips += 1
         if not want:
             return
         self.flush()
@@ -773,6 +848,8 @@ class SpillMulti(SpillDict):
         if self._s.units:
             self.unit_writes += 1
         self._pending_rows.append((_enc(key), item))
+        if self._bloom is not None:
+            self._bloom.add(_enc(key))
         if len(self._pending_rows) >= 4000:
             self.flush()
         current = dict.get(self, key)
@@ -794,6 +871,8 @@ class SpillMulti(SpillDict):
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
             self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(_enc(key), v) for v in value])
             self._s.wrote()
+        if self._bloom is not None:
+            self._bloom.add(_enc(key))
         dict.__setitem__(self, key, list(value) or None)
         self._order.append(key)
 
