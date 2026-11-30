@@ -28,5 +28,10 @@ class MemorySource(Protocol):
 
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory: ...
 
+    async def turn_proposals(self) -> Sequence[RecalledMemory]:
+        """What this turn has proposed so far, from any of its runs (a hand-off's engine child included): a later pass
+        is shown them as known and drops an exact repeat (ADR-MEM-02). Raises ``MemoryUnavailable``."""
+        ...
+
 
 __all__ = ["MemorySource"]

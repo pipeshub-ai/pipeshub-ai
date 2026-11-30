@@ -234,6 +234,9 @@ services:
       # ADR-KEY-02: the sandbox-plane components' own keys; Node seals each one's document under its key.
       - EGRESS_PROXY_COMPONENT_KEY=${EGRESS_PROXY_COMPONENT_KEY:-}
       - SANDBOX_BROKER_COMPONENT_KEY=${SANDBOX_BROKER_COMPONENT_KEY:-}
+      # Only while a component key is rotated (runbooks.md, "Rotating a component key"): the key it replaced.
+      - EGRESS_PROXY_COMPONENT_KEY_PREVIOUS=${EGRESS_PROXY_COMPONENT_KEY_PREVIOUS:-}
+      - SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS=${SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS:-}
       - JWT_SECRET=${JWT_SECRET:-}
       - SCOPED_JWT_SECRET=${SCOPED_JWT_SECRET:-}
       - COOKIE_SECRET=${COOKIE_SECRET:-}
@@ -565,6 +568,11 @@ services:
       # indexing event loop. Empty derives it from the CPU limit (1 on a
       # 4-CPU host, at most 4); 0 parses in threads instead.
       - PARSE_POOL_WORKERS=${PARSE_POOL_WORKERS:-}
+      # Where a large download is written while it arrives (empty: /data/pipeshub/indexing-spool), the size
+      # from which it is, and the most spool bytes held at once (empty: derived from the free space).
+      - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
+      - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
+      - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
