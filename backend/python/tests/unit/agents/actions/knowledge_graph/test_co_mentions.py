@@ -17,7 +17,6 @@ from app.modules.retrieval.entity_permissions import (
 )
 from tests.support.settle import settle
 
-
 ACME = "e-acme"
 
 
