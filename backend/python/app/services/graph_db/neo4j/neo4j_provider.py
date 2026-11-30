@@ -9413,17 +9413,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH u
                 MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(team:Teams)-[:USER_APP_RELATION]->(app:App)
                 // Only a team of the request's organization counts, and an app stamped with it or unstamped and linked to it alone
-                WHERE team.orgId = $org_id AND __TEAM_APP_IN_ORG__
+                WHERE u.orgId = $org_id AND team.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
                 WITH u
                 MATCH (u)-[kbp:PERMISSION {{type: 'USER'}}]->(app:App {{type: $kb_type}})
-                WHERE app.orgId = $org_id AND __KB_EDGE_OK__
+                WHERE u.orgId = $org_id AND app.orgId = $org_id AND __KB_EDGE_OK__
                 RETURN app
                 UNION
                 WITH u
                 MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(team:Teams)-[:PERMISSION {{type: 'TEAM'}}]->(app:App {{type: $kb_type}})
-                WHERE app.orgId = $org_id AND team.orgId = $org_id
+                WHERE u.orgId = $org_id AND app.orgId = $org_id AND team.orgId = $org_id
                 RETURN app
                 UNION
                 WITH u, principals

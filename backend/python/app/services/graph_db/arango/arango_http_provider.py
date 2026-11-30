@@ -27852,9 +27852,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         LET principals = APPEND([{{ from: user_from, connectorId: null }}], links, true)
 
-        // Only a team of the request's organization counts
+        // Only a user of the request's organization, through a team of it, counts
         LET user_team_ids = (
             FOR perm IN {permission}
+                FILTER userDoc.orgId == @org_id
                 FILTER perm._from == user_from AND perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{teams}/")
                 FILTER DOCUMENT(perm._to) != null
@@ -27881,7 +27882,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER perm._from == user_from AND perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{apps}/")
                 LET app = DOCUMENT(perm._to)
-                FILTER app != null AND app.orgId == @org_id AND app.type == @kb_type
+                FILTER app != null AND userDoc.orgId == @org_id AND app.orgId == @org_id AND app.type == @kb_type
                 RETURN app
         )
 
