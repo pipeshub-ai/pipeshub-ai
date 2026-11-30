@@ -165,8 +165,7 @@ async def test_paging_the_stubs_runs_the_traversal_checks_once_per_stub_not_once
     """The traversals (hidden groups, the stub's reach) are asked of the stubs of the window the key cut gave, so over S stubs they are asked of S
     in all: linear in S. A statement that ran them on every stub past the cursor before cutting the window asked ~S^2 / (2 x window)."""
     monkeypatch.setattr(ArangoHTTPProvider, "_KH_OPEN_STUBS_WINDOW", window)
-    cost: dict[int, tuple[int, int]] = {}
-    for stubs in (window * 4, window * 16):
+    async def cost_of(stubs: int) -> tuple[int, int]:
         keys = [f"s{i:05d}" for i in range(stubs)]
         traversals = statements = 0
 
@@ -186,7 +185,9 @@ async def test_paging_the_stubs_runs_the_traversal_checks_once_per_stub_not_once
         provider._kh_v3_run, provider._kh_v3_admitted = run, admitted
         found = await provider._kh_v3_open_stubs(["recordGroups/d"], "A", "org", {"granted": {}}, {"access": 1}, None)
         assert found == [f"records/{k}" for k in keys]
-        cost[stubs] = (traversals, statements)
+        return traversals, statements
+
+    cost = {stubs: await cost_of(stubs) for stubs in (window * 4, window * 16)}
     (small, small_n), (large, large_n) = cost[window * 4], cost[window * 16]
     assert (small, large) == (window * 4, window * 16), cost  # each stub once
     assert large_n <= 2 * (16 + 1) and large_n <= 4.5 * small_n, cost  # the statements grow with the pages, not with the pages squared
