@@ -1,4 +1,4 @@
-"""``FollowerEnrichment.settle`` for every state in the design's table (TC-4), and the snapshot formats."""
+"""``FollowerEnrichment.settle`` for every state in the design's table, and the snapshot formats."""
 
 import json
 from typing import Any
@@ -162,7 +162,7 @@ async def test_v1_output_without_a_twin_resolves_once_for_the_revision() -> None
     assert read_resolution_snapshot(world.states.states[f"vr-1:{REV}:classify"].output) is not None
 
 
-def test_a_v2_output_parses_as_v1_with_the_current_semantic_metadata() -> None:  # TC-4 rollback, M27
+def test_a_v2_output_parses_as_v1_with_the_current_semantic_metadata() -> None:  # rollback
     metadata = SemanticMetadata(summary="s", categories=["c"], topics=["t"], languages=["English"])
     v2 = classification_output(metadata, {"mode": "apply", "entries": [{"key": "k"}]})
     assert json.loads(v2)[RESOLUTION_SNAPSHOT_KEY]

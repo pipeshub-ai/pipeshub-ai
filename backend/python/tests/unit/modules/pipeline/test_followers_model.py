@@ -1,5 +1,5 @@
 # ruff: noqa: ANN201, ANN202
-"""TC-5 family (the duplicate-copy enrichment): the reference models of the follower protocol, as tests.
+"""The duplicate-copy enrichment: the reference models of the follower protocol, as tests.
 
 The models live in ``followers_models/`` (self-contained: they import nothing from ``app``). Every step of
 each is one store write or read; a process may crash after any step and is redelivered under the handlers'
@@ -8,19 +8,19 @@ lose 0, and every mutant must lose > 0 (or, for the one cost mutant, waste a pas
 
 Suites and what they cover:
 
-* TC-5     ``model_r1``  attach and promotion x classify end x entities end x twin delete/reindex x crashes
-* TC-5-r2  ``model_r2``  FAILED then success, a copy's own revision change, a concurrent copy sweep, snapshots
-* TC-5-r3  ``model_r3``  durable ``followersDue`` + the coordinator sweep, redelivery as the code does it
-* TC-5-r4  ``model_r4``  a lost follower message and a failed settle; fenced chain-end clear
-* TC-5-r5  ``model_r5``  a poison copy, a failed due-time write, duplicate delivery, cursor fence
-* TC-5b    random worlds, N in 1..8 copies, fixed seeds in every run and a fresh printed seed from
+* r1       ``model_r1``  attach and promotion x classify end x entities end x twin delete/reindex x crashes
+* r2       ``model_r2``  FAILED then success, a copy's own revision change, a concurrent copy sweep, snapshots
+* r3       ``model_r3``  durable ``followersDue`` + the coordinator sweep, redelivery as the code does it
+* r4       ``model_r4``  a lost follower message and a failed settle; fenced chain-end clear
+* r5       ``model_r5``  a poison copy, a failed due-time write, duplicate delivery, cursor fence
+* random   random worlds, N in 1..8 copies, fixed seeds in every run and a fresh printed seed from
            ``DUP_MODEL_SEED`` (the nightly lane)
 
 Size. The exhaustive suites enumerate 3.5 to 5.5 million schedules each (60 to 170 s per variant). The
 per-PR run takes every ``STRIDE``-th schedule (a prime, so it does not alias with the enumeration order),
 which still kills every mutant by a wide margin. ``DUP_MODEL_FULL=1`` runs all of them (nightly / by hand).
 
-Mutant ids are the slice's (the duplicate-copy enrichment-dedup-enrichment-test-plan.md, "Negative controls"). ``MUTANTS`` maps each
+Each mutant has a short label. ``MUTANTS`` maps each
 model-level one to its variant and observable; run one with ``pytest -k M38``. A variant a model does not
 define is not run on that model.
 """
@@ -73,7 +73,7 @@ def _exhaustive_with(world, variant):
         m3.World = original
 
 
-# ---------------------------------------------------------------- TC-5 (r1 protocol)
+# ---------------------------------------------------------------- r1 protocol
 
 def test_revised_design_loses_nothing_exhaustively():
     total, bad, example = m1.exhaustive("REVISED", m1.suite_for("REVISED"), STRIDE)
@@ -97,7 +97,7 @@ def test_review_r1_attach_model():
     assert counts["FIX"][1] == 0
 
 
-# ---------------------------------------------------------------- TC-5-r2
+# ---------------------------------------------------------------- r2
 
 def test_r2_design_loses_nothing_exhaustively():
     total, bad, example = m2.exhaustive("REVISED", STRIDE)
@@ -135,7 +135,7 @@ def test_review_r2_failed_then_success():
     assert counts["KEEP"] == (70, 0)
 
 
-# ---------------------------------------------------------------- TC-5-r3
+# ---------------------------------------------------------------- r3
 
 def test_r3_design_loses_nothing_exhaustively():
     total, bad, example = m3.exhaustive("REVISED", STRIDE)
@@ -159,7 +159,7 @@ def test_r3_lost_follower_regression():
     assert probe_lost_follower.lost_worlds("FIX", SEEDS[0]) == 31
 
 
-# ---------------------------------------------------------------- TC-5-r4
+# ---------------------------------------------------------------- r4
 
 @pytest.mark.parametrize("seed", list(SEEDS) + _fresh_seeds())
 def test_r4_lost_follower_and_failed_settle_lose_nothing(seed):
@@ -196,7 +196,7 @@ def test_r4_world_keeps_r3_exhaustive_suites():
     assert bad == 0, example
 
 
-# ---------------------------------------------------------------- TC-5-r5
+# ---------------------------------------------------------------- r5
 
 @pytest.mark.parametrize("seed", list(SEEDS) + _fresh_seeds())
 def test_r5_poison_copy_and_duplicate_delivery_lose_nothing(seed):
@@ -235,7 +235,7 @@ def test_r5_world_keeps_r3_exhaustive_suites():
     assert bad == 0, example
 
 
-# ---------------------------------------------------------------- TC-5b (random worlds)
+# ---------------------------------------------------------------- random worlds
 
 @pytest.mark.parametrize("seed", list(SEEDS[:2]) + _fresh_seeds())
 def test_random_worlds_lose_nothing(seed):
@@ -268,7 +268,7 @@ MUTANTS = {
     "M36": ("r5", "M_CONTINUATION_READS_ATTEMPT", "lost"),
     "M38": ("r5", "M_FAIL_DELIVERY", "lost"),
     "M39": ("r5", "M_UPDATEDAT_FENCE", "cost"),
-    # not in the slice's list: the loss found in this port (r5 as written, no CAS on the due-time value)
+    # the loss found in this port (r5 as written, no CAS on the due-time value)
     "M40": ("r5", "R5_AS_WRITTEN", "lost-any-seed"),
 }
 

@@ -1203,7 +1203,7 @@ class TestStartKafkaConsumers:
         assert isinstance(worker, WorkerLoop)
         assert priority_kwargs["worker"] is worker
         assert create_consumer.call_args_list[2].kwargs["worker"] is worker
-        # The follower consumer shares the record consumer's write gates (TC-14: records and followers together never
+        # The follower consumer shares the record consumer's write gates (records and followers together never
         # exceed the record-side concurrency), and the follower handler is built with no admission of its own.
         follower_kwargs = create_consumer.call_args_list[3].kwargs
         record_kwargs = create_consumer.call_args_list[0].kwargs
@@ -3652,7 +3652,7 @@ class TestRepublishStrandedRecords:
     )
     async def test_a_parked_copy_whose_twin_is_still_enriching_is_sent(self, twin_fields: dict) -> None:
         """An indexed twin's enrichment promotes nothing: only its indexing does. The copy is sent, and the
-        re-send attaches it to the finished twin (TC-9)."""
+        re-send attaches it to the finished twin."""
         graph = self._parked_graph(
             {**self._twin(ProgressStatus.COMPLETED.value), "virtualRecordId": "vr-1", **twin_fields}
         )

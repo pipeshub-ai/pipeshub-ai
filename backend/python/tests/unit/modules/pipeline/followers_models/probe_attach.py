@@ -2,7 +2,7 @@
 # The model checker is written as compact transitions and closures; style rules for ordinary code do not apply.
 """Port of the the design review's attach_model.py (design review): the r0 failure the design had to fix."""
 """Own model of the duplicate-copy enrichment D3/D4 for the ATTACH path (writer A) vs classify end (writer B),
-with crashes, at-least-once redelivery and the retry sweep. Not the author's TC-5.
+with crashes, at-least-once redelivery and the retry sweep.
 
 A (attach a copy to a twin whose extraction is pending), design order:
   a1 read twin (pending)        a2 copy twin edges   a3 write vrid

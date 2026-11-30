@@ -1,5 +1,5 @@
 # ruff: noqa: ANN204, ANN401
-"""A duplicate copy is promoted when its twin is indexed, and carries what it still owes (TC-8).
+"""A duplicate copy is promoted when its twin is indexed, and carries what it still owes.
 
 The promotion's one statement writes COMPLETED, the vrid and the owed-enrichment markers together, whatever
 state the twin's classification is in. The follower settle is a fenced CAS on the revision and the marker. The
@@ -336,7 +336,7 @@ async def test_set_owed_due_time_is_fenced_on_the_revision_and_the_marker(world)
 
 
 async def test_a_due_time_removal_acts_only_on_the_due_value_it_read(world) -> None:
-    """Model M40: a settle or an in-flight sweep that read the copy earlier must not erase a due time a
+    """A settle or an in-flight sweep that read the copy earlier must not erase a due time a
     follower wrote since."""
     provider, run = world
     org = f"org-expected-due-{run}"
@@ -360,7 +360,7 @@ async def test_a_due_time_removal_acts_only_on_the_due_value_it_read(world) -> N
 
 
 async def test_a_null_read_of_the_due_time_means_must_be_absent(world) -> None:
-    """Model M40, null case: a removal that read no due time must not erase one written since (null is a value,
+    """Null case: a removal that read no due time must not erase one written since (null is a value,
     not "no fence"); with no due time stored, the same removal applies."""
     provider, run = world
     org = f"org-null-due-{run}"
@@ -760,7 +760,7 @@ async def test_the_owed_copy_writes_do_not_cross_orgs(world) -> None:
         assert await provider.settle_owed_copy(f"copy-{run}", "", "classify", {"extractionStatus": "COMPLETED"})
 
 
-# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment (TC-8) ---------------------------
+# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment ---------------------------
 
 
 async def test_a_keep_old_copy_repoint_moves_an_owing_copy_and_keeps_its_markers_and_revision(world, monkeypatch: pytest.MonkeyPatch) -> None:

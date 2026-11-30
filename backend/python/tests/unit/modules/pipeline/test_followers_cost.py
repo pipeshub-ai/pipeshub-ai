@@ -1,4 +1,4 @@
-"""Cost gates of the follower design on the bench corpus's duplicate-group shape (TC-14).
+"""Cost gates of the follower design on the bench corpus's duplicate-group shape.
 
 ``data/bench_group_sizes.tsv`` is the size histogram (group size, number of groups) of the bench corpus's
 manifest for groups of 2 or more files, so CI does not need the bench checkout.
@@ -118,7 +118,7 @@ async def test_entities_without_a_snapshot_and_without_a_live_twin_resolve_per_c
 
 @pytest.mark.asyncio
 async def test_a_classification_without_a_snapshot_and_without_a_live_twin_resolves_once_per_revision() -> None:
-    """TC-14: the gate "<= 1 resolution per revision without a snapshot" on the classify side (the entities side is pinned
+    """The gate "<= 1 resolution per revision without a snapshot" on the classify side (the entities side is pinned
     above): the first copy resolves and keeps the snapshot with the state, the other six settle by key."""
     copies = 7
     world = World(copies=0)

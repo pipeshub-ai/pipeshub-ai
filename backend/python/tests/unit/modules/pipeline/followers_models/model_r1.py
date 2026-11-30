@@ -78,7 +78,7 @@ class World:
     def settle_steps_for(self, i, s):
         # One settle reads the state once; the clear acts on the state the write saw. (A first
         # version of this model re-read the state at the clear: a stage that completed between the
-        # two steps then had its marker cleared without its output written. Kept as a rule for TC-5r.)
+        # two steps then had its marker cleared without its output written.)
         seen = {}
 
         def w_write():

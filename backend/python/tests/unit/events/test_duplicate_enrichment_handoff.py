@@ -534,7 +534,7 @@ class TestAttachedDuplicateParsingStatus:
 
 
 class TestWhatManyCopiesCost:
-    """TC-14: the sibling-walk and reconcile counts of a group of n copies attaching to one finished twin."""
+    """The sibling-walk and reconcile counts of a group of n copies attaching to one finished twin."""
 
     COPIES = 25
 

@@ -1,6 +1,6 @@
 """A duplicate is found by its own reader while its twin's classification and entities have not run, on a real Neo4j and ArangoDB.
 
-TC-12 (and the access half of TC-10). Fifty files in one collection: 10 twins with an attached copy, 10 twins with a
+Fifty files in one collection: 10 twins with an attached copy, 10 twins with a
 copy that waited QUEUED and was promoted, and 10 files with no copy. Each twin is COMPLETED with its extraction
 QUEUED. The classify and entities stages are never started, so they stay blocked for the whole test. The copies go
 through the real code: the attach is ``EventProcessor._check_duplicate_by_md5`` over the real graph provider, and the
@@ -512,7 +512,7 @@ async def test_a_snapshot_naming_a_taxonomy_node_that_was_removed_gets_the_node_
         assert [(r["collection"], r["entityId"]) for r in links] == [(collection, key)], "and the copy is linked to it"
 
 
-# ---- TC-5r on real stores: the real attach, promotion and worker hook, with a random mode (T2) -------------------------
+# ---- on real stores: the real attach, promotion and worker hook, with a random mode -------------------------
 
 
 def _hook_seeds() -> list[int]:

@@ -1,4 +1,4 @@
-"""The real follower code against the design's invariants (TC-5r).
+"""The real follower code against the design's invariants.
 
 The real ``FollowerEnrichment``, ``FollowerJobHandler``, ``FollowerPublisher``, ``FollowerSweep`` and
 ``Coordinator.sweep`` run over a fake graph and the stage-state store fake. A crash is injected after each
@@ -240,7 +240,7 @@ async def test_a_sweep_between_the_followers_writes_loses_nothing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_due_time_a_follower_wrote_survives_a_settle_that_read_the_state_earlier() -> None:  # M40
+async def test_a_due_time_a_follower_wrote_survives_a_settle_that_read_the_state_earlier() -> None:
     world = World(copies=1)
     world.seed_state(ProgressStatus.FAILED, output=None, reason="boom")
     stale_row = dict(world.graph.rows["copy-000"])

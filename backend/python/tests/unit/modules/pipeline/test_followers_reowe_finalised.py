@@ -73,3 +73,21 @@ async def test_a_deleted_record_is_never_re_owed() -> None:
     await world.drain()
     assert world.enrichment.counters["finalised_reowed"] == 1
     assert world.graph.rows["deleted"]["extractionStatus"] == "SKIPPED" and not world.graph.rows["deleted"].get("classifyOwed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headline_first", [True, False])
+async def test_the_heal_does_not_depend_on_the_twins_headline_being_written_before_the_follower_runs(headline_first: bool) -> None:
+    """The worker publishes the terminal follower before it writes the twin's extractionStatus: whichever the follower reads, the copy is given
+    the classification the stage state holds."""
+    world = World(copies=0)
+    _twin(world)
+    if not headline_first:
+        world.graph.rows["twin"].update(extractionStatus="IN_PROGRESS", lastExtractionTimestamp=None)
+    _finalised(world, "copy", "SKIPPED")
+    world.seed_state(ProgressStatus.COMPLETED, followers_due=True)
+    await world.publisher.publish_terminal("org-1", VRID, REV, "classify", 1)
+    await world.drain()
+    assert world.enrichment.counters["finalised_reowed"] == 1
+    row = world.graph.rows["copy"]
+    assert row["extractionStatus"] == "COMPLETED" and not row.get("classifyOwed"), row

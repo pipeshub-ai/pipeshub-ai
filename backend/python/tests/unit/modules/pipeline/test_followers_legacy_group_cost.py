@@ -56,6 +56,10 @@ class _Graph:
         self.edge_reads += 1
         return []
 
+    async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict[str, Any]]:
+        self.edge_reads += 1
+        return []
+
     async def get_named_entities_for_record(self, record_id: str) -> list[dict[str, Any]]:
         self.edge_reads += 1
         return []
@@ -136,7 +140,7 @@ def _graph_with_sibling_that_gains_an_edge(copies: int) -> tuple[_Graph, list[st
 
     async def links(record_ids: list[str], **_: object) -> list[dict[str, Any]]:
         graph.edge_reads += 1
-        return [{"topic": "t"}] if record_ids[0] in graph.edges else []
+        return [{"recordId": key, "topic": "t"} for key in record_ids if key in graph.edges]
 
     graph.get_record_taxonomy_links = links  # type: ignore[method-assign]
     settled: list[str] = []
@@ -205,3 +209,16 @@ async def test_a_final_sibling_deleted_after_the_group_read_does_not_finalise_th
     sweep._enrichment.read_legacy_group = read_then_delete  # type: ignore[method-assign]
     await sweep.run_org(ORG)
     assert [c for c in settled if c.startswith("copy-")] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("copies", "siblings"), [(20, 20), (40, 40)])
+async def test_unstamped_siblings_are_re_probed_in_one_batch_per_copy_not_one_read_each(copies: int, siblings: int) -> None:
+    """K COMPLETED siblings with no edges and no stamp, N owed copies and no source: the edge reads are linear in N + K, not N times K."""
+    graph = _Graph(copies, {"extractionStatus": "COMPLETED"})
+    for index in range(siblings):
+        graph.rows[f"old-{index:04d}"] = {"id": f"old-{index:04d}", "orgId": ORG, "virtualRecordId": VRID, "contentRev": REV,
+                                          "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED"}
+    await _sweep(graph).run_org(ORG)
+    stages = 2
+    assert graph.edge_reads <= stages * (4 * copies + 2 * (siblings + 1)), f"{graph.edge_reads} edge reads for {copies} copies and {siblings} siblings"

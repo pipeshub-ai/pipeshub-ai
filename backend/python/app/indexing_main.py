@@ -98,6 +98,7 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
     set_resource_governor as set_pdf_rasterizer_governor,
 )
 from app.modules.pipeline.followers import FOLLOWER_GROUP, FOLLOWER_TOPIC
+from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.services.base_client import open_circuits
 from app.services.distributed.interface import IDistributedLeaseManager
 from app.services.graph_db.common.record_visibility import (
@@ -1720,31 +1721,22 @@ class _MemoryWalkStore:
         self._places[org_id] = replace(walk)
 
 
-class ConfigWalkStore:
-    """The walk's place in the cluster's key-value store (``KV_STORE_TYPE``: Redis, etcd or PostgreSQL), where the pods' coordination state lives.
-    A store that cannot be read or written costs the place (the walk starts its cycle again), never the pass."""
+class ConfigWalkStore(ConfigPlaceStoreBase[_HandoffWalk]):
+    """The walk's place in the cluster's key-value store (``KV_STORE_TYPE``: Redis, etcd or PostgreSQL), where the pods' coordination state lives."""
 
     # Under ``state:``: the key-value access matrix lets the indexing service read and write that prefix (its coordination state), and no other
     # it could use here without a migration of the matrix.
     PREFIX = "state:indexing:lost_handoff_walk:"
+    WHAT = "lost-hand-off walk"
 
-    def __init__(self, config_service: Any, logger: logging.Logger) -> None:  # noqa: ANN401
-        self._config = config_service
-        self._logger = logger
+    def _empty(self) -> _HandoffWalk:
+        return _HandoffWalk()
 
-    async def load(self, org_id: str) -> _HandoffWalk:
-        try:
-            return _HandoffWalk.from_json(await self._config.get_config(self.PREFIX + org_id, None, use_cache=False, keep_in_cache=False))
-        except Exception as exc:
-            self._logger.warning("Could not read the lost-hand-off walk's place of %s (%s): it starts over", org_id, type(exc).__name__)
-            return _HandoffWalk()
+    def _read(self, raw: object) -> _HandoffWalk:
+        return _HandoffWalk.from_json(raw)
 
-    async def save(self, org_id: str, walk: _HandoffWalk) -> None:
-        try:
-            if not await self._config.set_config(self.PREFIX + org_id, walk.to_json(), keep_in_cache=False):
-                self._logger.warning("The lost-hand-off walk's place of %s was not saved", org_id)
-        except Exception as exc:
-            self._logger.warning("Could not save the lost-hand-off walk's place of %s (%s)", org_id, type(exc).__name__)
+    def _write(self, place: _HandoffWalk) -> object:
+        return place.to_json()
 
 
 class HandoffPassBudget:

@@ -1585,7 +1585,7 @@ class TestStageOutcomeOnEndLine:
         timing.end_record(timeline, token, outcome="failed", logger=logging.getLogger("t.consumer"))
 
 
-# --- the follower hook (TC-4h) ---------------------------------------------------------------
+# --- the follower hook ---------------------------------------------------------------
 
 
 class _FollowerHarness(_Harness):

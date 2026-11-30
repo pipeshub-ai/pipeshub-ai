@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import org_of
+from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.modules.pipeline.followers import (
     _IN_FLIGHT_EXTRACTION,
     _INDEXING_AHEAD,
@@ -68,29 +69,20 @@ class RepairPlace:
             return cls()
 
 
-class ConfigPlaceStore:
-    """The pass's place per organisation, in the key-value store under the indexing service's own ``state:`` prefix. A store that cannot be
-    read or written costs the place (the pass starts again, which is safe), never the pass."""
+class ConfigPlaceStore(ConfigPlaceStoreBase[RepairPlace]):
+    """The pass's place per organisation, in the key-value store under the indexing service's own ``state:`` prefix."""
 
     PREFIX = "state:indexing:owed_copy_repair:"
+    WHAT = "owed-copy repair"
 
-    def __init__(self, config_service: Any, logger: logging.Logger) -> None:  # noqa: ANN401
-        self._config = config_service
-        self._logger = logger
+    def _empty(self) -> RepairPlace:
+        return RepairPlace()
 
-    async def load(self, org_id: str) -> RepairPlace:
-        try:
-            return RepairPlace.from_json(await self._config.get_config(self.PREFIX + org_id, None, use_cache=False, keep_in_cache=False))
-        except Exception as exc:
-            self._logger.warning("Could not read the owed-copy repair's place of %s (%s): it starts over", org_id, type(exc).__name__)
-            return RepairPlace()
+    def _read(self, raw: object) -> RepairPlace:
+        return RepairPlace.from_json(raw)
 
-    async def save(self, org_id: str, place: RepairPlace) -> None:
-        try:
-            if not await self._config.set_config(self.PREFIX + org_id, place.to_json(), keep_in_cache=False):
-                self._logger.warning("The owed-copy repair's place of %s was not saved", org_id)
-        except Exception as exc:
-            self._logger.warning("Could not save the owed-copy repair's place of %s (%s)", org_id, type(exc).__name__)
+    def _write(self, place: RepairPlace) -> object:
+        return place.to_json()
 
     async def forget_organisations_not_in(self, org_ids: Collection[str]) -> int:
         """Delete the place of every organisation that is gone (one small key each). Nothing is deleted when the list of live

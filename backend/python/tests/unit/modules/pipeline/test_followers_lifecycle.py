@@ -1,8 +1,8 @@
-"""Duplicate copies through the lifecycle of their revision's stages (TC-13 a-e).
+"""Duplicate copies through the lifecycle of their revision's stages.
 
 The real follower code (settle, follower job, copy sweep, ``Coordinator.sweep``) runs over the fake graph and
 stage-state store of ``tests.support.followers_world``. No service is needed, so this runs in the unit tier.
-Per-writer coverage of the markers (TC-13 f) is ``test_owed_markers_leave_with_the_revision.py``.
+Per-writer coverage of the markers is ``test_owed_markers_leave_with_the_revision.py``.
 """
 
 import logging

@@ -308,26 +308,31 @@ class FollowerEnrichment:
                     documents[key] = document
         return LegacyGroup(documents)
 
-    async def reowe_finalised_copies(self, org_id: str, vrid: str, rev: str) -> int:
+    async def reowe_finalised_copies(self, org_id: str, vrid: str, rev: str, *, giver: Mapping[str, Any] | None = None) -> int:
         """A stage's COMPLETED classification of a revision gives its enrichment to the copies of that content a legacy settle finalised
         without one (SKIPPED or FAILED, from a snapshot outcome that was current when it was read): they are marked owing again, as the
         attach would have written them, and the stage's own followers settle them. A race of the legacy settle against the twin's
-        classification therefore heals, whichever way it fell. Returns the copies marked. The write is fenced on the copy's own state."""
+        classification therefore heals, whichever way it fell. Returns the copies marked. The write is fenced on the copy's own state.
+
+        The classification is given by ``giver``, which the caller takes from the stage state when that is COMPLETED (the copies are settled from
+        it); the worker publishes the terminal follower before it writes the twin's headline, so no sibling need be COMPLETED yet. Without a
+        ``giver`` a COMPLETED sibling that owes nothing is looked for in the group."""
         if not vrid or not rev:
             return 0
         if self._graph.has_owed_copy_schema_gate() and not await self._graph.accepts_owed_copy_fields():
             return 0
         group = await self.read_legacy_group(vrid)
-        giver = next(
-            (
-                document for document in group.documents.values()
-                if org_of(document) == org_id and str(document.get("contentRev") or "") == rev and not document.get("isDeleted")
-                and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
-                and document.get("extractionStatus") == ProgressStatus.COMPLETED.value
-                and not any(document.get(marker) for marker, _ in OWED_FIELDS.values())
-            ),
-            None,
-        )
+        if giver is None:
+            giver = next(
+                (
+                    document for document in group.documents.values()
+                    if org_of(document) == org_id and str(document.get("contentRev") or "") == rev and not document.get("isDeleted")
+                    and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
+                    and document.get("extractionStatus") == ProgressStatus.COMPLETED.value
+                    and not any(document.get(marker) for marker, _ in OWED_FIELDS.values())
+                ),
+                None,
+            )
         if giver is None:
             return 0
         entities_owed = bool(await self._entities_owed()) if self._entities_owed is not None else False
@@ -470,9 +475,13 @@ class FollowerEnrichment:
                 now.get(name) != final.get(name) for name in ("extractionStatus", "contentRev", "reason", "indexingStatus")
             ):
                 return False
-        for key in group.documents:
-            if group.holds_edges.get(key) is False and await self._probe_enrichment_edge(key):
+        unproven = [key for key in group.documents if group.holds_edges.get(key) is False]
+        if unproven:
+            # One batch for every sibling still without edges, not one read per sibling per copy.
+            gained = await self._probe_enrichment_edges(unproven, org_of(group.documents[unproven[0]]))
+            for key in gained:
                 group.holds_edges[key] = True
+            if gained:
                 return False
         return True
 
@@ -535,6 +544,16 @@ class FollowerEnrichment:
     async def _probe_enrichment_edge(self, record_id: str) -> bool:
         links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
         return bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
+
+    async def _probe_enrichment_edges(self, record_ids: Sequence[str], org_id: str) -> set[str]:
+        """The records of ``record_ids`` that hold an enrichment edge: two reads for the whole list (taxonomy, then mentions of the rest)."""
+        links = await self._graph.get_record_taxonomy_links(list(record_ids), include_departments=True)
+        found = {str(link.get("recordId") or "") for link in links or []}
+        rest = [key for key in record_ids if key not in found]
+        if rest:
+            mentions = await self._graph.get_named_entity_mentions_from_records(org_id, rest)
+            found |= {str(mention.get("recordId") or "") for mention in mentions or []}
+        return found & set(record_ids)
 
     async def _holds_an_enrichment_edge(self, record_id: str, group: LegacyGroup) -> bool:
         if record_id not in group.holds_edges:
@@ -769,7 +788,10 @@ class FollowerJobHandler:
             and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED
         ):
             try:
-                _ = await self._enrichment.reowe_finalised_copies(job.org_id, job.virtual_record_id, job.rev)
+                _ = await self._enrichment.reowe_finalised_copies(
+                    job.org_id, job.virtual_record_id, job.rev,
+                    giver={"extractionStatus": ProgressStatus.COMPLETED.value, "contentRev": job.rev},
+                )
             except Exception:
                 # Best effort: the copies stay as the legacy settle left them, which is what they were before this heal existed.
                 self._logger.warning("followers.reowe_failed state=%s", job.state_key, exc_info=True)

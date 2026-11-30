@@ -1,5 +1,5 @@
 # ruff: noqa: ANN401
-"""A duplicate copy is searchable when its twin is indexed, and owes its enrichment: the PostgreSQL half of TC-8, against a real database.
+"""A duplicate copy is searchable when its twin is indexed, and owes its enrichment: the PostgreSQL half of the promotion tests, against a real database.
 
 The same answers as the Neo4j and ArangoDB ones give in ``tests/integration/graph_db/test_duplicate_promotion_before_enrichment_real_backends.py``:
 
@@ -148,7 +148,7 @@ async def test_the_promotion_passes_the_strict_records_schema(w: World, monkeypa
     await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5, **required)
     try:
         assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True) == 1
-    except SchemaValidationError as exc:      # M21: a field missing from the strict schema
+    except SchemaValidationError as exc:      # a field missing from the strict schema
         pytest.fail(f"the promotion SET is refused by the records schema: {exc}")
     assert (await w.get("c1"))["classifyOwed"] is True
 
@@ -220,7 +220,7 @@ async def test_the_due_time_is_set_and_removed_under_the_same_fence(w: World, st
 
 @pytest.mark.parametrize("stage", STAGES)
 async def test_a_due_time_removal_applies_only_to_the_due_time_it_read(w: World, stage: str) -> None:
-    """M40: a settle or removal that read the copy earlier must not erase a due time a follower wrote since."""
+    """A settle or removal that read the copy earlier must not erase a due time a follower wrote since."""
     await w.owed("c1", due=1_000)
     assert await w.p.set_owed_due_time("c1", REV, stage, 5_000) is True      # a follower pushes the due time out
     assert await w.p.set_owed_due_time("c1", REV, stage, None, fence_due=True, expected_due_ms=1_000) is False
@@ -237,7 +237,7 @@ async def test_a_due_time_removal_applies_only_to_the_due_time_it_read(w: World,
 
 @pytest.mark.parametrize("stage", STAGES)
 async def test_a_null_read_of_the_due_time_means_must_be_absent(w: World, stage: str) -> None:
-    """M40, null case: a removal that read no due time must not erase one written since."""
+    """Null case: a removal that read no due time must not erase one written since."""
     await w.owed("c1", due=1_000)
     assert await w.p.set_owed_due_time("c1", REV, stage, None) is True     # the read found no due time
     assert await w.p.set_owed_due_time("c1", REV, stage, 5_000) is True    # a follower wrote one since
@@ -507,7 +507,7 @@ async def test_a_legacy_copy_with_no_live_final_twin_ends_final_and_unowed(w: Wo
     assert not any(copy.get(name) is not None for name in (*MARKER.values(), *DUE.values()))
 
 
-# ---- the reconcile flag's clear is fenced on the arm token (the PostgreSQL half of TC-6/TC-8) ---------------------------
+# ---- the reconcile flag's clear is fenced on the arm token (the PostgreSQL half) ---------------------------
 async def test_the_reconcile_flag_clear_acts_only_on_the_token_it_read(w: World) -> None:
     await w.record("twin", indexingStatus="COMPLETED", duplicateReconcilePending=True, duplicateReconcileToken=2)
 
@@ -517,7 +517,7 @@ async def test_the_reconcile_flag_clear_acts_only_on_the_token_it_read(w: World)
     assert (await w.get("twin"))["duplicateReconcilePending"] is False
 
 
-# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment (TC-8) ----------------------------
+# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment ----------------------------
 async def test_a_keep_old_copy_repoint_moves_an_owing_copy_and_keeps_its_markers_and_revision(w: World) -> None:
     from app.services.graph_db.common.record_visibility import PENDING_VIRTUAL_RECORD_ID
     from app.services.graph_db.conditions import EQ, IS_NULL, Cond
