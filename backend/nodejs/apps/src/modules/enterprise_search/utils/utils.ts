@@ -719,6 +719,17 @@ const cutShortBy = (
       }
     : {};
 
+/** Python caps the provider's reason at 240 characters; this keeps a store's row bounded whatever sent it. */
+const ERROR_DETAIL_MAX_LENGTH = 500;
+
+/** A failure answer's provider reason (Python's `error_detail`), kept with its code so a reload shows it too. */
+const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
+  isClassifiedFailureAnswer(data) &&
+  typeof data.errorDetail === 'string' &&
+  data.errorDetail.trim().length > 0
+    ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
+    : {};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   citations: CitationDto[] = [],
@@ -743,6 +754,7 @@ export const buildAIResponseMessage = (
     ...(isClassifiedFailureAnswer(data) && data.errorCode
       ? { errorCode: data.errorCode }
       : {}),
+    ...errorDetailOf(data),
     createdAt: new Date(),
     updatedAt: new Date(),
     content: data.answer ?? '',

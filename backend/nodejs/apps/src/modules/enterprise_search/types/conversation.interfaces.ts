@@ -283,6 +283,8 @@ export interface IMessage {
   runId?: string;
   /** An error answer's code (`messageType: 'error'`), worded by the web app (ERR-UX). */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, which the web app shows beside its words for the code. */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the servers' labels the web app's words name (WP-84). */
   errorServers?: string[];
   /** With errorCode `operator_stopped`: the operator control's scope and reason, which the web app words (ADR-OPS-01 D5). */
@@ -538,6 +540,8 @@ export interface IAIResponse {
   parts?: IMessagePart[];
   /** Set by Python `classify_error` on a graceful failure answer (`auth_error`, …). */
   errorCode?: string;
+  /** With `errorCode`: the provider's own reason (`Incorrect API key provided`), cleaned by Python's `error_detail`. */
+  errorDetail?: string;
   /** Set when a limit cut the run's work short and it answered from what it had gathered (BUDGETEND). */
   truncatedBy?: string;
   /** With `truncatedBy` `budget`: which shared budget ran out (C9.06, WP-51), opaque here. */

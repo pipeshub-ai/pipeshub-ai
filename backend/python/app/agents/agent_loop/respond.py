@@ -69,7 +69,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
-from app.agents.agent_loop.error_classification import classify_error
+from app.agents.agent_loop.error_classification import classify_error, error_detail
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
 from app.agents.agent_loop.hooks.flow_guard import request_label
@@ -636,6 +636,11 @@ class AnswerFinalizer:
             "answerMatchType": "Error",
             "errorCode": error_code,
         }
+        # The provider's own reason (a rejected key, a used-up budget), which the web app shows beside its words for
+        # the code: without it the person reads only "the key was rejected", not what the provider said was wrong.
+        detail = error_detail(error_msg)
+        if detail:
+            error_response["errorDetail"] = detail
         error_response.update(_tool_names_from_state(self._context.tool_state))
         self._attach_parts(error_response, final_text=user_message)
         for evt in self._context.formatter.answer_delta(

@@ -80,6 +80,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'copied',
   'runId',
   'errorCode',
+  'errorDetail',
   'errorServers',
   'errorStop',
   'truncatedBy',
