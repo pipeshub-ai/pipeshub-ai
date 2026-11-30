@@ -652,7 +652,10 @@ def test_a_pack_fetched_again_keeps_the_record_ids_outstanding_for_it(tmp_path: 
     the pack as unused while rec-old still has to read it."""
     import json
 
-    from app.connectors.core.base.content_cache.content_fetch import _write_json, merged_members
+    from app.connectors.core.base.content_cache.content_fetch import (
+        _write_json,
+        merged_members,
+    )
 
     manifest = tmp_path / "pack-x.members.json"
     _write_json(manifest, {"version": 1, "members": merged_members(manifest, {"a" * 40: ["rec-old"]})})

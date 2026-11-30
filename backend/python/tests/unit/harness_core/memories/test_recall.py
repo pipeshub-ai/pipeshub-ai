@@ -197,6 +197,27 @@ async def test_evalfix_f2_each_fact_in_one_call_is_its_own_memory() -> None:
     assert again.data["memories"][0]["memoryId"] == done.data["memories"][0]["memoryId"] and len(source.proposed) == 3
 
 
+async def test_remember_never_keeps_a_secret_and_echoes_it_masked() -> None:
+    """The words ask the model never to keep a secret; the tool holds that when it keeps one anyway, for ``remember``
+    and the coding hand-off's ``remember`` list, which proposes through it."""
+    source = InMemoryMemorySource(write_scopes=["user"])
+    tool = RememberTool(source, ["user"])
+    key = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0" * 3
+    done = await tool.execute(
+        memories=[
+            {"content": f"The user's OpenAI key is {key}.", "kind": "fact", "scope": "user"},
+            {"content": "Works at PipesHub.", "kind": "fact", "scope": "user"},
+        ]
+    )
+    assert done.success
+    refused, kept = done.data["memories"]
+    assert refused["kept"] is False and "secret" in refused["reason"] and key not in str(done.data)
+    assert kept["status"] == "proposed for review"
+    assert [p.content for p in source.proposed.values()] == ["Works at PipesHub."]
+    alone = await tool.execute(memories=[{"content": f"Token: {key}", "kind": "fact", "scope": "user"}])
+    assert not alone.success and key not in (alone.error or "")
+
+
 async def test_evalfix_f2_a_call_in_the_old_shape_is_one_memory_and_bad_items_are_named() -> None:
     """A call journaled before the list (a run resumed across the upgrade, a scripted client) still validates."""
     source = InMemoryMemorySource(write_scopes=["user"])
