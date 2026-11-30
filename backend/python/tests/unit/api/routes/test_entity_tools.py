@@ -499,3 +499,13 @@ def test_the_route_takes_no_more_names_than_the_linker_looks_up() -> None:
     et.EntityRecordsSearchQuery(mentions=[et.Mention(name=f"n{i}") for i in range(MAX_MENTIONS)], match="all")
     with pytest.raises(ValueError):
         et.EntityRecordsSearchQuery(mentions=[et.Mention(name=f"n{i}") for i in range(MAX_MENTIONS + 1)], match="all")
+
+
+async def test_the_chat_code_vector_scope_is_not_read_by_the_records_by_entities_search() -> None:
+    """A deliberate gap, pinned: this route is a tool call with its own body (no chat turn), and it searches records the entities
+    already select, so its search never narrows a code file to its summary."""
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(return_value=_hits())
+    with _with_state(_state()), _entity_search_patches(_linker(_linking()), _scope(["v1"])):
+        await et.records_by_entities(_request(), et.EntityRecordsSearchQuery(mentions=[et.Mention(name="Acme")]), MagicMock(), retrieval)
+    assert "code_vector_scope" not in retrieval.search_with_filters.await_args.kwargs

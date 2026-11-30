@@ -3260,6 +3260,31 @@ describe('Enterprise Search Controller', () => {
       expect(sent[2]).to.not.have.property('rewriteQuery')
     })
 
+    it('forwards codeVectorScope only when the caller set it', async () => {
+      const handler = search(createMockAppConfig())
+      const sent: any[] = []
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        sent.push(JSON.parse(this.body))
+        return Promise.resolve({ statusCode: 200, data: { searchResults: [], records: [] } } as any)
+      })
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      const saved = { _id: new mongoose.Types.ObjectId() }
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves(saved as any)
+
+      for (const body of [
+        { query: 'q', limit: 10, codeVectorScope: 'summary' },
+        { query: 'q', limit: 10, codeVectorScope: 'units' },
+        { query: 'q', limit: 10 },
+      ]) {
+        const req = createMockRequest({ body, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+        await handler(req, createMockResponse(), createMockNext())
+      }
+
+      expect(sent[0]).to.deep.include({ query: 'q', codeVectorScope: 'summary' })
+      expect(sent[1]).to.deep.include({ query: 'q', codeVectorScope: 'units' })
+      expect(sent[2]).to.not.have.property('codeVectorScope')
+    })
+
     it('forwards timeline only when the caller set it, and returns its periods as sent', async () => {
       const handler = search(createMockAppConfig())
       const sent: any[] = []

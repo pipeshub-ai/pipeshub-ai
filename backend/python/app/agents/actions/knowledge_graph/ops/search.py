@@ -970,6 +970,7 @@ async def _execute_search(
                 time_range=bounds,
                 virtual_record_ids_from_tool=vrids,
                 caller_user_id=caller_user_id_of(state.get("user_info")),
+                **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
             )
 
         async def _attempt(

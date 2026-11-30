@@ -97,6 +97,21 @@ export const assignKeywordSearchBudgetToPayload = (
   }
 };
 
+/**
+ * Forward `codeVectorScope` (`units` | `summary`) to every chat mode: `summary`
+ * searches a code file by its record summary alone. Omitted when absent or
+ * unknown, so Python searches every point as before.
+ */
+export const assignCodeVectorScopeToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  const scope = body.codeVectorScope;
+  if (scope === 'units' || scope === 'summary') {
+    payload.codeVectorScope = scope;
+  }
+};
+
 /** Which AI-backend chat a turn is for: the assistant, or one saved agent. */
 export type ChatTarget =
   { kind: 'assistant' } | { kind: 'agent'; agentKey: string };
@@ -163,6 +178,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
   if (target.kind === 'agent') {

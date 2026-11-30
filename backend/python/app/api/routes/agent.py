@@ -305,6 +305,9 @@ class ChatQuery(BaseModel):
     # as agents calling chat over MCP. Ignored under HIGH_ACCURACY_MODE.
     # Absent or "full": waits for all of it, as before.
     keywordSearchBudget: Literal["short", "full"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` (`chatbot.py` — one endpoint for
     # both assistant and agent runs) can target it.
@@ -6141,6 +6144,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
                     "includeRetrievalContext": chat_query.includeRetrievalContext,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
+                    "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,
                     "resolvedFlowRules": resolved.flow if resolved is not None else None,
                     # Per-tool approvals (`tool_approvals`) and agent sign-ins: the agent, and whether

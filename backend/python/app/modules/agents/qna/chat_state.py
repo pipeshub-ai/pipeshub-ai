@@ -220,6 +220,8 @@ class ChatState(TypedDict):
     # the keyword (grep) pattern match after its semantic results; None or
     # "full" waits for all of it. See `pattern_match_wait_budget`.
     keyword_search_budget: str | None
+    # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
+    code_vector_scope: str | None
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
     attachments: list[dict[str, Any]] | None  # User-uploaded attachment metadata from the client (recordId, virtualRecordId, mimeType, etc.)
     attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes; also in filters["kb"])
@@ -761,6 +763,10 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "keyword_search_budget": (
             chat_query.get("keyword_search_budget")
             or chat_query.get("keywordSearchBudget")
+        ),
+        "code_vector_scope": (
+            chat_query.get("code_vector_scope")
+            or chat_query.get("codeVectorScope")
         ),
 
         # Attachments (uploaded images/PDFs from client)

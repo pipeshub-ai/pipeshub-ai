@@ -79,6 +79,17 @@ class TestBuildInitialState:
         assert state["keyword_search_budget"] == expected
 
     @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "codeVectorScope": "summary"}, "summary"),
+        ({"query": "q", "code_vector_scope": "units"}, "units"),
+        ({"query": "q"}, None),
+    ], ids=["camel-case", "snake-case", "absent"])
+    def test_code_vector_scope_reaches_the_search_tools(
+        self, mock_deps, minimal_user_info, chat_query, expected,
+    ) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["code_vector_scope"] == expected
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
         ({"query": "q", "deepResearch": True}, True),
         ({"query": "q", "deepResearch": False}, False),
         ({"query": "q"}, False),

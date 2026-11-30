@@ -679,3 +679,15 @@ class TestNonStreamingChat:
 
         assert response.status_code == 499
         assert closed_when_collected == [True]
+
+
+class TestChatStreamCodeVectorScope:
+    """``codeVectorScope`` reaches the agent loop's turn dict (where the prefetch and the search tools read it)."""
+
+    @pytest.mark.parametrize("scope", ["summary", "units", None])
+    def test_the_flag_is_in_the_turn_dict(self, graph, loop, scope) -> None:
+        c, _ = make_client(graph)
+        body: dict[str, Any] = {"query": "hi", **({"codeVectorScope": scope} if scope else {})}
+        _stream(c, "private", "alice", body)
+        (call,) = loop.calls
+        assert call["query_info"]["codeVectorScope"] == scope

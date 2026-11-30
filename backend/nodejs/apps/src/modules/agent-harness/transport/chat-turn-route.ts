@@ -123,6 +123,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "Compare models answers one question with two models side by side, which only today's loop does",
   toolApproval:
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
+  codeVectorScope:
+    "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -269,6 +271,8 @@ export function chatTurnInput(
   if (Array.isArray(history) && history.length === 0) {
     delete sent['previousConversations'];
   }
+  // `units` is the default `codeVectorScope`: the same turn as one that omits it, so it routes the same (no reason to keep it on today's loop).
+  if (sent['codeVectorScope'] === 'units') delete sent['codeVectorScope'];
   const durable = (key: string): boolean => {
     const role = chatTurnFieldRole(key);
     return role !== undefined && role !== 'legacy';

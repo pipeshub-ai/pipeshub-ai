@@ -124,8 +124,16 @@ class SearchQuery(BaseModel):
     # on that date, and a plain ranked search otherwise. "off" is always the
     # plain ranked search.
     timeline: Literal["created", "modified", "off"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
+
+
+def _code_scope_kwargs(body: "SearchQuery | RetrieveQuery") -> dict[str, str]:
+    """``code_vector_scope`` for the search, only when the request set it, so other requests make the call they always made."""
+    return {"code_vector_scope": body.codeVectorScope} if body.codeVectorScope else {}
 
 
 DEFAULT_RETRIEVE_LIMIT = 8
@@ -158,6 +166,9 @@ class RetrieveQuery(BaseModel):
     # Off by default, unlike /search: a retrieval call is latency-bound, and the
     # caller usually wrote the query itself.
     rewriteQuery: bool = False
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
 
@@ -662,6 +673,7 @@ async def search(
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=bounds,
+                        **_code_scope_kwargs(body),
                     )
 
                 # Names are not matched by date or entity filters, so a search with
@@ -1037,6 +1049,7 @@ async def retrieve(
                     filter_groups=within_connection(body.filters, connection_limit(user)),
                     knowledge_search=True,
                     time_range=time_range,
+                    **_code_scope_kwargs(body),
                 )
                 if body.maxChunksPerRecord is None:
                     results = _apply_result_limit(results, body.limit, body.query)

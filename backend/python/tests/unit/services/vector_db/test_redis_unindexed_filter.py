@@ -625,6 +625,46 @@ class TestBackfill:
         svc, execute = _service(_info(*names, indexing=1, percent="0.1"), [2])
         assert await svc.count_points("col", self._block_filter()) == 2
 
+    @staticmethod
+    def _summary_filter() -> FilterExpression:
+        from app.services.vector_db.code_scope import summary_only_for_code
+
+        return summary_only_for_code(FilterExpression(must=[FieldCondition(key="metadata.orgId", value=ORG)]), "summary")
+
+    async def _server_filling_block_type(self) -> tuple[_Server, RedisVectorService]:
+        server = _Server(*self.FIELDS)
+        svc = server.store()
+        await svc.create_index("col", "metadata.blockType", {"type": "keyword"})      # the registry's reconcile after an upgrade: ALTER, then a scan
+        assert server.scan_polls > 0
+        return server, svc
+
+    async def test_a_count_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
+        """QA-G40-10: the field is in the schema (so `_require_indexed` passes) but only some documents have it; an answer would be a silent subset."""
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling) as raised:
+            await svc.count_points("col", self._summary_filter())
+        assert raised.value.index == "col_idx" and not isinstance(raised.value, NonRetryableError)
+        assert not server.searched()
+
+    async def test_a_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
+        from app.services.vector_db.models import HybridSearchRequest
+
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling):
+            await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=None, text_query="x", filter=self._summary_filter(), limit=5)])
+        assert not server.searched()
+
+    async def test_the_summary_scope_is_answered_once_the_scan_has_ended(self) -> None:
+        server, svc = await self._server_filling_block_type()
+        server.finish_scan()
+        assert await svc.count_points("col", self._summary_filter()) == 0
+        assert server.searched()
+
+    async def test_a_search_that_does_not_use_the_field_is_still_not_held_back_during_the_scan(self) -> None:
+        server, svc = await self._server_filling_block_type()
+        assert await svc.count_points("col", self._block_filter()) == 0
+        assert server.searched()
+
     async def test_a_reply_that_does_not_say_is_an_error_not_a_green_light(self) -> None:
         reply = _info("metadata_orgId", "metadata_blockId")
         del reply[-4:]

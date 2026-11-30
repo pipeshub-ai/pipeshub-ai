@@ -8,6 +8,7 @@ import {
   requestFiltersSchema,
 } from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
+import { codeVectorScopeSchema } from '../../../libs/validators/code-vector-scope';
 import {
   validateNoFormatSpecifiers,
   validateNoXSS,
@@ -199,6 +200,8 @@ const retrievalContextFieldsSchema = {
  */
 const keywordSearchFieldsSchema = {
   keywordSearchBudget: keywordSearchBudgetSchema.optional(),
+  // Experiment: `summary` searches a code file by its record summary alone.
+  codeVectorScope: codeVectorScopeSchema.optional(),
 };
 
 /** Body of `POST .../cancel` — one schema for both the assistant and agent
@@ -1391,6 +1394,8 @@ export const enterpriseSearchSearchSchema = z.object({
     // expanded variants: for callers that write their own queries, such as
     // an agent. Left out, the AI service rewrites and expands as before.
     rewriteQuery: z.boolean().optional(),
+    // Experiment: `summary` searches a code file by its record summary alone.
+    codeVectorScope: codeVectorScopeSchema.optional(),
     // Set, the AI service searches the span the matching date bounds give
     // period by period, as the assistant's timeline tool does, and returns
     // the matches in date order, each labelled with its period. The value is
@@ -1426,6 +1431,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       modifiedBefore: searchDateSchema,
       maxChunksPerRecord: z.number().int().min(1).max(50).optional(),
       rewriteQuery: z.boolean().optional(),
+      codeVectorScope: codeVectorScopeSchema.optional(),
     })
     // A misspelt field (`maxChunkPerRecord`, `rewrite_query`) is refused by
     // name rather than ignored, so the caller learns it had no effect.

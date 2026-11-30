@@ -624,6 +624,7 @@ async def execute_timeline_search(
                     filter_groups=filter_groups,
                     time_range=time_range,
                     virtual_record_ids_from_tool=scope.virtual_record_ids,
+                    **({"code_vector_scope": code_scope} if (code_scope := state.get("code_vector_scope")) else {}),
                 )
             return search
 

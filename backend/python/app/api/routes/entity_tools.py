@@ -376,6 +376,8 @@ async def records_by_entities(
 
         searched = question or " ".join(result.mention.name for result in linking.results)
         try:
+            # No ``code_vector_scope``: this route is a tool call with its own body, not a chat turn, and it searches the records the
+            # named entities already select, so it reads every point of them whatever the chat's ``codeVectorScope`` is.
             results = await retrieval_service.search_with_filters(
                 queries=_queries_for_search(searched, None, None),
                 org_id=org_id,

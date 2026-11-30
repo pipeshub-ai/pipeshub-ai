@@ -170,6 +170,10 @@ _DIALECT = ("DIALECT", "2")
 _BACKFILL_WAIT_ENV = "REDIS_VECTOR_BACKFILL_WAIT_SECONDS"
 _DEFAULT_BACKFILL_WAIT_SECONDS = 600.0
 _BACKFILL_POLL_SECONDS = 1.0
+# Fields a read may not use while the index is still filling them. A read is not held back in general (a search over a filling index sees
+# the documents reached so far, as for any field), but a filter on one of these narrows by *exclusion* (``codeVectorScope: summary``
+# keeps only the points that carry the field), so a partial back-fill would silently drop matches. Such a read is refused, not answered.
+_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_blockType"})
 # The set holds the run id of the server that recorded it: a restart that replays FT.CREATE or FT.ALTER from the AOF rebuilds the
 # index in the background while the server answers, and the set, persisted with the data, must not vouch for that rebuild.
 _THIS_RUN = "local run = 'run:' .. string.match(redis.call('INFO', 'server'), 'run_id:(%x+)')\n"
@@ -1499,6 +1503,7 @@ class RedisVectorService(IVectorDBService):
         search_query = _combine_text_and_filter(text_query, filter_query)
         # Same typed refusal as the FT.SEARCH paths (the server would also error here, but with a message only).
         await self._require_indexed(idx, search_query, filter_query)
+        await self._require_complete_for_read(idx, search_query, filter_query)
 
         if req.dense_query is None:
             # Dense vector required for FT.HYBRID; use text-only FT.SEARCH
@@ -1831,6 +1836,21 @@ class RedisVectorService(IVectorDBService):
             waited = True
             await asyncio.sleep(_BACKFILL_POLL_SECONDS)
 
+    async def _require_complete_for_read(self, idx: str, *queries: str) -> None:
+        """Refuse a read that filters on a field of ``_READ_NEEDS_COMPLETE_FIELDS`` before the index has finished filling it
+        (:class:`IndexBackfilling`, at once: a request does not wait out a scan). The completeness proof is `_require_settled`'s."""
+        named = frozenset().union(*(query_fields(q) for q in queries)) & _READ_NEEDS_COMPLETE_FIELDS
+        if not named:
+            return
+        read = await self._read_index(idx)
+        if read is None:
+            return
+        if not read[2] and await self._note_complete_fields(idx):
+            return
+        if named <= await self._complete_fields(idx):
+            return
+        raise IndexBackfilling(idx, read[1])
+
     async def _require_indexed(self, idx: str, *queries: str) -> None:
         """Refuse a query that names a field the index does not hold (:class:`FilterFieldNotIndexed`)."""
         wanted = frozenset().union(*(query_fields(q) for q in queries))
@@ -1848,6 +1868,7 @@ class RedisVectorService(IVectorDBService):
     async def _ft_query(self, command: str, idx: str, query: str, *args: Any) -> Any:  # noqa: ANN401
         """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned."""
         await self._require_indexed(idx, query)
+        await self._require_complete_for_read(idx, query)
         try:
             return await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
         except ResponseError as e:

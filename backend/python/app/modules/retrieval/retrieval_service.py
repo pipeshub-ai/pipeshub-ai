@@ -102,6 +102,7 @@ from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
 from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db.code_scope import summary_only_for_code
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -861,11 +862,16 @@ class RetrievalService:
         knowledge_search: bool = False,
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
+        code_vector_scope: str | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
         ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
         retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
+
+        ``code_vector_scope``: ``"summary"`` leaves a code file's unit, class and residue points out of this
+        search, so only its record-summary point can match (every other record is searched as before).
+        ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
         """
 
         try:
@@ -1047,6 +1053,7 @@ class RetrievalService:
 
             permission_filter = await self._permission_filter(
                 org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection,
+                code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -1107,7 +1114,7 @@ class RetrievalService:
                     try:
                         replacement = await self._search_by_record_ids(
                             queries, limit, org_id, user_id, user_key, filters, time_range,
-                            virtual_record_ids_from_tool, selection, scopes, plan,
+                            virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
                         )
                     except Exception as exc:
                         if not search_results:
@@ -1216,7 +1223,7 @@ class RetrievalService:
                 async def read_by_record_ids(depth: int, candidate_plan: _QueryPlan) -> "_RecordIdSearch":
                     return await self._search_by_record_ids(
                         queries, depth, org_id, user_id, user_key, filters, time_range,
-                        virtual_record_ids_from_tool, selection, scopes, candidate_plan,
+                        virtual_record_ids_from_tool, selection, scopes, candidate_plan, code_vector_scope,
                     )
 
                 candidates, candidate_map = await self._diversity_candidates(
@@ -2051,11 +2058,30 @@ class RetrievalService:
         accessible_virtual_id_to_record_id: dict[str, str],
         virtual_record_ids: list[str] | None,
         selection: SelectionScope | None = None,
+        *,
+        code_vector_scope: str | None = None,
     ) -> tuple[Any, list[str] | None] | None:
         """The vector filter confining a search to what this user may reach, and
         the virtual record ids it is confined to (None when the containers decide
         and any number of records may match). None when nothing is reachable.
+        ``code_vector_scope`` may narrow it further (``summary_only_for_code``), never widen it.
         """
+        reach = await self._reachable_filter(
+            org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids, selection
+        )
+        if reach is None:
+            return None
+        vector_filter, scope_ids = reach
+        return summary_only_for_code(vector_filter, code_vector_scope), scope_ids
+
+    async def _reachable_filter(
+        self,
+        org_id: str,
+        containers: "AccessibleContainers | None",
+        accessible_virtual_id_to_record_id: dict[str, str],
+        virtual_record_ids: list[str] | None,
+        selection: SelectionScope | None,
+    ) -> tuple[Any, list[str] | None] | None:
         if containers is not None:
             clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection)
             if clauses is None:
@@ -2228,6 +2254,7 @@ class RetrievalService:
         selection: "SelectionScope | None",
         scopes: Sequence[SelectionScope],
         plan: "_QueryPlan",
+        code_vector_scope: str | None = None,
     ) -> "_RecordIdSearch":
         """The record-id path for a search the container filter could not serve.
 
@@ -2242,7 +2269,7 @@ class RetrievalService:
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
         permission_filter = await self._permission_filter(
-            org_id, None, enumerated, virtual_record_ids_from_tool, selection,
+            org_id, None, enumerated, virtual_record_ids_from_tool, selection, code_vector_scope=code_vector_scope,
         )
         if permission_filter is None:
             return _RecordIdSearch(empty_scope=True)

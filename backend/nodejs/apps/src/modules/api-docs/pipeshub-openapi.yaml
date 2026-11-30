@@ -13185,6 +13185,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -13620,6 +13631,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14010,6 +14032,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14264,6 +14297,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -16085,6 +16129,17 @@ components:
           description: |
             Also search rewritten and expanded versions of the query, made by the
             org's model (slower). The original text is still searched.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -16277,6 +16332,17 @@ components:
             model call: faster, and suited to callers that write their own queries, such
             as an agent. The results can differ from a search with the rewrite.
           example: false
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
         timeline:
           type: string
           enum: [created, modified, 'off']
