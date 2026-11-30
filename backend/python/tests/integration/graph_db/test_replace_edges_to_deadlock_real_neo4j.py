@@ -8,7 +8,7 @@ most of their members, so their replaces must take those locks in one order, or 
 each hold what the other waits for and Neo4j aborts one with DeadlockDetected
 (`NODE_RELATIONSHIP_GROUP_DELETE`).
 
-    docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
+    docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
     cd backend/python && pytest tests/integration/graph_db/test_replace_edges_to_deadlock_real_neo4j.py -m integration
 """
 

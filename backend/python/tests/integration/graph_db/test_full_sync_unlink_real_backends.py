@@ -5,7 +5,7 @@ full-sync prep in ``EventService._start_sync_with_lease``, ``run_sync_task`` and
 the real ``DataSourceEntitiesProcessor``. Only the connector is scripted.
 
 Requires the graph stack from
-deployment/docker-compose/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
+deployment/docker-compose/integration/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD; the defaults match it).
 
 The prep used to delete every link of the connector before the sync re-read

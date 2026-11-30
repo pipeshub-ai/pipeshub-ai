@@ -28,7 +28,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
 from fastapi import Request
-from neo4j.exceptions import ClientError, TransientError
+from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -275,12 +275,15 @@ from app.services.graph_db.neo4j.neo4j_client import (
     DEFAULT_MAX_CONNECTION_LIFETIME,
     DEFAULT_MAX_CONNECTION_POOL_SIZE,
     DEFAULT_TRANSACTION_TIMEOUT,
+    LOCK_CLIENT_STOPPED,
+    TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
     is_write_conflict,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph
+from app.services.graph_db.page_budget import parse_byte_size
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
     NEO4J_CREATE_CHANGE_INDEX,
@@ -1372,6 +1375,27 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if isinstance(error, GraphMemoryLimitError):
             return False  # the memory pool refused it; the same statement is refused again
         return isinstance(error, TransientError)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """The server ended the transaction at its timeout (a ``ClientError``, so
+        not transient) and rolled it back: ``TransactionTimedOut*`` for a running
+        statement, ``LockClientStopped`` for one queued on another writer's lock.
+        Also when raised from one: a handler that went on after it fails on the
+        next statement with "Transaction failed". Only with explicit
+        transactions, as :meth:`is_transient_error`; ``retry_on_deadlock`` asks
+        with ``explicit=None``, so with NEO4J_EXPLICIT_TRANSACTIONS=false even a
+        block that asked for a real transaction is not retried (it fails safe)."""
+        if self.client is None or not self.client.opens_explicit_transaction(explicit):
+            return False
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            code = cause.code if isinstance(cause, Neo4jError) else None
+            if isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
 
     def is_write_conflict(self, error: BaseException) -> bool:
         """A deadlock or lock timeout, in either transaction mode. Other
@@ -24956,6 +24980,37 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def kh_scope_sync_ended(self, connector_id: str, generation: int | None = None) -> None:
         await kh_scope.sync_ended(self.client, connector_id, generation)
+
+    async def transaction_timeout_seconds(self) -> float:
+        """The server-side bound the client puts on one explicit transaction (``NEO4J_TRANSACTION_TIMEOUT``); it rolls back in full when exceeded."""
+        return float(getattr(self.client, "_transaction_timeout", 0.0) or 0.0)
+
+    # A keyset page of one record group's records (``get_documents_paginated`` filtered by orgId and recordGroupId, ordered and resumed by id),
+    # which the one-time repository browse migration walks. Without it each page sorts what is left of the group. Built when the migration
+    # starts and dropped when it ends: it is no permanent cost of writing records.
+    _RECORD_GROUP_WALK_INDEX = "record_org_group_id"
+
+    async def ensure_record_group_walk_index(self) -> None:
+        await self.client.execute_query(
+            f"CREATE INDEX {self._RECORD_GROUP_WALK_INDEX} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)")
+        await self.client.execute_query("CALL db.awaitIndex($name, 600)", parameters={"name": self._RECORD_GROUP_WALK_INDEX})
+
+    async def drop_record_group_walk_index(self) -> None:
+        await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")
+
+    async def transaction_memory_cap(self) -> int:
+        """``db.memory.transaction.max`` in bytes (0: unlimited or not readable), read once."""
+        cached = self.__dict__.get("_transaction_cap_bytes")
+        if cached is None:
+            try:
+                rows = await self.client.execute_query(
+                    "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True
+                )
+                cached = parse_byte_size(rows[0]["value"]) if rows else 0
+            except Exception:  # the setting is not readable here: the caller's fallback stands
+                cached = 0
+            self._transaction_cap_bytes = cached
+        return cached
 
     async def kh_scope_mark_changed(self, connector_id: str) -> None:
         await kh_scope.mark_changed(self.client, connector_id)

@@ -96,6 +96,8 @@ on:
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
       - 'backend/python/app/indexing_main.py'
+      # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
+      - 'backend/python/app/migrations/local_repo_browse_migration.py'
       # The recovery sweeps graph_db/test_recovery_sweeps_real_backends.py drives.
       - 'backend/python/app/modules/indexing/lane_upkeep.py'
       - 'backend/python/app/modules/indexing/duplicate_reconcile.py'
@@ -230,10 +232,10 @@ on:
       - 'backend/python/tests/unit/harness/tool_identity/support.py'
       - 'backend/python/pyproject.toml'
       - 'backend/python/requirements/**'
-      - 'deployment/docker-compose/docker-compose.integration.messaging.yml'
-      - 'deployment/docker-compose/docker-compose.integration.vector-db.yml'
-      - 'deployment/docker-compose/docker-compose.integration.graph-db.yml'
-      - 'deployment/docker-compose/docker-compose.integration.kv.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.messaging.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.vector-db.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.graph-db.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.kv.yml'
       - 'scripts/pr_changes.py'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/backend-matrix.yml'
@@ -300,31 +302,31 @@ jobs:
           # Redis too: stage consumers take their leases from Redis on either broker.
           - suite: messaging
             backend: kafka
-            compose: docker-compose.integration.messaging.yml
+            compose: integration/docker-compose.integration.messaging.yml
             services: kafka-messaging-it redis-messaging-it
             tests: tests/integration/messaging
             select: kafka
           - suite: messaging
             backend: redis-streams
-            compose: docker-compose.integration.messaging.yml
+            compose: integration/docker-compose.integration.messaging.yml
             services: redis-messaging-it
             tests: tests/integration/messaging
             select: redis
           - suite: vector
             backend: qdrant
-            compose: docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.vector-db.yml
             services: qdrant-vector-it
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
             select: qdrant
           - suite: vector
             backend: opensearch
-            compose: docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.vector-db.yml
             services: opensearch-vector-it
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
             select: opensearch
           - suite: vector
             backend: redis
-            compose: docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.vector-db.yml
             services: redis-vector-it
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
             select: redis
@@ -334,61 +336,61 @@ jobs:
           - suite: graph
             backend: neo4j
             shard: 1/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
             shard: 2/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
             shard: 3/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
             shard: 4/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: arangodb
             shard: 1/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
             shard: 2/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
             shard: 3/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
             shard: 4/4
-            compose: docker-compose.integration.graph-db.yml docker-compose.integration.messaging.yml docker-compose.integration.vector-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           # A job of its own: inside the graph jobs it would take them past their timeout.
           - suite: gitlab
             backend: neo4j
-            compose: docker-compose.integration.graph-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
             select: neo4j
           - suite: gitlab
             backend: arangodb
-            compose: docker-compose.integration.graph-db.yml
+            compose: integration/docker-compose.integration.graph-db.yml
             services: arango-graph-it
             tests: tests/integration/gitlab_simulated
             select: arango
@@ -396,14 +398,14 @@ jobs:
           # the etcd leg carries its PostgreSQL case too (a migrated database, started below).
           - suite: kv
             backend: etcd
-            compose: docker-compose.integration.kv.yml
+            compose: integration/docker-compose.integration.kv.yml
             services: etcd-kv-it
             tests: tests/integration/kv
             select: etcd or postgres
             kv_postgres: true
           - suite: kv
             backend: redis
-            compose: docker-compose.integration.kv.yml
+            compose: integration/docker-compose.integration.kv.yml
             services: redis-kv-it
             tests: tests/integration/kv
             select: redis
@@ -679,7 +681,7 @@ jobs:
       - name: Start Neo4j and ArangoDB
         if: steps.discover.outputs.graph == 'true'
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 neo4j-graph-it arango-graph-it
+        run: docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 neo4j-graph-it arango-graph-it
 
       - name: Start the storage service
         working-directory: backend/nodejs/apps
@@ -787,7 +789,7 @@ jobs:
           cat "$RUNNER_TEMP/storage-it-server.log" || true
           echo "::endgroup::"
           docker compose -f "$COMPOSE_FILE" --profile vhost logs --no-color --timestamps
-          (cd deployment/docker-compose && docker compose -f docker-compose.integration.graph-db.yml logs --no-color --timestamps)
+          (cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.graph-db.yml logs --no-color --timestamps)
 
       - name: Tear down
         if: always()
@@ -797,4 +799,4 @@ jobs:
             kill -- "-$(cat "$RUNNER_TEMP/storage-it-server.pid")" 2>/dev/null || true
           fi
           docker compose -f "$COMPOSE_FILE" --profile vhost down -v
-          (cd deployment/docker-compose && docker compose -f docker-compose.integration.graph-db.yml down -v)
+          (cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.graph-db.yml down -v)
