@@ -306,7 +306,11 @@ Two more exceptions:
   under the install's key namespace (`REDIS_KEY_NAMESPACE`, then `REDIS_KV_PREFIX`, default `pipeshub:kv:`); the
   previous key's user is recorded in step 2. Delete a user by hand only when you know it is this install's: it is
   in that set (`SMEMBERS`), or it is the `previous user` `component-acl.js` printed for the key you rotated away
-  from. The set never shrinks, so a name in it with no user behind it is normal: a user Node already retired, or one
+  from, **and** no other install on the same Redis was given that component key. A user name comes from the key
+  alone, so installs that share a key share the user: deleting it cuts the other install's component off, and leave
+  it in place if one does. Give every install its own component keys (`install.sh` generates them per install; never
+  copy them from another install's `.env`), or each install's Node would also retire the other's user when it
+  rotates. The set never shrinks, so a name in it with no user behind it is normal: a user Node already retired, or one
   whose create failed or stopped after the name was recorded (the next publish creates it, or retires it if its key
   is no longer configured). Leave every other `pipeshub-<component>-<fingerprint>` user that `ACL LIST` shows alone: user names carry
   only a fingerprint of the key, so on a Redis that other installs share (lane stacks on one host, a shared managed
