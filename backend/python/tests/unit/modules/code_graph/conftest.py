@@ -196,7 +196,12 @@ class FakeGraphProvider:
 
     async def batch_upsert_node_relations(self, edges, transaction=None, *, keep_newer=False) -> bool:
         # Both providers update a matching edge in place; ``keep_newer`` leaves a newer one as it is.
-        index = {(e["_from"], e["_to"], e["relationshipType"]): e for e in self.edges}
+        # The index outlives the call (rebuilding it per batch made a whole-repo projection quadratic): it is the one built for this
+        # list, and the list only grows here; every deletion assigns a new list.
+        cached = getattr(self, "_edge_index", None)
+        if cached is None or cached[0] is not self.edges or cached[1] != len(self.edges):
+            cached = (self.edges, len(self.edges), {(e["_from"], e["_to"], e["relationshipType"]): e for e in self.edges})
+        index = cached[2]
         for edge in edges:
             key = (edge["_from"], edge["_to"], edge["relationshipType"])
             if key in index:
@@ -206,6 +211,7 @@ class FakeGraphProvider:
             else:
                 self.edges.append(edge)
                 index[key] = edge
+        self._edge_index = (self.edges, len(self.edges), index)
         return True
 
     # -- assertions helpers ---------------------------------------------

@@ -7,6 +7,8 @@ import pytest
 PER_TEST_FILES = frozenset({
     # ~150 schemas, 10-15 min on one CI worker: the harness-contracts shard's floor, past its job's 30-minute limit.
     "tests/unit/contracts_harness/test_c4_generative.py",
+    # two whole builds under tracemalloc, a few minutes each and independent: the code-graph shard's floor if they share a worker.
+    "tests/unit/modules/code_graph/test_reservation_is_a_ceiling.py",
 })
 
 
