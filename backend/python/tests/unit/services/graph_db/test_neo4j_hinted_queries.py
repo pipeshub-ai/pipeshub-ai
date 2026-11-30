@@ -73,3 +73,17 @@ class TestPageRecordIdsByType:
             await _provider(AsyncMock(side_effect=_error("Neo.ClientError.Statement.SyntaxError"))).page_record_ids_by_type(
                 "org-1", ["MAIL"],
             )
+
+
+class TestCodePathScopePending:
+    async def test_the_per_org_check_names_the_code_file_index_and_falls_back_without_it(self) -> None:
+        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"pending": False}]])
+        assert await _provider(execute).code_path_scope_pending(org_id="org-1") is False
+        hinted, unhinted = (call.args[0] for call in execute.await_args_list)
+        assert "USING INDEX SEEK c:Codefiles(orgId, id)" in hinted
+        assert "USING INDEX" not in unhinted
+
+    async def test_the_store_wide_check_takes_no_hint(self) -> None:
+        execute = AsyncMock(return_value=[{"pending": True}])
+        assert await _provider(execute).code_path_scope_pending() is True
+        assert execute.await_count == 1 and "USING INDEX" not in execute.await_args.args[0]

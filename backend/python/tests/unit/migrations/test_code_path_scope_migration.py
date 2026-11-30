@@ -530,5 +530,6 @@ def test_the_neo4j_per_org_pending_check_names_the_code_file_index() -> None:
     code files of the org as the start, whatever the statistics say. The store-wide form has no org to seek by and takes no hint."""
     from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_pending
     by_org = cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True)
-    assert "USING INDEX c:Codefiles(orgId, id)" in by_org and "c.orgId = $org AND c.id > ''" in by_org
+    assert "USING INDEX SEEK c:Codefiles(orgId, id)" in by_org and "c.orgId = $org AND c.id > ''" in by_org
     assert "USING INDEX" not in cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=False)
+    assert "USING INDEX" not in cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True, hinted=False)

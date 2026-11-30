@@ -713,7 +713,14 @@ def _cypher_kh_tree_state(v: str) -> str:
 _SCOPE_FIELDS = frozenset({"connectorId", "recordGroupId"})
 
 
-def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: bool) -> str:
+# The per-org pending check names the code files' (orgId, id) index and the records' id index, so statistics left stale by a bulk write cannot start the plan
+# from the records; each hint has an unhinted twin, run when the index is not ready (``_execute_hinted``).
+_SCOPE_PENDING_CODE_FILE_HINT = "USING INDEX SEEK c:Codefiles(orgId, id)"
+_SCOPE_PENDING_RECORD_HINT = "USING INDEX SEEK r:Record(id)"
+_SCOPE_PENDING_INDEX = "code_file_org_id"
+
+
+def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: bool, hinted: bool = True) -> str:
     """Whether a row the backfill fills remains. One org: the code files are sought through the composite (orgId, id) index and that index is named, so the
     planner cannot start from the records instead (right after a bulk write its statistics are stale, and a plan that began with every record and read the
     org's code files for each did not finish)."""
@@ -731,10 +738,10 @@ def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: boo
             """
     return f"""
             CALL () {{
-                MATCH (c:{code_file}) USING INDEX c:{code_file}(orgId, id)
+                MATCH (c:{code_file}) {_SCOPE_PENDING_CODE_FILE_HINT if hinted else ""}
                 WHERE c.orgId = $org AND c.id > '' AND c.connectorId IS NULL
                 WITH c
-                MATCH (r:{record} {{id: c.id}}) USING INDEX r:{record}(id)
+                MATCH (r:{record} {{id: c.id}}) {_SCOPE_PENDING_RECORD_HINT if hinted else ""}
                 WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
                 RETURN 1 AS one LIMIT 1
                 UNION
@@ -11266,9 +11273,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         code_file = collection_to_label(CollectionNames.CODE_FILES.value)
         record = collection_to_label(CollectionNames.RECORDS.value)
         group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
-        rows = await self.client.execute_query(
-            cypher_scope_pending(code_file, record, group, by_org=bool(org_id)), {"org": org_id} if org_id else {},
-        )
+        unhinted = cypher_scope_pending(code_file, record, group, by_org=bool(org_id), hinted=False)
+        if org_id:
+            rows = await self._execute_hinted(
+                cypher_scope_pending(code_file, record, group, by_org=True), unhinted, {"org": org_id}, None, index=_SCOPE_PENDING_INDEX,
+            )
+        else:
+            rows = await self.client.execute_query(unhinted, {})
         return bool(rows and rows[0].get("pending"))
 
     async def update_sync_point_if(

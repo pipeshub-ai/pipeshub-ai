@@ -273,6 +273,11 @@ async def org_with_leftovers_does_not_block_another(g: IGraphDBProvider, logger:
         assert await migration.scope_ready(g, good)
     with for_org(stuck, job="code-path-scope-test"):
         assert not await migration.scope_ready(g, stuck)
+    # Leave the shared store as found: the rows were fillable (only the check was patched), so the next start fills and marks the stuck org too.
+    monkeypatch.setattr(g, "code_path_scope_pending", real)
+    await backfill(g, logger)
+    with for_org(stuck, job="code-path-scope-test"):
+        assert await migration.scope_ready(g, stuck)
 
 
 async def keyed_walk_reads_each_code_file_once(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
@@ -527,6 +532,10 @@ async def per_org_fill_resumes_by_key(g: IGraphDBProvider, logger: Any, monkeypa
         assert await migration.scope_ready(g, fresh)
         files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
     assert all(f.get("connectorId") == connector + "b" for f in files)
+    # Leave the shared store as found: the stuck org's rows were fillable (only the check was patched).
+    monkeypatch.setattr(g, "code_path_scope_pending", real_pending)
+    monkeypatch.setattr(g, "backfill_code_path_scope", real)
+    await backfill(g, logger)
 
 
 async def stamp_clears_the_skipped_record(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401

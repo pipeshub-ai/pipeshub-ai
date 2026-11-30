@@ -358,7 +358,7 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
     driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
     orgs: list[str] = []
     try:
-        for seed, (orgs_n, per_org) in enumerate(((3, 20000), (5, 8000), (2, 30000), (7, 3000))):
+        for seed, (orgs_n, per_org) in enumerate(((3, 20000), (5, 8000), (2, 30000), (7, 3000), (4, 12000), (6, 5000))):
             ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
             orgs += ids
             await g.client.execute_query(
@@ -371,6 +371,7 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
             operators = _operators_with_details(plan)
             assert not any("Record" in d and "NodeIndexScan" in o for o, d in operators), (seed, operators)
             assert any("NodeIndexSeek" in o and "Codefiles" in d and "orgId" in d for o, d in operators), (seed, operators)
+            assert not any(o.startswith("NodeIndexScan") and "Codefiles" in d for o, d in operators), (seed, operators)          # a seek, never a scan of the whole index
             assert _db_hits(plan) < 3 * per_org, (seed, _db_hits(plan))          # the org's own code files, once or twice: never records times files
     finally:
         await driver.close()
