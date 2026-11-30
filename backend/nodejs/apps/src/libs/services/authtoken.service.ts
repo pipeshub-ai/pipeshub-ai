@@ -172,7 +172,10 @@ export class AuthTokenService {
     payload: TokenPayload,
     expiresIn: SignOptions['expiresIn'] = '7d',
   ): string {
-    return jwt.sign(payload, this.jwtSecret, { expiresIn } as SignOptions);
+    // A session-style token starts its session now unless the caller says it continues an earlier one (`sst`).
+    return jwt.sign({ sst: Date.now(), ...payload }, this.jwtSecret, {
+      expiresIn,
+    } as SignOptions);
   }
 
   /**

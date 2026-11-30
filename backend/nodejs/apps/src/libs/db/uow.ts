@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { Logger } from '../services/logger.service';
 import { createHash } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import {
@@ -173,6 +174,8 @@ class Attempt {
   startedAt?: string;
   /** The connection no longer holds the unit's transaction; it is discarded, never returned to the pool. */
   broken = false;
+  /** Work for after the COMMIT of this attempt (see `Tx.afterCommit`); an attempt that rolls back drops it. */
+  afterCommit: Array<() => Promise<void>> = [];
 }
 
 export class Tx {
@@ -189,6 +192,15 @@ export class Tx {
 
   end(): void {
     this.active = false;
+  }
+
+  /**
+   * Runs `fn` once this unit has committed, and never when it rolls back (or when an attempt that a retry replaces did).
+   * For effects outside the database that must describe only what was kept: a failure of `fn` is logged, not thrown,
+   * since the unit is already committed.
+   */
+  afterCommit(fn: () => Promise<void>): void {
+    this.run.afterCommit.push(fn);
   }
 
   get isActive(): boolean {
@@ -392,6 +404,16 @@ export class PgRuntime {
           { service, outcome: 'commit' },
           secondsSince(started),
         );
+        for (const after of run.afterCommit) {
+          try {
+            await after();
+          } catch (error) {
+            Logger.getInstance({ service: 'PgUnitOfWork' }).error(
+              'Work that follows a commit failed',
+              { error: error instanceof Error ? error.message : String(error) },
+            );
+          }
+        }
         return out;
       } catch (e) {
         const lostEarly =
