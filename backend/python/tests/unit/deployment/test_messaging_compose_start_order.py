@@ -30,3 +30,14 @@ def test_zookeeper_reports_when_it_accepts_connections() -> None:
 
 def _seconds(value: str) -> int:
     return int(value.rstrip("s"))
+
+
+def test_the_start_order_script_finds_the_compose_file_it_brings_up() -> None:
+    """``check_start_order.sh`` builds the compose path from its own directory; a wrong number of parent directories makes it fail before it
+    starts a broker."""
+    import re
+
+    script = COMPOSE.parents[2] / "backend/python/tests/integration/messaging/check_start_order.sh"
+    path = re.search(r"^compose=\$here/(\S+)$", script.read_text(encoding="utf-8"), re.MULTILINE)
+    assert path is not None
+    assert (script.parent / path.group(1)).resolve() == COMPOSE

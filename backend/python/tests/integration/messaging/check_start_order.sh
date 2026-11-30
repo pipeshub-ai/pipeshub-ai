@@ -4,7 +4,7 @@
 # Zookeeper" and `up --wait` fails. Needs Docker; leaves nothing behind.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-compose=$here/../../../../deployment/docker-compose/docker-compose.integration.messaging.yml
+compose=$here/../../../../../deployment/docker-compose/docker-compose.integration.messaging.yml
 project=${COMPOSE_PROJECT_NAME:-messaging-start-order}
 cleanup() { COMPOSE_PROJECT_NAME=$project docker compose -f "$compose" -f "$here/slow_zookeeper.compose.yml" down -v >/dev/null 2>&1 || true; }
 trap cleanup EXIT
