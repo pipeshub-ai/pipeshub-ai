@@ -172,9 +172,9 @@ describe('the record stream proxy when the client leaves', function () {
     try {
       const seen = await client(gw.port, 'before-headers', 0, until(() => st.requests >= 1, 'the request to reach the upstream'))
       await until(() => st.closedAt.length >= 1, 'the upstream request to close', 3000).catch(() => undefined)
-      const lag = (st.closedAt[0] ?? Infinity) - seen.leftAt
-      console.log('before-headers: upstream closed', lag, 'ms after the client left; answered', st.answeredAt.length, 'errors', errorLines())
-      expect(lag, 'upstream request closed long after the client left').to.be.lessThan(500)
+      console.log('before-headers: upstream closed', st.closedAt.length, 'request(s) after the client left at', seen.leftAt, '; answered', st.answeredAt.length, 'errors', errorLines())
+      // Not a time: the upstream answers after 1.5 s, so a request it closed before answering (and never answered) closed because the client left.
+      expect(st.closedAt.length, 'the upstream request was never closed').to.equal(1)
       expect(st.answeredAt, 'the upstream answered a request nobody waits for').to.deep.equal([])
       expect(errorLines(), 'ERROR lines for a client that left').to.deep.equal([])
       expect(gw.errors).to.deep.equal([])
