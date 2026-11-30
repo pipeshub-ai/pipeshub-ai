@@ -9862,7 +9862,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         LET kept = hc IN @people
                             ? (p.type == "USER" AND LENGTH(FOR u IN {uar} FILTER u._from == p._from AND u._to == app AND u.isExternalUser == true
                                                             LIMIT 1 RETURN 1) > 0 ? [p._from] : [])
-                            : (hc IN @groups ? UNIQUE(FOR m IN {perm} FILTER m._to == p._from AND m.type == "USER"
+                            : (hc IN @groups AND DOCUMENT(p._from) != null ? UNIQUE(FOR m IN {perm} FILTER m._to == p._from AND m.type == "USER"
                                                        FOR u IN {uar} FILTER u._from == m._from AND u._to == app AND u.isExternalUser == true
                                                        RETURN m._from) : [])
                         FILTER LENGTH(kept) > 0
@@ -9896,7 +9896,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER n.app != null
                     FOR entry IN n.kept
                         FILTER entry == n.holder
-                            OR LENGTH(FOR m IN {perm} FILTER m._from == entry AND m._to == n.holder AND m.type == "USER" LIMIT 1 RETURN 1) > 0
+                            OR (DOCUMENT(n.holder) != null
+                                AND LENGTH(FOR m IN {perm} FILTER m._from == entry AND m._to == n.holder AND m.type == "USER" LIMIT 1 RETURN 1) > 0)
                         RETURN DISTINCT {{ entry, app: n.app }})
             LET cleared = (FOR n IN noted UPDATE n.key WITH {{ keptExternal: null }} IN {perm} OPTIONS {{ keepNull: false }} RETURN 1)
             FOR f IN found RETURN f

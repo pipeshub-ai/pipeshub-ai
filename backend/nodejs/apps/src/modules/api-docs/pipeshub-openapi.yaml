@@ -794,6 +794,10 @@ components:
         The prefix is display-only, added for secret-scanner detectability; the
         gateway strips it before verifying the token, so send it exactly as
         issued, prefix included.
+
+        A `401` refuses the token: get a new one. A `5xx` while PipesHub checks
+        the token (`500`, `503` with `Retry-After` when the store sends it,
+        `504`) is not a refusal: keep the token and retry.
     scopedToken:
       type: http
       scheme: bearer
@@ -847,6 +851,10 @@ components:
         Supports authorization_code (with PKCE) and client_credentials flows.
         OAuth tokens are Bearer JWTs — use the same Authorization header as regular tokens.
         For **client_credentials**, machine JWTs may use `userId === client_id`; the Node gateway resolves the application's token identity — the service account it is pointed at, or its creator for an application registered before that was required — see **OAuth Provider** tag.
+
+        A `401` refuses the token: get a new one. A `5xx` while PipesHub checks
+        the token (`500`, `503` with `Retry-After` when the store sends it,
+        `504`) is not a refusal: keep the token and retry.
       flows:
         authorizationCode:
           authorizationUrl: /api/v1/oauth2/authorize
@@ -68450,6 +68458,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/{toolsetId}/status:
     get:
       tags:
@@ -69260,6 +69270,14 @@ paths:
         '503':
           description: |-
             Connector service is unreachable (connection refused or fetch failed).
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -69379,6 +69397,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -69490,6 +69510,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -69591,6 +69613,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -69762,6 +69786,9 @@ paths:
             be stored and the agent stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -69867,6 +69894,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances:
     get:
       tags:
@@ -69961,6 +69990,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - Toolset Instances
@@ -70128,6 +70159,14 @@ paths:
             configuration saved just before may remain and keeps its name, so retrying with the same inline OAuth
             credentials answers `409` until that configuration is linked (`oauthConfigId`) or deleted; any other
             create can be retried after the `Retry-After` seconds.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70212,6 +70251,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -70369,6 +70410,14 @@ paths:
             retry after the `Retry-After` seconds updates it in place. When it had none, that save created
             a new configuration that no instance links to: retry with its `oauthConfigId`, or delete it
             first, or a retry with the same `authConfig` creates another one.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70471,6 +70520,14 @@ paths:
             Administrators only: the store holding the instance list did not answer while it was read or
             re-read for the write, so the instance stays, with its users' sign-ins and its rules, and no other
             instance is changed. Safe to retry after the `Retry-After` seconds.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70577,6 +70634,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/credentials:
     put:
       tags:
@@ -70679,6 +70738,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -70834,6 +70895,9 @@ paths:
             be stored and the caller stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -70935,6 +70999,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/status:
     get:
       tags:
@@ -71021,6 +71087,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/github/repositories:
     get:
       tags:
@@ -71070,6 +71138,8 @@ paths:
           description: The caller is not signed in to this instance
         '502':
           description: GitHub could not be reached or refused the sign-in
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   /toolsets/instances/{instanceId}/github/branches:
     get:
@@ -71112,6 +71182,8 @@ paths:
           description: The caller is not signed in to this instance
         '502':
           description: GitHub could not be reached or refused the sign-in
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   /toolsets/instances/{instanceId}/tool-rules:
     get:
@@ -71185,6 +71257,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -71267,6 +71341,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/oauth-configs/{toolsetType}:
     get:
       tags:
@@ -71340,6 +71416,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/oauth-configs/{toolsetType}/{oauthConfigId}:
     put:
       tags:
@@ -71456,6 +71534,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -71538,6 +71618,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- MCP Servers --------------------
   # Proxied to the connectors service (`backend/python/app/api/routes/mcp_servers.py`).
@@ -71641,6 +71723,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/catalog/{typeId}:
     get:
       tags:
@@ -71701,6 +71785,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/popular:
     get:
       tags:
@@ -71782,6 +71868,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/my-mcp-servers:
     get:
       tags:
@@ -71865,6 +71953,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/logos:
     get:
       tags:
@@ -71919,6 +72009,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances:
     get:
       tags:
@@ -71972,6 +72064,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - MCP Server Instances
@@ -72065,6 +72159,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}:
     get:
       tags:
@@ -72125,6 +72221,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -72237,6 +72335,8 @@ paths:
             store (or, with `CONTROL_PLANE_CREDENTIALS` on, the credential service) kept one of them or could not
             answer: the instance was not changed, though some credentials may already be removed. Retry after `Retry-After` seconds. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -72317,6 +72417,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/logo:
     put:
       tags:
@@ -72420,6 +72522,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Server Instances
@@ -72479,6 +72583,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/tools:
     get:
       tags:
@@ -72578,6 +72684,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/my-tool-rules:
     get:
       tags:
@@ -72636,6 +72744,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -72705,6 +72815,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -72784,6 +72896,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/credentials:
     put:
       tags:
@@ -72861,6 +72975,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Server Credentials
@@ -72930,6 +73046,8 @@ paths:
             deleted: the config store kept it or could not answer, so it may still be stored and the caller stays
             connected. Retry after `Retry-After` seconds; a retry that finds nothing stored answers 200. The body's
             detail is "We couldn't reach PipesHub's database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -73004,6 +73122,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/reauthenticate:
     post:
       tags:
@@ -73073,6 +73193,8 @@ paths:
             it or could not answer, so it may still be stored and the caller stays connected. Retry after `Retry-After`
             seconds; a retry that finds nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -73166,6 +73288,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/oauth/refresh:
     post:
       tags:
@@ -73246,6 +73370,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/oauth-config:
     get:
       tags:
@@ -73321,6 +73447,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server OAuth
@@ -73426,6 +73554,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/oauth/discover:
     post:
       tags:
@@ -73513,6 +73643,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/oauth/callback:
     get:
       tags:
@@ -73576,6 +73708,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}:
     get:
       tags:
@@ -73656,6 +73790,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -73736,6 +73872,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -73819,6 +73957,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Servers for Agents
@@ -73889,6 +74029,8 @@ paths:
             be stored and the agent stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -73970,6 +74112,8 @@ paths:
             it or could not answer, so it may still be stored and the agent stays connected. Retry after `Retry-After`
             seconds; a retry that finds nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74055,6 +74199,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Local repositories --------------------
   /local-repos:
@@ -74433,6 +74579,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances:
     get:
       tags:
@@ -74476,6 +74624,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - API Toolsets
@@ -74538,6 +74688,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -74582,6 +74734,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - API Toolsets
@@ -74656,6 +74810,8 @@ paths:
             answer: the toolset and its OAuth app were not changed (some credentials may already be gone). Retry after
             `Retry-After` seconds. The body's detail is "We couldn't reach PipesHub's database just now. Please try
             again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74724,6 +74880,8 @@ paths:
             not answer ("We couldn't reach PipesHub's database just now. Please try again in a few seconds.", with
             `Retry-After`). The record goes last, so the delete can be sent again; the toolset may already be gone when
             only the store's reply to its delete was lost.
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74786,6 +74944,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}/credentials:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -74845,6 +75005,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -74890,6 +75052,8 @@ paths:
             be stored and the caller stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74962,6 +75126,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -75014,6 +75180,8 @@ paths:
             be stored and members stay connected through it. Retry after `Retry-After` seconds; a retry that finds
             nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try
             again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -75080,6 +75248,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}/test:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -75174,6 +75344,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
         '504':
           description: |
             The connectors service did not answer within 150 seconds (`HTTP_GATEWAY_TIMEOUT`).
@@ -75231,6 +75403,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/oauth/callback:
     get:
       tags:
@@ -75277,6 +75451,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Skills --------------------
           content:
@@ -91912,7 +92088,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -92056,7 +92232,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID`: a one-off, a paused or an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -92685,11 +92861,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/McpTransportError'
         '503':
-          description: The organization's MCP access settings could not be read (`id` null, code `-32000`)
+          description: |
+            The organization's MCP access settings could not be read (`id` null, code `-32000`).
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry, after `Retry-After` when present (`ErrorResponse`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; present when the store sends one.
+              schema:
+                type: string
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/McpTransportError'
+                oneOf:
+                  - $ref: '#/components/schemas/McpTransportError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (the store timed out).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '406':
           description: Not Acceptable - the `Accept` header does not list both `application/json` and `text/event-stream`
           content:
@@ -92753,6 +92950,10 @@ paths:
           description: |
             Internal server error.
 
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (for example, the document store is down).
+
             A form-encoded body larger than 100 KB or with more than 1000 fields is answered `413` by the app-wide body parser, also before authentication. A JSON body larger than 5 MB is answered `413` instead (`/mcp` has its own JSON parser, which runs before the app-wide one).
           content:
             application/json:
@@ -92784,6 +92985,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/McpTransportError'
+        '503':
+          description: |
+            The organization's MCP access settings could not be read (`id` null, code `-32000`).
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry, after `Retry-After` when present (`ErrorResponse`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; present when the store sends one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/McpTransportError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (the store timed out).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '405':
           description: This server offers no SSE stream; send messages with `POST /mcp`
           headers:
@@ -92882,6 +93110,10 @@ paths:
         '500':
           description: |
             Internal server error.
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (for example, the document store is down).
 
             A form-encoded body larger than 100 KB or with more than 1000 fields is answered `413` by the app-wide body parser, also before authentication. A JSON body larger than 5 MB is answered `413` instead (`/mcp` has its own JSON parser, which runs before the app-wide one).
           content:
