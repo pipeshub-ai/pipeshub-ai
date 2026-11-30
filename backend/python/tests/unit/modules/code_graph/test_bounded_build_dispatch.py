@@ -177,11 +177,24 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     held: list[int] = []
 
     top: list[str] = []
+    owners: list[str] = []
 
     async def bounded(**_):  # noqa: ANN202
         held.append(tracemalloc.get_traced_memory()[0])
         if not tracemalloc.is_tracing():
             return EdgeBuildResult()
+        import gc
+        import types
+        builders = [o for o in gc.get_objects() if type(o).__name__ == "_Builder"]
+        owners.clear()
+        for b in builders:
+            for ref in gc.get_referrers(b):
+                if ref is builders:
+                    continue
+                name = type(ref).__name__
+                if isinstance(ref, types.FrameType):
+                    name += f"({ref.f_code.co_filename.rsplit('/', 1)[-1]}:{ref.f_lineno} {ref.f_code.co_name})"
+                owners.append(name)
         snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__)])
         top[:] = [f"{x.size / MIB:.2f} MiB {x.traceback[0].filename.rsplit('/', 2)[-2]}/{x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
                   for x in snap.statistics("lineno")[:8]]
@@ -201,7 +214,7 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     finally:
         tracemalloc.stop()
     assert held, "the build never fell back"
-    assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held; largest: {top}"
+    assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held;\n largest: {top}\n live builders held by: {owners}"
 
 
 @pytest.mark.asyncio
