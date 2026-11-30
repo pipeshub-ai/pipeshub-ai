@@ -270,25 +270,42 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       }
     });
 
-    it('a Redis vector store on REDIS_HOST:REDIS_PORT is probed; one on its own REDIS_VECTOR_HOST or port is not', async () => {
+    it('a Redis vector store is probed where its client connects: REDIS_VECTOR_HOST and REDIS_VECTOR_PORT, else REDIS_HOST and REDIS_PORT', async () => {
       const redis = await fakeRedis('+PONG\r\n');
-      try {
-        const at = { REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port), VECTOR_DB_TYPE: 'redis', VECTOR_REDIS_MODE: 'standalone' };
-        for (const same of [{}, { REDIS_VECTOR_HOST: '127.0.0.1' }, { REDIS_VECTOR_PORT: String(redis.port) }]) {
-          let thrown: unknown;
-          try {
-            await enforceStoreAuth({ ...POSTGRES_ONLY, ...at, ...same }, quiet);
-          } catch (error) {
-            thrown = error;
-          }
-          expect(thrown, JSON.stringify(same)).to.be.instanceOf(StoreAuthRefused);
-          expect((thrown as StoreAuthRefused).findings.map((f) => f.store), JSON.stringify(same)).to.deep.equal(['redis']);
+      const refusedBy = async (env: Record<string, string>): Promise<string[]> => {
+        try {
+          await enforceStoreAuth(env, quiet);
+          return [];
+        } catch (error) {
+          expect(error, JSON.stringify(env)).to.be.instanceOf(StoreAuthRefused);
+          return (error as StoreAuthRefused).findings.map((f) => f.store);
         }
-        for (const elsewhere of [{ REDIS_VECTOR_HOST: 'vector-redis' }, { REDIS_VECTOR_PORT: '1' }]) {
-          const env = { ...POSTGRES_ONLY, ...at, ...elsewhere };
-          expect(await enforceStoreAuth(env, quiet), JSON.stringify(elsewhere)).to.deep.equal([]);
+      };
+      try {
+        const open = String(redis.port);
+        const vector = { ...POSTGRES_ONLY, VECTOR_DB_TYPE: 'redis', VECTOR_REDIS_MODE: 'standalone' };
+        // The open server is the vector endpoint, named or by fallback.
+        for (const env of [
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: open },
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: open, REDIS_VECTOR_HOST: '127.0.0.1' },
+          { REDIS_HOST: 'unused.invalid', REDIS_PORT: '1', REDIS_VECTOR_HOST: '127.0.0.1', REDIS_VECTOR_PORT: open },
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: '1', REDIS_VECTOR_PORT: open },
+        ]) {
+          expect(await refusedBy({ ...vector, ...env }), JSON.stringify(env)).to.deep.equal(['redisVector']);
+        }
+        // The open server is only an unused REDIS_HOST: the vector client connects elsewhere.
+        for (const elsewhere of [{ REDIS_VECTOR_HOST: 'vector.invalid' }, { REDIS_VECTOR_PORT: '1' }]) {
+          const env = { ...vector, REDIS_HOST: '127.0.0.1', REDIS_PORT: open, ...elsewhere };
+          expect(await refusedBy(env), JSON.stringify(elsewhere)).to.deep.equal([]);
           expect(defaultStoreAuthProbes(env), JSON.stringify(elsewhere)).to.not.have.property('redis');
         }
+        // The app's Redis and a separate vector Redis are two servers, two probes; one shared endpoint is one probe.
+        const both = { ...vector, REDIS_MODE: 'standalone', REDIS_HOST: 'redis.invalid', REDIS_VECTOR_HOST: '127.0.0.1', REDIS_VECTOR_PORT: open };
+        expect(Object.keys(defaultStoreAuthProbes(both)).sort()).to.deep.equal(['redis', 'redisVector']);
+        expect(await refusedBy(both)).to.deep.equal(['redisVector']);
+        const shared = { ...vector, REDIS_MODE: 'standalone', REDIS_HOST: '127.0.0.1', REDIS_PORT: open };
+        expect(Object.keys(defaultStoreAuthProbes(shared))).to.deep.equal(['redis']);
+        expect(await refusedBy(shared)).to.deep.equal(['redis']);
       } finally {
         await redis.close();
       }
