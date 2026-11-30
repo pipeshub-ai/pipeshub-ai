@@ -609,6 +609,7 @@ class SpillDict(dict):
         if not self._dirty:
             return
         rows = [(_enc(k), pickle.dumps((k, v), 5)) for k in self._dirty if (v := dict.get(self, k)) is not None]
+        rows.sort(key=lambda row: row[0])        # in key order: the table is a b-tree, and a batch of neighbours is a few pages
         self._dirty.clear()
         with self._s.lock:
             self._s.db.executemany(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", rows)

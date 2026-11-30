@@ -282,6 +282,7 @@ class SymbolIndex:
     # While a scanned page is added: the names and references it gives each record, merged into the tables once per record (a record's
     # blocks are spread over the scan, and each merge into a spilled table is a read and a write).
     _staged: dict | None = None
+    _refs_done: set = field(default_factory=set)      # records whose codeFiles references were added (they are the same for every block)
 
     @classmethod
     def spilled(cls, store: Any) -> SymbolIndex:  # noqa: ANN401
@@ -289,9 +290,12 @@ class SymbolIndex:
         index = cls()
         for name, share in (("rows", .3), ("file_by_block", .08), ("record_by_block", .08), ("family_by_block", .04),
                             ("file_by_record", .03), ("record_by_file", .03),
-                            ("type_table_by_record", .04), ("macro_table_by_record", .02), ("names_by_record", .05),
-                            ("referenced_names_by_record", .05)):
+                            ("type_table_by_record", .04), ("macro_table_by_record", .02)):
             setattr(index, name, store.dict(share))
+            getattr(index, name).label = name
+        # What a record names and references: one store row per item (appended, never read back to be extended), read as a list.
+        for name in ("names_by_record", "referenced_names_by_record"):
+            setattr(index, name, store.multi(.05))
             getattr(index, name).label = name
         index.blocks_by_record = store.multi(.1)
         index.by_name = store.multi(.12)
@@ -364,7 +368,9 @@ class SymbolIndex:
         # Fallback to block's resident facts for nodes projected before the
         # move, or for files that lack a codeFiles entry (uploaded .py).
         if file_refs:
-            self._extend("refs", self.referenced_names_by_record, row.record_id, file_refs)
+            if row.record_id not in self._refs_done:
+                self._refs_done.add(row.record_id)
+                self._extend("refs", self.referenced_names_by_record, row.record_id, file_refs)
         else:
             self._extend("refs", self.referenced_names_by_record, row.record_id, [
                 *row.referenced_names,
@@ -417,12 +423,9 @@ def _append(table: Any, key: str, item: str) -> None:  # noqa: ANN401
 
 
 def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:  # noqa: ANN401
-    if hasattr(table, "add_to"):
-        current = table.get(key)
-        if current is None:
-            current = set()
-        current.update(items)
-        table[key] = current
+    if hasattr(table, "append"):             # a spilled table keeps one row per item; readers take the set of them
+        for item in items:
+            table.append(key, item)
     else:
         table.setdefault(key, set()).update(items)
 

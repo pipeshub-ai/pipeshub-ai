@@ -3429,7 +3429,7 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
     if changed_names:
         changed_names = _through_macros(index, changed_names)
         for record_id, names in index.referenced_names_by_record.items():
-            if record_id not in selected and names & changed_names:
+            if record_id not in selected and not changed_names.isdisjoint(names):
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
     return selected
