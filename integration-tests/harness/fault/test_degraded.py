@@ -167,6 +167,10 @@ def test_ix_dd_3b_run_ready_degrades_to_polling_while_redis_is_down(rig: Rig) ->
     run_dir = rig.scenario("redis_down_admission")
     worker = rig.start_worker(run_dir)
     try:
+        # The worker reads its credential from the key-value store on the first poll and keeps the last read through an outage (QA17-F2; a worker that
+        # has never read it and finds the store down refuses, test_qa17_w4). Cutting Redis before that first poll, as a loaded host can, tests a worker
+        # that started during the outage, not one that loses Redis while running: the run is then never claimed and fails not_started after 90 s.
+        stack.wait_for(lambda: bool(worker_events_at(run_dir, "slots.poll_empty")), 120, "the worker's first poll, which reads its credential")
         with rig.toxi.down("redis"):
             stack.wait_for(lambda: bool(worker_events_at(run_dir, "slots.ready_unavailable")), 60,
                            "the worker's run-ready listener saw Redis go")
