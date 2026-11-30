@@ -1324,11 +1324,11 @@ async def _create_skill_edges(
         return []
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
-    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.core.org_context import current_org_id
+    from app.edition_services import skill_store
 
     org_id = current_org_id()
-    store = GraphSkillStore(graph_provider, org_id, user_key)
+    store = skill_store(graph_provider, org_id, user_key)
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
