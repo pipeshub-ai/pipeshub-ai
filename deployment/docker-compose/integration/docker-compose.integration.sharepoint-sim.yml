@@ -1,7 +1,7 @@
 # SharePoint Online simulator for the sharepoint_sim suite (integration-tests/connectors/sharepoint/
 # sharepoint_sim_*_test.py). An override, used after the stack's own file:
 #
-#   deployment/docker-compose/sharepoint-sim/make-certs.sh "$SHAREPOINT_SIM_TLS_DIR"
+#   deployment/docker-compose/integration/sharepoint-sim/make-certs.sh "$SHAREPOINT_SIM_TLS_DIR"
 #   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.sharepoint-sim.yml up -d
 #
 # The connector, the Graph SDK and azure-identity call fixed hosts over HTTPS (graph.microsoft.com,

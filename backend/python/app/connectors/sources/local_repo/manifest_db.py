@@ -16,7 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 COMMITTED, STAGED, MISSING = 0, 1, 2
@@ -93,8 +93,9 @@ _RECOUNT_ROWS = ("SELECT sha, size, blocks, 0 AS ch FROM files WHERE state = 1 U
 class ManifestDB:
     """Short-lived connections (one per call, one transaction per ``tx``): safe across threads, nothing held open between calls."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, guard: Callable[[sqlite3.Connection], Callable[[], None] | None] | None = None) -> None:
         self.path = path
+        self.guard = guard  # run on the write connection once it holds the write lock: None to go on, or what must be repaired first (outside the transaction)
 
     def exists(self) -> bool:
         return self.path.is_file()
@@ -146,12 +147,30 @@ class ManifestDB:
         finally:
             conn.execute("PRAGMA busy_timeout = 60000")
 
+    def _begin(self) -> sqlite3.Connection:
+        """A connection inside ``BEGIN IMMEDIATE`` whose guard has passed. A guard that finds something to repair (an earlier release wrote since this
+        call looked) gets the transaction rolled back, the repair made, and the write lock taken again, so nothing is written over what the repair
+        had to derive from."""
+        for _ in range(3):
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                repair = self.guard(conn) if self.guard is not None else None
+                if repair is None:
+                    return conn
+                conn.execute("ROLLBACK")
+            except BaseException:
+                conn.close()
+                raise
+            conn.close()
+            repair()
+        raise sqlite3.OperationalError("an earlier release kept writing to this repository")
+
     @contextlib.contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         """One write transaction: committed when the block ends, rolled back when it raises."""
-        conn = self._connect()
+        conn = self._begin()
         try:
-            conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
             except BaseException:

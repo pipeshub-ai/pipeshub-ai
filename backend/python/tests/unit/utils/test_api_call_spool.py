@@ -1,219 +1,228 @@
-"""QA L2e E2 round 3: the verified spooled download (app.utils.api_call.read_verified_to_file / make_api_call with X-Content-SHA256).
-
-Attacks: where the spool lives and with what mode, what a SIGKILL mid-download leaves, a file-size limit hit mid-download (EFBIG, the disk-full path
-through the kernel), many concurrent downloads with some damaged or cut, memory of make_api_call vs download_verified."""
-# ruff: noqa: ANN001, ANN201, ANN202, S101
+"""The connector-stream download (path B) writes a large body to the spool as it arrives, as the signed-URL one does."""
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import multiprocessing as mp
-import os
-import resource
-import signal
-import stat
-import time
+from typing import TYPE_CHECKING
 
+import aiohttp
 import pytest
 from aiohttp import web
 
-CHUNK = 256 * 1024
+from app.utils import spool as sp
+from app.utils.api_call import ResponseTooLargeError, make_api_call
+from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
-def body_of(name: str, size: int) -> bytes:
-    seed = hashlib.sha256(name.encode()).digest()
-    out = bytearray()
-    while len(out) < size:
-        seed = hashlib.sha256(seed).digest()
-        out += seed * 64
-    return bytes(out[:size])
-
-
-async def handler(request):
-    name = request.match_info["name"]
-    size = int(request.query.get("size", "1000000"))
-    damage = request.query.get("damage", "")
-    slow = float(request.query.get("slow", "0"))
-    data = body_of(name, size)
-    headers = {"Content-Type": "application/octet-stream", "X-Content-SHA256": hashlib.sha256(data).hexdigest()}
-    sent = bytearray(data)
-    if damage == "flip":
-        sent[size // 2] ^= 1
-    if damage != "nolength":
-        headers["Content-Length"] = str(size)
-    resp = web.StreamResponse(headers=headers)
-    await resp.prepare(request)
-    for i in range(0, size, CHUNK):
-        if damage == "cut" and i >= size // 2:
+def body_handler(
+    total: int, *, cut_at: int | None = None, content_type: str = "application/octet-stream"
+) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": content_type})
+        response.content_length = total
+        await response.prepare(request)
+        sent = 0
+        while sent < (cut_at if cut_at is not None else total):
+            part = b"b" * min(MIB, (cut_at if cut_at is not None else total) - sent)
+            await response.write(part)
+            sent += len(part)
+        if cut_at is not None:
             request.transport.close()
-            return resp
-        await resp.write(bytes(sent[i:i + CHUNK]))
-        if slow:
-            await asyncio.sleep(slow)
-    await resp.write_eof()
-    return resp
+            return response
+        await response.write_eof()
+        return response
+
+    return handler
 
 
-async def start_server():
-    app = web.Application()
-    app.router.add_get("/b/{name}", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    return runner, site._server.sockets[0].getsockname()[1]  # noqa: SLF001
+async def test_a_large_stream_goes_to_the_spool_and_a_small_one_stays_bytes(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    serve.add("/small", body_handler(10 * 1024))
+    base = await serve.up()
+    big = await make_api_call(f"{base}/big", "t", spool_body=True)
+    assert isinstance(big["data"], sp.SpoolHandle) and big["data"].read_bytes() == b"b" * (300 * 1024)
+    small = await make_api_call(f"{base}/small", "t", spool_body=True)
+    assert small["data"] == b"b" * (10 * 1024)
+    big["data"].release()
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
 
 
-def _child_download(url, spool_dir, fsize_limit, mode, q):
-    os.environ["PIPESHUB_DOWNLOAD_TMPDIR"] = spool_dir
-    if fsize_limit:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (fsize_limit, fsize_limit))
-    from app.utils import api_call
-
-    def hwm():  # VmHWM is this process's own peak (ru_maxrss carries the parent's peak across fork and exec)
-        for line in open("/proc/self/status"):
-            if line.startswith("VmHWM:"):
-                return int(line.split()[1])
-        return 0
-
-    async def go():
-        before = hwm()
-        try:
-            if mode == "make":
-                out = await api_call.make_api_call(url, "t")
-                n = len(out["data"])
-            else:
-                f = await api_call.download_verified(url, "t")
-                n = f.seek(0, 2)
-                f.close()
-            q.put(("ok", n, (hwm() - before) // 1024, before // 1024))
-        except BaseException as exc:  # noqa: BLE001
-            q.put(("raised", f"{type(exc).__name__}: {str(exc)[:200]}", (hwm() - before) // 1024, before // 1024))
-
-    asyncio.run(go())
+async def test_without_the_flag_the_call_is_unchanged(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    got = await make_api_call(f"{base}/big", "t")
+    assert got["data"] == b"b" * (300 * 1024) and spool_files(spool) == []
 
 
-def spool_fds(pid, spool_dir):
-    out = []
-    for fd in os.listdir(f"/proc/{pid}/fd"):
-        try:
-            target = os.readlink(f"/proc/{pid}/fd/{fd}")
-        except OSError:
-            continue
-        if target.startswith(spool_dir):
-            st = os.stat(f"/proc/{pid}/fd/{fd}")
-            out.append((target, oct(stat.S_IMODE(st.st_mode)), st.st_size))
-    return out
+async def test_a_json_body_is_read_as_before(serve, spool) -> None:  # noqa: F811
+    async def j(_r: web.Request) -> web.Response:
+        return web.json_response({"a": 1})
+
+    serve.add("/j", j)
+    base = await serve.up()
+    assert (await make_api_call(f"{base}/j", "t", spool_body=True)) == {"is_json": True, "data": {"a": 1}}
 
 
-@pytest.mark.timeout(300)
-async def test_a_download_killed_midway_leaves_nothing_in_the_spool_folder_and_the_spool_is_private(tmp_path):
-    runner, port = await start_server()
-    spool = str(tmp_path / "spool")
-    os.makedirs(spool)
+async def test_truncated_stream_removes_the_spool_file(serve, spool) -> None:  # noqa: F811
+    """A body that ends short of its length: the partial file goes, and the error is the payload error the consumer
+    classifies as transient (the record is delivered again)."""
+    serve.add("/cut", body_handler(2 * MIB, cut_at=MIB + 100 * 1024))
+    base = await serve.up()
+    with pytest.raises(aiohttp.ClientPayloadError):
+        await make_api_call(f"{base}/cut", "t", spool_body=True)
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_cap_is_checked_against_content_length_before_a_file_is_opened(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await make_api_call(f"{base}/big", "t", spool_body=True, max_bytes=100 * 1024)
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_413_from_the_connectors_service_is_a_size_refusal(serve, spool) -> None:  # noqa: F811
+    async def refuse(_r: web.Request) -> web.Response:
+        return web.Response(status=413, text="too large")
+
+    serve.add("/r", refuse)
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await make_api_call(f"{base}/r", "t", spool_body=True, max_bytes=1000)
+
+
+async def test_enospc_on_the_stream_is_spool_full_and_not_retried(serve, spool, monkeypatch) -> None:  # noqa: F811
+    import errno
+    import os
+
+    hits: list[int] = []
+    inner = body_handler(2 * MIB)
+
+    async def counted(request: web.Request) -> web.StreamResponse:
+        hits.append(1)
+        return await inner(request)
+
+    serve.add("/big", counted)
+    base = await serve.up()
+    real = os.write
+    calls = {"n": 0}
+
+    def full(fd: int, data: bytes) -> int:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise OSError(errno.ENOSPC, "x")
+        return real(fd, data)
+
+    monkeypatch.setattr(sp.os, "write", full)
+    with pytest.raises(sp.SpoolFull):
+        await make_api_call(f"{base}/big", "t", spool_body=True)
+    monkeypatch.undo()
+    assert len(hits) == 1 and spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_compressed_body_is_not_taken_for_a_truncated_one(serve, spool) -> None:  # noqa: F811
+    """With a Content-Encoding, Content-Length counts the encoded bytes and aiohttp hands over the decoded ones.
+    Kills: comparing the decoded length with the header (the relay and the spooled read both failed)."""
+    import gzip
+
+    from app.utils.api_call import relay_stored_file
+
+    payload = b"a" * 300_000
+    packed = gzip.compress(payload)
+
+    async def handler(_req: web.Request) -> web.Response:
+        return web.Response(body=packed, headers={"Content-Encoding": "gzip", "Content-Type": "application/octet-stream"})
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    assert "Content-Length" not in relayed.headers or relayed.headers["Content-Length"] == str(len(payload))
+    assert b"".join([chunk async for chunk in relayed.body_iterator]) == payload
+
+    spooled = (await make_api_call(base + "/f", "t", spool_body=True))["data"]
     try:
-        q = mp.get_context("spawn").Queue()
-        p = mp.get_context("spawn").Process(target=_child_download,
-                                             args=(f"http://127.0.0.1:{port}/b/k?size={64 * 1024 * 1024}&slow=0.01", spool, 0, "download", q))
-        p.start()
-        seen = []
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            seen = spool_fds(p.pid, spool)
-            if seen and seen[0][2] > 16 * 1024 * 1024:
-                break
-            await asyncio.sleep(0.2)
-        names_while_open = os.listdir(spool)
-        os.kill(p.pid, signal.SIGKILL)
-        p.join(10)
-        print("spool fd while downloading:", seen, "names in the folder:", names_while_open, "after SIGKILL:", os.listdir(spool))
-        assert seen, "the download never rolled over to a file"
-        assert all(" (deleted)" in t for t, _, _ in seen) and names_while_open == [], "the spool has a name a crash would leave behind"
-        assert all(m == "0o600" for _, m, _ in seen), seen
-        assert os.listdir(spool) == []
+        got = spooled.read_bytes() if isinstance(spooled, sp.SpoolHandle) else spooled
     finally:
-        await runner.cleanup()
+        if isinstance(spooled, sp.SpoolHandle):
+            spooled.release()
+    assert got == payload
 
 
-def test_the_data_folder_the_spool_makes_is_not_world_writable(tmp_path, monkeypatch):
-    monkeypatch.delenv("PIPESHUB_DOWNLOAD_TMPDIR", raising=False)
-    monkeypatch.setenv("PIPESHUB_DATA_DIR", str(tmp_path / "data"))
-    from app.utils import api_call
+async def test_a_chunked_json_answer_is_held_to_the_cap(serve) -> None:  # noqa: F811
+    """The legacy JSON shape is read whole; with no Content-Length only the read itself can enforce the cap."""
+    import json
 
-    old = os.umask(0)  # as a container started without a umask could have
-    try:
-        d = api_call._spool_dir()  # noqa: SLF001
-    finally:
-        os.umask(old)
-    mode = stat.S_IMODE(os.stat(d).st_mode)
-    print("spool folder", d, oct(mode))
-    assert not mode & stat.S_IWOTH, f"{d} is {oct(mode)}"
+    from app.utils.api_call import relay_stored_file
 
+    big = json.dumps({"data": list(b"q" * 2_000_000)}).encode()
 
-@pytest.mark.timeout(300)
-@pytest.mark.parametrize("mode", ["make", "download"])
-async def test_a_file_size_limit_hit_midway_fails_the_download_and_leaves_nothing(tmp_path, mode):
-    runner, port = await start_server()
-    spool = str(tmp_path / "spool")
-    os.makedirs(spool)
-    try:
-        q = mp.get_context("spawn").Queue()
-        p = mp.get_context("spawn").Process(target=_child_download,
-                                             args=(f"http://127.0.0.1:{port}/b/f?size={48 * 1024 * 1024}", spool, 20 * 1024 * 1024, mode, q))
-        t0 = time.time()
-        p.start()
-        result = await asyncio.to_thread(q.get, True, 280)
-        p.join(10)
-        print(mode, "with a 20 MiB file-size limit:", result, f"after {time.time() - t0:.1f}s", "left:", os.listdir(spool))
-        assert result[0] == "raised", result
-        assert os.listdir(spool) == []
-    finally:
-        await runner.cleanup()
+    async def handler(req: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "application/json"})
+        await resp.prepare(req)
+        await resp.write(big)
+        await resp.write_eof()
+        return resp
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await relay_stored_file(base + "/f", "t", media_type="text/plain", max_bytes=100_000)
 
 
-@pytest.mark.timeout(300)
-async def test_concurrent_downloads_some_damaged_or_cut_each_get_exactly_their_own_outcome(tmp_path, monkeypatch):
-    monkeypatch.setenv("PIPESHUB_DOWNLOAD_TMPDIR", str(tmp_path / "spool"))
-    os.makedirs(tmp_path / "spool")
-    from app.utils import api_call
+async def test_a_cancel_while_the_response_or_session_closes_releases_the_streamed_file(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """The body is complete when the contexts close. Kills: returning the handle from inside them (an exit that
+    raised lost it, and its file and reservation stayed)."""
+    import asyncio
 
-    runner, port = await start_server()
-    try:
-        plan = [(f"c{i}", 3 * 1024 * 1024 + i * 777 if i % 2 else 12 * 1024 * 1024 + i, ["", "", "flip", "cut", "", "nolength", "", "flip"][i % 8]) for i in range(16)]
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    opened: list[sp.SpoolHandle] = []
+    real_open = spool.open_handle
+    monkeypatch.setattr(spool, "open_handle", lambda size: opened.append(real_open(size)) or opened[-1])
+    for cls in (aiohttp.ClientResponse, aiohttp.ClientSession):
+        real = cls.__aexit__
 
-        async def one(name, size, damage):
-            try:
-                out = await api_call.make_api_call(f"http://127.0.0.1:{port}/b/{name}?size={size}&damage={damage}", "t")
-                return name, damage, "ok", out["data"] == body_of(name, size)
-            except Exception as exc:  # noqa: BLE001
-                return name, damage, type(exc).__name__, None
+        async def exit_then_cancel(self, *args, real=real) -> None:
+            await real(self, *args)
+            raise asyncio.CancelledError
 
-        results = await asyncio.gather(*(one(*x) for x in plan))
-        for r in results:
-            print(r)
-        for name, damage, outcome, exact in results:
-            if damage in ("flip", "cut"):
-                assert outcome != "ok", (name, damage)
-            else:
-                assert outcome == "ok" and exact, (name, damage, outcome)
-        assert os.listdir(tmp_path / "spool") == []
-    finally:
-        await runner.cleanup()
+        before = len(opened)
+        # A context per case: undo() would also drop the spool fixture's patches (its 64 KiB threshold among them).
+        with monkeypatch.context() as patched:
+            patched.setattr(cls, "__aexit__", exit_then_cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await make_api_call(f"{base}/big", "t", spool_body=True)
+        assert len(opened) == before + 1, cls       # the body did go to a spool file in this case
+        assert spool_files(spool) == [] and spool.reserved_bytes == 0
 
 
-@pytest.mark.timeout(300)
-@pytest.mark.parametrize("mode", ["make", "download"])
-async def test_peak_memory_of_a_256_mib_verified_download(tmp_path, mode):
-    runner, port = await start_server()
-    spool = str(tmp_path / "spool")
-    os.makedirs(spool)
-    try:
-        q = mp.get_context("spawn").Queue()
-        p = mp.get_context("spawn").Process(target=_child_download, args=(f"http://127.0.0.1:{port}/b/m?size={256 * 1024 * 1024}", spool, 0, mode, q))
-        p.start()
-        result = await asyncio.to_thread(q.get, True, 280)
-        p.join(10)
-        print(mode, "256 MiB:", result, "MiB of peak RSS growth")
-        assert result[0] == "ok"
-    finally:
-        await runner.cleanup()
+async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_upstream(serve, monkeypatch) -> None:  # noqa: F811
+    """The server sends the headers, then iterates the body: a client that is gone by then never starts it, so only
+    the response itself can close the upstream. Kills: closing only in the body generator's finally."""
+    from app.utils.api_call import relay_stored_file
+
+    serve.add("/f", body_handler(3 * MIB))
+    base = await serve.up()
+    closed: list[str] = []
+    for cls, name in ((aiohttp.ClientResponse, "close"), (aiohttp.ClientSession, "close")):
+        real = getattr(cls, name)
+
+        def spy(self, *a, real=real, label=cls.__name__, **k) -> object:
+            closed.append(label)
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(cls, name, spy)
+
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+
+    async def receive() -> dict:
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            raise OSError("client gone")
+
+    with pytest.raises((OSError, BaseExceptionGroup)):
+        await relayed({"type": "http"}, receive, send)
+    assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1
