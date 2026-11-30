@@ -301,3 +301,19 @@ class TestConcurrentCallersDoNotCrossTalk:
             server.stop()
         for r, batch in enumerate(batches):
             assert results[r] == self._expected(batch, 16), results[r]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "expected"),
+    [
+        ("text", 1),
+        (["a", "b", "c"], 3),
+        ([101, 202, 303], 1),  # a flat token array is ONE input, which the SDK also accepts
+        ([[1, 2], [3]], 2),  # nested token arrays are one input each
+        ([True, False], 2),  # booleans are not tokens
+        ([], None),
+        (None, None),
+    ],
+)
+def test_expected_count_is_the_number_of_inputs_the_request_asks_for(inputs: object, expected: int | None) -> None:
+    assert embedding_response_adapter._expected_count({"input": inputs}) == expected
