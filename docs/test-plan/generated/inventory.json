@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2056,
- "claimedTestFiles": 4037,
- "claimedTests": 43491,
+ "harnessTestFiles": 2060,
+ "claimedTestFiles": 4043,
+ "claimedTests": 43539,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3306
+  "unit": 3312
  },
  "components": [
   {
@@ -2479,7 +2479,7 @@
    "name": "Admission",
    "status": "built",
    "files": 44,
-   "tests": 342,
+   "tests": 343,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -2490,7 +2490,7 @@
    },
    "testsByLevel": {
     "component": 6,
-    "contract": 25,
+    "contract": 26,
     "fault": 3,
     "integration": 52,
     "perf": 2,
@@ -2715,7 +2715,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 25
+     "tests": 26
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
@@ -9556,22 +9556,24 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 16,
-   "tests": 142,
+   "files": 20,
+   "tests": 180,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 13
+    "unit": 17
    },
    "testsByLevel": {
-    "contract": 12,
+    "contract": 14,
     "integration": 5,
-    "unit": 125
+    "unit": 161
    },
    "markers": {
     "memory_extraction": 1
    },
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
@@ -9584,13 +9586,19 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 5
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-ranking.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-routes.test.ts",
@@ -9602,7 +9610,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 26
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -9623,6 +9631,12 @@
      "tests": 0
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-tombstones.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory.test.ts",
      "level": "unit",
      "markers": [],
@@ -9632,7 +9646,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 12
+     "tests": 14
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
@@ -9640,13 +9660,19 @@
      "markers": [
       "memory_extraction"
      ],
-     "tests": 20
+     "tests": 21
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/harness/test_memories.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_compiler_band.py",
@@ -9658,7 +9684,7 @@
      "path": "backend/python/tests/unit/harness_core/memories/test_recall.py",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",
@@ -22892,15 +22918,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 512,
-   "tests": 4638,
+   "files": 514,
+   "tests": 4647,
    "filesByLevel": {
     "e2e-browser": 77,
-    "unit": 435
+    "unit": 437
    },
    "testsByLevel": {
     "e2e-browser": 327,
-    "unit": 4311
+    "unit": 4320
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24191,6 +24217,12 @@
      "tests": 10
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/memory-chip.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.security.test.tsx",
      "level": "unit",
      "markers": [],
@@ -24639,6 +24671,12 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/chat/hooks/__tests__/use-turn-memories.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-web-search-configured.test.tsx",

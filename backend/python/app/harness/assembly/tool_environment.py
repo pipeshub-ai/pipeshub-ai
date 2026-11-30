@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
@@ -374,34 +373,24 @@ async def _identity(
     logger: Any,  # noqa: ANN401
     *,
     user_context_enabled: bool | None = None,
-) -> tuple[dict[str, Any], bool]:
-    """The user info the tools act as, and whether it is the agent's service account. ``user_context_enabled``:
-    the Labs switch the built-in assistant honours (the system assistant definition); an agent has its own."""
+) -> dict[str, Any]:
+    """The user info the tools act as: the person the run was admitted for, whatever kind of agent it runs. The
+    actor must still be a live person's account. ``user_context_enabled``: the Labs switch the built-in assistant
+    honours (the system assistant definition); an agent has its own."""
     from fastapi import HTTPException
 
     from app.api.routes.agent import (
         AgentNotFoundError,
         _apply_user_context_gate,
         _enrich_user_info,
-        _enrich_user_info_for_service_account_agent_chat,
         _get_user_document,
-        _resolve_service_account_caller_identity,
+        _require_live_person,
     )
 
     user_context = {"userId": run.actor_id, "orgId": run.org_id}
     try:
-        if agent is not None and agent.get("isServiceAccount", False):
-            enriched = await _enrich_user_info_for_service_account_agent_chat(
-                agent, graph, logger, run.org_id
-            )
-            caller = SimpleNamespace(
-                callerDisplayName=run.caller_display_name, callerEmail=run.caller_email
-            )
-            enriched = await _resolve_service_account_caller_identity(
-                enriched, caller, user_context, graph, logger  # type: ignore[arg-type]
-            )
-            return enriched, True
         user_doc = await _get_user_document(run.actor_id, graph, logger)
+        _require_live_person(user_doc)
         enriched = await _enrich_user_info(user_context, user_doc)
         if agent is not None and run.agent is not None and not is_system_assistant(run):
             permitted = await graph.check_agent_permission(
@@ -415,21 +404,31 @@ async def _identity(
     except AgentNotFoundError as exc:
         raise RunRefused("agent_not_found", str(exc)) from exc
     except HTTPException as exc:
+        # A failed read (5xx) is not a refusal: it fails this attempt, so the run is assembled again.
+        if exc.status_code >= 500:
+            raise
         raise _refused("identity_unavailable", exc) from exc
-    return enriched, False
+    return enriched
 
 
-async def _artifact_owner(run: RunContext, graph: Any) -> str | None:  # noqa: ANN401
-    """Who owns what a service-account agent makes in this run: the person chatting (main #4433), as the agent
-    route decides it; a service identity (``via`` service: the Slack bot) leaves it the agent creator's."""
+async def _knowledge_identity(run: RunContext, agent: dict[str, Any], graph: Any, logger: Any) -> str:  # noqa: ANN401
+    """The ``userId`` a service-account agent's knowledge is read as (its bound account, else its creator), as the
+    agent route decides it; an identity that can no longer be used refuses the run."""
     from fastapi import HTTPException
 
-    from app.api.routes.agent import _service_account_artifact_owner
+    from app.api.routes.agent import (
+        AgentNotFoundError,
+        _service_agent_knowledge_user_id,
+    )
 
-    caller = {"userId": run.actor_id, "orgId": run.org_id, "isServiceAccount": run.via == "service"}
     try:
-        return await _service_account_artifact_owner(caller, graph, run.org_id)
+        return await _service_agent_knowledge_user_id(agent, graph, logger, run.org_id)
+    except AgentNotFoundError as exc:
+        raise RunRefused("agent_not_found", str(exc)) from exc
     except HTTPException as exc:
+        # A failed read (5xx) is not a refusal: it fails this attempt, so the run is assembled again.
+        if exc.status_code >= 500:
+            raise
         raise _refused("identity_unavailable", exc) from exc
 
 
@@ -439,6 +438,8 @@ async def _turn_scope(
     user_info: dict[str, Any],
     graph: Any,  # noqa: ANN401
     logger: Any,  # noqa: ANN401
+    *,
+    knowledge_user_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """This attempt's filters and knowledge, as main's agent route builds them (``_resolve_turn_filters``) from the
     pin: the agent's live sources bounded by the pinned limits, the selection resolved again as the identity that
@@ -452,6 +453,7 @@ async def _turn_scope(
         requested_filters,
         selection_refused,
     )
+    from app.modules.agents.knowledge_scope import service_account_knowledge
     from app.modules.retrieval.selection_scope import (
         SelectionNotReadyError,
         SelectionTooLargeError,
@@ -463,6 +465,13 @@ async def _turn_scope(
     knowledge = list((agent or {}).get("knowledge") or [])
     if not universal:
         knowledge = await bounded_agent_knowledge(knowledge, run.knowledge.source_limits, graph, run.org_id)
+    reader = knowledge_user_id or user_info.get("userId")
+    if agent is not None and agent.get("isServiceAccount", False):
+        # Anyone the agent is shared with may use a service agent, so it keeps only the sources shared with the
+        # org, and a collection only when it is bound, as main's agent route does.
+        knowledge = await service_account_knowledge(
+            graph, knowledge, str(reader or ""), run.org_id, logger, bound=bool(agent.get("serviceAccountUserId")),
+        )
     requested = requested_filters(run.knowledge)
     try:
         filters = await _resolve_turn_filters(
@@ -474,7 +483,7 @@ async def _turn_scope(
             org_id=run.org_id,
             logger=logger,
             project_sources=None,
-            retrieval_user_id=user_info.get("userId"),
+            retrieval_user_id=reader,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -544,7 +553,7 @@ async def _agent_environment(
         if not agent:
             raise RunRefused("agent_not_found", f"agent {run.agent.agent_key} is gone")
         agent = await pinned_agent_version(graph, run, run.agent, agent)
-    user_info, is_service_account = await _identity(
+    user_info = await _identity(
         run, agent, graph, logger,
         user_context_enabled=await is_user_context_enabled(config_service) if system_assistant else None,
     )
@@ -561,9 +570,16 @@ async def _agent_environment(
     mcp_servers = _narrow_mcp(
         list((agent or {}).get("mcpServers") or []), granted_mcp, frozenset(run.mcp_at_first_use)
     )
-    credential_owner = (
-        run.agent.agent_key if is_service_account and run.agent is not None else run.actor_id
+    # The run is the person's it was admitted for; a service-account agent's actions use the connections stored
+    # on the agent, and its knowledge is read as its bound account, else its creator (the agent route's rule).
+    service_agent = bool(
+        run.agent is not None and not system_assistant and agent and agent.get("isServiceAccount", False)
     )
+    knowledge_user_id = run.actor_id
+    credential_owner = run.actor_id
+    if service_agent and agent is not None and run.agent is not None:
+        knowledge_user_id = await _knowledge_identity(run, agent, graph, logger)
+        credential_owner = run.agent.agent_key
     # An installation whose record is its pinned binding's (CPD-10) is leased when its item loads: its old
     # record is neither read nor required here.
     bound = bound_installations(pinned_items(run))
@@ -579,7 +595,7 @@ async def _agent_environment(
             executing_user_id=run.actor_id,
             prefetched={},
             agent_id=agent_label,
-            is_service_account=is_service_account,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
@@ -601,7 +617,7 @@ async def _agent_environment(
             credential_lookup_id=credential_owner,
             executing_user_id=run.actor_id,
             agent_id=agent_label,
-            is_service_account=is_service_account,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
@@ -611,7 +627,9 @@ async def _agent_environment(
             unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, _masked_tools(server)))
         mcp_servers = ready
 
-    filters, agent_knowledge = await _turn_scope(run, agent, user_info, graph, logger)
+    filters, agent_knowledge = await _turn_scope(
+        run, agent, user_info, graph, logger, knowledge_user_id=knowledge_user_id,
+    )
     attachments, previous_conversations = await keep_accessible_attachments(
         graph,
         org_id=run.org_id,
@@ -627,7 +645,6 @@ async def _agent_environment(
         if web_provider
         else None
     )
-    artifact_owner = await _artifact_owner(run, graph) if is_service_account else None
     query_info: dict[str, Any] = {
         "query": run.query,
         "messages": [],
@@ -655,9 +672,11 @@ async def _agent_environment(
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,
-        "is_service_account": is_service_account,
+        # Stays False for every agent: the run is the person's (approval cards included).
+        "is_service_account": False,
+        "service_agent": service_agent,
         "credentialOwner": credential_owner,
-        "artifact_owner_user_id": artifact_owner,
+        "knowledgeUserId": knowledge_user_id,
         "isPlaceholderAgent": agent is None or system_assistant,
         "modelName": run.model.model_name,
         "modelKey": run.model.model_key,
@@ -719,7 +738,7 @@ async def _agent_environment(
         mcpServers=len(mcp_servers),
         knowledgeSources=len(agent_knowledge),
         webSearch=web_search_config is not None,
-        serviceAccount=is_service_account,
+        serviceAccount=bool((agent or {}).get("isServiceAccount", False)),
     )
     return ToolEnvironment(
         context=context,
