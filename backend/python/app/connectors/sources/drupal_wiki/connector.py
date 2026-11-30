@@ -923,7 +923,8 @@ class DrupalWikiConnector(BaseConnector):
         """Sync every group with its members.
 
         Membership is replaced wholesale, so a member removed in the wiki loses access
-        on the next run. Groups deleted in the wiki are left in place, as Jira's
+        on the next run. A group the wiki refuses to read while the token still reads the
+        wiki is written with no members; any other failed read keeps them. Groups deleted in the wiki are left in place, as Jira's
         connector does: their grants disappear anyway when space permissions are
         rewritten, so a leftover group node grants nothing.
         """
@@ -948,9 +949,15 @@ class DrupalWikiConnector(BaseConnector):
                     )
                 except DrupalWikiAuthError:
                     raise
+                except DrupalWikiRefusedItemError as e:
+                    # Refused while the token still reads the wiki: its members are not known,
+                    # so the stored ones go rather than keep reading the spaces it is granted
+                    # (fail closed, as for pages and people).
+                    self.logger.info("Drupal Wiki: %s; group %s keeps no members", e, group_id)
+                    detail = {}
                 except Exception as e:
                     # Passing an empty member list here would wipe the group's edges,
-                    # so a failed fetch leaves the previous membership in place.
+                    # so a failed fetch (a 5xx, a timeout) leaves the previous membership in place.
                     self._fail(
                         str(e) if isinstance(e, DrupalWikiSyncError)
                         else f"Could not read the members of group {group_id}: {describe_exception(e)}"

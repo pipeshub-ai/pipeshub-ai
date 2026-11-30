@@ -331,6 +331,47 @@ class TestUsersAndGroups:
         assert connector._failures
 
     @pytest.mark.asyncio
+    async def test_a_group_the_token_may_no_longer_read_grants_nobody_the_spaces_it_holds(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # Refused while the token still lists spaces: the stored members go, so the protected
+        # space's grant to this group reaches nobody, someone removed from it in the wiki included.
+        connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5, "name": "Dev"}])))
+        connector.data_source.get_group = AsyncMock(return_value=response(status=403))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([{"id": 12}])))
+
+        await connector._sync_groups({"1": MagicMock(is_active=True, email="a@example.com")})
+
+        group, members = processor.on_new_user_groups.await_args.args[0][0]
+        assert (group.source_user_group_id, members) == ("5", [])
+        assert not connector._failures
+
+    @pytest.mark.asyncio
+    async def test_a_group_refused_with_the_token_unchecked_keeps_its_members(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5, "name": "Dev"}])))
+        connector.data_source.get_group = AsyncMock(return_value=response(status=403))
+        connector.data_source.list_spaces = AsyncMock(side_effect=TimeoutError())
+
+        await connector._sync_groups({})
+
+        processor.on_new_user_groups.assert_not_awaited()
+        assert any("token could not be checked" in failure for failure in connector._failures)
+
+    @pytest.mark.asyncio
+    async def test_a_group_refused_with_spaces_refused_too_stops_the_run(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5, "name": "Dev"}])))
+        connector.data_source.get_group = AsyncMock(return_value=response(status=403))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=403))
+
+        with pytest.raises(DrupalWikiAuthError):
+            await connector._sync_groups({})
+        processor.on_new_user_groups.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_user_fields_are_mapped_from_the_payload(
         self, connector: DrupalWikiConnector, processor: MagicMock
     ) -> None:
