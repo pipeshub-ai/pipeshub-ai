@@ -557,3 +557,116 @@ def test_a_bubble_chart_keeps_each_point_and_its_size() -> None:
     texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
 
     assert "Series: Regions, X: 3, Y: 4, Size: 12" in texts
+
+
+def test_a_zip_of_a_version_python_cannot_read_is_refused_before_it_is_stored() -> None:
+    deck = bytearray(decks.text_deck(1))
+    at = deck.find(b"PK\x01\x02")
+    while at >= 0:
+        deck[at + 6] = 99  # "version needed to extract" 9.9, past zipfile's 6.3
+        at = deck.find(b"PK\x01\x02", at + 4)
+
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(bytes(deck), CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_zip_comment_that_holds_the_zip64_signature_is_not_zip64() -> None:
+    out = io.BytesIO(decks.text_deck(2))
+    with zipfile.ZipFile(out, "a") as archive:
+        archive.comment = b"exported PK\x06\x07 PK\x06\x06 by a tool"
+
+    assert package_facts(out.getvalue(), CAPS) == 2
+
+
+def _with_slide_renamed(deck: bytes, new_name: str, slide_xml: Callable[[bytes], bytes] = lambda xml: xml) -> bytes:
+    """The first slide stored as *new_name*, with the relationships and the content-type override that point at it."""
+    old_name = "ppt/slides/slide1.xml"
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck)) as source, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            name = info.filename
+            if name == old_name:
+                name, data = new_name, slide_xml(data)
+            elif name == "ppt/slides/_rels/slide1.xml.rels":
+                name = f"ppt/slides/_rels/{new_name.rsplit('/', 1)[1]}.rels"
+            elif name.endswith((".rels", "[Content_Types].xml")):
+                data = data.replace(b"slides/slide1.xml", new_name.removeprefix("ppt/").encode())
+            target.writestr(name, data)
+    return out.getvalue()
+
+
+def test_a_dtd_in_a_part_whose_content_type_is_xml_is_refused_whatever_its_name() -> None:
+    def with_doctype(xml: bytes) -> bytes:
+        declaration, rest = xml.split(b"?>", 1)
+        return declaration + b'?><!DOCTYPE p:sld [<!ENTITY a "aaaaaaaa">]>' + rest
+
+    deck = _with_slide_renamed(decks.text_deck(1), "ppt/slides/slide1.dat", with_doctype)
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(deck, CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_slide_stored_under_another_name_is_still_read() -> None:
+    deck = _with_slide_renamed(decks.text_deck(1), "ppt/slides/slide1.dat")
+
+    assert _texts(presentation_to_blocks(deck, CAPS))[0] == "Slide 1: Title 1"
+
+
+def test_running_out_of_memory_while_converting_a_picture_is_a_memory_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image
+
+    from app.modules.parsers.pptx import chat_presentation
+
+    def refused(*_a: object, **_k: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(Image, "open", refused)
+
+    with pytest.raises(MemoryError):
+        chat_presentation._as_png(decks.png())
+
+
+def test_a_chart_s_values_are_read_from_its_cache_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """python-pptx looks each value up with its own search of the cache: quadratic in the points."""
+    from pptx.oxml.chart.series import CT_NumDataSource
+
+    deck = decks.fidelity_deck()
+
+    def per_point(*_a: object, **_k: object) -> None:
+        raise AssertionError("a value was looked up point by point")
+
+    monkeypatch.setattr(CT_NumDataSource, "pt_v", per_point)
+
+    texts = _texts(presentation_to_blocks(deck, CAPS))
+
+    assert "Category: CAT-East, SERIES-Sales: 1.5, SERIES-Costs: 0.5" in texts
+
+
+def test_a_category_chart_without_category_labels_keeps_its_values() -> None:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Unlabelled"
+    data = CategoryChartData()
+    data.categories = ["a", "b"]
+    data.add_series("Sales", (10, 20))
+    frame = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), data)
+    for series in frame.chart._chartSpace.xpath(".//c:ser"):
+        for categories in series.xpath("./c:cat"):
+            series.remove(categories)
+    out = io.BytesIO()
+    deck.save(out)
+
+    texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
+
+    assert "Point: 1, Sales: 10" in texts
+    assert "Point: 2, Sales: 20" in texts
