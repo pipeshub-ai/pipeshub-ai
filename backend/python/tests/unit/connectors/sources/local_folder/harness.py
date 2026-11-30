@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import types
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 # --- Import shims (must run before ``from app.connectors...connector import``) ---
@@ -76,6 +77,7 @@ class Graph:
         self.deleted = []
         self.new_calls = []
         self.kept = []
+        self.stored_groups = {}      # the groups an earlier sync wrote, by external group id
 
     async def on_new_records(self, batch):
         self.new_calls.append([r.external_record_id for r, _ in batch])
@@ -101,6 +103,25 @@ class Graph:
     async def on_new_record_groups(self, groups):
         self.groups += [g for g, _ in groups]
         self.perms += [p for _, ps in groups for p in ps]
+
+
+class _Tx:
+    def __init__(self, graph):
+        self.graph = graph
+
+    async def get_record_group_by_external_id(self, connector_id, external_id):
+        return self.graph.stored_groups.get(external_id)
+
+
+class _Store:
+    """The data store the connector reads the groups it already wrote from."""
+
+    def __init__(self, graph):
+        self.graph = graph
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield _Tx(self.graph)
 
 
 class FakeSyncPoint:
@@ -139,7 +160,7 @@ def make_connector(root, sync=None):
     sync = {"root": str(root)} if sync is None else sync
     cfg = MagicMock()
     cfg.get_config = AsyncMock(side_effect=lambda path: {"sync": sync})
-    c = RootedConnector(MagicMock(), graph, MagicMock(), cfg, "c1", "personal", "u1")
+    c = RootedConnector(MagicMock(), graph, _Store(graph), cfg, "c1", "personal", "u1")
     c.record_sync_point = FakeSyncPoint()
     return c, graph, sync
 

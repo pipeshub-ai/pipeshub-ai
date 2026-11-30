@@ -846,6 +846,14 @@ class IGraphDBProvider(ABC):
         failed block passed to ``begin_transaction``."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether *error* means the transaction block ran out of time and was
+        rolled back whole, so it can be run again. Apart from
+        :meth:`is_transient_error` because an attempt can cost a whole timeout,
+        so callers retry it on a smaller budget. Backends with no such timeout,
+        or whose transactions cannot guarantee nothing landed, answer False."""
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         """Whether *error* came from colliding with a concurrent writer (a
         deadlock, a lock timeout, a write-write conflict). Unlike
@@ -7978,6 +7986,30 @@ class IGraphDBProvider(ABC):
 
     async def kh_scope_sync_ended(self, connector_id: str, generation: int | None = None) -> None:
         """The writer that owns ``generation`` is done."""
+
+    async def transaction_timeout_seconds(self) -> float:
+        """How long one transaction may run on this store before it is cancelled, in seconds; 0 when it is not known. A job that
+        writes a large page in one transaction chunks it by this and the measured time per row (``services/graph_db/page_budget.py``)."""
+        return 0.0
+
+    def deterministic_edge_key(self, from_ref: str, to_ref: str, kind: str) -> str | None:
+        """A primary key for the edge ``from_ref -> to_ref`` of ``kind``, the same for every writer, or None when the store needs
+        none (it merges on the edge's ends). A store whose edge write is an UPSERT that two writers can both miss in uses it so that
+        the second insert collides on the primary key and its transaction is retried, with no index over existing data."""
+        return None
+
+    async def ensure_record_group_walk_index(self) -> None:
+        """Build, for the length of a one-time walk of a record group's records by key, the index that makes each page a seek (a store whose
+        keyset page needs none does nothing). The job drops it with ``drop_record_group_walk_index`` when it is finished, so the index is no
+        permanent cost of writing records."""
+
+    async def drop_record_group_walk_index(self) -> None:
+        """Drop what ``ensure_record_group_walk_index`` built; nothing to drop is not an error."""
+
+    async def transaction_memory_cap(self) -> int:
+        """The most memory one transaction may hold on this store, in bytes; 0 when it reports none. A job that pages through a
+        large graph derives its page from this and the process's own budget (``services/graph_db/page_budget.py``) instead of a fixed number."""
+        return 0
 
     async def kh_scope_mark_changed(self, connector_id: str) -> None:
         """A write outside a sync changed the tree: stop listing it from scopes until it is re-stamped."""

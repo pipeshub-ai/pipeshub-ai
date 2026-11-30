@@ -134,6 +134,52 @@ export class PostgresCacheService implements ICacheService {
     }
   }
 
+  async take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    try {
+      // One statement: of two concurrent takes, the second finds the row gone. An expired row is removed and reads as absent.
+      const r = await this.unit(true, (tx) =>
+        tx.query<{ value: string; live: boolean }>(
+          `/* pipeshub:cache.take */ DELETE FROM platform.cache_entries WHERE key = $1
+           RETURNING value, (expires_at IS NULL OR expires_at > now()) AS live`,
+          [this.buildKey(key, options.namespace)],
+        ),
+      );
+      const row = r.rows[0];
+      return row === undefined || !row.live
+        ? null
+        : (JSON.parse(row.value) as T);
+    } catch (error) {
+      throw PostgresCacheService.fail(
+        'Failed to take cached value',
+        key,
+        error,
+      );
+    }
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    try {
+      const ttl = options.ttl ?? DEFAULT_TTL_SECONDS;
+      const r = await this.unit(true, (tx) =>
+        tx.query(
+          // SET ... NX EX: written only when absent; an expired row counts as absent and is replaced
+          `/* pipeshub:cache.setnx */ INSERT INTO platform.cache_entries AS c (key, value, expires_at, updated_at)
+           VALUES ($1, $2, now() + make_interval(secs => $3::double precision), now())
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = now()
+           WHERE c.expires_at IS NOT NULL AND c.expires_at <= now()`,
+          [this.buildKey(key, options.namespace), JSON.stringify(value), ttl],
+        ),
+      );
+      return (r.rowCount ?? 0) > 0;
+    } catch (error) {
+      throw PostgresCacheService.fail('Failed to set cached value', key, error);
+    }
+  }
+
   async increment(key: string, options: CacheOptions = {}): Promise<number> {
     try {
       const ttl = options.ttl ?? null;

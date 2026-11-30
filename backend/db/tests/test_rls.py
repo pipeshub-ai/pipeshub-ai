@@ -809,6 +809,21 @@ def test_blind_plant_is_seen_by_the_snapshot_alone(org_db, plant):
     assert found, "the surface snapshot did not change"
 
 
+def test_a_user_mapping_names_its_role_as_every_role_column_does(org_db):
+    """The bootstrap superuser's mapping is the fixed token, PUBLIC's is PUBLIC; read from pg_user_mappings, which the
+    migration login can read (pg_user_mapping is superuser-only)."""
+    with org_db.admin(autocommit=False) as c:
+        try:
+            c.execute("CREATE FOREIGN DATA WRAPPER fdw_um; CREATE SERVER s_um FOREIGN DATA WRAPPER fdw_um; "
+                      "CREATE USER MAPPING FOR postgres SERVER s_um; CREATE USER MAPPING FOR PUBLIC SERVER s_um; "
+                      "CREATE USER MAPPING FOR pipeshub_node SERVER s_um")
+            c.execute("SET LOCAL ROLE pipeshub_migrate")
+            lines = {x for x in surface.live_lines(c) if x.startswith("usermapping ")}
+        finally:
+            c.rollback()
+    assert lines == {f"usermapping s_um {surface.BOOTSTRAP_SUPERUSER}", "usermapping s_um PUBLIC", "usermapping s_um pipeshub_node"}
+
+
 def test_large_object_functions_are_a_warning_on_a_declared_managed_platform(org_db):
     with org_db.admin(autocommit=False) as c:
         try:

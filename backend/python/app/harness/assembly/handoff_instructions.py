@@ -37,7 +37,8 @@ _ESCALATION_WHY: dict[str, str] = {
 # Asked to call remember beside code_task, the model did in half the hand-offs; code_task's own ``remember`` list,
 # written with the brief, keeps it (``code_task.REMEMBER_FIELD``).
 REMEMBER_IN_HANDOFF = (
-    "The engine's answer ends this turn: if the person asked you to remember anything, list each thing in "
+    "The engine's answer ends this turn: if the person asked you to remember anything, or said a lasting fact about "
+    "themselves (their role, company, team, how they like answers), list each thing in "
     "code_task's remember (it is kept for them), and say in the goal that it is already remembered and needs no file. "
     "Do not call any other tool in this turn."
 )

@@ -76,6 +76,7 @@
       "engineUnavailable": "El motor de programación de este agente no puede ejecutarse ahora en esta instalación. Consulta a tu administrador.",
       "engineProfileUntrusted": "El motor de código de este agente no está firmado para este despliegue, así que no puede ejecutarse aquí. Pregunta a tu administrador.",
       "engineSandboxMissing": "Los motores de código necesitan el complemento de sandbox, que no está instalado en este despliegue. Consulta a tu administrador.",
+      "engineRunsOff": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "configUnavailable": "No se pudo cargar la configuración de tu organización, así que no se inició nada. Vuelve a enviar tu mensaje en un momento.",
       "placement": "Este agente no puede ejecutarse en este servidor para tu organización. Consulta a tu administrador.",
       "accountMissing": "La cuenta de modelo de este agente no está configurada aquí. Pide a tu administrador que configure un modelo para este motor en Modelos de IA y vuelve a enviar.",
@@ -3425,6 +3426,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Respuestas coherentes con caché semántica",
+        "description": "Reutiliza los resultados de una búsqueda anterior y similar para ofrecer respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3853,7 +3858,8 @@
             "time_limit": "Alcanzó su límite de tiempo; la próxima sincronización continúa",
             "stalled": "El sitio dejó de responder; la próxima sincronización continúa",
             "rate_limited": "El sitio pidió repetidamente menos solicitudes; la próxima sincronización continúa",
-            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar"
+            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar",
+            "graph_busy": "La base de datos estaba demasiado ocupada para guardar todos los elementos; la próxima sincronización lo vuelve a intentar"
           },
           "pagesSaved": "{{count}} páginas guardadas",
           "failed": "{{count}} páginas con error",
@@ -7887,6 +7893,7 @@
       "engine_unavailable": "Este motor de código no está instalado en este despliegue.",
       "engine_profile_untrusted": "El perfil de este motor no está firmado para este despliegue.",
       "engine_sandbox_missing": "Los motores de código necesitan el complemento de sandbox, que no está instalado en este despliegue.",
+      "engine_runs_off": "Los motores de código están desactivados en este servidor.",
       "engine_profile_widening": "Tu organización no lo permite."
     },
     "agent": {
@@ -7925,12 +7932,16 @@
         "engine_unavailable": "No está instalado en este despliegue",
         "engine_profile_untrusted": "Perfil no firmado para este despliegue",
         "engine_sandbox_missing": "Los motores de código necesitan el complemento de sandbox, que no está instalado en este despliegue",
+        "engine_runs_off": "Los motores de código están desactivados en este servidor",
         "offering_not_permitted": "No disponible en este tipo de instalación con los modelos de tu organización",
         "engine_profile_widening": "Tu organización ya no lo permite",
         "engine_isolation_unavailable": "Necesita el entorno de sandbox gVisor en este servidor",
         "engine_group_required": "Solo algunos grupos de tu organización pueden usarlo"
       },
       "notInstalledHow": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. No es un ajuste: quien administra tu servidor de PipesHub lo instala con {{command}} y después se puede elegir aquí.",
+      "notInstalledClaudeCode": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. Necesita Claude Code {{version}}, compilado a partir de tu propio binario de claude: consulta {{command}}.",
+      "runsOffAdmin": "Los motores de código están desactivados en este servidor. Define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
+      "runsOffMember": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "isolation": {
         "required": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor —",
         "guide": "guía de instalación",
