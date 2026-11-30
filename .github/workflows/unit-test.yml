@@ -240,16 +240,26 @@ jobs:
             sudo timeout --kill-after=10 "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only \
               -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
           }
+          refresh_lists() {
+            sudo timeout --kill-after=10 "$ATTEMPT_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          }
+          # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
+          if ! apt-cache show "${packages[0]}" >/dev/null 2>&1; then
+            echo "::warning::The runner has no apt package lists; refreshing them"
+            refresh_lists
+          fi
           if ! download; then
-            echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
-            if ! grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
-              echo "::error::The runner's apt sources no longer use /etc/apt/apt-mirrors.txt, so there is no mirror to fall back to"
-              exit 1
+            if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+              echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
+              printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+            else
+              # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
+              echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
+              refresh_lists
             fi
-            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
             if ! download; then
-              echo "::error::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s from both the runner's apt mirror and archive.ubuntu.com"
+              echo "::error::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s twice"
               exit 1
             fi
           fi
