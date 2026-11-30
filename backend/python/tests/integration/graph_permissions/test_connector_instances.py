@@ -268,8 +268,9 @@ class _PassThroughCache(NoopAccessibleRecordsCache):
 async def test_search_reads_the_collections_of_the_persons_node_in_the_request_org(
     provider, neo4j_settings, arango_settings, cache: str,
 ) -> None:
-    """One person has a user node in each of two orgs, the other org's stored first, and owns a collection in each. Search
-    asked in org A returns the upload of org A's collection only, with the accessible-records cache off and on."""
+    """One person has a user node in each of two orgs, the other org's stored first, and owns a collection in each; the org-A
+    node also holds a grant on a collection of org B. Search asked in org A returns the upload of org A's collection only,
+    with the accessible-records cache off and on."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-k-{suffix}", f"org-n-{suffix}"
     person = f"p-{suffix}"
@@ -286,6 +287,13 @@ async def test_search_reads_the_collections_of_the_persons_node_in_the_request_o
                   rec(upload, upload, connector_id=kb, orgId=kb_org, origin="UPLOAD", virtualRecordId=f"v-{upload}",
                       indexingStatus="COMPLETED")]
         edges += [perm(f"{side}-{suffix}", kb, role="OWNER"), bt(upload, kb)]
+    # A collection of org B that the org-A node holds a grant on: an edge across orgs no writer makes. Search in org A
+    # must still leave it out.
+    nodes += [app(f"kb-x-{suffix}", f"kb-x-{suffix}", connector="KB", app_group="Collections", orgId=other,
+                  vectorMembershipBackfilled=True),
+              rec(f"u-x-{suffix}", f"u-x-{suffix}", connector_id=f"kb-x-{suffix}", orgId=other, origin="UPLOAD",
+                  virtualRecordId=f"v-u-x-{suffix}", indexingStatus="COMPLETED")]
+    edges += [perm(f"here-{suffix}", f"kb-x-{suffix}", role="OWNER"), bt(f"u-x-{suffix}", f"kb-x-{suffix}")]
     if provider.__class__.__name__.startswith("Arango"):
         await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
