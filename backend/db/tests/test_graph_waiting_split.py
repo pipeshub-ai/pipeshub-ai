@@ -1,4 +1,4 @@
-"""graph_0029: the partial indexes of the three kinds of waiting record the stranded-record sweep reads apart."""
+"""graph_0028: the partial indexes of the three kinds of waiting record the stranded-record sweep reads apart."""
 import json
 
 from .conftest import run_migrate
@@ -42,7 +42,7 @@ def test_a_development_downgrade_takes_the_indexes_away_and_an_upgrade_brings_th
     cluster, name = db
     url = cluster.url(name, "pipeshub_migrate")
     assert run_migrate(url).returncode == 0
-    assert run_migrate(url, "downgrade", "graph_0028", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    assert run_migrate(url, "downgrade", "graph_0027", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     with connect(cluster, name) as c:
         assert all(c.execute("SELECT to_regclass(%s) IS NULL", (f"graph.{ix}",)).fetchone()[0] for ix in INDEXES)
     assert run_migrate(url).returncode == 0
