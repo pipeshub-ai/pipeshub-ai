@@ -73,6 +73,8 @@ export interface UpgradeGraceNotice {
   endsAt: string;
   key: 'missing' | 'startsLater' | 'ended';
   keyDate: string | null;
+  /** Whether the key dated ahead turns permission sync on; false with no such key. Without it, its start lifts no limit. */
+  keyIncludesSync: boolean;
 }
 
 /** The upgrade grace while it runs with no key in force, and which key there is; else null. */
@@ -83,12 +85,22 @@ export function upgradeGraceNotice(
   const endsAt = upgradeGraceEndsAt(view, now);
   if (endsAt === null) return null;
   if (view.upcoming) {
-    return { endsAt, key: 'startsLater', keyDate: view.upcoming.startDate };
+    return {
+      endsAt,
+      key: 'startsLater',
+      keyDate: view.upcoming.startDate,
+      keyIncludesSync: view.upcoming.features.includes(PERMISSION_SYNC_FEATURE),
+    };
   }
   if (view.license) {
-    return { endsAt, key: 'ended', keyDate: view.license.endDate };
+    return {
+      endsAt,
+      key: 'ended',
+      keyDate: view.license.endDate,
+      keyIncludesSync: false,
+    };
   }
-  return { endsAt, key: 'missing', keyDate: null };
+  return { endsAt, key: 'missing', keyDate: null, keyIncludesSync: false };
 }
 
 export interface NoticeViewer {
@@ -201,11 +213,13 @@ export function startupWarnings(view: LicenseStatusView, now: Date): string[] {
   if (grace !== null) {
     const keeps = `The upgrade grace keeps company-wide connectors copying access from their sources until ${grace.endsAt}`;
     const key =
-      grace.key === 'startsLater'
+      grace.key === 'startsLater' && grace.keyIncludesSync
         ? `The installed license key starts at ${grace.keyDate ?? ''}. ${keeps}; if the grace ends first, they are limited to their creators until the key starts.`
-        : grace.key === 'ended'
-          ? `The license key ended at ${grace.keyDate ?? ''}. ${keeps}; after that they are limited to their creators until a new key is installed.`
-          : `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`;
+        : grace.key === 'startsLater'
+          ? `The installed license key starts at ${grace.keyDate ?? ''} but does not include copying access from sources. ${keeps}; after that they are limited to their creators, even once the key starts.`
+          : grace.key === 'ended'
+            ? `The license key ended at ${grace.keyDate ?? ''}. ${keeps}; after that they are limited to their creators until a new key is installed.`
+            : `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`;
     warnings.push(key);
   }
   return warnings;

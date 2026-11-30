@@ -29,10 +29,16 @@ import { daysUntil, LICENSE_NOTICE_POLICY, reminderStep, type LicenseNotice } fr
 const DAY = 24 * 60 * 60 * 1000;
 const inDays = (days: number) => new Date(Date.now() + days * DAY - 60_000).toISOString();
 
-const grace = (endsAt: string, key: 'missing' | 'startsLater' | 'ended' = 'missing', keyDate: string | null = null) => ({
+const grace = (
+  endsAt: string,
+  key: 'missing' | 'startsLater' | 'ended' = 'missing',
+  keyDate: string | null = null,
+  keyIncludesSync = key === 'startsLater',
+) => ({
   endsAt,
   key,
   keyDate,
+  keyIncludesSync,
 });
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { dateStyle: 'medium' });
 
@@ -107,6 +113,16 @@ describe('LicenseBanners', () => {
     expect(container.textContent).toContain('If the grace ends first, only the people who created them can see their content');
     expect(screen.queryByText('Install a license key')).toBeNull();
     expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('a key dated ahead without permission sync: says it lifts nothing when it starts, even after the grace', () => {
+    as('admin');
+    const start = inDays(12);
+    served.notice = notice({ upgradeGrace: grace(inDays(9), 'startsLater', start, false) });
+    const { container } = show(<LicenseBanners />);
+    expect(container.textContent).toContain(`Your license key starts on ${shortDate(start)}, but it does not include copying access`);
+    expect(container.textContent).toContain('even once the key starts');
+    expect(container.textContent).not.toContain('If the grace ends first');
   });
 
   it('a key that ended inside the grace: says it ended, with no install-a-key link', () => {
@@ -225,14 +241,19 @@ describe('ConnectorLicenseBadge', () => {
   });
 
   it.each([
-    ['missing' as const, null, 'which needs a license key'],
-    ['startsLater' as const, inDays(12), 'after the upgrade grace ends'],
-    ['startsLater' as const, inDays(3), 'does not include copying access'],
-  ])('explains a connector that will be limited when the key is %s (%s)', async (key, keyDate, words) => {
+    ['missing' as const, null, false, 'which needs a license key'],
+    ['startsLater' as const, inDays(12), true, 'after the upgrade grace ends'],
+    ['startsLater' as const, inDays(3), false, 'does not include copying access'],
+    // Dated after the grace, but without permission sync: its start lifts nothing.
+    ['startsLater' as const, inDays(12), false, 'does not include copying access'],
+  ])('explains a connector that will be limited when the key is %s (%s, includes sync: %s)', async (key, keyDate, keyIncludesSync, words) => {
     // The opened tooltip measures itself; jsdom has no ResizeObserver.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     as('admin');
-    served.notice = notice({ upgradeGrace: grace(inDays(5), key, keyDate), connectors: { limited: 0, restoring: 0, items } });
+    served.notice = notice({
+      upgradeGrace: grace(inDays(5), key, keyDate, keyIncludesSync),
+      connectors: { limited: 0, restoring: 0, items },
+    });
     show(<ConnectorLicenseBadge connectorId="a" />);
     fireEvent.focus(screen.getByText('Will be limited'));
     expect((await screen.findAllByText(new RegExp(words))).length).toBeGreaterThan(0);
