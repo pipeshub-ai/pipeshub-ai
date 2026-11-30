@@ -276,3 +276,29 @@ async def test_an_upstream_that_stalls_past_the_read_limit_fails_the_relay(serve
                     pass
     finally:
         release.set()
+
+
+async def test_the_relay_bounds_its_connection_phase_but_not_the_body(monkeypatch) -> None:
+    """With no total, only ``connect`` bounds name resolution and the wait for a connection. Kills: leaving it unset."""
+    from app.utils import api_call
+
+    seen: list[aiohttp.ClientTimeout] = []
+
+    class Stop(Exception):
+        pass
+
+    class Session:
+        def __init__(self, *a, timeout: aiohttp.ClientTimeout, **k) -> None:
+            seen.append(timeout)
+
+        async def get(self, *a, **k):  # noqa: ANN202
+            raise Stop
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(api_call.aiohttp, "ClientSession", Session)
+    with pytest.raises(Stop):
+        await api_call.relay_stored_file("http://storage/f", "t", media_type="application/octet-stream")
+    assert seen and seen[0].total is None and seen[0].connect is not None and seen[0].sock_read is not None
+

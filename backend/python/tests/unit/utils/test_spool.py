@@ -709,3 +709,33 @@ def test_a_grant_that_cannot_be_published_is_not_granted(root, monkeypatch, code
     spool.reserve(1024)              # published again, granted again
     assert spool.reserved_bytes == 1024
     spool.close()
+
+
+@pytest.mark.parametrize(("error", "waits"), [(PermissionError(13, "Permission denied"), True),
+                                              (FileNotFoundError(2, "No such file"), False)])
+def test_a_run_entry_that_cannot_be_inspected_makes_admission_wait_unless_it_is_gone(root, monkeypatch, error, waits) -> None:
+    """A run directory whose type cannot be read may be a live run with a grant: admission waits. One removed since the
+    listing holds nothing. Kills: skipping every entry whose ``is_dir`` raises."""
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    real_scandir = os.scandir
+
+    class Uninspectable:
+        name = f"{sp.RUN_PREFIX}ghost"
+        path = os.path.join(root, f"{sp.RUN_PREFIX}ghost")
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            raise error
+
+    def scandir(path):  # noqa: ANN202
+        return [*list(real_scandir(path)), Uninspectable()] if str(path) == str(mine.root) else real_scandir(path)
+
+    monkeypatch.setattr(sp.os, "scandir", scandir)
+    if waits:
+        with pytest.raises(sp.SpoolBudgetFull, match="cannot be inspected"):
+            mine.open_handle(1024)
+    else:
+        mine.open_handle(1024).release()
+    monkeypatch.undo()
+    mine.close()
+

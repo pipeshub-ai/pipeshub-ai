@@ -175,6 +175,17 @@ FILE_READING_ROUTES = frozenset({Route.PDF, Route.DOCX, Route.PPTX, Route.XLSX})
 _JSON_PROBE_BYTES = 4096
 
 
+def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
+    """The first byte of the file that is not JSON whitespace, or ``b""`` when there is none. Reads in chunks: the
+    leading space can be any length."""
+    with open(path, "rb") as f:
+        while piece := f.read(chunk):
+            rest = piece.lstrip(b" \t\r\n")
+            if rest:
+                return rest[:1]
+    return b""
+
+
 def _record_key(doc: dict[str, Any] | None) -> str | None:
     """Record id from either Arango (_key) or generic graph (id) document format."""
     return (doc.get("_key") or doc.get("id")) if doc is not None else None
@@ -1441,7 +1452,10 @@ class EventProcessor:
 
         def work() -> str | None:
             head = spool.read_head(_JSON_PROBE_BYTES)
-            starts_object = head.lstrip(b" \t\r\n").startswith(b"{")
+            first = _first_non_space_byte(spool.path)
+            # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
+            # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
+            starts_object = first in (b"{", b"")
             # A byte-order mark or a NUL in the first bytes is UTF-16/32 text (or a BOM'd UTF-8): the normaliser decodes
             # it before it looks, so it takes the bytes.
             maybe_other_encoding = head.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")) or b"\x00" in head[:4]

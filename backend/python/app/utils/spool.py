@@ -557,8 +557,10 @@ class RecordSpool(RunDirs):
             try:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
-            except OSError:
-                continue
+            except FileNotFoundError:
+                continue  # removed since the listing: gone, holds nothing
+            except OSError as e:
+                raise _GrantUnknown("a spool run's directory cannot be inspected") from e
             state = owner_state(entry.path)
             if state == "error":
                 raise _GrantUnknown("a spool run's lock cannot be probed")

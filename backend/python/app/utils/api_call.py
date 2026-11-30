@@ -260,6 +260,8 @@ _RELAY_CHUNK = 1024 * 1024
 # applies to it: only the upstream may be held to account, for a connect that does not finish and a read that stalls.
 # The same limits as the storage reads in app/services/storage_documents.py.
 _RELAY_SOCK_CONNECT_S = 10.0
+# The whole connection phase (name resolution, a pooled connection, the socket): with no total, nothing else bounds it.
+_RELAY_CONNECT_S = 30.0
 _RELAY_SOCK_READ_S = 60.0
 
 
@@ -280,7 +282,9 @@ async def relay_stored_file(
     still read whole.
     """
     session = aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=None, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S)
+        timeout=aiohttp.ClientTimeout(
+            total=None, connect=_RELAY_CONNECT_S, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S,
+        )
     )
     response: aiohttp.ClientResponse | None = None
     try:

@@ -70,6 +70,9 @@ async def test_the_hashes_equal_those_of_the_bytes(spool) -> None:  # noqa: F811
         "utf16 json": ('{"a": 1}'.encode("utf-16"), None, None),
         "bom json": (b'\xef\xbb\xbf{"a": 1}', None, None),
         "json array": (b"[1, 2, 3]", None, None),
+        # past any fixed probe: the object starts after more space than one read of the head holds
+        "json after long space": (b" " * 200_000 + b'{"b": 1, "a": 2}', None, None),
+        "only space": (b" \n\t" * 50_000, None, None),
     }
     for name, (data, mime, record_type) in shapes.items():
         handle = handle_of(spool, data)
