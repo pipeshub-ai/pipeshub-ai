@@ -325,7 +325,9 @@ def classify_error(error_msg: str) -> tuple[str, str]:
     else:
         error_code = "unknown"
 
-    if error_code in ("invalid_request", "request_too_large"):
+    # A key's failure keeps the canned words even when its text reads as another class (a key named like a hint):
+    # the provider can quote the key back, in a shape no mask knows.
+    if error_code in ("invalid_request", "request_too_large") and not any(h in lower for h in _KEY_FAILURE_HINTS):
         provider_msg = _extract_provider_message(error_msg)
         if provider_msg:
             prefix = _USER_MESSAGES[error_code].split(".")[0]

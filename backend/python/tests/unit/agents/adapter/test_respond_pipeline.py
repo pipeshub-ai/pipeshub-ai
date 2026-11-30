@@ -130,6 +130,26 @@ class TestErrorPath:
         assert result["answer"] == _USER_MESSAGES["auth_error"]
         assert "errorDetail" not in result
 
+    async def test_a_rejected_key_that_reads_as_too_large_keeps_the_canned_words(self) -> None:
+        """A key named like a too-large hint makes a 401 read as request_too_large, whose answer otherwise quotes the
+        provider: here neither the answer nor its detail carries the provider's text."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
+                "context_length_exceeded.', 'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "request_too_large"
+        assert result["answer"] == _USER_MESSAGES["request_too_large"]
+        assert "errorDetail" not in result
+
     async def test_a_passing_failure_carries_no_detail(self) -> None:
         context = make_context()
         finalizer = AnswerFinalizer(context, CitationCollector(context))
