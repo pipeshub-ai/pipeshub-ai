@@ -35,7 +35,7 @@ import {
   settlement,
   writeScopes,
 } from '../domain/memory';
-import { rankForRequest, relevanceScores } from '../domain/memory-ranking';
+import { relevanceScores, searchOrder } from '../domain/memory-ranking';
 import { tombstoneFor, tombstoneIdOf } from '../domain/memory-tombstones';
 import type { ActorAuthority } from '../ports/schedules';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
@@ -414,11 +414,7 @@ export class MemoryService {
       owner,
       policy,
     ).filter((entry) => !(shared && entry.scope === 'user'));
-    const scores = relevanceScores(allowed, query);
-    const matched = rankForRequest(
-      allowed.filter((entry) => scores.has(entry.memoryId)),
-      query,
-    ).slice(0, MAX_SEARCH_CANDIDATES);
+    const matched = searchOrder(allowed, query).slice(0, MAX_SEARCH_CANDIDATES);
     let found: MemoryEntry[] = [];
     if (matched.length > 0) {
       const actor = await this.actors.authorize(orgId, run.actorId);
@@ -826,7 +822,8 @@ export class MemoryService {
       if (updated !== null) counts[decided] += 1;
       if (updated?.status === 'accepted') accepted.push(updated);
     }
-    for (const correction of accepted) await this.supersede(correction, now);
+    const kept = await this.unburiedSince(run.orgId, accepted, tombstoneIds, now, counts);
+    for (const correction of kept) await this.supersede(correction, now);
     const event =
       label === null ? 'memory.settled_unlabelled' : 'memory.settled';
     this.logger.info(
@@ -841,6 +838,45 @@ export class MemoryService {
         ...counts,
       }),
     );
+  }
+
+  /**
+   * ADR-MEM-03 D4: a delete that buried its fact after the read above would otherwise see the fact kept again. A
+   * delete buries before it deletes, so one whose bury this second read misses began after these were accepted: the
+   * person deleted it later, as they may any memory. What was buried meanwhile goes back to the person to decide.
+   */
+  private async unburiedSince(
+    orgId: string,
+    accepted: MemoryEntry[],
+    tombstoneIds: ReadonlyMap<string, string | null>,
+    now: number,
+    counts: { accepted: number; proposed: number; buried: number },
+  ): Promise<MemoryEntry[]> {
+    const ids = accepted
+      .map((entry) => tombstoneIds.get(entry.memoryId) ?? null)
+      .filter((id): id is string => id !== null);
+    if (ids.length === 0) return accepted;
+    const buried = await this.store.buried(orgId, ids);
+    if (buried.size === 0) return accepted;
+    const kept: MemoryEntry[] = [];
+    for (const entry of accepted) {
+      const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
+      if (tombstoneId === null || !buried.has(tombstoneId)) {
+        kept.push(entry);
+        continue;
+      }
+      const held = await this.store.update(
+        orgId,
+        entry.memoryId,
+        { status: 'proposed', updatedAt: now },
+        'accepted',
+      );
+      if (held === null) continue;
+      counts.accepted -= 1;
+      counts.proposed += 1;
+      counts.buried += 1;
+    }
+    return kept;
   }
 
   /**
@@ -951,12 +987,16 @@ export class MemoryService {
     if (entry?.ownerId !== viewer.userId || !OWN_SCOPES.includes(entry.scope)) {
       throw memoryNotFound();
     }
-    await this.store.delete(viewer.orgId, memoryId);
     await this.bury(entry);
+    await this.store.delete(viewer.orgId, memoryId);
     this.logGovernance('memory.deleted', viewer, entry);
   }
 
-  /** ADR-MEM-03 D4: the person deleted it, so the same fact proposed again waits for them. */
+  /**
+   * ADR-MEM-03 D4: the person deleted it, so the same fact proposed again waits for them. Buried before the delete:
+   * the store commits the two apart, and a delete that went first and a bury that failed left nothing for a retry to
+   * find, so the fact came back unreviewed. The bury is idempotent, so a retry after either failure completes both.
+   */
   private async bury(entry: MemoryEntry): Promise<void> {
     const tombstone = tombstoneFor(entry, this.now());
     if (tombstone !== null) await this.store.bury(tombstone);
@@ -983,8 +1023,8 @@ export class MemoryService {
       );
     }
     if (decision === 'rejected') {
-      await this.store.delete(viewer.orgId, entry.memoryId);
       await this.bury(entry);
+      await this.store.delete(viewer.orgId, entry.memoryId);
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }

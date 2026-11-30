@@ -13,7 +13,11 @@ import pytest
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.harness.assembly.assembler import _RunMemory, recall_memories_tool
 from app.harness.labels import citation_provenance, tool_kind
-from harness_core.memories import RECALL_MEMORIES_TOOL, InMemoryMemorySource, RecallMemoriesTool
+from harness_core.memories import (
+    RECALL_MEMORIES_TOOL,
+    InMemoryMemorySource,
+    RecallMemoriesTool,
+)
 from harness_core.memories.recall_tool import NOTHING_FOUND
 from harness_core.memories.types import RecalledMemory
 from harness_core.provenance.rules import NO_CONTENT_RULE

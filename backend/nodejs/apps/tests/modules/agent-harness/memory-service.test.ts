@@ -309,6 +309,46 @@ describe('P7.3 memory service (SV)', () => {
       expect(await store.buried(ORG, [id])).to.deep.equal(new Set());
     });
 
+    it('a delete that buries the fact while the turn settles sends the proposal back to the person', async () => {
+      const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+      const again = await proposeAgain('is the cto of pipeshub');
+      const real = store.update.bind(store);
+      store.update = async (orgId, memoryId, change, expected) => {
+        // Settlement has read the tombstones and found none; the person deletes the fact before it writes.
+        if (memoryId === again.memoryId && change.status === 'accepted') {
+          await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+        }
+        return real(orgId, memoryId, change, expected);
+      };
+      await service.settleRun(RUN, cleanOf());
+      store.update = real;
+      expect((await store.get(ORG, again.memoryId))?.status).to.equal('proposed');
+      expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.deep.include({ accepted: 0, proposed: 1, buried: 1 });
+    });
+
+    it('a failed bury or delete leaves what a retry needs: the retry deletes it and buries it', async () => {
+      const id = tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Is the CTO of PipesHub.' })!;
+      for (const failing of ['bury', 'delete'] as const) {
+        const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+        const real = store[failing].bind(store) as (...args: unknown[]) => Promise<unknown>;
+        let failed = false;
+        (store as unknown as Record<string, unknown>)[failing] = async (...args: unknown[]) => {
+          if (!failed) {
+            failed = true;
+            throw new Error(`${failing} down`);
+          }
+          return real(...args);
+        };
+        expect(await refusal(service.deleteOwn(viewerOf('alice'), cto.memoryId))).to.equal(`Error: ${failing} down`);
+        expect(await store.get(ORG, cto.memoryId), failing).to.not.equal(null);
+        await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+        expect(await store.get(ORG, cto.memoryId), failing).to.equal(null);
+        expect(await store.buried(ORG, [id]), failing).to.deep.equal(new Set([id]));
+        (store as unknown as Record<string, unknown>)[failing] = real;
+        await store.unbury(ORG, id);
+      }
+    });
+
     it('a rejected proposal is buried too; an agent memory never is', async () => {
       policy = { mode: 'agent', review: 'always' };
       const proposed = await proposeAgain('Prefers tables.');

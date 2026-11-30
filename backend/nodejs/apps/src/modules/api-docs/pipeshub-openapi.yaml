@@ -87035,7 +87035,7 @@ paths:
       operationId: getAgentHarnessRunCost
       security:
         - bearerAuth: []
-        - oauth2: [conversation:read]
+        - oauth2: [agent:read]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -87290,7 +87290,7 @@ paths:
         it: anyone else gets 404.
       security:
         - bearerAuth: []
-        - oauth2: [conversation:read]
+        - oauth2: [agent:read]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -89726,7 +89726,7 @@ paths:
         - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
         - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
-        - { name: q, in: query, required: true, description: What to look for, in words, schema: { type: string, minLength: 1, maxLength: 500 } }
+        - { name: q, in: query, required: true, description: "What to look for, in words", schema: { type: string, minLength: 1, maxLength: 500 } }
       responses:
         '200':
           description: The memories found, possibly none

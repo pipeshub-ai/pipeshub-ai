@@ -7,6 +7,7 @@ import {
   MAX_RECALLED_MEMORIES,
   MemoryEntry,
   MemoryPolicy,
+  memoryPin,
   newestFirst,
   recallCandidates,
 } from '../../../src/modules/agent-harness/domain/memory';
@@ -15,6 +16,7 @@ import {
   memoryTerms,
   rankForRequest,
   relevanceScores,
+  searchOrder,
 } from '../../../src/modules/agent-harness/domain/memory-ranking';
 import { memoryFixture } from './support/memory-store-contract';
 
@@ -227,6 +229,87 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
     });
   });
 
+  describe('search', () => {
+    it('orders matches by their score over every memory, not over the matches alone', () => {
+      const entries = [
+        fact('Azure extra extra.', 300, 'azure'),
+        fact('Kafka.', 200, 'kafka-1'),
+        fact('Kafka.', 199, 'kafka-2'),
+        ...Array.from({ length: 97 }, (_, i) => fact('Obsidian.', 100 - i, `obsidian-${i}`)),
+      ];
+      const newest = [...entries].sort(newestFirst);
+      const full = relevanceScores(newest, 'Azure Kafka');
+      const order = ids(searchOrder(newest, 'Azure Kafka'));
+      expect(order).to.have.members(['azure', 'kafka-1', 'kafka-2']);
+      const byScore = [...order].sort((a, b) => (full.get(b) ?? 0) - (full.get(a) ?? 0));
+      expect(order).to.deep.equal(byScore);
+      expect(full.get('kafka-1')).to.be.greaterThan(full.get('azure')!);
+      expect(order[0]).to.equal('kafka-1');
+    });
+
+    it('a standing preference is found by its words, never put first for being one', () => {
+      const newest = [
+        memoryFixture({ memoryId: 'pref', kind: 'preference', content: 'Prefers tables.', createdAt: 9 }),
+        fact('Uses Kafka at work.', 8, 'kafka'),
+      ];
+      expect(ids(searchOrder(newest, 'Kafka'))).to.deep.equal(['kafka']);
+    });
+  });
+
+  describe('a shared conversation', () => {
+    it("the conversation's own memories still fill the pin when personal ones rank above them all", () => {
+      const personal = Array.from({ length: MAX_RECALL_CANDIDATES + 10 }, (_, i) =>
+        fact(`The user uses Kafka tool ${i}.`, 1_000 + i, `user-${i}`),
+      );
+      const conversation = Array.from(
+        { length: MAX_RECALLED_MEMORIES + 5 },
+        (_, i) =>
+          memoryFixture({
+            memoryId: `ses-${i}`,
+            kind: 'fact',
+            scope: 'session',
+            sessionId: SUBJECT.sessionId,
+            content: `This conversation tracks release ${i}.`,
+            createdAt: i,
+          }),
+      );
+      const candidates = recallCandidates(
+        [...personal, ...conversation],
+        SUBJECT,
+        USER_AUTO,
+        'Kafka',
+      );
+      expect(ids(candidates.slice(0, MAX_RECALL_CANDIDATES))).to.satisfy(
+        (top: string[]) => top.every((id) => id.startsWith('user-')),
+      );
+      const pin = memoryPin(
+        {
+          recalled: candidates.map((entry) => ({
+            memoryId: entry.memoryId,
+            scope: entry.scope,
+          })),
+          writeScopes: ['user'],
+        },
+        true,
+      );
+      expect(pin?.recalled).to.have.length(MAX_RECALLED_MEMORIES);
+      expect(pin?.recalled.every((id) => id.startsWith('ses-'))).to.equal(true);
+      // Alone, the window is unchanged.
+      expect(
+        memoryPin(
+          {
+            recalled: candidates.map((entry) => ({
+              memoryId: entry.memoryId,
+              scope: entry.scope,
+            })),
+            writeScopes: ['user'],
+          },
+          false,
+        )?.recalled.every((id) => id.startsWith('user-')),
+      ).to.equal(true);
+    });
+  });
+
   describe('the pre-registered suite', () => {
     const outcome = (
       order: (entries: MemoryEntry[], request: string) => MemoryEntry[],
@@ -264,9 +347,8 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
       const relevance = outcome((entries, request) =>
         recallCandidates(entries, SUBJECT, USER_AUTO, request),
       );
-      const recency = outcome((entries) =>
-        recallCandidates(entries, SUBJECT, USER_AUTO),
-      );
+      // What recall did before ADR-MEM-03: the newest, whatever their kind.
+      const recency = outcome((entries) => [...entries].sort(newestFirst));
       expect(relevance.lexical.passed / relevance.lexical.of).to.be.at.least(
         0.95,
       );

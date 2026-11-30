@@ -906,7 +906,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const messageRun = useMessageRun(runId, isLastMessage);
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
-  const turnMemories = useTurnMemories(messageRun, isLastMessage && !isStreaming && messageRun !== null);
+  // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
+  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true });
+  const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
   const plan = useChatStore((s) => (activeSlotId ? (s.slots[activeSlotId]?.plan ?? null) : null));

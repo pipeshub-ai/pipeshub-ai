@@ -209,7 +209,8 @@ export interface RecallSubject {
  * The memories a run may be given, before the label check: accepted, complete
  * label, not superseded by a correction, and the actor's own (user; session in this conversation) or this
  * agent's when the policy allows agent memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
- * what `query` matches, then newest first) over every eligible memory, then bounded.
+ * what `query` matches, then newest first) over every eligible memory, then bounded to the first
+ * MAX_RECALL_CANDIDATES and the first MAX_RECALLED_MEMORIES a shared pin keeps.
  */
 export function recallCandidates(
   entries: readonly MemoryEntry[],
@@ -217,10 +218,20 @@ export function recallCandidates(
   policy: MemoryPolicy,
   query = '',
 ): MemoryEntry[] {
-  return rankForRequest(
+  const ranked = rankForRequest(
     currentRecallable(entries, subject, policy),
     query,
-  ).slice(0, MAX_RECALL_CANDIDATES);
+  );
+  // The admission store decides whether the audience is shared, and memoryPin then drops every `user` memory: the
+  // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
+  let shareable = 0;
+  return ranked.filter((entry, rank) => {
+    const kept =
+      rank < MAX_RECALL_CANDIDATES ||
+      (entry.scope !== 'user' && shareable < MAX_RECALLED_MEMORIES);
+    if (entry.scope !== 'user') shareable += 1;
+    return kept;
+  });
 }
 
 /** Every memory `subject`'s run may be given or find before the label check, newest first and unbounded. */

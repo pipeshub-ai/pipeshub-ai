@@ -41,9 +41,14 @@ export function useActivityRun(): DurableAgentRunHandle | null {
 /**
  * One answer's run for its "View activity" (CTL-3): the run its saved message names, or for the latest answer the
  * run this tab followed. None in a conversation that is someone else's: its runs are not the viewer's (D-5), and
- * none while the thread drawn is still the previous chat's (FIX-NAV).
+ * none while the thread drawn is still the previous chat's (FIX-NAV). `ownTurn`: a read the run's actor may make in
+ * anyone's conversation (what their turn kept, ADR-MEM-03 D2), so the run this tab started and followed is given there too.
  */
-export function useMessageRun(runId: string | undefined, isLastMessage: boolean): DurableAgentRunHandle | null {
+export function useMessageRun(
+  runId: string | undefined,
+  isLastMessage: boolean,
+  { ownTurn = false }: { ownTurn?: boolean } = {},
+): DurableAgentRunHandle | null {
   const convId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.convId ?? null) : null));
   const threadAgentId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.threadAgentId ?? null) : null));
   const isOwner = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.isOwner ?? null) : null));
@@ -55,9 +60,9 @@ export function useMessageRun(runId: string | undefined, isLastMessage: boolean)
   const id = runId ?? (isLastMessage ? followed : null);
   return useMemo(
     () =>
-      current && id && convId && isOwner !== false
+      current && id && convId && (isOwner !== false || (ownTurn && id === followed))
         ? { ...(threadAgentId ? { agentId: threadAgentId } : {}), sessionId: convId, runId: id }
         : null,
-    [current, id, convId, isOwner, threadAgentId],
+    [current, id, convId, isOwner, ownTurn, followed, threadAgentId],
   );
 }

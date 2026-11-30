@@ -117,3 +117,25 @@ export function rankForRequest(
     .map((item) => item.entry);
   return [...standing, ...matched, ...unmatched];
 }
+
+/**
+ * What a search finds, best match first and newest first among equals (ADR-MEM-03 D3). Scored over every memory the
+ * run may find: scoring only the matches changes each term's rarity and the average length, which can reverse them.
+ */
+export function searchOrder(
+  newest: readonly MemoryEntry[],
+  query: string,
+): MemoryEntry[] {
+  const scores = relevanceScores(newest, query);
+  return newest
+    .map((entry, position) => ({
+      entry,
+      position,
+      score: scores.get(entry.memoryId) ?? 0,
+    }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : a.position - b.position,
+    )
+    .map((item) => item.entry);
+}

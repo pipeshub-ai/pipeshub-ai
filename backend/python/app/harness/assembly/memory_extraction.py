@@ -103,7 +103,12 @@ def proposed_in_turn(ending: RunEnding) -> list[str]:
     return found
 
 
-def parse_memories(text: str, known: Sequence[str], replaceable: Mapping[str, str] | None = None) -> list[Fact]:
+def parse_memories(
+    text: str,
+    known: Sequence[str],
+    replaceable: Mapping[str, str] | None = None,
+    this_turn: Sequence[str] = (),
+) -> list[Fact]:
     """The model's facts, each one sentence within the memory limit, none known already and none carrying a secret;
     ``replaces`` kept only when it names a user-scope memory in ``replaceable``: one the run was given (Node retires
     it as superseded) or one this turn proposed (Node withdraws that pending proposal and stores the fact alone)."""
@@ -119,6 +124,7 @@ def parse_memories(text: str, known: Sequence[str], replaceable: Mapping[str, st
         return []
     redact = shared_redactor()
     seen = {_key(k) for k in known}
+    kept_keys = {_key(k) for k in this_turn}
     kept: list[Fact] = []
     for item in cast("list[object]", items):
         if not isinstance(item, dict):
@@ -130,10 +136,17 @@ def parse_memories(text: str, known: Sequence[str], replaceable: Mapping[str, st
         shown = " ".join(content.split()).strip(" \"'")
         key = _key(shown)
         # A fact the redactor changes held a secret: it is dropped, never kept with the secret masked.
-        if not key or len(shown) > RELEASE_DEFAULTS.memory.max_chars or redact(shown) != shown or key in seen:
+        if not key or len(shown) > RELEASE_DEFAULTS.memory.max_chars or redact(shown) != shown:
+            continue
+        named = replaces if isinstance(replaces, str) and replaceable and replaces in replaceable else None
+        # A correction is kept although its words are known (both "lives in London" and "lives in Paris" were): it
+        # retires what it names. One that restates its own target changes nothing; one this turn already proposed is
+        # proposed once.
+        correcting = named is not None and _key(cast("Mapping[str, str]", replaceable)[named]) != key
+        if key in kept_keys or (key in seen and not correcting):
             continue
         seen.add(key)
-        named = replaces if isinstance(replaces, str) and replaceable and replaces in replaceable else None
+        kept_keys.add(key)
         kept.append(Fact(shown, cast("MemoryKind", kind), named))
         if len(kept) == FACTS_PER_TURN:
             break
@@ -189,7 +202,8 @@ class MemoryExtractionStep:
             + f"\n\nThe user's message:\n{_bounded(self._message)}"
         )
         response = await self._model.complete([UserMessage(content=prompt)], system=SYSTEM)
-        facts = parse_memories(response.message.text or "", known, given)
+        this_turn = [*(m.content for m in turn), *proposed_in_turn(ending)]
+        facts = parse_memories(response.message.text or "", known, given, this_turn)
         for fact in facts:
             try:
                 await self._source.propose(

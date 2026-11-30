@@ -3131,6 +3131,7 @@ policy harness.memories org_erase cmd=* permissive=true roles=pipeshub_owner usi
 policy harness.memories org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.memories restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.memory_tombstones backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy harness.memory_tombstones import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.memory_tombstones jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
 policy harness.memory_tombstones org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.memory_tombstones org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
@@ -4336,6 +4337,10 @@ relacl harness.memories pipeshub_node SELECT grantable=false
 relacl harness.memories pipeshub_node UPDATE grantable=false
 relacl harness.memories pipeshub_restore INSERT grantable=false
 relacl harness.memory_tombstones pipeshub_backup SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_import DELETE grantable=false
+relacl harness.memory_tombstones pipeshub_import INSERT grantable=false
+relacl harness.memory_tombstones pipeshub_import SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_import UPDATE grantable=false
 relacl harness.memory_tombstones pipeshub_jobs DELETE grantable=false
 relacl harness.memory_tombstones pipeshub_jobs INSERT grantable=false
 relacl harness.memory_tombstones pipeshub_jobs SELECT grantable=false
