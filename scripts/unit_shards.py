@@ -69,7 +69,6 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources",
         "tests/unit/services/messaging",
         "tests/unit/modules/named_entities",
-        "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
@@ -79,6 +78,9 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/google",
         "tests/unit/api",
     ),
+    # The code graph's builds: whole-repo builds run under a measured memory ceiling (tracemalloc), several minutes of CPU
+    # on their own, which took connectors-b past its job's 30-minute limit.
+    "code-graph": ("tests/unit/modules/code_graph",),
     # agents, modules/transformers and modules/pipeline, and the paid-result cache.
     "agents": (
         "tests/unit/agents",
