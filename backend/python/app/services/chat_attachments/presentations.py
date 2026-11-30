@@ -18,7 +18,9 @@ id, never the file's name or content.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -226,15 +228,23 @@ def _gate(name: str = "parse") -> asyncio.Semaphore:
     return gates[name]
 
 
+_PROFILE_PREFIX = "pipeshub-chat-lo-"
+
+
 class _Profile:
     """One LibreOffice profile per event loop, whose convert gate runs its chat conversions one at a time: two loops
     must not share one, as two runs at once lock each other out of it.
 
     Creating a profile costs a conversion seconds (4 s with one kept against 9 s fresh, measured), so it is kept,
-    and dropped after any conversion that did not end cleanly: a killed LibreOffice can leave it locked.
+    and dropped after any conversion that did not end cleanly: a killed LibreOffice can leave it locked. Every
+    profile this process made is removed when it exits, and the first one it makes sweeps away those of a process
+    that died without exiting cleanly (their names carry the owner's pid).
     """
 
     _paths: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Path] = weakref.WeakKeyDictionary()
+    # Every profile made here, kept after its loop is gone: the weak map above loses the entry, not the folder.
+    _made: set[Path] = set()
+    _exit_registered = False
 
     @classmethod
     def current(cls) -> Path | None:
@@ -245,19 +255,42 @@ class _Profile:
         loop = asyncio.get_running_loop()
         path = cls._paths.get(loop)
         if path is None or not path.exists():
-            path = cls._paths[loop] = Path(tempfile.mkdtemp(prefix="pipeshub-chat-lo-"))
+            if not cls._exit_registered:
+                cls._exit_registered = True
+                atexit.register(cls.drop)
+                cls._sweep_dead_owners()
+            path = cls._paths[loop] = Path(tempfile.mkdtemp(prefix=f"{_PROFILE_PREFIX}{os.getpid()}-"))
+            cls._made.add(path)
         return path
 
     @classmethod
     def drop(cls) -> None:
-        """This loop's profile; every loop's when called outside one (shutdown)."""
+        """This loop's profile; every profile this process made when called outside a loop (at exit)."""
         try:
             paths = [cls._paths.pop(asyncio.get_running_loop(), None)]
         except RuntimeError:
-            paths, cls._paths = list(cls._paths.values()), weakref.WeakKeyDictionary()
+            paths, cls._paths = list(cls._made), weakref.WeakKeyDictionary()
         for path in paths:
             if path is not None:
+                cls._made.discard(path)
                 shutil.rmtree(path, ignore_errors=True)
+
+    @staticmethod
+    def _sweep_dead_owners() -> None:
+        for path in Path(tempfile.gettempdir()).glob(f"{_PROFILE_PREFIX}*"):
+            owner = path.name.removeprefix(_PROFILE_PREFIX).split("-", 1)[0]
+            if owner.isdigit() and not _alive(int(owner)):
+                shutil.rmtree(path, ignore_errors=True)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: someone else's process, alive
+        return True
+    return True
 
 
 async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, record_id: str) -> bytes:
