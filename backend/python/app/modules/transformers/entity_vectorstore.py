@@ -99,7 +99,10 @@ from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
     redis_from_config_service,
 )
-from app.services.vector_db.search_retry import query_nearest_points_with_retry, store_unavailable
+from app.services.vector_db.search_retry import (
+    query_nearest_points_with_retry,
+    store_unavailable,
+)
 from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
