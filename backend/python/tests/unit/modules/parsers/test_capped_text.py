@@ -141,3 +141,73 @@ def test_a_real_executable_is_binary(path: str) -> None:
 )
 def test_nul_padded_or_undecodable_bytes_are_binary(data: bytes) -> None:
     assert isinstance(prepare_capped_text(data), BinaryFile)
+
+
+def test_a_detected_single_byte_code_page_with_a_symbol_tail_is_not_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prose in Windows-1252 followed by symbol bytes is noise, whether or not no encoding stood out."""
+    from app.modules.parsers.text import capped_text
+
+    prose = ("Le café de la gare était fermé ce matin. " * 400).encode("cp1252")
+    tail = bytes([0x86, 0x87, 0x95, 0x99, 0xA4, 0xA7, 0xB6, 0xA9, 0xAE]) * 3000
+    body = prose + tail
+    monkeypatch.setattr(capped_text, "_codec", lambda content: ("cp1252", 0))
+    assert capped_text.decode_whole_text(body) is None
+    assert capped_text.decode_whole_text(prose) is not None
+
+
+@pytest.mark.parametrize("control", [b"\x7f", "\u0085".encode(), "\u0090".encode()], ids=["DEL", "NEL", "C1"])
+def test_a_body_of_del_or_c1_controls_is_not_text(control: bytes) -> None:
+    from app.modules.parsers.text.capped_text import decode_whole_text
+
+    assert decode_whole_text(b"Hello\n" + control * 512) is None
+    assert decode_whole_text(b"Hello\n" + control + b" world\n" * 40) is not None  # one stray control is tolerated
+
+
+_LEGACY_LINES = {
+    "cp1251": "Привет, мир! Это проверка кодировки. Ёжик в тумане; «цитата» — тире.\n",
+    "koi8-r": "Съешь же ещё этих мягких французских булок, да выпей чаю.\n",
+    "iso8859-7": "Καλημέρα κόσμε, αυτό είναι ένα δοκιμαστικό κείμενο.\n",
+    "cp1252": "Résumé: café naïve façade à côté — « guillemets » © 2024 ± 5 °C.\n",
+    "cp1250": "Příliš žluťoučký kůň úpěl ďábelské ódy.\n",
+    "cp932": "これは日本語のテキストです。文字コードの確認をします。\n",
+}
+
+
+@pytest.mark.parametrize("codec", list(_LEGACY_LINES))
+@pytest.mark.parametrize("shape", ["prose", "code", "ascii-head"])
+def test_legacy_text_that_no_detector_names_is_read_as_its_own_page(codec: str, shape: str) -> None:
+    """Not as Windows-1252 mojibake: the page is picked by what each reading looks like."""
+    from app.modules.parsers.text.capped_text import decode_whole_text
+
+    line = _LEGACY_LINES[codec]
+    body = {
+        "prose": line * 1500,
+        "code": ("// " + line + "int x = 1; /* ok */\n") * 1200,
+        "ascii-head": "#!/bin/sh\n# licence\n" * 4000 + line * 300,
+    }[shape]
+    text = decode_whole_text(body.encode(codec))
+    assert text is not None
+    assert line.strip() in text
+
+
+def test_random_bytes_are_not_read_as_any_page() -> None:
+    import random
+
+    from app.modules.parsers.text.capped_text import decode_whole_text
+
+    rnd = random.Random(918273)
+    for _ in range(20):
+        size = rnd.randint(1000, 100_000)
+        assert decode_whole_text(bytes(rnd.randrange(1, 256) for _ in range(size))) is None
+        assert decode_whole_text(bytes(rnd.randrange(0x80, 0x100) for _ in range(size // 4))) is None
+
+
+def test_legacy_text_after_a_long_ascii_prefix_is_read_whatever_the_prefix_length() -> None:
+    """The page is judged on a sample that holds the first non-ASCII bytes, not on the first MiB of ASCII."""
+    from app.modules.parsers.text.capped_text import decode_whole_text
+
+    line = "Привет, мир! Это проверка кодировки. Ёжик в тумане; «цитата» — тире.\n"
+    body = b"# licence\n" * 120_000 + (line * 1000).encode("cp1251")
+    assert len(body) > 1_048_576 + 1000
+    text = decode_whole_text(body)
+    assert text is not None and line.strip() in text
