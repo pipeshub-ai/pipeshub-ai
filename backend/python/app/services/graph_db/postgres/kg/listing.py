@@ -264,18 +264,18 @@ def count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, ke
     # the row's own grant: the viewer's grants, each by its key (such a class, @self alone, can hold most of a connector). In the connector's order, a count of a viewer
     # who reads a small share of it scanned most of it before the cap (at 2.5M records, 250,000 rows for 10,000 counted).
     cond = f"r.app_sk = $2 AND {LIVE}{where} AND {DECIDED} AND NOT r.class_id = ANY({unvouched}::bigint[])"
-    # each grant a seek of its key (the first row at or after it in the unique index, kept when it is the key: as read.BY_ID), the conditions on the row after it
+    # each grant a seek of its key (the first row at or after it in the unique index, kept when it is the key: as read.BY_ID), the conditions on the row after it.
+    # A whole FROM item, its parentheses its own (as keyed_rows): never a statement apart from the count it is spliced into.
     if by_sk:
-        seek = ("SELECT DISTINCT g.sk FROM unnest({granted}::bigint[]) AS g(sk)) g CROSS JOIN LATERAL (SELECT * FROM (SELECT * FROM kg.records k "
-                "WHERE k.org_id = $1 AND k.sk >= g.sk ORDER BY k.sk LIMIT 1) s WHERE s.sk = g.sk OFFSET 0) r").format(granted=granted)
+        seek = (f"(SELECT DISTINCT g.sk FROM unnest({granted}::bigint[]) AS g(sk)) g CROSS JOIN LATERAL (SELECT * FROM (SELECT * FROM kg.records k "
+                "WHERE k.org_id = $1 AND k.sk >= g.sk ORDER BY k.sk LIMIT 1) s WHERE s.sk = g.sk OFFSET 0) r")
     else:
-        seek = ("SELECT DISTINCT g.id, c.coll FROM unnest({granted}::text[]) AS g(id) CROSS JOIN unnest('{{2,3}}'::smallint[]) AS c(coll)) g CROSS JOIN LATERAL ("
-                "SELECT * FROM (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.coll = g.coll AND k.id >= g.id ORDER BY k.id LIMIT 1) s WHERE s.id = g.id OFFSET 0) r"
-                ).format(granted=granted)
+        seek = (f"(SELECT DISTINCT g.id, c.coll FROM unnest({granted}::text[]) AS g(id) CROSS JOIN unnest('{{2,3}}'::smallint[]) AS c(coll)) g CROSS JOIN LATERAL ("
+                "SELECT * FROM (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.coll = g.coll AND k.id >= g.id ORDER BY k.id LIMIT 1) s WHERE s.id = g.id OFFSET 0) r")
     return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM ("
             f"(SELECT r.kind, r.folder FROM (SELECT DISTINCT c.id FROM unnest({plain}::bigint[]) AS c(id)) c CROSS JOIN LATERAL ("
             f"SELECT r.kind, r.folder FROM kg.records r WHERE r.org_id = $1 AND r.class_id = c.id AND {cond} ORDER BY r.sk LIMIT $3) r LIMIT $3) "
-            f"UNION ALL (SELECT r.kind, r.folder FROM ({seek} WHERE {cond} AND r.class_id = ANY({own}::bigint[]) LIMIT $3) "
+            f"UNION ALL (SELECT r.kind, r.folder FROM {seek} WHERE {cond} AND r.class_id = ANY({own}::bigint[]) LIMIT $3) "
             "LIMIT $3) t GROUP BY t.kind, t.folder")
 
 
