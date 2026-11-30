@@ -27,7 +27,11 @@ import type { MigrationRuntime } from './runtime';
 import type { JobState } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carrierOfCollection, carriersOfFields } from './carry';
-import { applyCarried, resyncCarried } from './carry/run';
+import {
+  accountsChangedCarried,
+  applyCarried,
+  resyncCarried,
+} from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
 import { dropRefusals } from './refusals';
 
@@ -78,13 +82,19 @@ export async function syncDerivedRows(
 /** Collection the migrator writes its own markers to (and the fence lives in): not application events. */
 export const MARKER_COLLECTION = 'docstore_migrate_marker';
 
-/** Removes the marker documents (they are only the follower's own sync points): a finished job leaves nothing in the application database. */
-export async function clearMarkers(rt: MigrationRuntime): Promise<void> {
-  await rt
-    .db()
-    .collection(MARKER_COLLECTION)
-    .drop()
-    .catch(() => undefined);
+/**
+ * Removes the marker documents (they are only the follower's own sync points): a finished job leaves nothing in the application database.
+ * '' when they are gone (a collection already absent too); otherwise the sentence that says they are left and how to remove them.
+ */
+export async function clearMarkers(rt: MigrationRuntime): Promise<string> {
+  try {
+    await rt.db().collection(MARKER_COLLECTION).drop();
+    return '';
+  } catch (e) {
+    if ((e as { codeName?: string }).codeName === 'NamespaceNotFound')
+      return '';
+    return ` The follower's markers could not be removed (${e instanceof Error ? e.message : String(e)}): drop the ${MARKER_COLLECTION} collection by hand.`;
+  }
 }
 const FENCE_COLLECTION = 'docstore_fence';
 
@@ -390,7 +400,8 @@ export async function follow(
           if (c.upserts.size) await replaceDocs(rt, m, [...c.upserts.values()]);
           // the fields a carrier keeps elsewhere (the coding-engine choices of a user, an org, a chat) follow their document
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
+            carryMongo(rt),
             m.collection,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -400,7 +411,8 @@ export async function follow(
         }
         for (const [coll, c] of carried) {
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
+            carryMongo(rt),
             coll,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -417,6 +429,10 @@ export async function follow(
         ])
           accounts.add(id);
         await syncCredentialRows(rt, accounts, credentialDeleted);
+        await accountsChangedCarried(carryPg(rt, js), carryMongo(rt), [
+          ...(users?.upserts.keys() ?? []),
+          ...(users?.deletes ?? []),
+        ]);
         if (slackLinksChanged) await syncSlackLinkRows(rt, js);
         pending.clear();
         credentials.length = 0;

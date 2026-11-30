@@ -28,7 +28,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
 from fastapi import Request
-from neo4j.exceptions import ClientError, TransientError
+from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -119,6 +119,7 @@ from app.models.entities import (
     TicketRecord,
     User,
     WebpageRecord,
+    repo_key,
     substitute_user_email,
 )
 from app.models.entities import EntityType as KnowledgeGraphEntityType
@@ -162,6 +163,7 @@ from app.services.graph_db.common.full_sync_unlink import (
     split_unseen_by_window,
     unseen_node_keys,
 )
+from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
     cypher_group_or_role_of_org,
@@ -278,12 +280,15 @@ from app.services.graph_db.neo4j.neo4j_client import (
     DEFAULT_MAX_CONNECTION_LIFETIME,
     DEFAULT_MAX_CONNECTION_POOL_SIZE,
     DEFAULT_TRANSACTION_TIMEOUT,
+    LOCK_CLIENT_STOPPED,
+    TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
     is_write_conflict,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph
+from app.services.graph_db.page_budget import parse_byte_size
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
     PushClaim,
@@ -707,6 +712,26 @@ def _cypher_kh_tree_state(v: str) -> str:
                 FOREACH (_ IN CASE WHEN khMany THEN [] ELSE [1] END | REMOVE khNode:KhMultiParent)
                 {_cypher_kh_edge_order("khNode")}
             }}"""
+
+
+_SCOPE_FIELDS = frozenset({"connectorId", "recordGroupId"})
+
+
+def _cypher_code_file_scope(v: str, label: str, written: Iterable[dict[str, Any]]) -> str:
+    """Copy code record `v`'s connectorId and recordGroupId onto its code file where they differ, when the write sets either: the code tools look a
+    path up by the code file's copy, so a stale one hides the file from its repo. Ends the statement's other variables: only `v` is kept."""
+    # a row that names its record type and is no code file needs no copy (an upsert of other records runs no subquery)
+    if label != "Record" or not any(_SCOPE_FIELDS & row.keys() and row.get("recordType", "CODE_FILE") == "CODE_FILE" for row in written):
+        return ""
+    # An id seek only for a code record (a null id matches nothing), and no subquery per row.
+    return f"""WITH {v}
+            OPTIONAL MATCH (codeFile:Codefiles {{id: CASE WHEN {v}.recordType = 'CODE_FILE' THEN {v}.id END}})
+            WHERE codeFile.orgId = {v}.orgId
+              AND (coalesce(codeFile.connectorId, '') <> coalesce({v}.connectorId, '')
+                   OR coalesce(codeFile.recordGroupId, '') <> coalesce({v}.recordGroupId, ''))
+            FOREACH (_ IN CASE WHEN codeFile IS NULL THEN [] ELSE [1] END |
+                SET codeFile.connectorId = {v}.connectorId, codeFile.recordGroupId = {v}.recordGroupId)
+            WITH {v}"""
 
 
 def cypher_kh_stamp_all(batch_size: int) -> str:
@@ -1170,6 +1195,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 raise Exception("Failed to connect to Neo4j")
 
             self.logger.info("✅ Neo4j provider connected successfully")
+            timeout = getattr(self.client, "_transaction_timeout", 0)
+            log_event(self.logger, "graph.reaper.horizon", horizon_ms=self._reap_horizon_ms(),
+                      source="transaction_timeout" if isinstance(timeout, (int, float)) and timeout > 0 else "NEO4J_REAP_HORIZON_SECONDS")
             return True
 
         except Exception as e:
@@ -1346,6 +1374,27 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if isinstance(error, GraphMemoryLimitError):
             return False  # the memory pool refused it; the same statement is refused again
         return isinstance(error, TransientError)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """The server ended the transaction at its timeout (a ``ClientError``, so
+        not transient) and rolled it back: ``TransactionTimedOut*`` for a running
+        statement, ``LockClientStopped`` for one queued on another writer's lock.
+        Also when raised from one: a handler that went on after it fails on the
+        next statement with "Transaction failed". Only with explicit
+        transactions, as :meth:`is_transient_error`; ``retry_on_deadlock`` asks
+        with ``explicit=None``, so with NEO4J_EXPLICIT_TRANSACTIONS=false even a
+        block that asked for a real transaction is not retried (it fails safe)."""
+        if self.client is None or not self.client.opens_explicit_transaction(explicit):
+            return False
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            code = cause.code if isinstance(cause, Neo4jError) else None
+            if isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
 
     def is_write_conflict(self, error: BaseException) -> bool:
         """A deadlock or lock timeout, in either transaction mode. Other
@@ -1770,6 +1819,16 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "FOR (n:RecordGroup) ON (n.connectorId)"
         )
 
+        # COMPOSITE: a repo's candidate groups by name key, and their child groups (code_graph.ops._repo_groups).
+        indexes.append(
+            "CREATE INDEX record_group_org_repo_key IF NOT EXISTS "
+            "FOR (n:RecordGroup) ON (n.orgId, n.repoKey)"
+        )
+        indexes.append(
+            "CREATE INDEX record_group_org_connector_parent IF NOT EXISTS "
+            "FOR (n:RecordGroup) ON (n.orgId, n.connectorId, n.parentExternalGroupId)"
+        )
+
         # SINGLE: groupType (KB filtering)
         indexes.append(
             "CREATE INDEX record_group_type IF NOT EXISTS "
@@ -1866,6 +1925,19 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "FOR (n:Codefiles) ON (n.orgId, n.filePath)"
         )
 
+        # The code tools' path lookup within a connector, and within its repos (code_graph.ops._code_files_at). A composite index serves
+        # only a query on all its properties ("composite indexes can only be used if a predicate filters on all the properties indexed by
+        # the composite index", https://neo4j.com/docs/cypher-manual/current/indexes/search-performance-indexes/using-indexes/), and holds
+        # no node lacking one ("Neo4j indexes do not store null values"), so each lookup gets its own.
+        indexes.append(
+            "CREATE INDEX code_file_org_path_connector IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId)"
+        )
+        indexes.append(
+            "CREATE INDEX code_file_org_path_connector_group IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId, n.recordGroupId)"
+        )
+
         # COMPOSITE: orgId + qualifiedName — symbol lookup by identity.
         indexes.append(
             "CREATE INDEX block_org_qualified_name IF NOT EXISTS "
@@ -1910,6 +1982,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.extend(named_entity_neo4j_indexes())
         indexes.extend(_STAGE_STATE_INDEXES)
         indexes.append(_KH_CHILDREN_ORDER_DDL)
+        # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
+        indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
         return indexes
 
     def _generate_fulltext_indexes(self) -> list[str]:
@@ -2485,6 +2559,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         WITH row.rest AS rest, row.ins AS ins
         MERGE (n:{label} {{id: rest.id}}){_CYPHER_RECORD_INSERT_ONLY}
         {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
+        {_cypher_code_file_scope("n", label, neo4j_nodes)}
         RETURN n.id
         """
             # documents that share an id are merged first (one rule on every store: ``merge_same_id_record_docs``); with the
@@ -2725,6 +2800,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             MATCH (n:{label} {{id: $key}})
             SET n += $updates
             {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
+            {_cypher_code_file_scope("n", label, [updates])}
             RETURN n
             """
 
@@ -2780,10 +2856,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         match_field: str,
         match_value: Any,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """Replace node properties only while `match_field` still equals
-        `match_value`. MATCH + WHERE + SET is one Cypher statement so a
-        concurrent overwrite cannot sneak in between the check and the write."""
+        `match_value` and `expected` holds. One Cypher statement that takes the
+        node's write lock first, so the check reads a write that committed while
+        this waited instead of overwriting it: of N writers holding one token, one wins."""
         try:
             label = collection_to_label(collection)
             # Before conversion, which JSON-serializes nested values the schema
@@ -2792,21 +2871,26 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             neo4j_node = self._arango_to_neo4j_node(node, collection)
             if "id" not in neo4j_node:
                 neo4j_node["id"] = key
+            parameters: dict[str, Any] = {
+                "key": key,
+                "field": match_field,
+                "expected": match_value,
+                "node": neo4j_node,
+            }
+            conditions = ["n[$field] = $expected", *_cypher_expectations(expected or {}, parameters)]
             query = f"""
             MATCH (n:{label} {{id: $key}})
-            WHERE n[$field] = $expected
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE {" AND ".join(conditions)}
             SET n = $node
             {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
             RETURN n.id AS id
             """
             results = await self.client.execute_query(
                 query,
-                parameters={
-                    "key": key,
-                    "field": match_field,
-                    "expected": match_value,
-                    "node": neo4j_node,
-                },
+                parameters=parameters,
                 txn_id=transaction,
             )
             return bool(results)
@@ -2850,6 +2934,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             MATCH (n:{label} {{id: node_data.id}})
             SET n += node_data
             {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
+            {_cypher_code_file_scope("n", label, neo4j_nodes)}
             RETURN n
             """
 
@@ -3002,6 +3087,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         edges: list[dict],
         collection: str,
         transaction: str | None = None,
+        *,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (),
+        lock_held: set[str] | None = None,
     ) -> None:
         """Replace the *collection* edges into *to_id*: every old one is gone unless *edges* has it again."""
         if edge_collection_to_relationship(collection) in _KH_TREE_TYPES:
@@ -3013,8 +3101,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # which a separate delete would commit before the new edges were written,
         # and a group whose rewrite failed was left with no members.
         statement, parameters = self._replace_edges_to_cypher(to_id, to_collection, edges, collection)
-        await self.client.execute_query(
-            f"{statement}\n            RETURN count(*) AS done", parameters=parameters, txn_id=transaction,
+        await self._run_under_app_lock(
+            f"{statement}\n            RETURN count(*) AS done", "done", parameters, lock_grants, lock_held, transaction,
             **_bulk_rows("group replace", len(edges)),
         )
 
@@ -3050,6 +3138,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         inherit: bool,
         transaction: str | None = None,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (),
+        lock_held: set[str] | None = None,
     ) -> None:
         # One statement: written apart, a failure on the inherit edge left the new
         # permissions beside the old inheritance, so a group that had just lost the
@@ -3083,8 +3173,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WITH count(*) AS _
             MATCH (n:{collection_to_label(CollectionNames.RECORDS.value)} {{id: $record_id}})
             {_cypher_kh_tree_refresh(edge_collection_to_relationship(CollectionNames.INHERIT_PERMISSIONS.value), "n")}"""
-        await self.client.execute_query(
-            f"{statement}\n            RETURN count(*) AS done", parameters=parameters, txn_id=transaction,
+        await self._run_under_app_lock(
+            f"{statement}\n            RETURN count(*) AS done", "done", parameters, lock_grants, lock_held, transaction,
             **_bulk_rows("record permission replace", len(edges)),
         )
 
@@ -3177,6 +3267,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: str | None = None,
         *,
         count_created: bool = False,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (),
+        lock_held: set[str] | None = None,
     ) -> bool | int:
         """
         Batch create edges/relationships.
@@ -3240,10 +3332,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 {"RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else "RETURN count(r) AS created"}
                 """
 
-                rows = await self.client.execute_query(
-                    query,
-                    parameters={"edges": group_edges},
-                    txn_id=transaction,
+                rows = await self._run_under_app_lock(
+                    query, "made" if report else "created", {"edges": group_edges}, lock_grants, lock_held, transaction,
                     **_bulk_rows("batch edge create", len(group_edges)),
                 )
                 if report:
@@ -3263,6 +3353,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: str | None = None,
         *,
         count_created: bool = False,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (),
+        lock_held: set[str] | None = None,
     ) -> int | None:
         """Create the edges that are not there; an existing edge keeps its properties.
 
@@ -3293,10 +3385,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 {f"REMOVE r.{_EDGE_NEW}" if report else ""}
                 {"RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else "RETURN count(r) AS matched"}
                 """
-                rows = await self.client.execute_query(
-                    query,
-                    parameters={"edges": group_edges},
-                    txn_id=transaction,
+                rows = await self._run_under_app_lock(
+                    query, "made" if report else "matched", {"edges": group_edges}, lock_grants, lock_held, transaction,
                     **_bulk_rows("edge create if absent", len(group_edges)),
                 )
                 if report:
@@ -10984,6 +11074,73 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return int(results[0].get("updated") or 0) if results else 0
 
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+        """Set connectorId/recordGroupId on code files and repoKey on record groups written before them; see the interface."""
+        code_file = collection_to_label(CollectionNames.CODE_FILES.value)
+        record = collection_to_label(CollectionNames.RECORDS.value)
+        group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
+        # The lock makes the second IS NULL read a writer's value that committed while this waited, instead of overwriting it.
+        files = await self.client.execute_query(
+            f"""
+            MATCH (c:{code_file}) WHERE c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org)
+            MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+            WITH c, r LIMIT $limit
+            SET c.{_MATCH_LOCK} = true
+            REMOVE c.{_MATCH_LOCK}
+            WITH c, r WHERE c.connectorId IS NULL
+            SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
+            RETURN count(c) AS updated
+            """,
+            {"limit": limit, "org": org_id},
+        )
+        done = int(files[0].get("updated") or 0) if files else 0
+        if done >= limit:
+            return done
+        page = await self.client.execute_query(
+            # A group with no orgId is never looked up by one, and could not be matched back below: a page of those would end the backfill early.
+            f"MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL AND ($org IS NULL OR g.orgId = $org) "
+            "RETURN g.id AS id, g.groupName AS name LIMIT $limit",
+            {"limit": limit - done, "org": org_id},
+        )
+        if not page:
+            return done
+        # Casefolded in Python: Cypher's toLower is not str.casefold. The name is read again under the lock, so a rename keeps its writer's key.
+        rows = [{"id": p["id"], "name": p["name"], "key": repo_key(p["name"])} for p in page]
+        groups = await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (g:{group} {{id: row.id}}) WHERE g.orgId IS NOT NULL
+            SET g.{_MATCH_LOCK} = true
+            REMOVE g.{_MATCH_LOCK}
+            WITH g, row WHERE g.repoKey IS NULL AND g.groupName = row.name
+            SET g.repoKey = row.key
+            RETURN count(g) AS updated
+            """,
+            {"rows": rows},
+        )
+        return done + (int(groups[0].get("updated") or 0) if groups else 0)
+
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        """Whether a row the backfill fills remains; see the interface."""
+        code_file = collection_to_label(CollectionNames.CODE_FILES.value)
+        record = collection_to_label(CollectionNames.RECORDS.value)
+        group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
+        rows = await self.client.execute_query(
+            f"""
+            CALL () {{
+                MATCH (c:{code_file}) WHERE c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org)
+                MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                RETURN 1 AS one LIMIT 1
+                UNION
+                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL AND ($org IS NULL OR g.orgId = $org)
+                RETURN 1 AS one LIMIT 1
+            }}
+            RETURN count(one) > 0 AS pending
+            """,
+            {"org": org_id},
+        )
+        return bool(rows and rows[0].get("pending"))
+
     async def update_sync_point_if(
         self,
         sync_point_key: str,
@@ -11274,8 +11431,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "createdAtTimestamp": ts,
                     "updatedAtTimestamp": ts,
                 }
-                await self.batch_create_edges(
-                    [permission_edge], CollectionNames.PERMISSION.value
+                await self.batch_create_edges(      # a team membership: under the org's lock
+                    [permission_edge], CollectionNames.PERMISSION.value, lock_grants=[(e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) for e in [permission_edge]]
                 )
                 self.logger.debug(f"✅ Added user {user_key} to All team with role {role}")
 
@@ -11365,8 +11522,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "createdAtTimestamp": ts,
                 "updatedAtTimestamp": ts,
             }
-            await self.batch_create_edges(
-                [permission_edge], CollectionNames.PERMISSION.value
+            await self.batch_create_edges(      # a team membership: under the org's lock
+                [permission_edge], CollectionNames.PERMISSION.value, lock_grants=[(e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) for e in [permission_edge]]
             )
             self.logger.debug(f"Added user {user_key} to All team with role {role}")
 
@@ -19337,7 +19494,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             MATCH (app:{app_label} {{id: $connector_id}})
             MERGE (principal)-[r:{relationship}]->(app)
             ON CREATE SET r = $props
-            ON MATCH SET r.updatedAtTimestamp = $now
+            ON MATCH SET r.updatedAtTimestamp = $now, r.reapMarkedAt = null      // wanted again: a reaper's clock starts over
             """
             await self.client.execute_query(
                 query,
@@ -19351,6 +19508,175 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             )
         except Exception:
             raise
+
+    @staticmethod
+    def _app_lock_cypher(lock_grants: Sequence[tuple[str, str, str, str]], lock_held: set[str] | None = None) -> tuple[str, dict[str, Any]]:
+        """The head of a statement that writes ``lock_grants``: a subquery that write-locks, until the transaction ends, the apps of their
+        targets in one order (``common.grant_locks``; Neo4j has no shared lock, so writers of one app take turns), but for those in
+        ``lock_held``, and yields the ones it locked as ``lock_new``; ("", {}) when none."""
+        by_label: dict[str, list[str]] = {}
+        for collection, key in lock_targets(lock_grants):
+            by_label.setdefault(collection_to_label(collection), []).append(key)
+        if not by_label:
+            return "", {}
+        app_label = collection_to_label(CollectionNames.APPS.value)
+        org_label = collection_to_label(CollectionNames.ORGS.value)
+        # a node without a connector (a team) keeps memberships of every app of its org: its org's node is locked, which every reaper locks too
+        branches = "\n                    UNION".join(f"""
+                    UNWIND $lock_apps_{i} AS key
+                    MATCH (t:{label} {{id: key}})
+                    OPTIONAL MATCH (own:{app_label} {{id: t.connectorId}})
+                    OPTIONAL MATCH (org:{org_label} {{id: t.orgId}}) WHERE own IS NULL
+                    WITH coalesce(own, org) AS held WHERE held IS NOT NULL
+                    RETURN held""" for i, label in enumerate(sorted(by_label)))
+        return f"""
+                CALL {{
+                    CALL {{{branches}
+                    }}
+                    WITH DISTINCT held WHERE NOT held.id IN $lock_held      // a lock this transaction holds is not written again
+                    WITH held ORDER BY held:{app_label}, held.id      // the org's first, then the apps', as the reaper takes them
+                    SET held.{_MATCH_LOCK} = true
+                    REMOVE held.{_MATCH_LOCK}
+                    RETURN collect(held.id) AS lock_new
+                }}""", {"lock_held": sorted(lock_held or ()), **{f"lock_apps_{i}": by_label[label] for i, label in enumerate(sorted(by_label))}}
+
+    async def external_memberships_kept(self, memberships: list[tuple[str, str, str]], transaction: str | None = None) -> list[tuple[str, str, str]]:
+        if not memberships:
+            return []
+        app_label = collection_to_label(CollectionNames.APPS.value)
+        kept: list[tuple[str, str, str]] = []
+        for coll in sorted({c for c, _, _ in memberships}):
+            rows = await self.client.execute_query(
+                f"""
+                UNWIND $rows AS row
+                MATCH (principal:{collection_to_label(coll)} {{id: row.p}})
+                MATCH (app:{app_label} {{id: row.a}})
+                WITH row, principal, app WHERE {self._external_grant_exists_cypher("principal", "app")}
+                RETURN row.p AS p, row.a AS a
+                """,
+                parameters={"rows": [{"p": p, "a": a} for c, p, a in memberships if c == coll]}, txn_id=transaction,
+            )
+            kept += [(coll, r["p"], r["a"]) for r in rows or []]
+        return sorted(kept)
+
+    async def stash_external_memberships(self, record_ids: list[str], transaction: str | None = None) -> int:
+        if not record_ids:
+            return 0
+        rows = await self.client.execute_query(
+            """
+            UNWIND $ids AS rid
+            MATCH (r:Record {id: rid})<-[p:PERMISSION]-(h)
+            CALL {
+                WITH r, p, h
+                MATCH (h)-[u:USER_APP_RELATION]->(:App {id: r.connectorId})
+                WHERE (h:User OR h:Person) AND p.type = 'USER' AND u.isExternalUser = true
+                RETURN (CASE WHEN h:Person THEN 'person' ELSE 'users' END) + '/' + h.id AS kept
+                UNION
+                WITH r, p, h
+                MATCH (m)-[:PERMISSION {type: 'USER'}]->(h)
+                WHERE (h:Group OR h:Role OR h:Teams) AND (m:User OR m:Person)
+                MATCH (m)-[u:USER_APP_RELATION]->(:App {id: r.connectorId})
+                WHERE u.isExternalUser = true
+                RETURN (CASE WHEN m:Person THEN 'person' ELSE 'users' END) + '/' + m.id AS kept
+            }
+            WITH p, collect(DISTINCT kept) AS kept
+            SET p.keptExternal = kept
+            RETURN count(p) AS noted
+            """,
+            parameters={"ids": list(record_ids)}, txn_id=transaction,
+        )
+        return rows[0]["noted"] if rows else 0
+
+    async def restore_external_memberships(self, record_ids: list[str], transaction: str | None = None) -> list[tuple[str, str, str]]:
+        if not record_ids:
+            return []
+        rows = await self.client.execute_query(
+            """
+            UNWIND $ids AS rid
+            MATCH (r:Record {id: rid})<-[p:PERMISSION]-(h)
+            WHERE p.keptExternal IS NOT NULL
+            WITH r, p, h, p.keptExternal AS kept
+            REMOVE p.keptExternal
+            WITH r, h, kept WHERE r.connectorId IS NOT NULL
+            UNWIND kept AS entry
+            WITH r, h, split(entry, '/')[0] AS pc, substring(entry, size(split(entry, '/')[0]) + 1) AS pid
+            WHERE h.id = pid
+               OR EXISTS { MATCH (m:User|Person {id: pid})-[:PERMISSION {type: 'USER'}]->(h) WHERE (h:Group OR h:Role OR h:Teams) }
+            RETURN DISTINCT pc, pid, r.connectorId AS app
+            ORDER BY pc, pid, app
+            """,
+            parameters={"ids": list(record_ids)}, txn_id=transaction,
+        )
+        return [(r["pc"], r["pid"], r["app"]) for r in rows or []]
+
+    async def lock_grant_apps(self, targets: Sequence[tuple[str, str]], transaction: str | None = None, *,
+                              lock_held: set[str] | None = None) -> None:
+        """Write-locks the apps of ``targets`` until the transaction ends, as a grant's statement does (``_app_lock_cypher``)."""
+        await self._run_under_app_lock("", "", {}, [("", "", c, k) for c, k in targets], lock_held, transaction)
+
+    async def _run_under_app_lock(self, query: str, columns: str, parameters: dict[str, Any], lock_grants: Sequence[tuple[str, str, str, str]],
+                                  lock_held: set[str] | None, transaction: str | None, **options: Any) -> list:  # noqa: ANN401
+        """Runs ``query`` (ending in a RETURN of ``columns``) after the app-lock head of ``lock_grants``, in one statement, and adds the apps
+        the head locked to ``lock_held``; just ``query`` when there is nothing to lock."""
+        head, lock_params = self._app_lock_cypher(lock_grants, lock_held)
+        if not head:
+            return await self.client.execute_query(query, parameters=parameters, txn_id=transaction, **options) if query else []
+        statement = f"{head}\n                CALL {{{query}\n                }}\n                RETURN lock_new, {columns}" if query else f"{head}\n                RETURN lock_new"
+        rows = await self.client.execute_query(statement, parameters={**parameters, **lock_params}, txn_id=transaction, **options)
+        if lock_held is not None and rows:
+            lock_held.update(rows[0]["lock_new"])
+        return rows
+
+    async def lock_external_app_memberships(
+        self,
+        grants: list[tuple[str, str, str, str]],
+        transaction: str | None = None,
+        *,
+        lock: bool = True,
+    ) -> list[tuple[str, str, str]]:
+        """Write-lock, until the transaction ends, the flagged (external-collaborator) app
+        memberships the grants ``(holder collection, holder, target collection, target)``
+        would keep, as the reaper does before it decides
+        (``reap_stale_external_app_relations``): the holder's own on the target's app, or
+        on every app when the target is a group, role or team; for a group, role or team
+        holder, its members' on the target's app. Returns them as ``(principal
+        collection, principal, app)``; a principal with none locks nothing."""
+        rel = edge_collection_to_relationship(CollectionNames.USER_APP_RELATION.value)
+        perm = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
+        app_label = collection_to_label(CollectionNames.APPS.value)
+        people = {collection_to_label(c): c for c in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value)}
+        by_kind: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for hc, hi, tc, ti in grants:
+            by_kind.setdefault((hc, tc), set()).add((hi, ti))
+        held: set[tuple[str, str, str]] = set()
+        for (hc, tc), pairs in sorted(by_kind.items()):
+            holder, target = collection_to_label(hc), collection_to_label(tc)
+            on_records = tc in (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value)
+            if hc in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value):
+                match = (f"MATCH (t:{target} {{id: row.t}}) MATCH (p:{holder} {{id: row.h}})-[r:{rel}]->(app:{app_label} {{id: t.connectorId}})"
+                         if on_records else f"MATCH (p:{holder} {{id: row.h}})-[r:{rel}]->(app:{app_label})")
+            elif on_records:
+                # the app's flagged memberships (user_app_external), each probed for its membership of the holder
+                match = (f"MATCH (t:{target} {{id: row.t}}) MATCH (p)-[r:{rel} {{isExternalUser: true}}]->(app:{app_label} {{id: t.connectorId}}) "
+                         f"WHERE EXISTS {{ (p)-[:{perm} {{type: 'USER'}}]->(:{holder} {{id: row.h}}) }}")
+            else:
+                continue      # a grant from a group to a group keeps no one's membership
+            rows = await self.client.execute_query(
+                f"""
+                UNWIND $rows AS row
+                {match}
+                WITH DISTINCT p, r, app WHERE r.isExternalUser = true
+                FOREACH (_ IN CASE WHEN $lock THEN [1] ELSE [] END | SET r.{_MATCH_LOCK} = true REMOVE r.{_MATCH_LOCK})
+                RETURN p.id AS id, labels(p) AS labels, app.id AS app
+                """,
+                parameters={"rows": [{"h": h, "t": t} for h, t in sorted(pairs)], "lock": lock},
+                txn_id=transaction,
+            )
+            for row in rows or []:
+                coll = next((people[label] for label in row["labels"] if label in people), None)
+                if coll:
+                    held.add((coll, row["id"], row["app"]))
+        return sorted(held)
 
     def _external_grant_exists_cypher(self, principal_var: str, app_var: str) -> str:
         """Predicate: does this principal still hold a grant that would make it an
@@ -19523,38 +19849,68 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             query = f"""
             MATCH (app:{app_label} {{id: $connector_id}})
+            WHERE app.orgId IS NOT NULL      // without an org it cannot take the org's lock a writer of a team's membership holds: nothing is removed
             MATCH (principal)-[uar:{app_rel}]->(app)
             WHERE uar.isExternalUser = true
-            // The write lock first (a property set and removed: nothing kept), then the flag and the grant: a writer of a grant touches its
-            // holder's edge after it (ensure_app_membership) and a writer of a membership writes its flag, so either has committed (and is
-            // read below) or waits for this transaction and writes the edge again once it is gone.
+            // The edges' write lock first (a property set and removed: nothing kept): a writer of a membership writes its flag, so it has committed
+            // (and is read below) or waits for this transaction. Then the app's lock (common.grant_locks): a writer of a grant of the app holds it
+            // until its transaction ends, so this waits for it and reads its grant below, or the writer waits for this transaction. In this order: a
+            // writer of a membership of the app holds the edge and, as it commits, a share of the app's node.
             SET uar.{_MATCH_LOCK} = true
             REMOVE uar.{_MATCH_LOCK}
-            WITH principal, uar, app
-            WHERE uar.isExternalUser = true AND NOT {grant_exists}
-            WITH collect(DISTINCT principal) AS stale_principals, collect(uar) AS stale_edges
+            WITH app, collect([principal, uar]) AS flagged
+            CALL {{      // the org's node, which a writer of a team's membership locks, then the app's (off only in the test of what the lock prevents)
+                WITH app OPTIONAL MATCH (org:{collection_to_label(CollectionNames.ORGS.value)} {{id: app.orgId}})
+                WITH app, org WHERE $hold_lock
+                FOREACH (o IN CASE WHEN org IS NULL THEN [] ELSE [org] END | SET o.{_MATCH_LOCK} = true REMOVE o.{_MATCH_LOCK})
+                SET app.{_MATCH_LOCK} = true
+                REMOVE app.{_MATCH_LOCK}
+            }}
+            UNWIND flagged AS row
+            WITH row[0] AS principal, row[1] AS uar, app
+            WHERE uar.isExternalUser = true
+            // Two passes (common.grant_locks): an edge no grant keeps is marked; a later pass removes it once the mark is older than the
+            // horizon and it is still marked (a membership write clears the mark) and still kept by nothing
+            WITH principal, uar, NOT {grant_exists} AS stale, uar.reapMarkedAt AS mark
+            FOREACH (_ IN CASE WHEN stale AND mark IS NULL THEN [1] ELSE [] END | SET uar.reapMarkedAt = $now)
+            FOREACH (_ IN CASE WHEN NOT stale AND mark IS NOT NULL THEN [1] ELSE [] END | REMOVE uar.reapMarkedAt)
+            WITH principal, uar, mark, stale AND mark IS NOT NULL AND mark <= $cutoff AS ripe
+            WITH collect(CASE WHEN ripe THEN principal END) AS stale_principals, collect(CASE WHEN ripe THEN uar END) AS stale_edges,
+                 collect(CASE WHEN ripe THEN {{principal_id: principal.id, labels: labels(principal), mark: mark}} END) AS removed
 
             FOREACH (e IN stale_edges | DELETE e)
 
             // Delete only Persons this pass actually stranded. A global sweep would risk
             // a Person created moments ago whose first edge is not committed yet. The person's lock first, as
             // above: a writer of a grant from it takes it (upsert_person_by_email), so its edge is seen.
-            WITH stale_principals
-            UNWIND stale_principals AS principal
-            WITH principal WHERE principal:{person_label}
-            SET principal.{_MATCH_LOCK} = true
-            REMOVE principal.{_MATCH_LOCK}
-            WITH principal WHERE NOT (principal)--()
-            DETACH DELETE principal
-            RETURN count(*) AS reaped_people
+            WITH stale_principals, removed
+            CALL {{
+                WITH stale_principals
+                UNWIND stale_principals AS principal
+                WITH principal WHERE principal:{person_label}
+                SET principal.{_MATCH_LOCK} = true
+                REMOVE principal.{_MATCH_LOCK}
+                WITH principal WHERE NOT (principal)--()
+                DETACH DELETE principal
+                RETURN count(*) AS reaped_people
+            }}
+            RETURN reaped_people, removed
             """
 
+            horizon = self._reap_horizon_ms()
+            now = get_epoch_timestamp_in_ms()
             results = await self.client.execute_query(
                 query,
-                parameters={"connector_id": connector_id},
+                # no horizon (no transaction timeout configured): mark, never remove
+                parameters={"connector_id": connector_id, "now": now, "cutoff": now - horizon if horizon else -1,
+                            "hold_lock": self._REAPER_HOLDS_APP_LOCK},
                 txn_id=transaction,
             )
             reaped = results[0].get("reaped_people", 0) if results else 0
+            people = {collection_to_label(c): c for c in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value)}
+            log_reaped(self.logger, connector_id, [
+                {"principal_collection": next((people[label] for label in r["labels"] if label in people), ""), "principal_id": r["principal_id"],
+                 "mark": r["mark"]} for r in (results[0].get("removed") or [] if results else [])])
             if reaped:
                 self.logger.info(
                     "Reaped %d orphaned person node(s) for connector %s",
@@ -19570,6 +19926,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="reap_stale_external_app_relations", connector_id=connector_id)
             return 0
+
+    def _reap_horizon_ms(self) -> int:
+        """How old a reaper's mark must be before the edge is removed: the transaction timeout this provider opens its transactions with
+        (NEO4J_TRANSACTION_TIMEOUT), so no transaction open at the mark is still open. Without one, NEO4J_REAP_HORIZON_SECONDS (default 600):
+        the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a grace, and never removing would keep a
+        stale membership opening the app's org-wide grants (design note of the external-collaborator reaper). 0 or less there: never remove."""
+        timeout = getattr(self.client, "_transaction_timeout", 0)
+        if isinstance(timeout, (int, float)) and timeout > 0:
+            return int(timeout * 1000)
+        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", 600.0)
+        return int(seconds * 1000) if seconds > 0 else 0
 
     async def check_connector_name_exists(
         self,
@@ -24506,6 +24873,37 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def kh_scope_sync_ended(self, connector_id: str, generation: int | None = None) -> None:
         await kh_scope.sync_ended(self.client, connector_id, generation)
 
+    async def transaction_timeout_seconds(self) -> float:
+        """The server-side bound the client puts on one explicit transaction (``NEO4J_TRANSACTION_TIMEOUT``); it rolls back in full when exceeded."""
+        return float(getattr(self.client, "_transaction_timeout", 0.0) or 0.0)
+
+    # A keyset page of one record group's records (``get_documents_paginated`` filtered by orgId and recordGroupId, ordered and resumed by id),
+    # which the one-time repository browse migration walks. Without it each page sorts what is left of the group. Built when the migration
+    # starts and dropped when it ends: it is no permanent cost of writing records.
+    _RECORD_GROUP_WALK_INDEX = "record_org_group_id"
+
+    async def ensure_record_group_walk_index(self) -> None:
+        await self.client.execute_query(
+            f"CREATE INDEX {self._RECORD_GROUP_WALK_INDEX} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)")
+        await self.client.execute_query("CALL db.awaitIndex($name, 600)", parameters={"name": self._RECORD_GROUP_WALK_INDEX})
+
+    async def drop_record_group_walk_index(self) -> None:
+        await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")
+
+    async def transaction_memory_cap(self) -> int:
+        """``db.memory.transaction.max`` in bytes (0: unlimited or not readable), read once."""
+        cached = self.__dict__.get("_transaction_cap_bytes")
+        if cached is None:
+            try:
+                rows = await self.client.execute_query(
+                    "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True
+                )
+                cached = parse_byte_size(rows[0]["value"]) if rows else 0
+            except Exception:  # the setting is not readable here: the caller's fallback stands
+                cached = 0
+            self._transaction_cap_bytes = cached
+        return cached
+
     async def kh_scope_mark_changed(self, connector_id: str) -> None:
         await kh_scope.mark_changed(self.client, connector_id)
 
@@ -29122,11 +29520,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Deletion order:
         1. Collect knowledge IDs, delete agent->knowledge relationships
         2. Delete orphaned knowledge nodes (not referenced by other agents)
-        3. Collect toolset IDs and tool IDs, delete toolset->tool relationships
-        4. Delete orphaned tool nodes (not referenced by other toolsets)
-        5. Delete agent->toolset relationships
-        6. Delete orphaned toolset nodes (not referenced by other agents)
-        7. DETACH DELETE the agent node (also removes permission edges and any unexpected relationships)
+        3. Delete agent->toolset relationships, then, for the toolsets no agent links any more, their toolset->tool
+           relationships, the tool nodes no other toolset holds, and the toolsets themselves (one statement)
+        4. The same for MCP servers and their tools
+        5. DETACH DELETE the agent node (also removes permission edges and any unexpected relationships)
 
         Returns:
             Dict with counts of deleted entities
@@ -29187,98 +29584,53 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         f"for agent {agent_id}"
                     )
 
-            # ── Step 3: Collect toolset IDs ──
+            # ── Steps 3-7: Agent->toolset edges, then the toolsets no agent links any more, their tool edges and the tools only
+            # they hold ──
+            # One statement, locked as in step 7b: the last two agents of a toolset deleted at once each see the other's removed
+            # link, so the last cleanup takes the toolset and its tools, and a failed cleanup keeps the links for a retry.
+            # A tool is kept while anything outside the orphaned toolsets links it: another toolset or an MCP server.
             result = await self.client.execute_query(
                 f"""
-                MATCH (:{agent_label} {{id: $agent_id}})-[:{has_toolset_rel}]->(toolset:{toolset_label})
-                RETURN collect(DISTINCT toolset.id) as toolset_ids
-                """,
-                parameters={"agent_id": agent_id},
-                txn_id=transaction
-            )
-            toolset_ids = result[0].get("toolset_ids", []) if result else []
-
-            if toolset_ids:
-                # ── Step 4: Collect tool IDs, then delete toolset->tool edges ──
-                result = await self.client.execute_query(
-                    f"""
-                    MATCH (toolset:{toolset_label})-[tr:{has_tool_rel}]->(tool:{tool_label})
-                    WHERE toolset.id IN $toolset_ids
-                    WITH collect(DISTINCT tool.id) as tid_list, collect(tr) as rels
-                    UNWIND rels as tr
-                    DELETE tr
-                    RETURN tid_list, count(tr) as rel_count
-                    """,
-                    parameters={"toolset_ids": toolset_ids},
-                    txn_id=transaction
-                )
-                tool_ids = []
-                if result:
-                    tool_ids = result[0].get("tid_list", []) or []
-                    edges_deleted += result[0].get("rel_count", 0) or 0
-
-                # ── Step 5: Delete orphaned tool nodes in one query ──
-                if tool_ids:
-                    result = await self.client.execute_query(
-                        f"""
-                        MATCH (tool:{tool_label})
-                        WHERE tool.id IN $isolated_ids
-                        OPTIONAL MATCH (tool)<-[r:{has_tool_rel}]-()
-                        WITH tool, count(r) as remaining
-                        WHERE remaining = 0
-                        DELETE tool
-                        RETURN count(tool) as deleted_count
-                        """,
-                        parameters={"isolated_ids": tool_ids},
-                        txn_id=transaction
-                    )
-                    if result:
-                        tools_deleted = result[0].get("deleted_count", 0) or 0
-
-                    skipped = len(tool_ids) - tools_deleted
-                    if skipped > 0:
-                        self.logger.warning(
-                            f"Skipped {skipped} tool node(s) still referenced by other toolsets "
-                            f"for agent {agent_id}"
-                        )
-
-            # ── Step 6: Delete agent->toolset edges ──
-            result = await self.client.execute_query(
-                f"""
-                MATCH (:{agent_label} {{id: $agent_id}})-[tsr:{has_toolset_rel}]->(:{toolset_label})
-                DELETE tsr
-                RETURN count(tsr) as rel_count
+                OPTIONAL MATCH (:{agent_label} {{id: $agent_id}})-[tsr:{has_toolset_rel}]->(linked:{toolset_label})
+                WITH collect(DISTINCT linked.id) as tsid_list, collect(tsr) as rels
+                FOREACH (x IN rels | DELETE x)
+                WITH tsid_list, size(rels) as agent_rels
+                CALL (tsid_list) {{
+                    MATCH (toolset:{toolset_label})
+                    WHERE toolset.id IN tsid_list
+                    WITH toolset ORDER BY toolset.id
+                    SET toolset.{_MATCH_LOCK} = true
+                    REMOVE toolset.{_MATCH_LOCK}
+                    WITH toolset WHERE NOT EXISTS {{ MATCH (toolset)<-[:{has_toolset_rel}]-() }}
+                    RETURN collect(toolset.id) as orphan_ids
+                }}
+                CALL (orphan_ids) {{
+                    MATCH (orphan:{toolset_label})-[:{has_tool_rel}]->(tool:{tool_label})
+                    WHERE orphan.id IN orphan_ids
+                    WITH DISTINCT tool ORDER BY tool.id
+                    SET tool.{_MATCH_LOCK} = true
+                    REMOVE tool.{_MATCH_LOCK}
+                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<--(other) WHERE NOT (other:{toolset_label} AND other.id IN orphan_ids) }}
+                    WITH tool, COUNT {{ (tool)<-[:{has_tool_rel}]-() }} as links
+                    DETACH DELETE tool
+                    RETURN count(tool) as tool_count, sum(links) as tool_links
+                }}
+                CALL (orphan_ids) {{
+                    MATCH (toolset:{toolset_label})
+                    WHERE toolset.id IN orphan_ids
+                    WITH toolset, COUNT {{ (toolset)-[:{has_tool_rel}]->() }} as links
+                    DETACH DELETE toolset
+                    RETURN count(toolset) as deleted_count, sum(links) as toolset_links
+                }}
+                RETURN agent_rels, deleted_count, tool_count, tool_links + toolset_links as rel_count
                 """,
                 parameters={"agent_id": agent_id},
                 txn_id=transaction
             )
             if result:
-                edges_deleted += result[0].get("rel_count", 0) or 0
-
-            # ── Step 7: Delete orphaned toolset nodes in one query ──
-            if toolset_ids:
-                result = await self.client.execute_query(
-                    f"""
-                    MATCH (toolset:{toolset_label})
-                    WHERE toolset.id IN $isolated_ids
-                    OPTIONAL MATCH (toolset)<-[r:{has_toolset_rel}]-()
-                    WITH toolset, count(r) as remaining
-                    WHERE remaining = 0
-                    DELETE toolset
-                    RETURN count(toolset) as deleted_count
-                    """,
-                    parameters={"isolated_ids": toolset_ids},
-                    txn_id=transaction
-                )
-                if result:
-                    toolsets_deleted = result[0].get("deleted_count", 0) or 0
-
-                skipped = len(toolset_ids) - toolsets_deleted
-                if skipped > 0:
-                    self.logger.warning(
-                        f"Skipped {skipped} toolset node(s) still referenced by other agents "
-                        f"for agent {agent_id}"
-                    )
+                edges_deleted += (result[0].get("agent_rels", 0) or 0) + (result[0].get("rel_count", 0) or 0)
+                toolsets_deleted = result[0].get("deleted_count", 0) or 0
+                tools_deleted += result[0].get("tool_count", 0) or 0
 
             # ── Step 7b: Agent->MCP server edges, then the orphaned MCP servers and their tool nodes ──
             # As the ArangoDB provider deletes them: the agent's DETACH DELETE alone leaves them behind.
@@ -29313,7 +29665,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     WITH DISTINCT tool ORDER BY tool.id
                     SET tool.{_MATCH_LOCK} = true
                     REMOVE tool.{_MATCH_LOCK}
-                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<-[:{mcp_tool_rel}]-(other) WHERE NOT other.id IN orphan_ids }}
+                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<--(other) WHERE NOT (other:{mcp_label} AND other.id IN orphan_ids) }}
                     WITH tool, COUNT {{ (tool)<-[:{mcp_tool_rel}]-() }} as links
                     DETACH DELETE tool
                     RETURN count(tool) as tool_count, sum(links) as tool_links

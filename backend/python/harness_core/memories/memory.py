@@ -49,6 +49,11 @@ class InMemoryMemorySource:
             raise MemoryUnavailable("memory store unavailable")
         return list(self._recalled)
 
+    async def turn_proposals(self) -> Sequence[RecalledMemory]:
+        if self.down:
+            raise MemoryUnavailable("memory store unavailable")
+        return [RecalledMemory(mid, p.scope, p.kind, p.content.strip()) for mid, p in self.proposed.items()]
+
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
         if self.down:
             raise MemoryUnavailable("memory store unavailable")

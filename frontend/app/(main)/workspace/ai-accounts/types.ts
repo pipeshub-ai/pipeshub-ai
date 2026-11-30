@@ -56,6 +56,8 @@ export interface CodingEngineOption {
   kind: string;
   available: boolean;
   reason: string | null;
+  /** Only for an engine not installed here: the release version its image must be built at. */
+  version?: string;
 }
 
 /** The coding-engine pickers' read: the allowed engines, the org's default, the person's choice. */

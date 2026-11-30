@@ -311,6 +311,24 @@ describe('P7.3 memory service (SV)', () => {
       expect((await store.get(ORG, ownFix.memoryId))?.replaces).to.equal(null);
     });
 
+    it('a chain of corrections in one turn retires what the first one replaced', async () => {
+      const april = await seed({ ownerId: 'alice', sessionId: 'ses-taught', content: 'Our fiscal year starts in April.' });
+      pinning([april.memoryId]);
+      const july = await correct(april.memoryId);
+      const june = await service.propose(ORG, RUN.runId, {
+        content: 'Our fiscal year starts in June.',
+        kind: 'fact',
+        scope: 'user',
+        replaces: july.memoryId,
+      });
+      expect(await store.get(ORG, july.memoryId)).to.equal(null);
+      expect((await store.get(ORG, june.memoryId))?.replaces).to.equal(april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(june.memoryId);
+      const admitted = await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice' });
+      expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([june.memoryId]);
+    });
+
     it('once accepted, the old memory is kept for audit and erasure but never recalled or listed as current', async () => {
       const april = await seed({ ownerId: 'alice', sessionId: 'ses-taught', content: 'Our fiscal year starts in April.' });
       pinning([april.memoryId]);
@@ -422,6 +440,18 @@ describe('P7.3 memory service (SV)', () => {
       // The turn's own pending proposal may be corrected from any run of the turn: it is withdrawn.
       await turns.propose(ORG, ROOT.runId, { content: 'Office: Lisbon.', kind: 'fact', scope: 'user', replaces: own.memoryId });
       expect(await store.get(ORG, own.memoryId)).to.equal(null);
+    });
+
+    it('ADR-MEM-02: the turn\'s proposals, its engine child\'s included, are listed to any run of the turn', async () => {
+      expect(await turns.proposedInTurn(ORG, ROOT.runId)).to.deep.equal([]);
+      const fromEngine = await turns.propose(ORG, CHILD.runId, { content: 'Is the CTO of PipesHub.', kind: 'fact', scope: 'user' });
+      const fromLoop = await turns.propose(ORG, ROOT.runId, { content: 'Prefers tables.', kind: 'preference', scope: 'user' });
+      for (const asked of [ROOT.runId, CHILD.runId, GRAND.runId]) {
+        const listed = (await turns.proposedInTurn(ORG, asked)).map((m) => [m.memoryId, m.content]).sort();
+        expect(listed, asked).to.deep.equal(
+          [[fromEngine.memoryId, 'Is the CTO of PipesHub.'], [fromLoop.memoryId, 'Prefers tables.']].sort(),
+        );
+      }
     });
   });
 

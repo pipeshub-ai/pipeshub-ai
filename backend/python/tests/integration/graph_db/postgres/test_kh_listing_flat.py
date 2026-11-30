@@ -318,6 +318,53 @@ async def folder_arrow(p, org: str, granted: list[str]) -> bool:
 
 
 @pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
+async def test_an_arrow_the_check_decides_asks_about_one_readable_child_not_the_whole_sample(pg_db, monkeypatch, served) -> None:
+    """Too many classes for the page (CLASS_MAX), so the access check decides the folders' children. ``all`` reads every child, ``last`` its last one only, ``none`` none of
+    them: the arrows are on, on, off, and the check is asked about one child of ``all`` (its first is readable), then about the rest of the others' samples only."""
+    p, org = prov(pg_db), new_org()
+    kids = {"all": 12, "last": 12, "none": 12}
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": "g1", "groupName": "G", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([*({"_key": f, "recordName": f, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR", "mimeType": "application/vnd.folder"}
+                                      for f in kids),
+                                    *({"_key": f"{f}{i:02d}", "recordName": f"{f}{i:02d}", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}
+                                      for f, n in kids.items() for i in range(n))], "records")
+        await p.batch_create_edges([edge(f, "records", f"{f}{i:02d}", "records", relationshipType="PARENT_CHILD") for f, n in kids.items() for i in range(n)], "nodeRelations")
+        await p.batch_create_edges([edge(k, "records", "g1", "recordGroups") for f, n in kids.items() for k in (f, *(f"{f}{i:02d}" for i in range(n)))], "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        granted = [*kids, *(f"all{i:02d}" for i in range(12)), "last11"]
+        await p.batch_create_edges([edge("u1", "users", i, "records", type="USER", role="READER") for i in granted], "permission")
+    await flip(pg_db, org)
+    if not served:
+        await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    asked: list[str] = []
+    inside: list[bool] = []
+    real_check, real_arrows = kh_listing.access_sql.accessible_rows, kh_listing.KhListingMixin._kh_arrows_read
+
+    async def check(tx, o, ids, vrids, access) -> object:
+        if inside:
+            asked.extend(ids)
+        return await real_check(tx, o, ids, vrids, access)
+
+    async def arrows(self, *a, **kw) -> object:
+        inside.append(True)
+        try:
+            return await real_arrows(self, *a, **kw)
+        finally:
+            inside.pop()
+    monkeypatch.setattr(kh_listing.access_sql, "accessible_rows", check)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_arrows_read", arrows)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50)
+    assert {r["id"]: r["hasChildren"] for r in page["rows"] if r["id"] in kids} == {"all": True, "last": True, "none": False}, page["rows"]
+    # all00 alone for ``all``; every child of ``last`` and ``none`` (their first is not readable), each once
+    assert sorted(asked) == sorted(["all00", *(f"{f}{i:02d}" for f in ("last", "none") for i in range(12))]), asked
+
+
+@pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
 async def test_a_folder_whose_only_readable_child_is_the_twenty_first_shows_its_arrow(pg_db, served) -> None:
     p, org = prov(pg_db), new_org()
     await seed_folder(p, pg_db, org, 25, readable_kids=["c0024"])
@@ -406,11 +453,21 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
         statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
                        ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
+        statements += [("count", kgl.count_sql("", "$4", "$5", "$6", "$7"), [org, app_sk, 10_001, [1, 2], [3], ["x"], []]),
+                       ("count by key", kgl.count_sql("", "$4", "$5", "$6", "$7", by_sk=True), [org, app_sk, 10_001, [1, 2], [3], [app_sk + 1], []])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")      # a statement with an index it can use has a plan without a scan, whatever the size of the tables the planner is guessing at
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
             assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
+            if name.startswith("count"):      # a range of records_list_class per class met without the row's grant, the viewer's grants by their keys: never a walk of the connector
+                reads = plan_gate.scans(plan, "records")
+                loose = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not (plan_gate.keyed(n, r"app_sk = .*class_id = ", "records_list_class")
+                                                                                          or plan_gate.keyed(n, r"\bid >= ", "records_id") or plan_gate.keyed(n, r"\bsk >= ", "records_pkey"))]
+                assert len(reads) >= 2 and not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
+                # a class list as an index or bitmap condition is the plan that probed every class per row (a BitmapOr over the list): each class is its own range
+                listed = [n.get("Index Cond", "") + n.get("Recheck Cond", "") for n in _nodes(plan) if "class_id = ANY" in n.get("Index Cond", "") + n.get("Recheck Cond", "")]
+                assert not listed, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {listed}"
             if name.startswith("scoped"):      # a class test inside the read must not turn it into a read of the class across the organisation
                 loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = |org_id = .*app_sk = ")
                 assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
@@ -795,7 +852,7 @@ async def test_a_connectors_classes_are_decided_from_a_row_of_classes_and_a_row_
 
     async def go(tx) -> tuple[dict, int]:
         c = Counted(tx)
-        return await kh_listing.class_sets(c, org, app_sk, granted), c.rows
+        return await kh_listing.class_sets(c, org, app_sk, kh_listing.KhGrants(held=frozenset(granted)), app_id="app1"), c.rows
     with ctx(org):
         sets, rows = await pg_db.run(go)
     assert sets["plain"] == {c for c, v in want.items() if v and v[0]}
@@ -814,13 +871,13 @@ async def test_a_change_to_the_whole_connector_that_commits_after_the_check_is_n
                  "WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org, secrets.token_bytes(16))
     real, fired = kg_read.class_verdicts, []
 
-    async def change_commits_now(tx, o, found, granted) -> object:
+    async def change_commits_now(tx, o, found, granted, **kw) -> object:
         if not fired:
             fired.append(True)
             await _admin("INSERT INTO kg.restamp_queue (org_id, id, app_sk, kind, reason, fenced, enqueued_ms) SELECT $1, 990002, k.sk, 'app', 'test', true, 0 FROM kg.node_keys k "
                          "WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
             await _admin("UPDATE kg.records SET class_id = 990001 WHERE org_id = $1 AND id = 'r0010' AND coll = 3", org)
-        return await real(tx, o, found, granted)
+        return await real(tx, o, found, granted, **kw)
     monkeypatch.setattr(kg_read, "class_verdicts", change_commits_now)
     readable = [f"r{i:04d}" for i in range(7)]
     with ctx(org):

@@ -8,7 +8,10 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +40,9 @@ FNS = vetted.load_all([CORE, RETRIEVAL, PLATFORM, IDENTITY, FIXTURE])
 FNS.update(vetted.load_all([GRAPH, KG]))
 ALL = [f for f in FNS.values() if f.schema not in ("graph", "kg")]
 IDS = [f.qualified for f in ALL]
+# the catalog agreement check also reads the manifests of the build's own extra locations, which a database it migrated holds
+# (none in a core build); the generated suite above stays on the core and fixture functions
+FNS.update(vetted.load_all(vetted.manifest_files()))
 DB_NAME = "t_vetted"
 
 SCHEMA_SQL = f"""
@@ -80,7 +86,7 @@ GRANT SELECT ON kt.notes, kt.secrets TO pipeshub_node;                          
 GRANT USAGE ON SCHEMA kt, ku TO pipeshub_app, pipeshub_jobs, pipeshub_node_login, pipeshub_jobs;
 GRANT USAGE ON SCHEMA kt TO pipeshub_connectors_login;
 RESET ROLE;
-GRANT TEMPORARY ON DATABASE {DB_NAME} TO pipeshub_node, pipeshub_node_login, pipeshub_indexing, pipeshub_indexing_login, pipeshub_connectors, pipeshub_connectors_login;   -- writers that COPY through temp tables (the shadowing check makes one)
+GRANT TEMPORARY ON DATABASE {DB_NAME} TO pipeshub_node, pipeshub_node_login, pipeshub_indexing, pipeshub_indexing_login, pipeshub_connectors, pipeshub_connectors_login, pipeshub_import;   -- writers that COPY through temp tables (the shadowing check makes one)
 INSERT INTO kt.secrets VALUES ('{ORG_B}', 's1', 'top secret of B'), ('{ORG_A}', 's1', 'secret of A');
 """
 
@@ -138,6 +144,28 @@ def rows(cur) -> list[list]:
     return [list(r) for r in cur.fetchall()]
 
 
+IMPORTER = "pipeshub_import"
+
+
+@contextmanager
+def login_as(t: OrgDb, role: str, direct: bool = False):
+    """A service's login: pooled, or (``direct``) a fresh backend. The import role is its own login, enabled only for a document
+    copy (bootstrap_roles), so it is enabled for this connection alone and reached directly (the pooler has no entry for it)."""
+    if role != IMPORTER:
+        with (psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=f"{role}_login", dbname=t.name) if direct
+              else t.pooled(role.removeprefix("pipeshub_"))) as c:
+            yield c
+        return
+    with t.admin() as a:
+        a.execute(f"ALTER ROLE {IMPORTER} LOGIN")
+    try:
+        with psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=IMPORTER, dbname=t.name) as c:
+            yield c
+    finally:
+        with t.admin() as a:
+            a.execute(f"ALTER ROLE {IMPORTER} NOLOGIN")
+
+
 def role_of(fn: vetted.Fn) -> str:
     return fn.writer or "pipeshub_node"
 
@@ -146,7 +174,7 @@ def invoke(t: OrgDb, fn: vetted.Fn, as_org: str | None, args: list, role: str | 
     """What a service does: one pooled transaction, role and org set, then the call."""
     role = role or role_of(fn)
     notes: list[str] = []
-    with t.pooled(role.removeprefix("pipeshub_")) as c, uow(c, role, as_org, user=fn.test.get("user")):
+    with login_as(t, role) as c, uow(c, role, as_org, user=fn.test.get("user")):
         c.add_notice_handler(lambda d: notes.append(d.message_primary or ""))
         got = rows(c.execute(call_sql(fn, len(args)), args))
     assert not notes, f"{fn.qualified} sent notices to the caller: {notes}"          # a notice is a side channel for values of other orgs
@@ -309,7 +337,7 @@ def check_shadowing(t, fn) -> list[str]:
         role = role_of(fn)
         seed(t, fn)         # a write that changes what it reads (a promotion) answers differently the second time: start from the needle again
         # a fresh backend, not a pooled one: a plan cached by an earlier call would hide the shadowing
-        with psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=f"{role}_login", dbname=t.name) as c, uow(c, role, ORG_B, user=fn.test.get("user")):
+        with login_as(t, role, direct=True) as c, uow(c, role, ORG_B, user=fn.test.get("user")):
             c.execute(f'CREATE TEMP TABLE "{short}" ({ddl}) ON COMMIT DROP')
             c.execute(f'INSERT INTO pg_temp."{short}" VALUES ({", ".join(["%s"] * len(cols))})', vals)
             c.execute(f'GRANT ALL ON pg_temp."{short}" TO PUBLIC')           # the attacker owns it: the vetted owner may read it too
@@ -793,6 +821,23 @@ def test_an_extending_entry_must_keep_the_frozen_shape(tmp_path):
         write(**kw)
         with pytest.raises(vetted.ManifestError, match=why):
             vetted.load_all([CORE, ext])
+
+
+def test_the_catalog_checks_read_the_manifests_of_the_builds_extra_locations(tmp_path):
+    """FNS, what the catalog checks compare a migrated database with, takes the manifest of every extra location the edition file
+    lists (a build's database holds those functions too); FNS is built at import, so a fresh interpreter reads it."""
+    loc = tmp_path / "loc"
+    (loc / "vetted").mkdir(parents=True)
+    (loc / "vetted" / "manifest.yaml").write_text(yaml.safe_dump({"functions": [{
+        "name": "kernel.org_parent_ids", "class": "read", "scope": "helper", "extends": True, "returns": "text[]", "body": "RETURN '{}';",
+        "args": [{"name": "p_org", "type": "text"}]}]}))
+    edition = tmp_path / "edition.py"
+    edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(loc)]!r}\n")
+    probe = "from db.tests import test_vetted as t; print(t.FNS['kernel.org_parent_ids(text)'].source)"
+    r = subprocess.run([sys.executable, "-c", probe], cwd=BACKEND, capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(BACKEND), "PIPESHUB_EDITION_FILE": str(edition)})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == str(loc / "vetted" / "manifest.yaml")
 
 
 def test_the_lint_reads_generated_function_files():

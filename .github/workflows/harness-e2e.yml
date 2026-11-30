@@ -118,7 +118,7 @@ jobs:
 
       - name: Pull the stack's images and build the sandbox image
         run: |
-          for image in python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.15.5 mongo:8.0.17 redis:7.4.12-bookworm "$E2E_PLAYWRIGHT_IMAGE"; do
+          for image in python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.20.2 mongo:8.0.17 redis:7.4.12-bookworm "$E2E_PLAYWRIGHT_IMAGE"; do
             docker pull "$image"
           done
           SANDBOX_DOCKER_IMAGE="$E2E_SANDBOX_IMAGE" docker compose --file deployment/docker-compose/docker-compose.yml \
@@ -153,6 +153,7 @@ jobs:
 
       - name: Upload JUnit, traces and the stack's logs
         if: always()
+        continue-on-error: true  # diagnostics only: a full artifact store must not fail a run whose tests passed
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: harness-e2e-${{ matrix.lane }}
@@ -243,13 +244,15 @@ jobs:
 
       - name: Pull the stacks' images and build the sandbox and engine images
         run: |
-          for image in python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.15.5 mongo:8.0.17 redis:7.4.12-bookworm \
+          for image in python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.20.2 mongo:8.0.17 redis:7.4.12-bookworm \
                        arangodb:3.12.4 apache/kafka:3.9.1 quay.io/coreos/etcd:v3.5.17 "$E2E_PLAYWRIGHT_IMAGE"; do
             docker pull "$image"
           done
           SANDBOX_DOCKER_IMAGE="$E2E_SANDBOX_IMAGE" docker compose --file deployment/docker-compose/docker-compose.yml \
             --profile sandbox build sandbox-image
-          for engine in opencode codex claude-code; do sh "deployment/sandbox-images/$engine/build.sh"; done
+          # Claude Code is built only from the admin's own binary (D29: nothing downloads it), which CI never has;
+          # its rows are reported blocked (rows.py `_engine_on_host`).
+          for engine in opencode codex; do sh "deployment/sandbox-images/$engine/build.sh"; done
 
       - name: Start a MongoDB replica set and Redis
         run: |
@@ -270,6 +273,7 @@ jobs:
 
       - name: Upload the row results, JUnit and the stacks' logs
         if: always()
+        continue-on-error: true  # diagnostics only: a full artifact store must not fail a run whose tests passed
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: harness-e2e-matrix
