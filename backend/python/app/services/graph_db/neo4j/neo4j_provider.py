@@ -1213,6 +1213,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._parked_flag_ready = False
         self._reason_index_retired = False
         self._backfilled_at: int | None = None
+        self._reason_index_checked_until = 0.0
         self._unique_id_verified: set[str] = set()
 
 
@@ -2097,15 +2098,23 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
 
     async def _reason_index_gone(self) -> bool:
-        """Whether the reason-keyed parked index has been retired (and so no read may name it). Remembered once seen: a retirement is not undone
-        by this process."""
+        """Whether the reason-keyed parked index has been retired (and so no read may name it): it is absent and its replacement, the flag's
+        index, is ONLINE. Only a retirement latches (a manual drop, or a store before ``ensure_schema``, has no online flag index and does
+        not). While it is not retired the answer is kept for 30 s, so a walk of many pages asks once; a failed ask keeps the last answer."""
         if self._reason_index_retired:
             return True
+        now = time.monotonic()
+        if now < self._reason_index_checked_until:
+            return False
         try:
-            rows = await self.client.execute_query("SHOW INDEXES YIELD name WHERE name = 'record_parked_while_off' RETURN name")
+            rows = await self.client.execute_query(
+                "SHOW INDEXES YIELD name, state WHERE name IN ['record_parked_while_off', 'record_parked_flag'] RETURN name, state")
         except Exception:
             return False
-        self._reason_index_retired = not rows
+        state = {r["name"]: r["state"] for r in rows or []}
+        self._reason_index_retired = "record_parked_while_off" not in state and state.get("record_parked_flag") == "ONLINE"
+        if not self._reason_index_retired:
+            self._reason_index_checked_until = now + 30.0
         return self._reason_index_retired
 
     async def _parked_flag_in_use(self) -> bool:

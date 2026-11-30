@@ -636,3 +636,32 @@ async def test_an_older_member_that_stays_up_after_the_retirement_costs_one_back
     finally:
         neo._backfill_parked_flag = real
         await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_the_retired_check_is_asked_once_per_window_and_only_a_retirement_latches(neo: Neo4jProvider) -> None:
+    neo.fleet_verdict = UnknownFleet()
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    asks = 0
+    real = neo.client.execute_query
+
+    async def counting(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        nonlocal asks
+        asks += query.startswith("SHOW INDEXES YIELD name, state WHERE name IN")
+        return await real(query, *a, **k)
+
+    neo.client.execute_query = counting
+    try:
+        neo._reason_index_retired, neo._reason_index_checked_until = False, 0.0
+        for _ in range(6):
+            assert not await neo._reason_index_gone()
+        assert asks == 1, "six pages under an unretired index ask once"
+        # a manual drop of the reason index with no online replacement does not latch
+        await real("DROP INDEX record_parked_flag IF EXISTS")
+        await real("DROP INDEX record_parked_while_off IF EXISTS")
+        neo._reason_index_checked_until = 0.0
+        assert not await neo._reason_index_gone() and not neo._reason_index_retired
+    finally:
+        neo.client.execute_query = real
+        neo.fleet_verdict = UnknownFleet()
+        await neo.ensure_schema()
