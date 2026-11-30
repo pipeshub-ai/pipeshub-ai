@@ -1326,7 +1326,7 @@ eq "and builds nothing" "$(cat "$BUILD_LOG")" ""
 contains "it says the image is there" "$OUT" "pxh-claude-code-tools:${CC_OLD}-ph1 is already on this Docker host"
 cp "$CC_VERSIONS/$CC_OLD" "$WORK/claude-copy"
 : >"$BUILD_LOG"; : >"$STATE/images"
-(cd "$WORK" && run_install --add-claude-code claude-copy)
+run_install --add-claude-code claude-copy
 eq "a relative PATH is read from where the installer runs" "$RC" "0"
 contains "a copy not named as a version is known by its digest" "$OUT" "is Claude Code ${CC_OLD}"
 

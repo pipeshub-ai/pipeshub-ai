@@ -136,7 +136,7 @@ Claude Code has one row per version this release accepts; you need the image of 
 `claude` binary is, and new conversations use the newest one present.
 
 On a connected host with the same CPU architecture, build each engine you will run
-(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`, or build it with `./install.sh --add-claude-code PATH`, which checks the binary against the accepted versions first,
+(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`, or, on a host that already runs PipesHub (it needs that install's `.env`), with `./install.sh --add-claude-code PATH`, which checks the binary against the accepted versions first;
 and `--asset PATH` takes a release download you carried in), save them, and load them on the Docker host the
 broker uses:
 

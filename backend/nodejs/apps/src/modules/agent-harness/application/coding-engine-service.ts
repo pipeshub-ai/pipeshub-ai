@@ -80,13 +80,16 @@ export const ENGINE_PROFILE_UNTRUSTED = 'engine_profile_untrusted';
 export const ENGINE_PROFILE_UNTRUSTED_MESSAGE =
   "This engine's profile isn't signed for this deployment";
 /** Not a setting anyone can change in the app: the server has no image for it, which its operator builds. */
-export const ENGINE_NOT_INSTALLED_MESSAGE =
-  "This coding engine isn't installed on this server. It isn't a setting: whoever runs the server installs it with deployment/sandbox-images/engine-build.sh and the engine's name";
+const ENGINE_NOT_INSTALLED_LEAD =
+  "This coding engine isn't installed on this server.";
+
+export const ENGINE_NOT_INSTALLED_MESSAGE = `${ENGINE_NOT_INSTALLED_LEAD} It isn't a setting: whoever runs the server installs it with deployment/sandbox-images/engine-build.sh and the engine's name`;
 
 /**
  * Claude Code's image cannot be pulled: it is built from the admin's own `claude` binary at one of the versions the
  * release accepts (CC-VERSIONS), so the message names the newest, any other accepted one, and the installer step
- * that builds it.
+ * that builds it. `releases` holds only the versions the org's ceiling admits: building one it refuses would not
+ * bring the engine back for that org.
  */
 export function engineNotInstalledMessage(
   engine: { kind: string; version: string },
@@ -100,7 +103,7 @@ export function engineNotInstalledMessage(
     )
     .map((p) => p.engine.version);
   const also = others.length > 0 ? ` (or ${others.join(', ')})` : '';
-  return `This coding engine isn't installed on this server. Needs Claude Code ${engine.version}${also}, built from your own claude binary — run ./install.sh --add-claude-code on the server (deployment/sandbox-images/claude-code/build.sh)`;
+  return `${ENGINE_NOT_INSTALLED_LEAD} Needs Claude Code ${engine.version}${also}, built from your own claude binary — run ./install.sh --add-claude-code on the server (deployment/sandbox-images/claude-code/build.sh)`;
 }
 
 /** What the coding-engine pickers show (the `CodingEngineView` contract). */
@@ -201,12 +204,10 @@ export class CodingEngineService {
    * sees what to fix: not installed, it is no choice to grey out but absent, also while the broker cannot be asked.
    */
   async engines(orgId: string): Promise<CodingEngineOption[]> {
-    const allowed = this.allowed(
-      await this.ceiling(orgId),
-      await this.releasesHere(),
-    );
+    const ceiling = await this.ceiling(orgId);
+    const allowed = this.allowed(ceiling, await this.releasesHere());
     const [refusals, missing, untrusted] = await Promise.all([
-      this.refusals(orgId, allowed),
+      this.refusals(orgId, allowed, ceiling),
       this.knownMissing(),
       this.untrustedProfiles(),
     ]);
@@ -220,9 +221,7 @@ export class CodingEngineService {
         ...(refusal === null
           ? { available: true }
           : { available: false, reason: reasonOf(refusal) }),
-        ...(notInstalled(refusal, profile, this.releases)
-          ? { version: profile.engine.version }
-          : {}),
+        ...(notInstalled(refusal) ? { version: profile.engine.version } : {}),
       };
     });
   }
@@ -615,8 +614,9 @@ export class CodingEngineService {
    * `ENGINE_UNAVAILABLE`, or the vendor rule's code.
    */
   async assertUsable(orgId: string, kind: string): Promise<void> {
+    const ceiling = await this.ceiling(orgId);
     const decision = resolveEngineProfile(
-      { org: await this.ceiling(orgId), agent: { engines: [kind] } },
+      { org: ceiling, agent: { engines: [kind] } },
       await this.releasesHere(),
       acpOptInOf(this.options.ceilings),
     );
@@ -624,7 +624,7 @@ export class CodingEngineService {
       throw new HarnessEngineProfileRefusedError(decision.refusal);
     }
     const refusal =
-      (await this.refusals(orgId, [decision.profile])).get(
+      (await this.refusals(orgId, [decision.profile], ceiling)).get(
         decision.profile.engine.kind,
       ) ?? null;
     if (refusal !== null) throw refusal;
@@ -803,6 +803,7 @@ export class CodingEngineService {
   private async refusals(
     orgId: string,
     profiles: readonly PinnedEngineProfile[],
+    ceiling: unknown,
   ): Promise<Map<string, Refusal>> {
     const kinds = profiles.map((p) => p.engine.kind);
     const [sandboxMissing, runsOff, missing, untrusted, modes, access] =
@@ -839,7 +840,10 @@ export class CodingEngineService {
       if (missing.has(engineRef(profile.engine))) {
         return new HarnessConflictError(
           'ENGINE_UNAVAILABLE',
-          engineNotInstalledMessage(profile.engine, this.releases),
+          engineNotInstalledMessage(
+            profile.engine,
+            this.admittedVersions(ceiling, profile.engine.kind),
+          ),
         );
       }
       if (modes !== null && !offersFloor(modes, profile.isolationMin)) {
@@ -883,6 +887,22 @@ export class CodingEngineService {
     } catch {
       return null;
     }
+  }
+
+  /** The listed versions of `kind` the org's ceiling admits, each named by its exact version. */
+  private admittedVersions(
+    ceiling: unknown,
+    kind: string,
+  ): PinnedEngineProfile[] {
+    return this.releases.filter(
+      (release) =>
+        release.engine.kind === kind &&
+        resolveEngineProfile(
+          { org: ceiling, agent: { engines: [engineRef(release.engine)] } },
+          this.releases,
+          acpOptInOf(this.options.ceilings),
+        ).refusal === null,
+    );
   }
 
   /** The releases with an admin-supplied engine's built versions first (CC-VERSIONS), as admission orders them. */
@@ -958,15 +978,11 @@ function reasonOf(refusal: Exclude<Refusal, null>): {
 }
 
 /** The engine was refused because the server has no image for it, so the picker can say which version to build. */
-function notInstalled(
-  refusal: Refusal,
-  profile: PinnedEngineProfile,
-  releases: readonly PinnedEngineProfile[],
-): boolean {
+function notInstalled(refusal: Refusal): boolean {
   return (
     refusal instanceof HarnessConflictError &&
     refusal.code === 'ENGINE_UNAVAILABLE' &&
-    refusal.message === engineNotInstalledMessage(profile.engine, releases)
+    refusal.message.startsWith(ENGINE_NOT_INSTALLED_LEAD)
   );
 }
 

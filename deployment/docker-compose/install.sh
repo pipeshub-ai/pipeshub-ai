@@ -107,7 +107,7 @@ die()     { error "$*"; exit 1; }
 # ── constants ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Where the installer was run from: a relative path an option names is read from there.
-INVOKED_DIR="$PWD"
+INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"

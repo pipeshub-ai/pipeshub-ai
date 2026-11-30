@@ -701,6 +701,13 @@ def test_ccv_the_layer_scan_takes_the_first_accepted_claude_code_image_on_this_h
     (images / "claude-code").mkdir(parents=True)
     shutil.copy(DEBIAN_SCAN, images / "debian-layer-scan.sh")
     (images / "claude-code" / "Dockerfile").write_text("ARG DEBIAN=debian:test\n")
+    scanned_as = tmp_path / "scanned-as"
+    scripts = tmp_path / "scripts" / "engines"
+    scripts.mkdir(parents=True)
+    (scripts / "debian_manifest.py").write_text("")
+    (scripts / "licence_scan.py").write_text(
+        f"import sys\nopen({str(scanned_as)!r}, 'w').write(sys.argv[2])\n"
+    )
     package = tmp_path / "backend" / "python" / "harness_engines"
     package.mkdir(parents=True)
     entries = [
@@ -719,12 +726,16 @@ def test_ccv_the_layer_scan_takes_the_first_accepted_claude_code_image_on_this_h
     )
     stub.chmod(0o755)
     env = {**os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}", "PRESENT": present}
-    subprocess.run(
+    done = subprocess.run(
         ["sh", str(images / "debian-layer-scan.sh"), "claude_code", str(tmp_path / "out")],
         capture_output=True, text=True, check=False, timeout=30, env=env,
     )
+    assert done.returncode == 0, done.stderr
     runs = [line for line in log.read_text().splitlines() if line.startswith("run ")]
-    assert runs and all(f"pxh-claude-code-tools:{scanned}-ph7" in line for line in runs[1:]), runs
+    scans = [line for line in runs if "pxh-claude-code-tools:" in line]
+    assert scans, runs
+    assert all(f"pxh-claude-code-tools:{scanned}-ph7" in line for line in scans), scans
+    assert scanned_as.read_text() == f"{scanned}-pipeshub-layers"
 
 
 def test_ls12_the_github_api_gets_the_token_and_no_other_host_does() -> None:

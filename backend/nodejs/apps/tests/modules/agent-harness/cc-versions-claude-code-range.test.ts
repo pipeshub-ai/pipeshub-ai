@@ -105,6 +105,7 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
   let store: InMemoryExecutionStore;
   let execution: ExecutionService;
   let preferences: InMemoryCodingEnginePreferences;
+  let ceilings: FakeEngineCeilings;
   let lines: Array<[string, Record<string, unknown> | undefined]>;
 
   const logger: HarnessLogger = {
@@ -116,7 +117,7 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
 
   const engines = () =>
     new CodingEngineService({
-      ceilings: new FakeEngineCeilings(),
+      ceilings,
       access: { engineRefusals: async () => new Map(), signInsCarried: async () => true },
       preferences,
       transaction: testControlPlane(),
@@ -187,6 +188,7 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
     missing = new Set();
     store = new InMemoryExecutionStore({ now: () => now });
     preferences = new InMemoryCodingEnginePreferences();
+    ceilings = new FakeEngineCeilings();
     execution = new ExecutionService({
       store,
       journal: store.journal,
@@ -259,5 +261,17 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
       `This coding engine isn't installed on this server. Needs Claude Code ${NEW} (or ${OLD}), built from your own claude binary — run ./install.sh --add-claude-code on the server (deployment/sandbox-images/claude-code/build.sh)`,
     );
     expect((refused as Error).message).to.equal(engineNotInstalledMessage(CLAUDE.engine, RANGE));
+  });
+
+  it('CCV-8: a ceiling that admits only the newest version names no other one to build', async () => {
+    missing = new Set([ref('claude_code', NEW), ref('claude_code', OLD)]);
+    const service = engines();
+    await ceilings.write(ORG, { engines: [`claude_code@${NEW}`] });
+    const refused = await service.setChoice(ORG, USER, 'claude_code').catch((error: unknown) => error);
+    expect((refused as HarnessConflictError).code).to.equal('ENGINE_UNAVAILABLE');
+    expect((refused as Error).message).to.include(`Needs Claude Code ${NEW},`);
+    expect((refused as Error).message).not.to.include(OLD);
+    const view = await service.view(ORG, USER);
+    expect(view.engines.find((e) => e.kind === 'claude_code')?.version).to.equal(NEW);
   });
 });

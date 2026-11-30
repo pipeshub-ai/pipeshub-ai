@@ -146,6 +146,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/engine-profiles.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/up01-engine-versions.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/engine-profile-pinning.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/cc-versions-claude-code-range.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/approvals-parity.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/narrow-only.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/child-runs-engine-authority.test.ts",
