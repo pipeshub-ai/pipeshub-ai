@@ -2157,7 +2157,7 @@ class TestIndexingHealthCheck:
         assert body["status"] == "healthy"
         assert body["timestamp"] == 1234567890
 
-    async def test_health_check_reports_graph_call_aggregates(self):
+    async def test_health_check_reports_graph_call_aggregates(self) -> None:
         """``graph_calls``: per statement count, percentiles and the server/pool/client split."""
         import json
 

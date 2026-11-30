@@ -856,7 +856,7 @@ class Neo4jClient:
             async def run() -> list[dict[str, Any]]:
                 # Serialize access to the session to prevent concurrent operations
                 async with lock or nullcontext():
-                    return await self._run_and_read(runner, statement, parameters, plain)
+                    return await self._run_and_read(runner, statement, parameters, plain=plain)
 
             if marked:
                 self._bulk_in_txn[txn_id] = marked
@@ -892,7 +892,7 @@ class Neo4jClient:
                     )
 
     async def _run_and_read(
-        self, runner: Any, statement: Any, parameters: dict[str, Any], plain: bool,  # noqa: ANN401
+        self, runner: Any, statement: Any, parameters: dict[str, Any], *, plain: bool,  # noqa: ANN401
     ) -> list[dict[str, Any]]:
         """One statement on a session or transaction, its rows read; the server's figures go to the call being measured."""
         call = graph_call_metrics.current_call()
@@ -922,7 +922,7 @@ class Neo4jClient:
         async def run() -> list[dict[str, Any]]:
             async with self.driver.session(database=self.database) as session:
                 statement = Query(query, timeout=timeout) if timeout is not None else query
-                return await self._run_and_read(session, statement, parameters, plain)
+                return await self._run_and_read(session, statement, parameters, plain=plain)
 
         try:
             once = COMMITS_IN_BATCHES.search(query)

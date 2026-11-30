@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -41,7 +42,7 @@ async def _ok() -> list:
     return [{"a": 1}, {"a": 2}]
 
 
-def _sink_file(tmp_path, monkeypatch):
+def _sink_file(tmp_path, monkeypatch) -> Path:
     """The sink path a process writes: the configured name with its pid before the extension."""
     monkeypatch.setenv("GRAPH_CALL_METRICS_SINK", str(tmp_path / "calls.jsonl"))
     return tmp_path / f"calls.{os.getpid()}.jsonl"

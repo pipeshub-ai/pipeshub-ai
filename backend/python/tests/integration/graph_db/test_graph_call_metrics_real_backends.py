@@ -112,14 +112,14 @@ async def test_provider_method_names_the_statement(backend) -> None:  # T1
     await provider.get_document(people[0]["_key"], PEOPLE)
     names = [r["statement"] for r in gcm.snapshot(1000)["statements"]]
     assert any(s.endswith("get_document") for s in names), names
-    assert not any(s.endswith(".execute_query") or s.endswith(".execute_aql") for s in names), names
+    assert not any(s.endswith((".execute_query", ".execute_aql")) for s in names), names
 
 
 async def test_failing_statement_records_an_error_and_raises_unchanged(backend) -> None:  # T5
     name, provider = backend
     bad = ("MATCH (u:Person) WHERE u.email = $email RETRN u" if name == "neo4j"
            else f"FOR u IN {PEOPLE} FILTER u.email == @email RETRN u")
-    with pytest.raises(Exception) as raised:  # noqa: B017, PT011 (the driver's own type differs per backend)
+    with pytest.raises(Exception) as raised:  # the driver's own type differs per backend
         await _query(name, provider, bad, {"email": "SECRET-VALUE@example.com"})
     assert raised.type.__name__ not in ("RuntimeError",)
     (row,) = _rows("._query")
