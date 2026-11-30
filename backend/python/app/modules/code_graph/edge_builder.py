@@ -475,7 +475,9 @@ class _BindingMap(dict[str, Any]):
                 readers.add(reader)
         found = super().get(key, _ABSENT)
         if found is _ABSENT and self.backing is not None:
-            found = self.backing.get(key, _ABSENT)
+            found = self.backing[key]           # a table: None is absent (``_ABSENT`` is for the dict above)
+            if found is None:
+                found = _ABSENT
         return default if found is _ABSENT else found
 
 
@@ -487,7 +489,9 @@ class _BackedDict(dict[str, Any]):
     def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
         found = super().get(key, _ABSENT)
         if found is _ABSENT and self.backing is not None:
-            found = self.backing.get(key, _ABSENT)
+            found = self.backing[key]           # a table: None is absent (``_ABSENT`` is for the dict above)
+            if found is None:
+                found = _ABSENT
         return default if found is _ABSENT else found
 
 
@@ -2963,12 +2967,12 @@ class _Builder:
             f"{owner.name}.{row.name}=>" in self._types(row.record_id)
 
     @staticmethod
-    def _endpoint_live(key: str, live_blocks: set[str], live_records: set[str]) -> bool:
+    def _endpoint_live(key: str, live_blocks: Any, live_records: Any) -> bool:  # noqa: ANN401 -- tables of the index
         collection, _, ident = key.partition("/")
         if collection == CollectionNames.BLOCKS.value:
-            return ident in live_blocks
+            return live_blocks[ident] is not None
         if collection == CollectionNames.RECORDS.value:
-            return ident in live_records
+            return live_records[ident] is not None
         return False
 
 

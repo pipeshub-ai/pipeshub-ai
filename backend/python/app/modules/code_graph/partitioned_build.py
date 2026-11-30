@@ -25,7 +25,7 @@ from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.repo_globals import RepoGlobals, take_repo_globals
 from app.modules.code_graph.symbol_index import SymbolIndex
-from app.modules.code_graph.symbol_store import live_size
+from app.modules.code_graph.symbol_store import Table, live_size
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -54,7 +54,7 @@ class BindingStore(Protocol):
 
 @dataclass
 class MemoryBindingStore:
-    maps: dict[str, dict[str, object]] = field(default_factory=lambda: {m: {} for m in BINDING_MAPS})
+    maps: dict[str, dict[str, object]] = field(default_factory=lambda: {m: Table() for m in BINDING_MAPS})
 
     def put(self, file_path: str, maps: dict[str, object]) -> None:
         for name, value in maps.items():

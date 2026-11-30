@@ -152,7 +152,7 @@ class ImportResolution:
         for table, suffix in ((self._modules_by_suffix, f"/{rel}.py"),
                               (self._packages_by_suffix, f"/{rel}/__init__.py")):
             matches = [
-                p for p in table.get(rel, ())
+                p for p in (table[rel] or ())
                 if self._is_source_root(p[: -len(suffix)])
             ]
             if len(matches) == 1:
