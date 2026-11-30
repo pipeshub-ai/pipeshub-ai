@@ -184,6 +184,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'pageFlatEnvelopes',
   'resolveClient',
   'resolveCodeOrg',
+  'resolveDeviceOrg',
   'resolveRefresh',
   'resolveRefreshOrg',
   'resolveToken',
