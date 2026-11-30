@@ -122,3 +122,69 @@ def test_the_wait_before_the_next_attempt_is_jittered_within_bounds(draw: float)
     for _ in range(40):
         backoff.failed("c")
     assert 450.0 <= backoff._next_at["c"] - 100.0 <= 900.0
+
+
+async def _blocked_read(store: _Store) -> asyncio.Event:
+    """Hold the answer of every run's schema read (taken when it is asked) until the returned event is set."""
+    gate = asyncio.Event()
+    real = store.vdb.existing_payload_indexes.side_effect
+
+    async def read(name: str, fields: dict) -> object:
+        answer = await real(name, fields)
+        await gate.wait()
+        return answer
+
+    store.vdb.existing_payload_indexes.side_effect = read
+    return gate
+
+
+async def test_a_caller_after_a_drop_does_not_join_the_run_of_the_dropped_collection() -> None:
+    """The run that began on the old collection read its schema as 'all present'; the new collection has none."""
+    store = _Store(indexed=ALL)
+    gate = await _blocked_read(store)
+    registry, _ = _registry(store)
+    old = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    store.indexed.clear()  # dropped and made again, empty
+    registry._indexed.forget("records")  # what a drop and a recreate do
+    new = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(old, new)
+    assert set(store.created) == ALL, "the new collection was left without its payload indexes"
+    assert registry.fence_ready("records")
+
+
+async def test_writes_after_a_drop_do_not_leave_the_new_collection_unindexed_with_the_fence_ready() -> None:
+    store = _Store(indexed=ALL)
+    gate = await _blocked_read(store)
+    registry, _ = _registry(store)
+    old = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    store.indexed.clear()
+    registry._indexed.forget("records")
+    new = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    gate.set()
+    await asyncio.gather(old, new)
+    registry._existence.mark("records", dimension=8)  # later writes hit the cache, as they do for the next 60 s
+    await asyncio.gather(*(registry.ensure_collection(CTX, embedding_size=8) for _ in range(20)))
+    assert store.indexed == set(ALL)
+
+
+async def test_the_memory_tier_of_a_caller_that_joins_a_run_is_sent() -> None:
+    from app.services.vector_db.models import MemoryTier
+
+    store = _network(_Store())
+    gate = await _blocked_read(store)
+    registry, _ = _registry(store)
+    first = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    joined = asyncio.ensure_future(registry._ensure_payload_indexes("records", memory=MemoryTier.COLD))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(first, joined)
+    tiers = {c.kwargs["field_schema"].get("memory") for c in store.vdb.create_index.await_args_list}
+    assert tiers == {"cold"}

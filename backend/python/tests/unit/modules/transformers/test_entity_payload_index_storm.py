@@ -1,0 +1,72 @@
+"""The entity index's payload indexes: only the missing ones are created, one run at a time, per collection and drop."""
+
+import asyncio
+import logging
+from unittest.mock import AsyncMock
+
+from app.modules.transformers.entity_vectorstore import EntityVectorStore
+
+FIELDS = 9
+
+
+def _store(present: frozenset[str] | None, delay: float = 0.005) -> EntityVectorStore:
+    store = object.__new__(EntityVectorStore)
+    store.logger = logging.getLogger("entity-index-storm")
+    store._index_ensures, store._drops = {}, 0
+    svc = AsyncMock()
+    state = {"present": set(present or ())}
+
+    async def existing(name: str, fields: dict) -> frozenset[str] | None:
+        await asyncio.sleep(delay)
+        return None if present is None else frozenset(state["present"] & set(fields))
+
+    async def create(collection_name: str, field_name: str, field_schema: dict) -> None:
+        await asyncio.sleep(delay)
+        state["present"].add(field_name)
+
+    svc.existing_payload_indexes = AsyncMock(side_effect=existing)
+    svc.create_index = AsyncMock(side_effect=create)
+    store.vector_db_service = svc
+    store._state = state
+    return store
+
+
+async def _all_fields() -> frozenset[str]:
+    probe = _store(frozenset())
+    await probe._ensure_payload_indexes("entities")
+    return frozenset(probe._state["present"])
+
+
+async def test_an_entity_index_that_has_every_payload_index_creates_none() -> None:
+    every = await _all_fields()
+    assert len(every) == FIELDS
+    store = _store(every)
+    await asyncio.gather(*(store._ensure_payload_indexes("entities") for _ in range(50)))
+    assert store.vector_db_service.create_index.await_count == 0
+    assert store.vector_db_service.existing_payload_indexes.await_count == 1
+
+
+async def test_only_the_missing_entity_indexes_are_created_once_for_concurrent_callers() -> None:
+    every = await _all_fields()
+    missing = sorted(every)[:2]
+    store = _store(every - set(missing))
+    await asyncio.gather(*(store._ensure_payload_indexes("entities") for _ in range(50)))
+    assert sorted(c.kwargs["field_name"] for c in store.vector_db_service.create_index.await_args_list) == missing
+
+
+async def test_a_store_that_cannot_tell_gets_every_entity_index_created() -> None:
+    store = _store(None)
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == FIELDS
+
+
+async def test_a_caller_after_this_store_dropped_the_collection_starts_its_own_run() -> None:
+    every = await _all_fields()
+    store = _store(every)
+    old = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await asyncio.sleep(0)
+    store._drops += 1
+    store._state["present"].clear()
+    await store._ensure_payload_indexes("entities")
+    await old
+    assert store._state["present"] == set(every)
