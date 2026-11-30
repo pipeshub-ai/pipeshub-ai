@@ -87,7 +87,9 @@ def test_a_status_list_rule_would_have_missed_these(index: RepoIndex) -> None:
     index.add_stored(rows)
     index.mark_complete()
     listed = {e.path: d for d, e in index.classify(lambda k, s: s is None or s.status in {"NOT_STARTED", "PAUSED"}) if d is not Decision.PRUNE}
-    assert listed == {b"reenabled": Decision.SKIP_UNCHANGED, b"restored": Decision.SKIP_UNCHANGED}
+    # the status list says "nothing to publish" for both; the connector-deleted file returning is still restored by the save
+    # (persisted now, there being no content to wait for), where the status rule would have left it in the trash
+    assert listed == {b"reenabled": Decision.SKIP_UNCHANGED, b"restored": Decision.PERSIST_NOW}
 
 
 def test_a_row_the_processor_cannot_answer_from_the_row_alone_is_held(index: RepoIndex) -> None:
