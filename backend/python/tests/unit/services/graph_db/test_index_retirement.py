@@ -77,3 +77,40 @@ def test_the_retired_list_is_what_the_review_decided() -> None:
         "block_org_connector_name_folded", "record_message_channel", "record_parked_while_off",
     }
     assert "block_connector_id" not in ir.RETIRED_NAMES and "block_org_group_id" not in ir.RETIRED_NAMES, "1c and 1d are not built (one-way doors)"
+
+
+class Flipping:
+    def __init__(self, clean: int) -> None:
+        self.clean, self.calls = clean, 0
+
+    async def oldest_schema_generation(self) -> int | None:
+        self.calls += 1
+        return SCHEMA_GENERATION if self.calls <= self.clean else 0
+
+
+async def test_a_verdict_that_turns_older_before_the_drops_retires_nothing() -> None:
+    allowed = list(RETIRED_INDEXES)
+    client = Client(online={r.replaced_by for r in allowed if r.replaced_by})
+    assert await drop_retired(client, allowed, log, Flipping(clean=3)) == []
+    assert not [s for s in client.statements if s.startswith("DROP")]
+
+
+async def test_the_verdict_is_read_again_before_each_drop_and_the_pass_stops_at_the_first_refusal() -> None:
+    allowed = list(RETIRED_INDEXES)
+    client = Client(online={r.replaced_by for r in allowed if r.replaced_by})
+    dropped = await drop_retired(client, allowed, log, Flipping(clean=len(allowed) + 2))
+    assert dropped == [r.name for r in allowed[:2]]
+
+
+async def test_a_drop_that_fails_is_logged_and_the_next_one_still_runs() -> None:
+    allowed = list(RETIRED_INDEXES)
+
+    class Failing(Client):
+        async def execute_query(self, query: str, parameters: dict[str, Any] | None = None) -> list[dict]:
+            if query == f"DROP INDEX {allowed[1].name} IF EXISTS":
+                raise RuntimeError("lock timeout")
+            return await super().execute_query(query, parameters)
+
+    client = Failing(online={r.replaced_by for r in allowed if r.replaced_by})
+    dropped = await drop_retired(client, allowed, log)
+    assert allowed[1].name not in dropped and len(dropped) == len(allowed) - 1

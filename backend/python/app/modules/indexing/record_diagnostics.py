@@ -168,6 +168,10 @@ def parked_flag(fields: Mapping[str, Any]) -> dict[str, Any]:
     from app.utils.user_errors import CONNECTOR_OFF
 
     status = fields.get("indexingStatus")
+    if status is None and fields.get("reason") == CONNECTOR_OFF:
+        # The park is a status and a reason together: a reason alone cannot say whether the record is parked, and the flag would then
+        # disagree with the reason walk. Write the status with it.
+        raise ValueError("the turn-off reason is written with its status (indexingStatus), not alone")
     if status is not None and status != _OFF:
         return {PARKED_WHILE_OFF: None}
     if "reason" in fields and fields["reason"] != CONNECTOR_OFF:

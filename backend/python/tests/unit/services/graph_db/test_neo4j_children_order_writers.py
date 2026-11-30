@@ -33,6 +33,7 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "_parked_flag_in_use": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_delete_unlinked_taxonomy_nodes": "taxonomy nodes",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",

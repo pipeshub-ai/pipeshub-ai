@@ -149,6 +149,7 @@ from app.services.graph_db.neo4j.index_retirement import (
     without_retired,
 )
 from app.modules.indexing.record_diagnostics import (
+    PARKED_WHILE_OFF,
     WriteKind,
     cypher_parked_flag,
     cypher_parts,
@@ -2087,16 +2088,19 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
 
     async def _parked_flag_in_use(self) -> bool:
-        """Whether the parked-while-off reads may filter on the flag. Only once the fleet runs code that sets it on every write, and after the
-        records parked before that carry it (a bounded, idempotent backfill)."""
-        if self._parked_flag_ready:
-            return True
+        """Whether the parked-while-off reads may filter on the flag. Only while the fleet verdict, read on every call, says every member runs
+        code that sets the flag on every write, and after the records parked before that carry it (a bounded, idempotent backfill). A member
+        below the generation that joins later turns the read back to the reason, and the backfill runs again when the fleet is clean again:
+        what that member parked has no flag."""
         try:
             oldest = await self.fleet_verdict.oldest_schema_generation()
         except Exception:
-            return False
+            oldest = None
         if oldest is None or oldest < SCHEMA_GENERATION:
+            self._parked_flag_ready = False
             return False
+        if self._parked_flag_ready:
+            return True
         label = collection_to_label(CollectionNames.RECORDS.value)
         while True:
             rows = await self.client.execute_query(
@@ -2277,7 +2281,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
             await self._await_indexes_online()
-            await drop_retired(self.client, retiring, self.logger)
+            await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
             )
@@ -2407,6 +2411,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 arango_node.pop(k, None)
         else:
             arango_node = _owned(neo4j_node)
+        # The park flag is the Neo4j index key's, not part of the document a caller sees or writes back.
+        arango_node.pop(PARKED_WHILE_OFF, None)
 
         # Convert id to _key
         if "id" in arango_node:
@@ -16431,7 +16437,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # Every item before the statement: it writes them all or none.
         for item in items:
             self.validator.validate_node_update(CollectionNames.RECORDS.value, item["set"])
-        items = [{**item, "set": _owned(item["set"])} for item in items]
+        items = [{**item, "set": with_parked_flag(_owned(item["set"]))} for item in items]
         cleared = ", ".join(f"r.{name} = null" for name in TRASH_STATE_FIELDS)
         # Each statement commits on its own unless explicit transactions are on, so a
         # restore split over statements could stop halfway, and an external id given

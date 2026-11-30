@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
+from app.agents.actions.code_graph import ops as code_ops
 from app.core.org_context import for_org
 from app.services.graph_db.neo4j.index_retirement import (
     RETIRED_INDEXES,
@@ -74,7 +75,9 @@ async def settle(p: Neo4jProvider) -> None:
 
 async def profile(p: Neo4jProvider, query: str, **params: Any) -> tuple[int, list[str], str]:  # noqa: ANN401
     async with p.client.driver.session(database=p.client.database) as session:
-        summary = await (await session.run("PROFILE " + query, params)).consume()
+        result = await session.run("PROFILE " + query, params)
+        await result.data()        # every row, as a caller reads them: the plan's counts are complete only then
+        summary = await result.consume()
     ops: list[str] = []
 
     def walk(node: dict[str, Any]) -> int:
@@ -83,6 +86,30 @@ async def profile(p: Neo4jProvider, query: str, **params: Any) -> tuple[int, lis
 
     plan = summary.profile
     return walk(plan), ops, str(plan["args"].get("string-representation", ""))
+
+
+class Captured:
+    """The statements a provider call sends (what the code builds, not a string written here to look like it), for PROFILE."""
+
+    def __init__(self, provider: Neo4jProvider) -> None:
+        self.statements: list[tuple[str, dict[str, Any]]] = []
+        self._provider, self._run = provider, provider.client.execute_query
+
+    async def __aenter__(self) -> Captured:
+        async def spy(query: str, parameters: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            self.statements.append((query, dict(parameters or {})))
+            return await self._run(query, parameters, *args, **kwargs)
+
+        self._provider.client.execute_query = spy
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self._provider.client.execute_query = self._run
+
+    async def profile(self, match: str) -> tuple[int, list[str], str]:
+        """PROFILE of the last captured statement that contains ``match``, with the parameters it was sent with."""
+        query, params = [st for st in self.statements if match in st[0]][-1]
+        return await profile(self._provider, query, **params)
 
 
 # ---- the guard on the real store ----------------------------------------------------------------------------------------------------
@@ -117,7 +144,11 @@ async def seed_blocks(p: Neo4jProvider, org: str, connector: str, record: str, g
         parameters={"n": count, "run": run, "record": record, "org": org, "c": connector, "g": group})
 
 
-async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_after_the_drops_whatever_the_label_holds(neo: Neo4jProvider) -> None:
+async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_after_the_drops_whatever_the_label_holds(
+    neo: Neo4jProvider, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B5 as the code sends it (`get_nodes_by_filters` with the name in the database filter): a seek of Block(recordId) that returns the one
+    block, on a 12-block and on a 5,000-block file."""
     run = uuid.uuid4().hex[:8]
     org, connector, group = f"org-{run}", f"conn-{run}", f"grp-{run}"
     neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
@@ -126,18 +157,29 @@ async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_aft
     await neo.ensure_schema()
     try:
         await seed_blocks(neo, org, connector, f"small-{run}", group, 12, run)
-        b5 = "MATCH (b:Block) WHERE b.orgId = $o AND b.recordId = $r AND b.connectorId = $c RETURN b"
-        small, ops_small, _ = await profile(neo, b5, o=org, r=f"small-{run}", c=connector)
-        await seed_blocks(neo, org, connector, f"big-{run}", group, 20_000, run)
+        await seed_blocks(neo, org, connector, f"big-{run}", group, 5_000, run)
+        await seed_blocks(neo, org, connector, f"other-{run}", group, 20_000, run)
         await settle(neo)
-        again, ops, plan = await profile(neo, b5, o=org, r=f"small-{run}", c=connector)
-        assert not (SCANS & set(ops)) and "Block(recordId)" in plan, plan
-        assert again <= small + 20, ("B5 grew with the label", small, again)
+        hits: dict[str, int] = {}
+        for record in (f"small-{run}", f"big-{run}"):
+            async def records_for_path(*_a: Any, **_k: Any) -> tuple[list[str], str]:  # noqa: ANN401
+                return [record], "src/f.py"
+
+            monkeypatch.setattr(code_ops, "_records_for_path", records_for_path)
+            async with Captured(neo) as cap:
+                found = await code_ops.resolve_symbol(neo, org, "src/f.py", "method:Q7", connector)      # the code's own statement, not one written here
+            assert found is not None and found["qualifiedName"] == "method:Q7"
+            hits[record], ops, plan = await cap.profile("MATCH (n:Block)")
+            assert not (SCANS & set(ops)) and "Block(recordId)" in plan, plan
+        # With 189 gone the seek reads the file's index entries and tests the name on them (about 2 hits per block); with the name picked in
+        # Python every block of the file is returned with its properties (75,001 hits at 5,000 blocks).
+        assert hits[f"big-{run}"] < 20_000, ("B5 returns the file's blocks", hits)
         # B6, the name lookup: the index without the orgId prefix is chosen, and a seek costs the rows of the name
-        b6 = "MATCH (b:Block) WHERE b.orgId = $o AND b.connectorId = $c AND b.nameFolded = $n RETURN b ORDER BY b.id LIMIT 100"
-        hits, ops6, plan6 = await profile(neo, b6, o=org, c=connector, n="name3")
+        async with Captured(neo) as cap:
+            await neo.get_documents_paginated("blocks", limit=100, filters={"orgId": org, "connectorId": connector, "nameFolded": "name3"}, sort_field="_key", raise_on_error=True)
+        h6, ops6, plan6 = await cap.profile("nameFolded")
         assert not ({"NodeByLabelScan", "AllNodesScan"} & set(ops6)) and "Block(connectorId, nameFolded)" in plan6, plan6
-        assert hits < 400, hits
+        assert h6 < 400, h6
     finally:
         await neo.client.execute_query("MATCH (n:Block {runTag: $run}) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS", parameters={"run": run})
 
@@ -151,7 +193,6 @@ async def test_the_resolve_of_a_symbol_still_finds_it_by_name_inside_the_file(ne
     try:
         rows = await neo.get_nodes_by_filters(collection="blocks", filters={"orgId": org, "recordId": record, "connectorId": connector}, raise_on_error=True)
         assert [r for r in rows if r.get("qualifiedName") == "method:Q7"][:1], "the symbol is among the file's blocks"
-        assert ops._BLOCKS == "blocks"
     finally:
         await neo.client.execute_query("MATCH (n:Block {runTag: $run}) DETACH DELETE n", parameters={"run": run})
 
@@ -233,10 +274,13 @@ async def test_the_parked_walk_filters_on_the_flag_once_the_fleet_is_clean_and_t
                 after = page[-1]["_key"]
         assert walked == sorted(d["id"] for d in parked), "the flag was backfilled and the walk is complete and in key order"
         assert await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff = true RETURN count(n) AS c", parameters={"r": run}) == [{"c": 250}]
-        query = ("MATCH (n:Record) WHERE n.connectorId = $c AND n.indexingStatus = $s AND n.parkedWhileOff = $f AND n.id > $a AND n.orgId = $o "
-                 "WITH n ORDER BY n.connectorId, n.indexingStatus, n.parkedWhileOff, n.id LIMIT 100 RETURN n")
         await settle(neo)
-        hits, ops, plan = await profile(neo, query, c=connector, s=OFF, f=True, a="", o=org)
+        async with Captured(neo) as cap:
+            with for_org(org, job="test"):
+                await neo.get_documents_paginated(
+                    "records", limit=100, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF, "orgId": org},
+                    sort_field="_key", raise_on_error=True, after_key="p0100-" + run)
+        hits, ops, plan = await cap.profile("MATCH (n:Record)")
         assert not (SCANS & set(ops)) and "Record(connectorId, indexingStatus, parkedWhileOff, id)" in plan, plan
         assert hits < 1500, hits       # 100 rows and their properties; the 20,000 failed rows are not read
         # the flag index holds only the parked rows: the 20,000 failed ones are in none of its entries
@@ -261,3 +305,104 @@ async def test_without_a_clean_fleet_the_walk_still_filters_on_the_reason_and_no
         assert await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff IS NOT NULL RETURN count(n) AS c", parameters={"r": run}) == [{"c": 0}]
     finally:
         await neo.client.execute_query("MATCH (n:Record {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_every_status_writer_clears_the_flag_compare_and_set_restore_and_the_refused_reason_alone(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    keys = [f"c{i}-{run}" for i in range(3)]
+    rows = [record(k, org, connector, OFF, run, reason=CONNECTOR_OFF, parkedWhileOff=True) for k in keys]
+    rows[2].update({"isDeleted": True, "deleteBatchId": f"b-{run}"})
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": rows})
+    try:
+        with for_org(org, job="test"):
+            assert await neo.compare_and_set_indexing_status([keys[0]], OFF, "QUEUED") == [keys[0]]
+            assert await flag_of(neo, keys[0]) is None, "compare_and_set_indexing_status leaves the park"
+            assert await neo.restore_records([{"id": keys[2], "set": {"indexingStatus": "NOT_STARTED"}}], f"b-{run}") == [keys[2]]
+            assert await flag_of(neo, keys[2]) is None, "restore_records leaves the park"
+            assert await flag_of(neo, keys[1]) is True
+            with pytest.raises(ValueError, match="with its status"):
+                await neo.update_node(keys[1], "records", {"reason": CONNECTOR_OFF})
+    finally:
+        await neo.client.execute_query("MATCH (n:Record {runTag: $run}) DETACH DELETE n", parameters={"run": run})
+
+
+async def test_a_member_below_the_generation_that_joins_later_turns_the_flag_read_back_to_the_reason(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [record(f"a{i}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(3)]})
+
+    async def walk() -> list[str]:
+        out, after = [], ""
+        with for_org(org, job="test"):
+            while True:
+                page = await neo.get_documents_paginated(
+                    "records", limit=100, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF, "orgId": org},
+                    sort_field="_key", raise_on_error=True, after_key=after)
+                out += [d["_key"] for d in page]
+                if len(page) < 100:
+                    return out
+                after = page[-1]["_key"]
+
+    try:
+        neo._parked_flag_ready = False
+        neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+        assert len(await walk()) == 3 and neo._parked_flag_ready
+        neo.fleet_verdict = Fleet(0)           # an older member joins, and parks a record the old way: a reason, no flag
+        await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"z-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+        assert f"z-{run}" in await walk(), "the read follows the verdict, not what the process once saw"
+        assert not neo._parked_flag_ready
+        neo.fleet_verdict = Fleet(SCHEMA_GENERATION)       # clean again: the backfill runs again and flags what the older member parked
+        assert f"z-{run}" in await walk()
+        assert await flag_of(neo, f"z-{run}") is True
+    finally:
+        await neo.client.execute_query("MATCH (n:Record {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+class FleetThatTurnsOlder:
+    """Answers the generation `clean` times, then 0: a member joins while the start is running."""
+
+    def __init__(self, clean: int) -> None:
+        self.clean, self.calls = clean, 0
+
+    async def oldest_schema_generation(self) -> int | None:
+        self.calls += 1
+        return SCHEMA_GENERATION if self.calls <= self.clean else 0
+
+
+@pytest.mark.parametrize("clean", [len(RETIRED_INDEXES), len(RETIRED_INDEXES) + 2])
+async def test_a_verdict_that_turns_older_during_the_start_retires_nothing_in_that_pass(neo: Neo4jProvider, clean: int) -> None:
+    neo.fleet_verdict = UnknownFleet()
+    assert await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(120)")
+    fleet = FleetThatTurnsOlder(clean)
+    neo.fleet_verdict = fleet
+    assert await neo.ensure_schema()
+    have = await indexes(neo)
+    kept = [n for n in OLD if n in have]
+    assert len(kept) in (0, len(OLD)), f"a partial retirement: kept {kept}"
+    assert len(kept) == len(OLD), "the verdict was older when it was read again before the drops: nothing is retired"
+    # A member that joins after that read, between two DROP statements, cannot be excluded by the guard: the loop re-reads before each DROP and
+    # stops at the first refusal (unit test), and the fleet's admission has to refuse an older member once a retirement has run (one-way-doors.md).
+
+
+async def test_a_drop_that_fails_is_logged_and_the_rest_of_the_start_and_the_other_drops_go_on(neo: Neo4jProvider, caplog: pytest.LogCaptureFixture) -> None:
+    from app.services.graph_db.neo4j.index_retirement import drop_retired
+
+    neo.fleet_verdict = UnknownFleet()
+    assert await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(120)")
+    real = neo.client.execute_query
+
+    async def flaky(query: str, parameters: dict[str, Any] | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        if query.startswith("DROP INDEX block_org_qualified_name"):
+            raise RuntimeError("lock timeout")
+        return await real(query, parameters, *a, **k)
+
+    neo.client.execute_query = flaky
+    try:
+        dropped = await drop_retired(neo.client, list(RETIRED_INDEXES), logger, Fleet(SCHEMA_GENERATION))
+    finally:
+        neo.client.execute_query = real
+    assert "block_org_qualified_name" not in dropped and len(dropped) == len(OLD) - 1
+    assert "block_org_qualified_name" in await indexes(neo)

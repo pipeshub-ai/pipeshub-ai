@@ -88,17 +88,32 @@ def without_retired(statements: list[str], allowed: list[Retirement]) -> list[st
     return [s for s, name in zip(statements, statement_names(statements), strict=True) if name not in names]
 
 
-async def drop_retired(client: Any, allowed: list[Retirement], logger: logging.Logger) -> list[str]:  # noqa: ANN401
-    """Drop each allowed index whose replacement is ONLINE (or that has none); the others wait for the next start."""
+async def drop_retired(
+    client: Any, allowed: list[Retirement], logger: logging.Logger, verdict: FleetVerdict | None = None,  # noqa: ANN401
+) -> list[str]:
+    """Drop each allowed index whose replacement is ONLINE (or that has none); the others wait for the next start.
+
+    ``verdict`` is read again here, after the indexes were created and awaited: if the fleet is no longer clean for every retirement that was
+    allowed, nothing is retired in this pass (a pass never retires some and keeps others because a member joined meanwhile). It is read again
+    before each DROP too, and the pass stops at the first refusal. A DROP that fails is logged and the next one still runs."""
+    if verdict is not None and {r.name for r in await allowed_by_fleet(verdict, logger)} != {r.name for r in allowed}:
+        logger.info("Not retiring any index in this pass: the fleet verdict changed during the start")
+        return []
     dropped: list[str] = []
     for retirement in allowed:
-        if retirement.replaced_by is not None:
-            rows = await client.execute_query(
-                "SHOW INDEXES YIELD name, state WHERE name = $name RETURN state", parameters={"name": retirement.replaced_by})
-            if not any(row.get("state") == "ONLINE" for row in rows or []):
-                logger.info("Not retiring index %s yet: %s is not online", retirement.name, retirement.replaced_by)
-                continue
-        await client.execute_query(f"DROP INDEX {retirement.name} IF EXISTS")
+        if verdict is not None and not await verdict_allows(verdict, retirement, logger):
+            break
+        try:
+            if retirement.replaced_by is not None:
+                rows = await client.execute_query(
+                    "SHOW INDEXES YIELD name, state WHERE name = $name RETURN state", parameters={"name": retirement.replaced_by})
+                if not any(row.get("state") == "ONLINE" for row in rows or []):
+                    logger.info("Not retiring index %s yet: %s is not online", retirement.name, retirement.replaced_by)
+                    continue
+            await client.execute_query(f"DROP INDEX {retirement.name} IF EXISTS")
+        except Exception as exc:
+            logger.warning("Could not retire index %s (%s); the next start tries again", retirement.name, type(exc).__name__)
+            continue
         dropped.append(retirement.name)
         logger.info("Retired index %s (%s)", retirement.name, retirement.why)
     return dropped

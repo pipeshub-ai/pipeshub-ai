@@ -24,56 +24,92 @@ APP = Path(__file__).resolve().parents[4] / "app"
 OFF = ProgressStatus.AUTO_INDEX_OFF.value
 
 # (file, enclosing function) of every place that writes CONNECTOR_OFF as a record's reason, and what it writes through.
-WRITERS = {
-    ("indexing_main.py", "process_single_record"): "update_recovery_status dict (line 470)",
-    ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors"): "update_node dict (line 1616)",
-    ("modules/indexing/connector_off_events.py", "connector_off_updates"): "dict (line 231)",
-    ("services/messaging/kafka/handlers/entity.py", "_handle_app_disabled"): "reset_indexing_status_for_connector statement (line 1034)",
-    ("services/messaging/kafka/handlers/record.py", "process_event"): "__update_document_status dict (line 2928)",
+# Every reference to the turn-off reason in app/, by (file, function) and how many, whatever its form: the name, an alias of it, the module's
+# attribute, or its text. A reference that is not in this table fails the test, and so does one more in a function that is: the person adding it
+# must say whether it writes the reason (and then it goes through the flag rule, see record_diagnostics.parked_flag) or reads it.
+# W = writes the reason as a record field, R = reads or compares it, F = the flag rule or the statement that backfills it.
+EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
+    ("indexing_main.py", "process_single_record"): ("W", 1),                              # update_recovery_status dict
+    ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors"): ("W", 1),      # update_node dict
+    ("indexing_main.py", "_pages_parked_while_off"): ("R", 1),                            # the walk's filter (the review's sixth "writer")
+    ("indexing_main.py", "_expire"): ("R", 1),                                            # compares the stored reason
+    ("modules/indexing/connector_off_events.py", "connector_off_updates"): ("W", 1),
+    ("services/messaging/kafka/handlers/entity.py", "<module>"): ("R", 1),                # _PARKED_WHILE_OFF: the re-queue filter and its expected value
+    ("services/messaging/kafka/handlers/entity.py", "_handle_app_disabled"): ("W", 1),    # reset_indexing_status_for_connector statement
+    ("services/messaging/kafka/handlers/record.py", "process_event"): ("W", 2),           # __update_document_status, and the parse-now marker (not a record reason)
+    ("modules/indexing/record_diagnostics.py", "parked_flag"): ("F", 3),
+    ("modules/indexing/record_diagnostics.py", "cypher_parked_flag"): ("F", 1),
+    ("services/graph_db/neo4j/neo4j_provider.py", "get_documents_paginated"): ("R", 1),
+    ("services/graph_db/neo4j/neo4j_provider.py", "_parked_flag_in_use"): ("F", 1),
 }
-# indexing_main.py:2372, which the review listed as a sixth writer, is the filter of ``_pages_parked_while_off`` (a read), so five places write
-# it. Reads and a marker, named so they are not mistaken for writers: the filter of the parked walk, the backfill's parameters, and the parse-now marker.
-NOT_WRITERS = {
-    ("indexing_main.py", "_pages_parked_while_off"),
-    ("services/messaging/kafka/handlers/entity.py", "<module>"),      # _PARKED_WHILE_OFF: the re-queue filter and its expected value
-    ("services/graph_db/neo4j/neo4j_provider.py", "_parked_flag_in_use"),
-}
+WRITER_SITES = sum(n for kind, n in EXPECTED.values() if kind == "W")
+MESSAGE = CONNECTOR_OFF
 
 
-def _writes(path: Path) -> list[tuple[str, int]]:
-    """Where CONNECTOR_OFF is the value of a ``"reason"`` entry of a dict or of a ``reason=`` argument, with the enclosing function."""
-    tree = ast.parse(path.read_text())
-    found: list[tuple[str, int]] = []
-
-    def is_off(node: ast.AST | None) -> bool:
-        return isinstance(node, ast.Name) and node.id == "CONNECTOR_OFF"
+def _references(path: Path) -> dict[str, int]:
+    """References to the reason in one file by enclosing function. Aliases (``import CONNECTOR_OFF as X``), attributes
+    (``user_errors.CONNECTOR_OFF``), ``getattr(m, "CONNECTOR_OFF")``, the name as text, and the message itself all count, so a variable,
+    a subscript assignment or a second write in a listed function changes a count."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    aliases = {"CONNECTOR_OFF"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            aliases |= {a.asname for a in node.names if a.name == "CONNECTOR_OFF" and a.asname}
+    counts: dict[str, int] = {}
 
     def walk(node: ast.AST, fn: str) -> None:
         for child in ast.iter_child_nodes(node):
             name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
-            if isinstance(child, ast.Dict):
-                found.extend((fn, v.lineno) for k, v in zip(child.keys, child.values, strict=True)
-                             if isinstance(k, ast.Constant) and k.value == "reason" and is_off(v))
-            if isinstance(child, ast.Call):
-                found.extend((fn, kw.value.lineno) for kw in child.keywords if kw.arg == "reason" and is_off(kw.value))
+            hit = (
+                (isinstance(child, ast.Name) and child.id in aliases and isinstance(child.ctx, ast.Load))
+                or (isinstance(child, ast.Attribute) and child.attr == "CONNECTOR_OFF")
+                or (isinstance(child, ast.Constant) and child.value in ("CONNECTOR_OFF", MESSAGE))
+            )
+            if hit:
+                counts[fn] = counts.get(fn, 0) + 1
             walk(child, name)
 
     walk(tree, "<module>")
-    return found
+    return counts
 
 
-def test_every_writer_of_the_connector_off_reason_is_one_of_the_listed_six() -> None:
-    found: dict[tuple[str, str], list[int]] = {}
+def test_every_reference_to_the_turn_off_reason_is_accounted_for_by_function_and_count() -> None:
+    found: dict[tuple[str, str], int] = {}
     for path in APP.rglob("*.py"):
         rel = str(path.relative_to(APP))
-        if rel.startswith("telemetry") or "CONNECTOR_OFF" not in path.read_text():
+        if rel.startswith("telemetry") or rel == "utils/user_errors.py":
             continue
-        for fn, line in _writes(path):
-            found.setdefault((rel, fn), []).append(line)
-    new = set(found) - set(WRITERS) - NOT_WRITERS
-    assert not new, f"a new writer of CONNECTOR_OFF: it must set the flag (record_diagnostics.parked_flag) and be listed in WRITERS: {sorted(new)}"
-    assert set(WRITERS) <= set(found), f"listed writers that no longer write it: {set(WRITERS) - set(found)}"
-    assert len(WRITERS) == 5
+        text = path.read_text()
+        if "CONNECTOR_OFF" not in text and MESSAGE not in text:
+            continue
+        for fn, n in _references(path).items():
+            found[(rel, fn)] = n
+    expected = {key: n for key, (_kind, n) in EXPECTED.items()}
+    assert found == expected, (
+        "a reference to CONNECTOR_OFF that is not listed, or a changed count. A writer must set the flag "
+        f"(record_diagnostics.parked_flag) and be listed with W: new {sorted(set(found) - set(expected))}, "
+        f"changed {sorted(k for k in found if k in expected and found[k] != expected[k])}, gone {sorted(set(expected) - set(found))}")
+
+
+def test_a_star_import_of_the_reason_module_is_not_used_to_hide_a_writer() -> None:
+    offenders = [
+        str(path.relative_to(APP)) for path in APP.rglob("*.py")
+        if any(isinstance(n, ast.ImportFrom) and n.module == "app.utils.user_errors" and any(a.name == "*" for a in n.names)
+               for n in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))))
+    ]
+    assert offenders == []
+
+
+def test_the_guard_sees_the_forms_that_slipped_past_the_first_one(tmp_path: Path) -> None:
+    source = tmp_path / "w.py"
+    source.write_text(
+        "from app.utils.user_errors import CONNECTOR_OFF as X\nfrom app.utils import user_errors\n"
+        "def a(f):\n    f['reason'] = X\n"
+        "def b():\n    return {'reason': user_errors.CONNECTOR_OFF}\n"
+        "def c():\n    why = X\n    return {'reason': why}\n"
+        "def d():\n    return getattr(user_errors, 'CONNECTOR_OFF')\n"
+    )
+    assert _references(source) == {"a": 1, "b": 1, "c": 1, "d": 1}
 
 
 @pytest.mark.parametrize("fields", [
@@ -99,7 +135,12 @@ def test_the_reset_statement_sets_the_flag_for_the_park_and_clears_it_for_anythi
     ({"reason": None}, {PARKED_WHILE_OFF: None}),
     ({"indexingStatus": OFF}, {}),
     ({"extractionStatus": "FAILED"}, {}),
-    ({"reason": CONNECTOR_OFF}, {}),
 ])
 def test_a_write_that_leaves_the_park_clears_the_flag_and_one_that_does_not_touch_it_leaves_it(fields: dict, expected: dict) -> None:
     assert parked_flag(fields) == expected
+
+
+def test_the_turn_off_reason_written_without_a_status_is_refused() -> None:
+    """A reason alone cannot say whether the record is parked: the flag would disagree with the reason walk (QA-NS1-9)."""
+    with pytest.raises(ValueError, match="with its status"):
+        parked_flag({"reason": CONNECTOR_OFF})
