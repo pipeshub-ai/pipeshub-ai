@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import sqlite3
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -90,6 +91,19 @@ _RECOUNT_ROWS = ("SELECT sha, size, blocks, 0 AS ch FROM files WHERE state = 1 U
                  "UNION ALL SELECT sha, size, blocks, 1 FROM history")
 
 
+# Databases whose schema this process has already made current, by path and the file's identity (a database deleted and made again is prepared again).
+_PREPARED: dict[str, tuple[int, int]] = {}
+_PREPARE_LOCK = threading.Lock()
+# What a database must hold for a read to go ahead without the write path (every table and index the readers and writers use).
+_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "files_sha", "files_born", "files_sha_all", "history_died",
+                       "history_sha", "refs", "files_refs_ins", "files_refs_del", "files_refs_upd", "history_refs_ins", "history_refs_del", "history_refs_upd"})
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return st.st_dev, st.st_ino
+
+
 class ManifestDB:
     """Short-lived connections (one per call, one transaction per ``tx``): safe across threads, nothing held open between calls."""
 
@@ -100,10 +114,35 @@ class ManifestDB:
     def exists(self) -> bool:
         return self.path.is_file()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    def _prepared(self) -> bool:
+        try:
+            return _PREPARED.get(str(self.path)) == _identity(self.path)
+        except OSError:
+            return False
+
+    def _connect(self) -> sqlite3.Connection:
+        """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection."""
+        if self._prepared():
+            return self._open()
+        with _PREPARE_LOCK:
+            conn = self._open()
+            try:
+                if self._prepare(conn):
+                    _PREPARED[str(self.path)] = _identity(self.path)
+            except BaseException:
+                conn.close()
+                raise
+            return conn
+
+    @staticmethod
+    def _prepare(conn: sqlite3.Connection) -> bool:
+        """Make the schema current. False when the object count could not be made yet (it is tried again on the next write connection)."""
         conn.executescript(_SCHEMA)
         columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
         for column in ("born", "mtime_ns"):
@@ -112,14 +151,14 @@ class ManifestDB:
                     conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_VERSIONED)
         conn.executescript(_REFS)
-        self._backfill_refs(conn)
-        return conn
+        return ManifestDB._backfill_refs(conn)
 
     @staticmethod
-    def _backfill_refs(conn: sqlite3.Connection) -> None:
-        """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them."""
+    def _backfill_refs(conn: sqlite3.Connection) -> bool:
+        """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them.
+        Whether it is done (False when the database stayed busy: the next open tries again)."""
         if conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
-            return
+            return True
         conn.execute("PRAGMA busy_timeout = 50")  # fail fast, so the loop below decides how long to wait
         for attempt in range(100):  # another process may be writing: wait for it, and say so if it does not let go
             try:
@@ -129,7 +168,7 @@ class ManifestDB:
                 if attempt == 99:
                     logging.getLogger(__name__).warning("local repo: could not count the objects of %s (the database stayed busy); it is counted on a later open", conn.execute("PRAGMA database_list").fetchone()[2])
                     conn.execute("PRAGMA busy_timeout = 60000")
-                    return
+                    return False
                 time.sleep(0.05)
         try:
             if not conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
@@ -141,11 +180,34 @@ class ManifestDB:
                 conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
                 conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
             conn.execute("COMMIT")
+            return True
         except BaseException:
             conn.execute("ROLLBACK")
             raise
         finally:
             conn.execute("PRAGMA busy_timeout = 60000")
+
+    def _connect_read(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+    def _current(self) -> bool:
+        """Whether the database already has the whole schema, found by reading it (no lock is taken, nothing is written)."""
+        if not self.path.is_file():
+            return False
+        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+            if not _REQUIRED <= have:
+                return False
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
+            return {"born", "mtime_ns"} <= columns and conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone() is not None
+        except sqlite3.DatabaseError:
+            return False
+        finally:
+            conn.close()
 
     def _begin(self) -> sqlite3.Connection:
         """A connection inside ``BEGIN IMMEDIATE`` whose guard has passed. A guard that finds something to repair (an earlier release wrote since this
@@ -182,7 +244,17 @@ class ManifestDB:
 
     @contextlib.contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
-        conn = self._connect()
+        """A connection that cannot write: it never takes the write lock, so it does not wait behind a writer (WAL), and a write on it raises.
+
+        A database that does not exist yet, or that an earlier release made, is brought up to date first by the write path (once); a database that
+        is already current is only read."""
+        if not self._prepared():
+            if self._current():
+                with contextlib.suppress(OSError):
+                    _PREPARED[str(self.path)] = _identity(self.path)
+            else:
+                self._connect().close()
+        conn = self._connect_read()
         try:
             yield conn
         finally:

@@ -221,6 +221,7 @@ def test_the_first_open_count_waits_for_a_busy_database_and_says_when_it_gives_u
         conn.execute("DELETE FROM meta WHERE k = 'refs_built'")
         conn.execute("DELETE FROM refs")
         conn.execute("UPDATE meta SET v = '0' WHERE k = 'physical_bytes'")
+    manifest_db._PREPARED.clear()  # as in a process that has not opened this database yet
     holder = sqlite3.connect(r.dir / "manifest.db", isolation_level=None, timeout=30, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")
     threading.Timer(0.6, lambda: (holder.execute("COMMIT"), holder.close())).start()
@@ -243,11 +244,13 @@ def test_the_first_open_count_waits_for_a_busy_database_and_says_when_it_gives_u
 
     monkeypatch.setattr(manifest_db.time, "sleep", lambda s: None)
     with caplog.at_level("WARNING"):
-        manifest_db.ManifestDB._backfill_refs(Busy())
+        assert manifest_db.ManifestDB._backfill_refs(Busy()) is False  # not done: the next open tries again
     assert sum(1 for c in calls if c.startswith("BEGIN")) == 100 and "could not count" in caplog.text  # it tried for a while, then said so
 
 
 def test_a_database_made_before_the_counts_is_counted_on_first_open(tmp_path, monkeypatch):
+    from app.connectors.sources.local_repo import manifest_db
+
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     r = store.Repo("org1", "user1", KEY, base=tmp_path)
     r.save_meta(name="x")
@@ -259,6 +262,7 @@ def test_a_database_made_before_the_counts_is_counted_on_first_open(tmp_path, mo
         conn.execute("DELETE FROM refs")
         conn.execute("DELETE FROM meta WHERE k = 'refs_built'")
         conn.execute("UPDATE meta SET v = '12288' WHERE k = 'physical_bytes'")
+    manifest_db._PREPARED.clear()  # as in a process that has not opened this database yet
     assert held(store.Repo("org1", "user1", KEY, base=tmp_path)) == 2 * 4096
 
 
