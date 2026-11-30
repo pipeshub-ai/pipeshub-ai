@@ -151,6 +151,15 @@ class _Fake:
     async def search(self) -> None: ...
 
 
+def _timed_by_db_metrics(fn: object) -> bool:
+    """Whether ``db_metrics._timed`` is one of the wrappers around ``fn`` (``functools.wraps`` chains them)."""
+    while fn is not None:
+        if getattr(fn, "__qualname__", "").startswith("_timed."):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+    return False
+
+
 @pytest.mark.parametrize("on", [True, False])
 def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
     import logging
@@ -186,4 +195,6 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
     graph = asyncio.run(GraphDBProviderFactory.create_provider(log, None))
     assert ("search" in vars(graph)) is on
     vec = asyncio.run(VectorDBProviderFactory.create_provider(log, None))
-    assert ("search" in vars(vec)) is on
+    # Vector providers are also wrapped by the traffic governor (health reporting, telemetry or not), so the check is
+    # for the metrics timer itself in the wrapper chain, not for any wrapper.
+    assert _timed_by_db_metrics(vars(vec).get("search")) is on

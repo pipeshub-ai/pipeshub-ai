@@ -26,7 +26,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org
+from app.core.org_context import for_org, spawn_detached
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -496,7 +496,8 @@ class CollectionRegistry:
         running = self._index_retries.get(name)
         if running is not None and not running.done():
             return
-        task = asyncio.get_running_loop().create_task(self._retry_payload_indexes(name))
+        # Collection-level work that outlives the write that noticed the gap: no request's context goes with it.
+        task = spawn_detached(self._retry_payload_indexes(name), name="vector-index-retry")
         self._index_retries[name] = task
         task.add_done_callback(lambda done: self._forget_retry(name, done))
 

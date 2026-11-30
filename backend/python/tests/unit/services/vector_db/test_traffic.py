@@ -38,6 +38,7 @@ from app.services.vector_db.traffic import (
     lane_of,
     reset_vector_traffic,
 )
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -171,12 +172,12 @@ class TestLimits:
         store.release.set()
         assert await first == "ok"
         store.hold = False
-        assert await asyncio.wait_for(store.upsert_points("records", []), timeout=1) == "ok"
+        assert await settle(store.upsert_points("records", [])) == "ok"
 
     async def test_a_store_calling_its_own_methods_does_not_wait_on_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
         store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
-        assert await asyncio.wait_for(store.scroll_all("records"), timeout=1) == ["ok"] * 3
+        assert await settle(store.scroll_all("records")) == ["ok"] * 3
 
     async def test_a_probe_answers_while_the_lane_is_full(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
@@ -185,7 +186,7 @@ class TestLimits:
         busy = asyncio.create_task(store.upsert_points("records", []))
         await _settle()
         store.hold = False
-        assert await asyncio.wait_for(store.health_check(), timeout=1) == "ok"
+        assert await settle(store.health_check()) == "ok"
         store.release.set()
         await busy
 
@@ -198,7 +199,7 @@ class TestLimits:
         await _settle()
         assert indexing.in_flight == 1
 
-        assert await asyncio.wait_for(search.query_nearest_points("records", []), timeout=1) == "ok"
+        assert await settle(search.query_nearest_points("records", [])) == "ok"
 
         indexing.release.set()
         await asyncio.gather(*backlog)
