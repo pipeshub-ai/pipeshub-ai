@@ -9,6 +9,14 @@ export interface ICacheService {
   get<T>(key: string, options?: CacheOptions): Promise<T | null>;
   set(key: string, value: unknown, options?: CacheOptions): Promise<void>;
   delete(key: string, options?: CacheOptions): Promise<void>;
+  /** Removes `key` and returns its value, or null when absent, in one step: of two concurrent takes only one gets it. */
+  take<T>(key: string, options?: CacheOptions): Promise<T | null>;
+  /** Saves `value` only when `key` is absent (or expired), in one step; true when it saved. Expires after `ttl` seconds. */
+  setIfAbsent(
+    key: string,
+    value: unknown,
+    options?: CacheOptions,
+  ): Promise<boolean>;
   increment(key: string, options?: CacheOptions): Promise<number>;
   disconnect(): Promise<void>;
   isConnected(): boolean;

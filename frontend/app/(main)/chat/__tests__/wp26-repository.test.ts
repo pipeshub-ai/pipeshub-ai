@@ -30,6 +30,7 @@ const engines = (overrides: Partial<CodingEngineView> = {}): CodingEngineView =>
   withoutGvisor: false,
   gvisorSyscallFilter: null,
   autoRoute: true,
+  setup: null,
   ...overrides,
 });
 

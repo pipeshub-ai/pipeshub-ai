@@ -369,7 +369,13 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. Work the run hands to `loop.run_in_executor` (which does not copy the context), or that a connector leaves running
+new. A slice whose transaction timed out is not a whole-call retry: `on_new_records` writes that slice's records again in
+halves and keeps the halved size for the rest of the call, so only the records of slices that never committed count
+failed. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
+the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
+on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
+writes kept colliding with other writers past their retries. A run whose start status could not be written keeps
+`stopReason: start_not_recorded`, whatever made that write fail. Work the run hands to `loop.run_in_executor` (which does not copy the context), or that a connector leaves running
 after `run_sync` returns, is not counted. On Neo4j with `NEO4J_EXPLICIT_TRANSACTIONS=false` the single-record updates
 (content, metadata, moves and permissions) commit each statement on their own, so one that fails part-way is not counted
 although some of it stayed; batch writes still run in a real transaction. Records a connector writes to the graph without
@@ -646,7 +652,9 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
   create answers `partial_success`), `cleanup` (`collection`, `nodes`; tidy-up after a failed save), `rollback`, `enrich_models`,
   `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`. `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
   inactive, `skill`) is a skill a save named but could not link; `agent.model.unknown` (DEBUG, `model_key`) and
-  `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. A graph provider that answers an
+  `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. `agent.audit` (INFO, `action=create`,
+  `agent_id`, `created_via` `ui` or `chat`, and for an agent drafted from a chat `source_conversation_id`) records a created agent;
+  who created it, and in which org, are the line's `user_id` and `org_id`, and no name, prompt or handle is logged. A graph provider that answers an
   outage with None or `[]` still reads as "not found" or an empty list there.
 
 - Every tool call has exactly one `tool_call.end` at INFO or above, whatever the exit: run, raised, denied, blocked, malformed,

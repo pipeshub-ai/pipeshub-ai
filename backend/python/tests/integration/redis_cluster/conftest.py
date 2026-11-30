@@ -1,9 +1,9 @@
 """Fixtures for tests against a real Redis Cluster (Phase 6, R17).
 
 Needs the 3-master cluster from
-`deployment/docker-compose/docker-compose.integration.redis-cluster.yml`:
+`deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml`:
 
-    docker compose -f deployment/docker-compose/docker-compose.integration.redis-cluster.yml up -d
+    docker compose -f deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml up -d
     cd backend/python && REDIS_MODE=cluster \
       REDIS_CLUSTER_ENDPOINTS=127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002 \
       pytest tests/integration/redis_cluster -m integration

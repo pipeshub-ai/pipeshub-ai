@@ -117,3 +117,12 @@ frontend/playwright*.config.ts
 **/*.log
 **/*.bak
 **/*.tmp
+
+# The engine image build files the app image carries for `install.sh --enable-engines` (Dockerfile, /app/engine-src):
+# engine-build.sh copies each engine's Dockerfile and licenses/ and pipeshub/AGENTS.md into its build context, and the
+# patterns above drop them. These come last so they win; deployment/sandbox-images/check-build-files.sh fails the app
+# image build when one is missing.
+!deployment/sandbox-images/*/Dockerfile
+!deployment/sandbox-images/*/licenses/**
+!deployment/sandbox-images/opencode/tools/licenses/**
+!backend/python/harness_engines/pipeshub/AGENTS.md

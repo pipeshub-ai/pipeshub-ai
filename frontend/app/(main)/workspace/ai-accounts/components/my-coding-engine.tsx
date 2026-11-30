@@ -3,9 +3,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { SettingsSection } from '../../components/settings-section';
 import { ModelAccountsApi, isAccountsError, toAccountsError } from '../api';
 import { engineName } from '../access-copy';
+import { isSetupPending } from '../engine-setup';
 import type { CodingEngineView } from '../types';
 import { CodingEngineSelect } from './coding-engine-select';
 import { LoadState, type Load } from './load-state';
@@ -16,6 +18,7 @@ const K = 'aiAccounts.codingEngine';
 export function MyCodingEngine() {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  const isAdmin = useUserStore(selectIsAdmin);
   const [load, setLoad] = useState<Load<CodingEngineView>>({ status: 'loading' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +40,12 @@ export function MyCodingEngine() {
     setSaving(true);
     setError(null);
     try {
-      setLoad({ status: 'ready', data: await ModelAccountsApi.putCodingEngine(choice) });
+      const view = await ModelAccountsApi.putCodingEngine(choice);
+      // A save answers no setup (only `GET` does): keep the one read.
+      setLoad((prev) => ({
+        status: 'ready',
+        data: view.setup == null && prev.status === 'ready' ? { ...view, setup: prev.data.setup } : view,
+      }));
       addToast({ variant: 'success', title: t(`${K}.saved`) });
     } catch (caught) {
       setError(
@@ -71,6 +79,8 @@ export function MyCodingEngine() {
             onChange={(choice) => void choose(choice)}
             disabled={saving}
             error={error}
+            audience={isAdmin === true ? 'admin' : 'member'}
+            setup={view.setup == null ? undefined : isSetupPending(view) ? 'pending' : 'checklist'}
           />
         )}
       </LoadState>

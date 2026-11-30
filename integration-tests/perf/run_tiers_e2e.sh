@@ -6,7 +6,7 @@
 # Per tier: pick idle cores (10 s of /proc/stat), check the tier fits (or print SKIP with the reason),
 # refuse to start a tier while the host is at 85 % CPU or memory (checked before every tier; retry, then skip it
 # and exit 2), bring the stack up with
-# deployment/docker-compose/docker-compose.bench.yml, run bench_costclass.py, tear the stack down with -v.
+# deployment/docker-compose/integration/docker-compose.bench.yml, run bench_costclass.py, tear the stack down with -v.
 # --dry-run prints the plan and starts nothing.
 #
 # Env: BENCH_TIERS (default "T4:4:16"), BENCH_PROJECT (compose project, default bench-run),
@@ -20,7 +20,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-compose_dir="$repo/deployment/docker-compose"
+compose_dir="$repo/deployment/docker-compose/integration"
 scenario="" dry=0 extra=()
 while [ $# -gt 0 ]; do
   case "$1" in

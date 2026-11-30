@@ -90,6 +90,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    MemoryTier,
     QuantizationType,
     ScrollResult,
     SearchFailureKind,
@@ -108,6 +109,7 @@ from app.services.vector_db.opensearch.utils import (
     STEMMED_SUBFIELD,
     OpenSearchUtils,
 )
+from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal, running_loop
 
@@ -201,6 +203,31 @@ class _LoopClient:
         self.checked = False
         # One caller probes the server; the others on this loop wait for it.
         self.checking = asyncio.Lock()
+
+
+# Lucene memory-maps every file and pins none, so "pinned" has no equivalent.
+# "cold" is how it already reads them; "cached" is a preload of the structure's
+# files into the page cache when the index opens. Only the vector files have a
+# preload mapping here: payload, payload indexes and the lexical index stay cold.
+_COLD_OR_CACHED = frozenset({MemoryTier.COLD, MemoryTier.CACHED})
+_OPENSEARCH_TIERS = {
+    "originals": _COLD_OR_CACHED,
+    "quantized": _COLD_OR_CACHED,
+    "hnsw": _COLD_OR_CACHED,
+    "payload": frozenset({MemoryTier.COLD}),
+    "payload_indexes": frozenset({MemoryTier.COLD}),
+    "sparse_index": frozenset({MemoryTier.COLD}),
+}
+# Lucene's file extensions for raw vectors, scalar-quantized vectors and the HNSW graph.
+_PRELOAD_EXTENSIONS = {"originals": "vec", "quantized": "veq", "hnsw": "vex"}
+
+
+def _preload_setting(config: CollectionConfig) -> dict[str, Any]:
+    extensions = sorted(
+        ext for name, ext in _PRELOAD_EXTENSIONS.items()
+        if getattr(config.tiers, name) == MemoryTier.CACHED
+    )
+    return {"index.store.preload": extensions} if extensions else {}
 
 
 class OpenSearchService(IVectorDBService):
@@ -497,6 +524,11 @@ class OpenSearchService(IVectorDBService):
         if config is None:
             config = CollectionConfig()
 
+        refuse_unsupported(
+            "OpenSearch", collection_name, config,
+            quantization_ok=lambda c: c.quantization in (QuantizationType.NONE, QuantizationType.SCALAR),
+            allowed_tiers=_OPENSEARCH_TIERS,
+        )
         space_type = _SPACE_TYPE_MAP.get(config.distance_metric, "cosinesimil")
 
         # Read tuning params from service config; fall back to defaults when
@@ -560,6 +592,7 @@ class OpenSearchService(IVectorDBService):
                     # Lower than the default 10 to trade a little more background
                     # merge I/O for fewer segments at search time.
                     "index.merge.policy.segments_per_tier": segments_per_tier,
+                    **_preload_setting(config),
                 },
                 "mappings": {
                     # Map every string field under metadata.* to keyword so that
@@ -831,9 +864,9 @@ class OpenSearchService(IVectorDBService):
         # field_name e.g. "metadata.virtualRecordId"
         # Build nested mapping path
         parts = field_name.split(".")
+        os_type = _mapping_type(field_name, field_schema)
         if len(parts) == 2:
             parent, child = parts
-            os_type = "keyword" if field_schema.get("type") == "keyword" else "text"
             mapping_body = {
                 "properties": {
                     parent: {
@@ -845,10 +878,37 @@ class OpenSearchService(IVectorDBService):
                 }
             }
         else:
-            os_type = {"keyword": "keyword", "integer": "long"}.get(field_schema.get("type"), "text")
             mapping_body = {"properties": {field_name: {"type": os_type}}}
 
         await self.client.indices.put_mapping(index=collection_name, body=mapping_body)  # type: ignore
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """From the index mapping: a field counts when it is mapped with the type ``create_index`` would give it."""
+        await self._assert_connected()
+        try:
+            mapping = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
+        except Exception as exc:
+            if _is_not_found_error(exc):
+                return frozenset()
+            raise
+        # Keyed by the concrete index, which is not the name asked for when that name is an alias.
+        body: Any = {}
+        if isinstance(mapping, Mapping):
+            body = mapping.get(collection_name) or next(iter(mapping.values()), {})
+        props = ((body or {}).get("mappings") or {}).get("properties") or {}
+        present: set[str] = set()
+        for field_name, wanted in fields.items():
+            node: Mapping | None = {"properties": props}
+            for part in field_name.split("."):
+                node = ((node or {}).get("properties") or {}).get(part)
+                if not isinstance(node, Mapping):
+                    node = None
+                    break
+            if node is not None and node.get("type") == _mapping_type(field_name, wanted):
+                present.add(field_name)
+        return frozenset(present)
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -1547,6 +1607,13 @@ class OpenSearchService(IVectorDBService):
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
+
+
+def _mapping_type(field_name: str, field_schema: dict) -> str:
+    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword or text only)."""
+    if len(field_name.split(".")) == 2:
+        return "keyword" if field_schema.get("type") == "keyword" else "text"
+    return {"keyword": "keyword", "integer": "long"}.get(field_schema.get("type"), "text")
 
 
 def _is_not_found_error(exc: Exception) -> bool:

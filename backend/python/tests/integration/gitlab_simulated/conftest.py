@@ -1,6 +1,6 @@
 """One simulated GitLab per test, synced into each integration graph store.
 
-Needs the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml
+Needs the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml
 (see tests/integration/real_graph.py); without it every test here skips.
 """
 

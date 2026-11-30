@@ -9,6 +9,7 @@ import { offersFloor } from '../../domain/engine-isolation';
 import {
   acpOptInOf,
   engineRef,
+  installedFirst,
   PinnedEngineProfile,
   RELEASE_ENGINE_PROFILES,
   requestNarrowing,
@@ -475,12 +476,13 @@ export class EngineProfileStep implements PolicyStep {
       context.request.input.model.reasoningEffort,
     );
     const agentPolicy = agentPolicyEngine(context);
+    const releases = await this.releasesHere();
     let chosen: { layer: unknown; profile: PinnedEngineProfile } | null = null;
     // The chat's version first (C14.01); one no longer allowed or installed moves the chat to the default.
     for (const layer of pinned === null ? [agent] : [pinned, agent]) {
       const decision = resolveEngineProfile(
         { org: ceiling, agentPolicy, agent: layer, request },
-        this.releases,
+        releases,
         acpOptIn,
       );
       const ineligible =
@@ -496,14 +498,17 @@ export class EngineProfileStep implements PolicyStep {
         ineligible === null &&
         unavailable === null
       ) {
-        chosen = { layer, profile: decision.profile };
+        chosen = {
+          layer: this.heldToVersion(layer, decision.profile, releases),
+          profile: decision.profile,
+        };
         break;
       }
       // An admin's engine switch (WP-111) names the engine as off, not a profile that asks for too much.
       const refused =
         decision.refusal === null
           ? null
-          : offByOrg(ceiling, layer, this.releases, acpOptIn)
+          : offByOrg(ceiling, layer, releases, acpOptIn)
             ? 'engine_off'
             : decision.refusal.code.toLowerCase();
       if (layer === pinned) {
@@ -556,6 +561,45 @@ export class EngineProfileStep implements PolicyStep {
     context.codeTaskAutoRoute =
       (await this.codingEngine?.autoRoute?.(orgId, context.request.actorId)) ??
       true;
+  }
+
+  /**
+   * CC-VERSIONS: the releases with an admin-supplied engine's built versions first (`installedFirst`), so a new chat
+   * starts on the newest one this server has; as the release lists them when the broker cannot be asked.
+   */
+  private async releasesHere(): Promise<readonly PinnedEngineProfile[]> {
+    if (this.availability === undefined) return this.releases;
+    try {
+      return installedFirst(
+        this.releases,
+        await this.availability.unavailable(),
+      );
+    } catch {
+      return this.releases;
+    }
+  }
+
+  /**
+   * The layer a run pins, held to the version admission chose when built versions went first and it is not the one
+   * the release lists first for its kind (an older Claude Code the admin built): an engine child resolves its
+   * authority from this layer against the release as listed, and must land on the same version.
+   */
+  private heldToVersion(
+    layer: unknown,
+    profile: PinnedEngineProfile,
+    releases: readonly PinnedEngineProfile[],
+  ): unknown {
+    if (releases === this.releases) return layer;
+    const first = this.releases.find(
+      (release) => release.engine.kind === profile.engine.kind,
+    );
+    if (
+      first === undefined ||
+      first.engine.version === profile.engine.version
+    ) {
+      return layer;
+    }
+    return pinnedEngineLayer(layer, engineRef(profile.engine)) ?? layer;
   }
 
   /** The engine version this chat's turns run on (C14.01); null: a new chat, none yet, or it cannot be read. */
@@ -778,19 +822,22 @@ export class EngineProfileStep implements PolicyStep {
   }
 
   /**
-   * Why the engine never gets a run here, or null: no engine sandbox on this deployment (recs2: Helm has no
-   * egress proxy or agent-sandbox yet; live workers prove none runs engines, as on an install without the broker,
-   * whose silence alone proves nothing), or no image the broker can find or pull (H1, E9). The picker asks the same.
+   * Why the engine never gets a run here, or null, in the picker's order (`CodingEngineService.refusals`): the broker
+   * reports no engine sandbox (recs2: Helm has no egress proxy or agent-sandbox yet), then live workers prove none
+   * runs engines (`HARNESS_ENGINE_RUNS` off, or no broker when they started; a broker's silence alone proves
+   * nothing), then no image the broker can find or pull (H1, E9).
    */
   private async unavailable(
     orgId: string,
     profile: PinnedEngineProfile,
-  ): Promise<'engine_sandbox_missing' | 'engine_unavailable' | null> {
+  ): Promise<
+    'engine_sandbox_missing' | 'engine_runs_off' | 'engine_unavailable' | null
+  > {
     const engine = engineRef(profile.engine);
-    if (await engineExecutorAbsent(this.workerFeatures)) {
-      return 'engine_sandbox_missing';
+    const runsOff = await engineExecutorAbsent(this.workerFeatures);
+    if (this.availability === undefined) {
+      return runsOff ? 'engine_runs_off' : null;
     }
-    if (this.availability === undefined) return null;
     let missing: ReadonlySet<string> | null;
     let sandboxMissing: boolean;
     try {
@@ -799,6 +846,7 @@ export class EngineProfileStep implements PolicyStep {
         this.availability.unavailable(),
       ]);
     } catch (error) {
+      if (runsOff) return 'engine_runs_off';
       this.logger.warn(
         'engine_availability.unknown',
         harnessLogMeta('engine_availability.unknown', {
@@ -811,6 +859,7 @@ export class EngineProfileStep implements PolicyStep {
       return null;
     }
     if (sandboxMissing) return 'engine_sandbox_missing';
+    if (runsOff) return 'engine_runs_off';
     return missing?.has(engine) === true ? 'engine_unavailable' : null;
   }
 
@@ -846,6 +895,7 @@ export class EngineProfileStep implements PolicyStep {
 const NOT_AVAILABLE: ReadonlySet<string> = new Set([
   'unavailable',
   'engine_sandbox_missing',
+  'engine_runs_off',
   'engine_unavailable',
   'no_live_engine_worker',
 ]);
@@ -1296,6 +1346,7 @@ export class MemoryStep implements PolicyStep {
         ...(request.authorization !== undefined
           ? { authorization: request.authorization }
           : {}),
+        query: request.regenerate?.query ?? request.input.query,
         ...(request.trigger !== undefined ? { unattended: true } : {}),
       });
     } catch (error) {
