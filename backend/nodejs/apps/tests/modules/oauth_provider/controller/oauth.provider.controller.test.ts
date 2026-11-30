@@ -41,6 +41,7 @@ function stubOrgLookup(org: unknown) {
 
 import {
   CLIENT_CREDENTIALS_TOKEN_WITH_LIMIT_MESSAGE,
+  CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
   clientCredentialsKnowledgeLimitDefault,
   setClientCredentialsKnowledgeLimit,
 } from '../../../../src/modules/oauth_provider/services/client-credentials-knowledge-limit'
@@ -1406,6 +1407,25 @@ describe('OAuthProviderController', () => {
         expect(mockOAuthTokenService.generateTokens.called).to.equal(false)
         expect(mockRes.status.calledWith(400)).to.equal(true)
         expect(mockRes.json.firstCall.args[0].error_description).to.equal(CLIENT_CREDENTIALS_TOKEN_WITH_LIMIT_MESSAGE)
+      })
+
+      it('refuses a stored limit that names nothing, even under a policy that passes limits on', async () => {
+        const tokenLimit = sinon.stub().callsFake((stored) => stored)
+        setClientCredentialsKnowledgeLimit({ checkSave: () => undefined, tokenLimit })
+
+        await grant({ apps: [], recordGroups: [], records: [] })
+
+        expect(tokenLimit.called).to.equal(false)
+        expect(mockOAuthTokenService.generateTokens.called).to.equal(false)
+        expect(mockRes.status.calledWith(400)).to.equal(true)
+        expect(mockRes.json.firstCall.args[0].error_description).to.equal(CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE)
+      })
+
+      it('mints a token without a limit when the app stores none', async () => {
+        await grant(undefined)
+
+        expect(mockOAuthTokenService.generateTokens.calledOnce).to.equal(true)
+        expect(mockOAuthTokenService.generateTokens.firstCall.args[0].knowledgeLimit).to.equal(undefined)
       })
 
       it('signs the limit the client_credentials policy gives, not the stored one', async () => {

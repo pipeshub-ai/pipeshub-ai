@@ -7102,8 +7102,8 @@
       "clientCredentials": {
         "title": "Granulare Berechtigungen für Dienstkonten sind in der Enterprise Edition verfügbar",
         "description": "Beschränken Sie eine Anwendung, die client_credentials verwendet, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen.",
-        "kept_one": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewähltes Element sehen. Sie erhält keine Tokens, bis Sie die Beschränkung entfernen.",
-        "kept_other": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewählte Elemente sehen. Sie erhält keine Tokens, bis Sie die Beschränkung entfernen.",
+        "kept_one": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewähltes Element sehen. Sie erhält keine client_credentials-Tokens, bis Sie die Beschränkung entfernen.",
+        "kept_other": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewählte Elemente sehen. Sie erhält keine client_credentials-Tokens, bis Sie die Beschränkung entfernen.",
         "remove": "Beschränkung entfernen",
         "removeToSave": "Entfernen Sie die Wissensbeschränkung auf dem Tab „Granulare Berechtigungen“, um client_credentials zu verwenden."
       }

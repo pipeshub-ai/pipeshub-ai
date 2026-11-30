@@ -7284,8 +7284,9 @@
       "clientCredentials": {
         "title": "Los permisos granulares para cuentas de servicio están disponibles en la Enterprise Edition",
         "description": "Limita una aplicación que usa client_credentials a las fuentes, espacios, carpetas y archivos que elijas.",
-        "kept_one": "Esta aplicación tiene un límite anterior: puede ver {{count}} elemento elegido. No recibe tokens hasta que quites el límite.",
-        "kept_other": "Esta aplicación tiene un límite anterior: puede ver {{count}} elementos elegidos. No recibe tokens hasta que quites el límite.",
+        "kept_one": "Esta aplicación tiene un límite anterior: puede ver {{count}} elemento elegido. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_many": "Esta aplicación tiene un límite anterior: puede ver {{count}} de elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_other": "Esta aplicación tiene un límite anterior: puede ver {{count}} elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
         "remove": "Quitar el límite",
         "removeToSave": "Quita el límite de conocimiento en la pestaña Permisos granulares para usar client_credentials."
       }
