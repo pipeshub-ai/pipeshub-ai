@@ -3,7 +3,7 @@ entities. A record in an account's record group links to the account's
 organisation (INFERRED); the organisation is found only through records the
 user can read, and only within its org. On Neo4j 5.26 and ArangoDB 3.12.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_organizations_real_backends.py -m integration
 """
