@@ -50,6 +50,17 @@ class ProposedMemory:
     created: bool
 
 
+@dataclass(frozen=True)
+class ForgetApproval:
+    """The person's approval a forget is made from (ADR-MEM-04 D3): the interaction that asked them, and the digest of
+    the arguments the model called with, which it is keyed on. The host re-reads the decision; this only names it."""
+
+    interaction_id: str
+    call_args_digest: str
+    # The name a ``call_tool`` wrapper named, when the model called through it.
+    called_as: str | None = None
+
+
 class MemoryRefused(Exception):
     """The host refused a proposal; ``detail`` is its code (scope not granted, invalid, over the run's cap)."""
 
@@ -68,6 +79,7 @@ class MemoryUnavailable(Exception):
 
 __all__ = [
     "MEMORY_KINDS",
+    "ForgetApproval",
     "MEMORY_SCOPES",
     "MemoryKind",
     "MemoryProposal",

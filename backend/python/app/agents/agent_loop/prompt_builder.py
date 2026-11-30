@@ -53,6 +53,7 @@ from app.agents.agent_loop.sandbox_bridge import sandbox_network_enabled  # noqa
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
 from app.modules.agents.capability_summary import build_capability_summary
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.knowledge_context import _build_knowledge_context
 from app.modules.agents.context.tool_surface import ToolSurfaces
 from app.modules.agents.context.user_context import _format_user_context
@@ -1073,7 +1074,10 @@ class PipesHubPromptBuilder:
         tpl.set("capability_summary", build_capability_summary(state) or None)
 
         # ── User context + skills (Band B) ────────────────────────────────────
-        tpl.set("user_context", _format_user_context(state) or None)
+        extension = get_chat_extension()
+        user_context = _format_user_context(state, with_email=extension.shows_sender_email(self._context)) or None
+        for section, text in extension.prompt_sections(self._context, user_context).items():
+            tpl.set(section, text)
         tpl.set("skills_overview", render_skills_overview(runtime) or None)
         tpl.set(
             "answer_confidence",
