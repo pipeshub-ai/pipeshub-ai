@@ -593,7 +593,7 @@ class TestFailClosed:
     ) -> None:
         """Data Center answers 401 both for a dead sign-in and for a permission the account lacks. A sign-in revoked
         mid-sync stops the run and keeps a stored, unchanged issue as stored; with the sign-in confirmed the 401 is a
-        permission: the issues close and the notice names it, as on a 403. The sign-in is checked once per sync."""
+        permission: the issues close and the notice names it, as on a 403. The sign-in is not asked per issue."""
         stub_site(jira, jql_search)
         serve_scheme(jira, {SECRET: [ALICE]})
         secured, other = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET)
@@ -625,12 +625,83 @@ class TestFailClosed:
                 assert db.records[issue].access_rule == AccessRule.RESTRICTED and readers(db, issue) == set()
             warning = next((n for n in notes.sent if "issue security levels" in n["title"]), None)
             assert warning is not None and "Administer Projects" in warning["message"] and "ENG" in warning["message"]
-            assert len(revoked) == 2 and len(checks_after) == 1
+            # Asked at the first 401 and once more before the batch an issue closed on the kept answer is written.
+            assert len(revoked) == 2 and len(checks_after) == 2
             return
         with pytest.raises(ReconnectRequiredError):
             await sync(connector, jql_search, recent=[])
         assert db.records["2"].access_rule == stored_rule and readers(db, "2") == {("USER", "alice@example.com")}
         assert any("reconnected" in n["title"] for n in notes.sent)
+
+    async def test_a_sign_in_check_that_cannot_tell_is_asked_again_at_the_next_401(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """Only a confirmed sign-in is kept for the run: one check that could not tell keeps that issue as stored, and the
+        next viewers 401 asks again; confirmed, that issue closes and the notice names the permission."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET))
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+
+        checks: list[int] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if not reads:
+                return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+            checks.append(1)  # the first check after a viewers 401 cannot tell; the next confirms
+            if len(checks) == 1:
+                return json_response({"errorMessages": ["busy"]}, status=503)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        reads: list[int] = []
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            reads.append(1)
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        await sync(connector, jql_search, recent=[])
+
+        assert len(reads) == 2 and len(checks) == 2
+        kept = [i for i in ("2", "3") if readers(db, i) == {("USER", "alice@example.com")}]
+        closed = [i for i in ("2", "3") if db.records[i].access_rule == AccessRule.RESTRICTED and readers(db, i) == set()]
+        assert len(kept) == 1 and len(closed) == 1
+        assert any("issue security levels" in n["title"] for n in notes.sent)
+
+    async def test_a_batch_closed_on_the_kept_sign_in_is_not_written_once_the_sign_in_dies(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """An issue closed on a 401 read with the kept, confirmed sign-in: before its batch is written the sign-in is asked
+        again, and a token revoked meanwhile stops the run with nothing of that batch written."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+
+        checks: list[int] = []
+        reads: list[int] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if reads:
+                checks.append(1)
+            if len(checks) > 1:  # confirmed at the first viewers 401, revoked right after
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            reads.append(1)
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        with pytest.raises(ReconnectRequiredError):
+            await sync(connector, jql_search, recent=[])
+
+        for issue in ("2", "3"):
+            assert readers(db, issue) == {("USER", "alice@example.com")}, f"ENG-{issue} keeps its stored readers"
 
     async def test_an_account_refused_the_scheme_hides_secured_issues_and_names_the_permission(
         self, jira, db, store, jql_search,

@@ -650,8 +650,10 @@ class JiraDataCenterConnector(BaseConnector):
         self._unreadable_security: dict[str, str] = {}
         # Issue ids whose viewers read failed for now: the write keeps their stored rule and grants.
         self._viewers_kept: set[str] = set()
-        # Whether Jira confirmed the sign-in after a viewers read answered 401 this sync; None until one did.
+        # True once Jira confirmed the sign-in after a viewers read answered 401; None until it did.
         self._viewers_sign_in: bool | None = None
+        # Whether an issue built since the last write closed on a 401 read with that kept answer.
+        self._closed_on_kept_sign_in = False
         self._never_tightened_security: set[str] = set()
         self._skipped_holders_logged: set[tuple[str, str | None, str]] = set()
         self._app_roles_mapping: dict[str, list[dict[str, Any]]] = {}
@@ -3500,7 +3502,7 @@ class JiraDataCenterConnector(BaseConnector):
         self._people_read_due = []
         self._unreadable_security = {}
         self._viewers_kept = set()
-        self._viewers_sign_in = None
+        self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
         self._never_tightened_security = set()
         self._skipped_holders_logged = set()
         self._parent_levels = {}
@@ -4081,10 +4083,13 @@ class JiraDataCenterConnector(BaseConnector):
             refused = status == HttpStatusCode.FORBIDDEN.value
             if status == HttpStatusCode.UNAUTHORIZED.value:
                 # A 401 is a dead sign-in (the check raises and the run stops) or, with the sign-in confirmed, a missing
-                # permission, refused as a 403 is. Checked once per sync: the answer holds for the run.
-                if self._viewers_sign_in is None:
-                    self._viewers_sign_in = await self._stop_if_signed_out()
-                refused = self._viewers_sign_in
+                # permission, refused as a 403 is. Only a confirmed sign-in is kept: an answer that could not tell is
+                # asked again. A close on the kept answer has the sign-in asked again before its batch is written.
+                cached = bool(self._viewers_sign_in)
+                if not cached:
+                    self._viewers_sign_in = await self._stop_if_signed_out() or None
+                refused = bool(self._viewers_sign_in)
+                self._closed_on_kept_sign_in |= refused and cached
             if refused:
                 self._unreadable_security[project_key] = UNREADABLE_VIEWERS_PERMISSION
             elif stored is not None and (http_status_is_transient(status) or status == HttpStatusCode.UNAUTHORIZED.value):
@@ -4486,6 +4491,13 @@ class JiraDataCenterConnector(BaseConnector):
         else:
             record.access_rule, record.rewrite_permissions = AccessRule.OPEN, False
 
+    async def _confirm_sign_in_before_write(self) -> None:
+        """Ask Jira for the sign-in again when an issue about to be written closed on a 401 read with the kept answer: the
+        token may have been revoked since. A dead sign-in raises before the write; an answer that cannot tell is not kept."""
+        if self._closed_on_kept_sign_in:
+            self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
+            self._viewers_sign_in = await self._stop_if_signed_out() or None
+
     async def _keeps_stored_grants(self, record: Record) -> bool:
         """An issue already stored whose access rule was set without its grants (a level or the
         Browse holders not read, which may pass on a retry), so the grants it has stay."""
@@ -4521,6 +4533,7 @@ class JiraDataCenterConnector(BaseConnector):
         )
 
         batch_size = BATCH_PROCESSING_SIZE
+        await self._confirm_sign_in_before_write()
 
         for i in range(0, len(sorted_records), batch_size):
             batch = sorted_records[i:i + batch_size]
@@ -7287,7 +7300,7 @@ class JiraDataCenterConnector(BaseConnector):
 
             self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
             # A sync's sign-in answer does not hold here: the sign-in may have died since.
-            self._viewers_sign_in = None
+            self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -7323,6 +7336,7 @@ class JiraDataCenterConnector(BaseConnector):
 
             # Update DB only for records that changed at source
             if updated_records:
+                await self._confirm_sign_in_before_write()
                 await self.data_entities_processor.on_new_records(updated_records)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
 
