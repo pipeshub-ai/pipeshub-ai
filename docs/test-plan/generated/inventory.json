@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2071,
- "claimedTestFiles": 4068,
- "claimedTests": 43826,
+ "claimedTestFiles": 4071,
+ "claimedTests": 43859,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 38,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3331
+  "unit": 3334
  },
  "components": [
   {
@@ -15684,15 +15684,15 @@
    "id": "MAC",
    "name": "Model access routes and accounts",
    "status": "built",
-   "files": 66,
-   "tests": 522,
+   "files": 68,
+   "tests": 547,
    "filesByLevel": {
     "component": 5,
     "contract": 3,
     "e2e-browser": 1,
     "integration": 2,
     "integration-docker": 3,
-    "unit": 52
+    "unit": 54
    },
    "testsByLevel": {
     "component": 35,
@@ -15700,7 +15700,7 @@
     "e2e-browser": 1,
     "integration": 3,
     "integration-docker": 6,
-    "unit": 449
+    "unit": 474
    },
    "markers": {
     "docker": 3
@@ -16032,6 +16032,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-access/__tests__/engine-setup-checklist.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 16
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/access-copy.test.ts",
      "level": "unit",
      "markers": [],
@@ -16074,6 +16080,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/engine-setup-member.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/engine-signin.test.tsx",
      "level": "unit",
      "markers": [],
@@ -16083,7 +16095,7 @@
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/gvisor-notice.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/my-ai-accounts.test.tsx",
@@ -23033,14 +23045,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 517,
-   "tests": 4658,
+   "tests": 4659,
    "filesByLevel": {
     "e2e-browser": 77,
     "unit": 440
    },
    "testsByLevel": {
     "e2e-browser": 327,
-    "unit": 4331
+    "unit": 4332
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -23206,7 +23218,7 @@
      "path": "frontend/app/(main)/chat/__tests__/engine-runs-off.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/errux-failures.test.ts",
@@ -26154,15 +26166,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 314,
-   "tests": 2273,
+   "files": 317,
+   "tests": 2305,
    "filesByLevel": {
     "e2e-browser": 15,
-    "unit": 299
+    "unit": 302
    },
    "testsByLevel": {
     "e2e-browser": 53,
-    "unit": 2220
+    "unit": 2252
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26508,6 +26520,12 @@
      "tests": 4
     },
     {
+     "path": "frontend/app/(main)/workspace/__tests__/engine-setup-banner.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
      "path": "frontend/app/(main)/workspace/__tests__/workspace-mobile-nav.test.tsx",
      "level": "unit",
      "markers": [],
@@ -26568,6 +26586,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-access/__tests__/engine-setup-checklist.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 16
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/access-copy.test.ts",
      "level": "unit",
      "markers": [],
@@ -26610,6 +26634,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/engine-setup-member.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/engine-signin.test.tsx",
      "level": "unit",
      "markers": [],
@@ -26619,7 +26649,7 @@
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/gvisor-notice.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/workspace/ai-accounts/__tests__/my-ai-accounts.test.tsx",
