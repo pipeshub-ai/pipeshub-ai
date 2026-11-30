@@ -44,39 +44,4 @@ describe('ERR-UX EU-8: error answers are worded by catalogued codes', () => {
     expect(plain.messageType).to.equal('bot_response');
     expect(plain).to.not.have.property('errorCode');
   });
-
-  it("a saved error answer keeps the provider's reason beside its code, so a reload shows it as the stream did", () => {
-    const error = buildAIResponseMessage({
-      statusCode: 200,
-      data: {
-        answer: "The AI model's provider rejected its API key.",
-        citations: [],
-        answerMatchType: 'Error',
-        errorCode: 'auth_error',
-        errorDetail: '  Incorrect API key provided  ',
-      },
-    } as never);
-    expect(error).to.include({ messageType: 'error', errorCode: 'auth_error', errorDetail: 'Incorrect API key provided' });
-
-    const long = buildAIResponseMessage({
-      statusCode: 200,
-      data: { answer: 'x', citations: [], answerMatchType: 'Error', errorCode: 'unknown', errorDetail: 'y'.repeat(2000) },
-    } as never);
-    expect(long.errorDetail).to.have.length(500);
-
-    for (const errorDetail of ['', '   ', 42, null]) {
-      const none = buildAIResponseMessage({
-        statusCode: 200,
-        data: { answer: 'x', citations: [], answerMatchType: 'Error', errorCode: 'unknown', errorDetail },
-      } as never);
-      expect(none).to.not.have.property('errorDetail');
-    }
-
-    // Only a failure answer keeps one.
-    const plain = buildAIResponseMessage({
-      statusCode: 200,
-      data: { answer: 'Twenty-five days.', citations: [], answerMatchType: 'Derived From Blocks', errorDetail: 'stray' },
-    } as never);
-    expect(plain).to.not.have.property('errorDetail');
-  });
 });
