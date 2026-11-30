@@ -1191,7 +1191,9 @@ services:
         storage="$${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
         marker="$$storage/.pipeshub-qdrant-version"
         opened="$$storage/.pipeshub-qdrant-opened"
+        drained="$$storage/.pipeshub-qdrant-drained"
         lock="$$storage/.pipeshub-qdrant-guard.flock"
+        drain_lock="$$storage/.pipeshub-qdrant-drain.flock"
         say() { echo "qdrant-storage-guard: $$*" >&2; }
         refuse() {
           say "$$1"
@@ -1227,6 +1229,22 @@ services:
             for manifest do find "$${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
           if [ -z "$$logs" ]; then echo none; else echo data; fi
         }
+        record_under_lock() {
+          command -v flock >/dev/null 2>&1 || return 1
+          (
+            flock -w "$${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
+            [ "$$(first_line "$$marker")" = "$$1" ] || exit 0
+            printf '%s\n' "$$1" >"$$2.tmp" && mv -f "$$2.tmp" "$$2"
+          ) 8>>"$$lock"
+        }
+        drain_now() {
+          [ "$$(rocksdb_state || echo error)" = none ] || return 1
+          record_under_lock "$$1" "$$drained"
+        }
+        drain_in_background() {
+          command -v flock >/dev/null 2>&1 || return 1
+          ( flock -n 7 || exit 0; drain_now "$$1" ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
+        }
         record_opened() {
           release="$${1:-$$(qdrant_release)}"
           is_release "$$release" || return 1
@@ -1235,20 +1253,18 @@ services:
             _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
-          [ "$$(first_line "$$opened")" != "$$release" ] || return 0
-          if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ]; then
-            [ "$$(rocksdb_state)" = none ] || return 1
+          if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then
+            if [ "$${2:-}" = background ]; then
+              drain_in_background "$$release"
+              return 1
+            fi
+            drain_now "$$release" || return 1
           fi
-          command -v flock >/dev/null 2>&1 || return 1
-          (
-            flock -w "$${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
-            [ "$$(first_line "$$marker")" = "$$release" ] || exit 0
-            [ "$$(first_line "$$opened")" != "$$release" ] || exit 0
-            printf '%s\n' "$$release" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
-          ) 8>>"$$lock"
+          [ "$$(first_line "$$opened")" != "$$release" ] || return 0
+          record_under_lock "$$release" "$$opened"
         }
         if [ "$${1:-}" = "--record-opened" ]; then
-          record_opened
+          record_opened "" background
           exit
         fi
         has_collections() {

@@ -3840,6 +3840,9 @@ QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
 # The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
 # after each step). A release that started and never finished is opened again before anything newer.
 QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
+# The 1.16 release whose move off RocksDB a successful scan found finished (the guard writes it, and this installer once
+# its 1.16 step's scan finds no RocksDB data): the guard's readiness probe reads it, not the opened record, for 1.16.
+QDRANT_DRAINED="/qdrant/storage/.pipeshub-qdrant-drained"
 # An upgrade's point counts under the release it started from, kept on the volume until the pinned release has counted
 # the same, so a rerun after an interruption or a stopped comparison still compares against the original counts.
 QDRANT_BASELINE="/qdrant/storage/.pipeshub-qdrant-upgrade-baseline"
@@ -4136,7 +4139,11 @@ run_qdrant_step() { # args: volume version [image]
       fi
       # Only a successful inspection that found nothing finishes 1.16; a failed one is tried again until the timeout.
       if (( rocksdb == 1 )); then
-        # The caller counts on the probe still running; Qdrant ignores the record file.
+        # The caller counts on the probe still running; Qdrant ignores the record files.
+        if (( $(qdrant_minor "$version") == 16 )); then
+          qdrant_volume_write "$volume" "$image" "$QDRANT_DRAINED" "$version" \
+            || die "Could not record on ${volume} that Qdrant ${version} finished moving it off RocksDB; run install.sh again."
+        fi
         qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$version" \
           || die "Could not record on ${volume} that Qdrant ${version} finished opening it; run install.sh again."
         QDRANT_STEP_DEADLINE=""

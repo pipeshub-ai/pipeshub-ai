@@ -9,7 +9,9 @@
 # here, before Qdrant runs, so a rollback after a partial migration is refused), and .pipeshub-qdrant-opened the
 # release that last *finished* opening it (written once Qdrant answers /readyz, by a watcher this starts beside Qdrant,
 # by the chart's readiness probe through --record-opened, and by install.sh after each step it runs). A release one
-# minor newer is admitted only from a start that finished; the same release can always try again.
+# minor newer is admitted only from a start that finished; the same release can always try again. A third,
+# .pipeshub-qdrant-drained, names the 1.16 release whose move off RocksDB a scan by this script found finished: only that
+# scan writes it, so an opened record an older chart's probe wrote (it never scanned) is not taken as proof of the move.
 #
 # The Compose files carry this script inline (whole-line comments dropped, each $ doubled for Compose);
 # backend/python/tests/unit/deployment/test_qdrant_storage_guard.py keeps every copy equal to this file.
@@ -21,7 +23,9 @@ set -eu
 storage="${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
 marker="$storage/.pipeshub-qdrant-version"
 opened="$storage/.pipeshub-qdrant-opened"
+drained="$storage/.pipeshub-qdrant-drained"
 lock="$storage/.pipeshub-qdrant-guard.flock"
+drain_lock="$storage/.pipeshub-qdrant-drain.flock"
 
 say() { echo "qdrant-storage-guard: $*" >&2; }
 refuse() {
@@ -68,10 +72,36 @@ rocksdb_state() {
   if [ -z "$logs" ]; then echo none; else echo data; fi
 }
 
+# Writes $1 to the record file $2, under the start lock, only while the marker still names $1: a start reads the marker
+# and the records together, so it sees each write or none, and a start that rewrote the marker meanwhile wins.
+record_under_lock() {
+  command -v flock >/dev/null 2>&1 || return 1
+  (
+    flock -w "${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
+    [ "$(first_line "$marker")" = "$1" ] || exit 0
+    printf '%s\n' "$1" >"$2.tmp" && mv -f "$2.tmp" "$2"
+  ) 8>>"$lock"
+}
+
+# Scans for RocksDB data and, once there is none, records that release $1 drained the volume; fails until then.
+drain_now() {
+  [ "$(rocksdb_state || echo error)" = none ] || return 1
+  record_under_lock "$1" "$drained"
+}
+
+# The same scan, started beside the caller and left running: a readiness probe must answer within its timeout, and a
+# large volume can take longer to scan than that, so the probe never waits for it and is ready on a later run, once the
+# scan has recorded the drain. One scan at a time (a lock the scan holds); a probe that finds one running starts none.
+drain_in_background() {
+  command -v flock >/dev/null 2>&1 || return 1
+  ( flock -n 7 || exit 0; drain_now "$1" ) 7>>"$drain_lock" </dev/null >/dev/null 2>&1 &
+}
+
 # Records that the release this Qdrant runs (the argument, else ./qdrant --version) finished opening the volume, once
 # Qdrant answers /readyz on this host, and succeeds only then. bash has /dev/tcp (the image has no curl); /readyz needs
 # no API key. The release is this process's own, never the marker's current value: another start may have written the
-# marker since, and its release has not finished anything.
+# marker since, and its release has not finished anything. With "background" (the chart's readiness probe) a 1.16
+# drain scan runs beside it rather than inline.
 record_opened() {
   release="${1:-$(qdrant_release)}"
   is_release "$release" || return 1
@@ -84,25 +114,22 @@ record_opened() {
   [ -z "${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
   # A later start on this volume wrote another release: nothing this process opened is left to record.
   [ "$(first_line "$marker")" = "$release" ] || return 0
-  # Already recorded: ready at once, without the scan, so a readiness probe stays cheap once 1.16 has drained.
-  [ "$(first_line "$opened")" != "$release" ] || return 0
-  # 1.16 is ready before its move off RocksDB is done: not finished, and not ready for the chart's rollout, until it is.
-  # Scanned before the lock below, so a slow scan never holds up a start.
-  if [ "$(major "$release")" -eq 1 ] && [ "$(minor "$release")" -eq 16 ]; then
-    [ "$(rocksdb_state)" = none ] || return 1
+  # 1.16 is ready before its move off RocksDB is done: not finished, and not ready for the chart's rollout, until a scan
+  # by this script has recorded the drain. An opened record alone is no proof (an older chart's probe wrote it without
+  # scanning). Once the drain is recorded the probe reads the records only, so a ready pod stays ready without scanning.
+  if [ "$(major "$release")" -eq 1 ] && [ "$(minor "$release")" -eq 16 ] && [ "$(first_line "$drained")" != "$release" ]; then
+    if [ "${2:-}" = background ]; then
+      drain_in_background "$release"
+      return 1
+    fi
+    drain_now "$release" || return 1
   fi
-  # Under the start lock: a start reads the marker and this record together, so it sees both writes or neither, and a
-  # start that rewrote the marker meanwhile is seen here before anything is written.
-  command -v flock >/dev/null 2>&1 || return 1
-  (
-    flock -w "${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
-    [ "$(first_line "$marker")" = "$release" ] || exit 0
-    [ "$(first_line "$opened")" != "$release" ] || exit 0
-    printf '%s\n' "$release" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"
-  ) 8>>"$lock"
+  # Already recorded: ready at once.
+  [ "$(first_line "$opened")" != "$release" ] || return 0
+  record_under_lock "$release" "$opened"
 }
 if [ "${1:-}" = "--record-opened" ]; then
-  record_opened
+  record_opened "" background
   exit
 fi
 
