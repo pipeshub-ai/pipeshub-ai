@@ -28,6 +28,7 @@ from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
+from tests.support.settle import settle
 
 CONTEXT = EntityAccessContext(
     org_id="org-1",
@@ -187,6 +188,17 @@ class TestGuards:
         assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == (["person", "named_entity"], ["person"])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("entity_type", ["person", "organization"])
+    async def test_an_explicit_named_entity_search_is_not_narrowed_by_a_type_that_is_also_a_kind(
+        self, patched, monkeypatch, entity_type,
+    ) -> None:
+        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        ok, _ = await execute_search_entities(_state(), "Mira", entity_types=[entity_type, "named_entity"])
+        assert ok is True
+        _, search_kwargs = patched[1].call_args_list[0]
+        assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == ([entity_type, "named_entity"], None)
+
+    @pytest.mark.asyncio
     async def test_access_failure_is_a_failed_call_not_empty_results(self, patched) -> None:
         patched[0].side_effect = EntityAccessError("db down")
         ok, text = await execute_search_entities(_state(), "legal")
@@ -250,6 +262,135 @@ class TestResultsTheDeadlineCutShort:
         assert by_query["slow"]["incomplete"] is True
         assert "incomplete" not in by_query["fast"]
 
+
+
+class TestReadableMatchesCutAtTheLimit:
+    """#6827: an answer cut at the limit says so when the hits left out match the query,
+    so a missing entity is not read as absent."""
+
+    @pytest.mark.asyncio
+    async def test_a_same_name_entity_past_the_limit_is_counted(self, patched) -> None:
+        cut = [_hit("ne-vandelay", "named_entity"), *(_hit(f"n{i}", "topic") for i in range(30))]
+        patched[1].return_value = EntitySearchHits(
+            [_hit("o1", "organization"), _hit("rg-1", "record_group")], cut=cut,
+        )
+        state = _state(entity_vector_store=_matching_store("name o1", "name rg-1", "name ne-vandelay"))
+        ok, text = await execute_search_entities(state, "Vandelay", top_k=2)
+        payload = json.loads(text)
+        assert ok and [r["entityId"] for r in payload["results"]] == ["o1", "rg-1"]
+        assert payload["more"] is True and payload["moreByType"] == {"named_entity": 1}
+        assert payload["moreNote"] == entity_discovery.more_note({"named_entity": 1})
+        assert "narrowed to named_entity" in payload["moreNote"] and "incomplete" not in payload
+        # One comparison, over the best-ranked cut names only.
+        names = state["entity_vector_store"].dense_similarities.await_args.args[1]
+        assert names == [h.name for h in cut[: entity_discovery._MAX_COMPARED_CUT]]
+
+    @pytest.mark.asyncio
+    async def test_nearest_neighbours_past_the_limit_that_do_not_match_are_not_counted(self, patched) -> None:
+        """The vector search has no score floor: what ranks past the limit is mostly filler."""
+        patched[1].return_value = EntitySearchHits(
+            [_hit("o1", "organization")], cut=[_hit(f"n{i}", "topic") for i in range(30)],
+        )
+        state = _state(entity_vector_store=_matching_store("name o1"))
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        assert not {"more", "moreByType", "moreNote"} & set(payload)
+
+    @pytest.mark.asyncio
+    async def test_an_answer_with_nothing_cut_compares_nothing_and_carries_no_signal(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")])
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay"))[1])
+        assert not {"more", "moreByType", "moreNote"} & set(payload)
+        state["entity_vector_store"].dense_similarities.assert_not_awaited()
+        # A plain list (another caller's hits) is complete.
+        patched[1].return_value = [_hit("o1", "organization")]
+        assert "more" not in json.loads((await execute_search_entities(_state(), "Vandelay"))[1])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_comparison_leaves_the_answer_as_it_was(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("o2", "organization")])
+        store = _matching_store()
+        store.dense_similarities = AsyncMock(side_effect=RuntimeError("embedding down"))
+        ok, text = await execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1)
+        payload = json.loads(text)
+        assert ok and [r["entityId"] for r in payload["results"]] == ["o1"] and "more" not in payload
+
+    @pytest.mark.asyncio
+    async def test_only_the_best_ranked_cut_names_are_compared(self, patched) -> None:
+        """A cut happens on most searches: the hint embeds a bounded batch of names."""
+        cut = [_hit(f"ne-{i}", "named_entity") for i in range(30)]
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=cut)
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        names = state["entity_vector_store"].dense_similarities.await_args.args[1]
+        assert names == [h.name for h in cut[: entity_discovery._MAX_COMPARED_CUT]]
+        assert payload["moreByType"] == {"named_entity": entity_discovery._MAX_COMPARED_CUT}
+
+    @pytest.mark.asyncio
+    async def test_a_slow_comparison_gives_up_within_its_budget_and_adds_nothing(
+        self, patched, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def _never(query: str, names: list[str]) -> list[float]:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return [0.9] * len(names)
+
+        monkeypatch.setattr(entity_discovery, "_CUT_COMPARE_SECONDS", 0.05)
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("ne-1", "named_entity")])
+        store = _matching_store()
+        store.dense_similarities = AsyncMock(side_effect=_never)
+        ok, text = await settle(execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1))
+        # The comparison that never answers is given up on, not awaited: the answer comes back without it.
+        assert ok and "more" not in json.loads(text) and cancelled.is_set()
+
+    @pytest.mark.asyncio
+    async def test_a_search_that_used_its_whole_deadline_makes_no_comparison(
+        self, patched, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(entity_discovery, "SEARCH_DEADLINE_SECONDS", 0.0)
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("ne-1", "named_entity")])
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        assert "more" not in payload
+        state["entity_vector_store"].dense_similarities.assert_not_awaited()
+
+    def test_the_note_offers_narrowing_only_to_types_every_surface_can_filter(self) -> None:
+        assert entity_discovery.more_note({"organization": 2, "person": 1}).endswith("Ask for more results to see them.")
+        note = entity_discovery.more_note({"organization": 2, "record": 1})
+        assert "narrowed to record," in note and "organization," not in note.split("Search again")[1]
+
+    @pytest.mark.asyncio
+    async def test_other_type_matches_cut_at_the_limit_are_counted_too(self, patched) -> None:
+        epics = [_hit(f"epic-{i}", "record") for i in range(3)]
+        patched[1].side_effect = [
+            [_hit("rg-sd", "record_group")], EntitySearchHits(epics),
+        ]
+        state = _state(entity_vector_store=_matching_store(*(f"name epic-{i}" for i in range(3))))
+        payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
+        assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
+        assert payload["moreByType"] == {"record": 2}
+
+    @pytest.mark.asyncio
+    async def test_other_type_matches_ranked_past_the_wider_search_are_counted(self, patched) -> None:
+        """The wider search reads its candidates and cuts the rest: a match in that cut was left out too."""
+        candidates = [_hit("epic-0", "record"), *(_hit(f"n{i}", "topic") for i in range(TITLE_SEARCH_TOP_K - 1))]
+        wider_cut = [_hit("rg-sd", "record_group"), _hit("epic-late", "record"),
+                     *(_hit(f"m{i}", "topic") for i in range(30))]
+        patched[1].side_effect = [[_hit("rg-sd", "record_group")], EntitySearchHits(candidates, cut=wider_cut)]
+        state = _state(entity_vector_store=_matching_store("name epic-0", "name epic-late"))
+        payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
+        assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
+        assert payload["moreByType"] == {"record": 1}
+        # One batch: the candidates, then the best-ranked cut names not already shown.
+        names = state["entity_vector_store"].dense_similarities.await_args_list[1].args[1]
+        assert names == [h.name for h in candidates] + [h.name for h in wider_cut[1:][: entity_discovery._MAX_COMPARED_CUT]]
 
 
 class TestATypeFilterThatMatchesNoName:
@@ -456,6 +597,7 @@ class TestATypeFilterThatMatchesNoName:
 
         payload = json.loads((await execute_search_entities(state, "SAAS Launch", entity_types=["record_group"]))[1])
 
+        # wall-clock-ok: a hang guard: the fallback search is instant, a stuck one waits out its 30 s budget
         assert asyncio.get_running_loop().time() - started < 2
         assert [r["entityId"] for r in payload["results"]] == ["rg-sd", "rg-es"]
         assert payload["incomplete"] is True
@@ -755,6 +897,15 @@ class TestWhereEntitySearchIsOffered:
         ok, payload = await self._offered(query="Sam", entity_types=["person"])
         assert ok and "search_by_entities" in " ".join(payload["kindNotes"])
         assert (search.call_args_list[0].kwargs["entity_types"], search.call_args_list[0].kwargs["kinds"]) == (["person"], None)
+
+    @pytest.mark.asyncio
+    async def test_person_beside_an_explicit_named_entity_keeps_the_named_entity_search(self, patched) -> None:
+        _, search = patched
+        ok, _ = await self._offered(query="Sam", entity_types=["person", "named_entity"])
+        assert ok
+        assert (search.call_args_list[0].kwargs["entity_types"], search.call_args_list[0].kwargs["kinds"]) == (
+            ["person", "named_entity"], None,
+        )
 
 
 class TestWithoutEntitySearch:

@@ -1,7 +1,17 @@
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
-import { enforcing, forOrg } from '../../../libs/context/orgContext';
-import { ctxRequired, signEnabled } from '../../../libs/context/envelope';
+import { forOrg, orgContextStorage } from '../../../libs/context/orgContext';
+import { createHash } from 'node:crypto';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import {
+  DuplicateEnvelope,
+  ctxRequired,
+  deliveryRecordedFor,
+  deliveryStepDone,
+  inDurableDelivery,
+  recordDeliveryStep,
+  signEnabled,
+} from '../../../libs/context/envelope';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { MailProducer } from '../../mail/services/mail.producer';
 import { MailEventType } from '../../mail/types/mail-event.types';
@@ -75,22 +85,24 @@ export function isPlatformAudience(raw: unknown): boolean {
 
 /**
  * Why platform alerts cannot arrive with the current envelope settings, or
- * null. The alerts are about the whole installation and have no org to sign
- * with, so a consumer that requires a signed context rejects every one.
+ * null. With signing on, the publisher signs one copy per org under that org,
+ * which is delivered to that org's admins; with it off the one copy is
+ * unsigned, which a consumer that requires a signed context rejects.
  */
 export function platformAlertsBlockedByEnvelope(): string | null {
-  if (ctxRequired()) return 'ENVELOPE_CTX_REQUIRED is on';
-  let enforce: boolean;
-  try {
-    enforce = enforcing();
-  } catch {
-    // An invalid mode fails the app's startup elsewhere; it is not enforce.
-    enforce = false;
-  }
-  if (signEnabled() && enforce) {
-    return 'ENVELOPE_SIGN is on with ORG_CONTEXT_MODE=enforce';
-  }
+  if (ctxRequired() && !signEnabled())
+    return 'ENVELOPE_CTX_REQUIRED is on and ENVELOPE_SIGN is off';
   return null;
+}
+
+/** The remembered mark that the alert's resolved notice was delivered (to `org`'s admins, or to every org's when unsigned). */
+const resolvedKey = (alertId: string, org: string | null): string =>
+  `${alertId}@${org ?? ''}#resolved`;
+
+/** The org a verified envelope bound for this delivery: a signed copy of an alert is for that org's admins only. */
+function signedOrg(): string | null {
+  const ctx = orgContextStorage.getStore();
+  return ctx?.source === 'envelope' && ctx.orgId ? ctx.orgId : null;
 }
 
 /** Logs one ERROR at startup when the envelope settings drop every platform alert. */
@@ -98,10 +110,29 @@ export function logIfPlatformAlertsBlocked(logger: Logger): void {
   const why = platformAlertsBlockedByEnvelope();
   if (!why) return;
   logger.error(
-    'Code sandbox load alerts will not be delivered: they have no org to sign, and ' +
+    'Code sandbox load alerts will not be delivered: they are sent unsigned, and ' +
       `unsigned notification messages are rejected (${why})`,
     { reason: why },
   );
+}
+
+const MAIL_STEP = 'mail';
+// Recorded per org when the alert takes its email budget, before the first publish: the budget is then the alert's.
+const MAIL_GRANT_STEP = 'mail-grant';
+
+/**
+ * One alert's mail to one address in one org always carries this event id, so with the durable inbox the mail consumer sends it
+ * once however often it is published: by a redelivery that cannot tell whether the earlier one published it, or by two
+ * deliveries running at once. Hashed, so the inbox row does not hold the address.
+ */
+export function alertMailEventId(
+  alertId: string,
+  orgId: string,
+  email: string,
+): string {
+  return createHash('sha256')
+    .update(`sandbox-alert-mail\n${alertId}\n${orgId}\n${email}`)
+    .digest('hex');
 }
 
 /** A token taken from an `HourlyBudget`, to give back if the delivery fails. */
@@ -109,6 +140,8 @@ interface BudgetToken {
   group: string;
   scope: string;
   at: number;
+  /** The installation alert this token was taken for: its other orgs' copies share it. */
+  alertId: string;
 }
 
 /**
@@ -117,6 +150,11 @@ interface BudgetToken {
  */
 class HourlyBudget {
   private readonly used = new Map<string, number[]>();
+  // One installation alert is one token however many orgs' signed copies it arrives as: (group, alert id) -> token, holders.
+  private readonly shared = new Map<
+    string,
+    { token: BudgetToken; holders: number }
+  >();
 
   constructor(
     private readonly perScope: number,
@@ -135,8 +173,21 @@ class HourlyBudget {
     return [`${group}|${scope}`, `${group}|`];
   }
 
-  /** A token, or null (nothing taken) when the scope or the group is used up. */
-  take(group: string, scope: string, now: number): BudgetToken | null {
+  /**
+   * A token, or null (nothing taken) when the scope or the group is used up. A copy of an alert another copy already holds a
+   * token for (within the hour) shares that token and takes nothing.
+   */
+  take(
+    group: string,
+    scope: string,
+    now: number,
+    alertId: string,
+  ): BudgetToken | null {
+    const held = this.shared.get(`${group}|${alertId}`);
+    if (held && now - held.token.at < HOUR_MS) {
+      held.holders += 1;
+      return held.token;
+    }
     const [scopeKey, groupKey] = HourlyBudget.keys(group, scope);
     const inScope = this.recent(scopeKey, now);
     const inGroup = this.recent(groupKey, now);
@@ -145,10 +196,22 @@ class HourlyBudget {
     }
     this.used.set(scopeKey, [...inScope, now]);
     this.used.set(groupKey, [...inGroup, now]);
-    return { group, scope, at: now };
+    const token = { group, scope, at: now, alertId };
+    for (const [k, v] of this.shared)
+      if (now - v.token.at >= HOUR_MS) this.shared.delete(k);
+    this.shared.set(`${group}|${alertId}`, { token, holders: 1 });
+    return token;
   }
 
+  /** Gives the token back once no copy of its alert holds it any more. */
   refund(token: BudgetToken): void {
+    const key = `${token.group}|${token.alertId}`;
+    const held = this.shared.get(key);
+    if (held?.token === token) {
+      held.holders -= 1;
+      if (held.holders > 0) return;
+      this.shared.delete(key);
+    }
     for (const key of HourlyBudget.keys(token.group, token.scope)) {
       const times = this.used.get(key);
       if (!times) continue;
@@ -231,8 +294,22 @@ export class PlatformAlertHandler {
   /**
    * Store errors from the in-app part are thrown, so the broker can deliver
    * the event again. Mail is queued only after every org's in-app part
-   * succeeded, and its errors are logged, never thrown: a redelivery must
-   * not send the email twice.
+   * succeeded, and its errors are logged.
+   *
+   * With the durable consumer inbox: an org's notifications commit with its
+   * inbox record, so a redelivery stores only the orgs still missing. An org's
+   * mail is skipped only when a record written after its last publish says it
+   * was queued; otherwise it is published again. A mail that could not be
+   * queued fails the delivery with a retryable error, so the broker delivers
+   * it again, and the alert id is remembered only once the mail is queued.
+   * Each mail job carries a stable event id (`alertMailEventId`), so the mail
+   * consumer sends a job published twice once, unless both copies are being
+   * sent at the same moment. The hourly budgets an alert took stay its own:
+   * a redelivery of an alert whose notifications were stored takes no
+   * delivery budget, and one whose email budget was granted (recorded per org
+   * before the first publish) spends that grant instead of taking the budget
+   * again. Without the inbox, a redelivery after a stop can notify and mail
+   * again.
    */
   async handle(raw: unknown): Promise<void> {
     const now = Date.now();
@@ -255,16 +332,41 @@ export class PlatformAlertHandler {
       });
       return;
     }
-    if (this.alreadyDelivered(alertId, now)) {
+    const org = signedOrg();
+    // Each org's signed copy is delivered and remembered apart; an unsigned one is for every org.
+    const deliveryKey = org ? `${alertId}@${org}` : alertId;
+    if (this.alreadyDelivered(deliveryKey, now)) {
       this.logger.debug('Platform alert skipped: already delivered', {
         type,
         alertId,
       });
       return;
     }
+    // An alert that arrives after its resolved notice (a late retry of one org's copy) is stale: its admins already read that it ended.
+    if (
+      alert.kind !== 'resolved' &&
+      this.alreadyDelivered(resolvedKey(alertId, org), now)
+    ) {
+      this.logger.debug('Platform alert skipped: already resolved', {
+        type,
+        alertId,
+      });
+      return;
+    }
     const scope = budgetScope(alert);
-    const token = this.deliveries.take(type, scope, now);
-    if (!token) {
+    const durable = inDurableDelivery();
+    let orgs: PlatformRecipientOrg[] | undefined;
+    // An alert whose notifications an earlier delivery already stored was counted against the hourly cap then: its redelivery
+    // is neither counted again nor refused by the cap.
+    let begun = false;
+    if (durable) {
+      orgs = await this.recipients(org);
+      begun = await this.anyOrg(orgs, (org) => deliveryRecordedFor(org.orgId));
+    }
+    const token = begun
+      ? null
+      : this.deliveries.take(type, scope, now, alertId);
+    if (!begun && !token) {
       this.warnLimited(
         `rate:${type}:${scope}`,
         'Platform alert skipped: too many this hour',
@@ -273,16 +375,24 @@ export class PlatformAlertHandler {
       return;
     }
 
-    let orgs: PlatformRecipientOrg[];
     let recipients = 0;
+    let storedBefore = 0;
     try {
-      orgs = await this.resolveRecipients();
+      orgs ??= await this.recipients(org);
       for (const org of orgs) {
-        const delivered = await deliverToOrg(
-          this.orgEvent(alert, org),
-          this.notificationService,
-          this.logger,
-        );
+        let delivered: number;
+        try {
+          delivered = await deliverToOrg(
+            this.orgEvent(alert, org),
+            this.notificationService,
+            this.logger,
+          );
+        } catch (error) {
+          // An earlier delivery of this event stored it for this org (the durable inbox): skip the org, carry on with the rest.
+          if (!(error instanceof DuplicateEnvelope)) throw error;
+          storedBefore += 1;
+          continue;
+        }
         recipients += delivered;
         this.logger.debug('Platform alert delivered to org', {
           type,
@@ -292,11 +402,22 @@ export class PlatformAlertHandler {
         });
       }
     } catch (error) {
-      this.deliveries.refund(token);
+      // With the inbox a stored alert stays counted (its redelivery takes nothing); without it the redelivery stores it all again.
+      if (token && (!durable || (recipients === 0 && storedBefore === 0)))
+        this.deliveries.refund(token);
       throw error;
     }
-    if (recipients === 0) {
-      this.deliveries.refund(token);
+    if (recipients === 0 && storedBefore === 0) {
+      if (token) this.deliveries.refund(token);
+      if (org && orgs.length === 0) {
+        // The publisher signs a copy for every active org; the recipients are the orgs `resolveRecipients` names, as for an
+        // unsigned alert (here: the installation's org). Another org's copy is expected, not a failure: a redelivery finds the same.
+        this.logger.debug(
+          'Platform alert copy skipped: its org receives no installation alerts',
+          { type, alertId, orgId: org },
+        );
+        return;
+      }
       this.logger.warn('Platform alert not delivered: no recipients', {
         type,
         alertId,
@@ -304,30 +425,16 @@ export class PlatformAlertHandler {
       });
       return;
     }
-    this.remember(alertId, now);
 
     let emailQueued = 0;
     if (alert.email) {
-      const emailToken = this.emails.take(alert.kind, scope, now);
-      if (emailToken) {
-        for (const org of orgs) {
-          emailQueued += await this.queueEmail(alert, org);
-        }
-        if (emailQueued === 0) this.emails.refund(emailToken);
-      } else {
-        this.warnLimited(
-          `email-rate:${alert.kind}:${scope}`,
-          'Platform alert email skipped: too many this hour',
-          {
-            type,
-            alertId,
-            scope,
-            maxPerHour: MAX_ALERT_EMAILS_PER_LEVEL_PER_HOUR,
-          },
-        );
-      }
+      emailQueued = await this.queueEmails(alert, orgs, scope, now);
     }
 
+    // Only now: an alert remembered before its mail was queued would drop the redelivery that queues it.
+    this.remember(deliveryKey, now);
+    if (alert.kind === 'resolved' && alert.resolvesAlertId)
+      this.remember(resolvedKey(alert.resolvesAlertId, org), now);
     this.logger.info('Platform alert delivered', {
       type,
       alertId,
@@ -335,6 +442,75 @@ export class PlatformAlertHandler {
       recipients,
       emailQueued,
     });
+  }
+
+  /** The admins to notify: of the signed copy's org only, or of every org for an unsigned event. */
+  private async recipients(
+    org: string | null,
+  ): Promise<PlatformRecipientOrg[]> {
+    const all = await this.resolveRecipients();
+    return org ? all.filter((o) => o.orgId === org) : all;
+  }
+
+  private async anyOrg(
+    orgs: PlatformRecipientOrg[],
+    test: (org: PlatformRecipientOrg) => Promise<boolean>,
+  ): Promise<boolean> {
+    for (const org of orgs) if (await test(org)) return true;
+    return false;
+  }
+
+  /**
+   * Queues the alert's mail for every org that still owes it. With the durable inbox, the email budget an alert takes is held
+   * for it by a grant recorded per org before the first publish: a redelivery spends that grant instead of taking the budget
+   * again, so another alert that came in between can neither take its place nor push it out. A grant that cannot be recorded
+   * gives the budget back and fails the delivery as retryable. Returns how many mail jobs were queued.
+   */
+  private async queueEmails(
+    alert: SandboxCapacityAlert,
+    orgs: PlatformRecipientOrg[],
+    scope: string,
+    now: number,
+  ): Promise<number> {
+    const owed: PlatformRecipientOrg[] = [];
+    for (const org of orgs)
+      if (!(await deliveryStepDone(MAIL_STEP, org.orgId))) owed.push(org);
+    if (owed.length === 0) return 0;
+    const granted = await this.anyOrg(owed, (org) =>
+      deliveryStepDone(MAIL_GRANT_STEP, org.orgId),
+    );
+    let emailToken: BudgetToken | null = null;
+    if (!granted) {
+      emailToken = this.emails.take(alert.kind, scope, now, alert.alertId);
+      if (!emailToken) {
+        this.warnLimited(
+          `email-rate:${alert.kind}:${scope}`,
+          'Platform alert email skipped: too many this hour',
+          {
+            type: alert.type,
+            alertId: alert.alertId,
+            scope,
+            maxPerHour: MAX_ALERT_EMAILS_PER_LEVEL_PER_HOUR,
+          },
+        );
+        return 0;
+      }
+      if (inDurableDelivery()) {
+        for (const org of owed) {
+          if (!(await recordDeliveryStep(MAIL_GRANT_STEP, org.orgId))) {
+            this.emails.refund(emailToken);
+            throw new ServiceUnavailableError(
+              'Platform alert email not queued; the event will be delivered again',
+            );
+          }
+        }
+      }
+    }
+    // A failed publish throws (with the inbox) and leaves the budget held by the grant for the redelivery.
+    let queued = 0;
+    for (const org of owed) queued += await this.queueEmail(alert, org);
+    if (queued === 0 && emailToken) this.emails.refund(emailToken);
+    return queued;
   }
 
   private orgEvent(
@@ -367,6 +543,10 @@ export class PlatformAlertHandler {
         error: error instanceof Error ? error.message : String(error),
       });
     };
+    // An earlier delivery of this event queued this org's mail (recorded after its last publish).
+    if (await deliveryStepDone(MAIL_STEP, org.orgId)) return 0;
+    let queued = 0;
+    let failed = false;
     try {
       const mail = buildSandboxCapacityMail(alert);
       if (!mail) return 0;
@@ -389,7 +569,6 @@ export class PlatformAlertHandler {
             );
         },
       );
-      let queued = 0;
       for (const email of new Set(emails)) {
         try {
           await this.mailProducer.publishEvent({
@@ -405,17 +584,29 @@ export class PlatformAlertHandler {
               },
               orgId: org.orgId,
               ifSmtpConfigured: true,
+              eventId: alertMailEventId(alertId, org.orgId, email),
             },
           });
           queued += 1;
         } catch (error) {
+          failed = true;
           logFailure(error);
         }
       }
-      return queued;
     } catch (error) {
+      failed = true;
       logFailure(error);
-      return 0;
     }
+    if (!failed) {
+      await recordDeliveryStep(MAIL_STEP, org.orgId);
+      return queued;
+    }
+    // With the inbox, a redelivery skips the orgs stored and the mail queued, and finishes the rest; without one it would
+    // notify and mail every org again, so the failure is only logged.
+    if (inDurableDelivery())
+      throw new ServiceUnavailableError(
+        'Platform alert email not queued; the event will be delivered again',
+      );
+    return queued;
   }
 }

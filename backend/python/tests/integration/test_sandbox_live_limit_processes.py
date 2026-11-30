@@ -102,14 +102,29 @@ def _write(path: Path, avail_gib: float) -> None:
     tmp.replace(path)
 
 
+def _drain(outs: list[Queue], events: list[tuple[str, int, float, int]]) -> None:
+    import queue
+
+    for out in outs:
+        while True:
+            try:
+                events.append(out.get_nowait())
+            except queue.Empty:
+                break
+
+
 def test_workers_step_once_per_interval_and_agree(tmp_path: Path) -> None:
     reader_file = tmp_path / "host.json"
     _write(reader_file, 7.0)
     ctx = multiprocessing.get_context("spawn")
-    stop, out = ctx.Event(), ctx.Queue()
+    stop = ctx.Event()
+    # A queue per worker: a Queue's feeder holds the queue's write lock until after the reader has the item, so a
+    # worker SIGKILLed while it reported a step could leave a shared queue's lock held and the survivors' "done"
+    # would never arrive.
+    outs = [ctx.Queue() for _ in range(4)]
     procs = [
         ctx.Process(target=_sampler, args=(str(tmp_path / "state"), str(reader_file), stop, out))
-        for _ in range(4)
+        for out in outs
     ]
     for proc in procs:
         proc.start()
@@ -117,13 +132,13 @@ def test_workers_step_once_per_interval_and_agree(tmp_path: Path) -> None:
     try:
         deadline = time.monotonic() + 30
         while not any(e[0] == "step" for e in events) and time.monotonic() < deadline:
-            events.append(out.get(timeout=30))
+            _drain(outs, events)
+            time.sleep(0.05)
         time.sleep(3.0)
         _write(reader_file, 4.0)
         time.sleep(3.0)
         # The worker that stepped last dies; the others carry on.
-        while not out.empty():
-            events.append(out.get())
+        _drain(outs, events)
         last_stepper = max((e for e in events if e[0] == "step"), key=lambda e: e[2])[1]
         victim = next(p for p in procs if p.pid == last_stepper)
         os.kill(last_stepper, signal.SIGKILL)
@@ -131,12 +146,12 @@ def test_workers_step_once_per_interval_and_agree(tmp_path: Path) -> None:
         victim.join(10)
         time.sleep(4.0)
         stop.set()
-        survivors = [p for p in procs if p is not victim]
-        done = 0
-        while done < len(survivors):
-            event = out.get(timeout=30)
+        for proc, out in zip(procs, outs):
+            if proc is victim:
+                continue
+            while (event := out.get(timeout=30))[0] != "done":
+                events.append(event)
             events.append(event)
-            done += event[0] == "done"
     finally:
         stop.set()
         for proc in procs:
@@ -210,15 +225,26 @@ def _sidecar_sampler(directory: str, port: int, stop: Event, out: Queue) -> None
     capacity = SandboxCapacity("helm_dind", settings, slot_files=256)
     capacity._apply(MachineSize(16 * GiB, 16.0, None, "helm_env"), None)
     live_settings = LiveSettings(interval_s=INTERVAL_S)
-    mode = resolve_live_mode(capacity, live_settings, http_get=_http_get(port))
+    reads = [0]
+    get = _http_get(port)
+
+    def counted_get(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        reads[0] += 1
+        return get(*args, **kwargs)
+
+    mode = resolve_live_mode(capacity, live_settings, http_get=counted_get)
     live = LiveLimit(capacity, None, settings=live_settings, resolver=lambda: mode, directory=Path(directory))
     live.apply_mode(mode)
     out.put(("mode", os.getpid(), time.monotonic(), mode.mode))
     rng = random.Random(os.getpid())
     while not stop.is_set():
+        before = reads[0]
         record = live.sample_once()
         if record is not None:
             out.put(("step", os.getpid(), time.monotonic(), record.limit))
+        elif reads[0] > before:
+            # It read the proxy, then its step missed the lock budget: an abandoned attempt, not a second read of a step.
+            out.put(("abandoned", os.getpid(), time.monotonic(), reads[0] - before))
         # Like the real sampler: an interval plus jitter between tries.
         stop.wait(INTERVAL_S * 0.5 + rng.random())
     out.put(("done", os.getpid(), time.monotonic(), live.view(fresh=True).limit))
@@ -279,10 +305,12 @@ def test_sidecar_workers_read_the_proxy_once_per_step(tmp_path: Path) -> None:
     steps = sorted((e for e in events if e[0] == "step"), key=lambda e: e[2])
     gaps = [b[2] - a[2] for a, b in zip(steps, steps[1:])]
     assert gaps and min(gaps) >= 0.85 * INTERVAL_S - 0.05
-    # Only the worker that steps reads the proxy (two workers can rarely both
-    # pass the unlocked look and read before one takes the step).
+    # Only the worker that steps reads the proxy, however many passed the
+    # unlocked look: the read lock lets one read, and the others see its step.
     # The first workers may have stepped before the last one had resolved.
-    assert state["hits"] - resolve_hits <= len(steps) + 2
+    abandoned = sum(e[3] for e in events if e[0] == "abandoned")
+    assert state["hits"] - resolve_hits <= len(steps) + abandoned
+    assert abandoned < len(steps)  # an abandoned attempt is the exception, or the bound above says nothing
     limits = [e[3] for e in steps]
     assert limits[0] == 24 and limits[-1] < 24
     assert 12 in limits

@@ -1,14 +1,16 @@
 import { Logger } from '../../../libs/services/logger.service';
 import { getNotificationRepository } from '../../../libs/repositories/notification';
 import { forOrg } from '../../../libs/context/orgContext';
+import { withDeliveryRecorded } from '../../../libs/context/envelope';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import { ValidationError } from '../../../libs/errors/validation.error';
-import { metricsBackend } from '../../../libs/services/telemetry/metrics-backend';
+import { metricsBackend } from '../../../libs/services/telemetry/telemetry-impl';
 import { NotificationService } from './notification.service';
 import { resolveNotificationRecipientUserIds } from '../utils/notification-recipient.resolver';
 import {
   NotificationBrokerMessage,
   buildNotificationDocForUser,
+  currentEnvelopeOrg,
 } from '../utils/notification-payload.resolver';
 
 // A notification type is a short dotted token (`mail.deliveryFailed`); anything else is not printed.
@@ -44,12 +46,36 @@ export const notificationEventRefused = metricsBackend.createCounter({
  * Stores one notification per recipient of *event* in its org and pushes each
  * to the user's open sockets. Returns how many were stored. Store errors are
  * thrown to the caller, which decides whether the message is redelivered.
+ * Throws DuplicateEnvelope when this delivery's event was already stored for
+ * the org (the durable consumer inbox).
  */
+export const notificationLegacySigned = metricsBackend.createCounter({
+  name: 'notification_event_legacy_signed_total',
+  help: 'Signed notification events in the older shape, whose top-level fields the signature does not cover',
+  labelNames: [],
+});
+
 export function deliverToOrg(
   event: NotificationBrokerMessage,
   notificationService: NotificationService,
   logger: Logger,
 ): Promise<number> {
+  // A signed message is for the org its signature names: an event naming any other org is refused before anything is
+  // read or written (the org binding below would refuse it too, as a mismatch).
+  const signedOrg = currentEnvelopeOrg();
+  if (signedOrg !== null && event.orgId !== signedOrg) {
+    notificationEventRefused.inc({ reason: 'org_not_signed' });
+    return Promise.reject(
+      new ValidationError('Notification event refused', [
+        {
+          field: 'orgId',
+          code: 'org_not_signed',
+          message:
+            'the event names another org than the one its signature names',
+        },
+      ]),
+    );
+  }
   // The org comes from the event, bound before any repository is touched.
   return forOrg(event.orgId, 'notification-consumer', async () => {
     const recipientUserIds = await resolveNotificationRecipientUserIds(
@@ -81,7 +107,11 @@ export function deliverToOrg(
     const docs = recipientUserIds.map((userOid) =>
       buildNotificationDocForUser(event, userOid),
     );
-    const savedDocs = await getNotificationRepository().insertMany(docs);
+    // On PostgreSQL the rows and the inbox record for this org commit together, so a redelivery cannot store them twice.
+    const savedDocs = await withDeliveryRecorded(
+      () => getNotificationRepository().insertMany(docs),
+      event.orgId,
+    );
 
     const savedIds: string[] = [];
     const dispatchedUserIds: string[] = [];

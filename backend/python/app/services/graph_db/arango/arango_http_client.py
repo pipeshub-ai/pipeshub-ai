@@ -35,6 +35,7 @@ from app.services.graph_db.common.utils import (
 )
 from app.utils import error_class
 from app.utils.db_query_log import query_ended, query_logged
+from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
 ARANGO_ERROR_DOCUMENT_NOT_FOUND = 1202
@@ -313,6 +314,8 @@ class ArangoHTTPClient:
         self.record_guard: RecordSchemaGuard | None = None
         # The same for the apps schema, applied at start and by the poll only (an apps write refused meanwhile is not sent again).
         self.apps_guard: RecordSchemaGuard | None = None
+        # The same for the record groups schema.
+        self.record_group_guard: RecordSchemaGuard | None = None
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """
@@ -337,6 +340,8 @@ class ArangoHTTPClient:
                 session = aiohttp.ClientSession(
                     auth=self.auth,
                     connector=aiohttp.TCPConnector(limit=self.pool_limit),
+                    # aiohttp's default total; a short connect so an unroutable server fails fast (ERR-UX).
+                    timeout=aiohttp.ClientTimeout(total=300, sock_connect=CONNECT_TIMEOUT_S),
                 )
                 self._sessions[current_loop] = session
                 self.logger.debug("Created new HTTP session for current event loop")
@@ -819,6 +824,20 @@ class ArangoHTTPClient:
         self,
         query: str,
         bind_vars: Optional[Dict[str, Any]] = None,
+        txn_id: Optional[str] = None,
+        batch_size: int = 1000,
+        options: dict | None = None,
+        max_runtime: float | None = None,
+    ) -> list[Any]:
+        """``_execute_aql``, bounded on a run's tool call by the call's remaining time (ERR-UX)."""
+        return await bounded_read(
+            "graph", self._execute_aql(query, bind_vars, txn_id, batch_size, options, max_runtime)
+        )
+
+    async def _execute_aql(
+        self,
+        query: str,
+        bind_vars: Optional[dict] = None,
         txn_id: Optional[str] = None,
         batch_size: int = 1000,
         options: dict | None = None,
@@ -1366,6 +1385,7 @@ class ArangoHTTPClient:
         *,
         sparse: bool = False,
         name: str | None = None,
+        in_background: bool = False,
     ) -> bool:
         """
         Create a persistent index on a collection (idempotent).
@@ -1379,6 +1399,8 @@ class ArangoHTTPClient:
                 already holds duplicates, so callers must tolerate a False return.
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
+            in_background: Build without the collection's exclusive lock, so writes go
+                on during the build; queries use the index once it is built.
 
         Returns:
             bool: True if index exists or was created
@@ -1393,6 +1415,8 @@ class ArangoHTTPClient:
             payload["sparse"] = True
         if name:
             payload["name"] = name
+        if in_background:
+            payload["inBackground"] = True
         try:
             session = await self._get_session()
             async with session.post(url, json=payload) as resp:

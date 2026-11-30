@@ -152,6 +152,19 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     });
   }
 
+  it('a read that answers a Map (findAnswers) is compared by its entries: another order is equal, another answer a difference', async () => {
+    const left = new Map([['q1', 'a1'], ['q2', 'a2']]);
+    const read = (answer: Map<string, string>) =>
+      shadowWrap('conversation', { findAnswers: async () => left }, () => ({ findAnswers: async () => answer }), runPg).findAnswers!();
+    await read(new Map([['q2', 'a2'], ['q1', 'a1']]));
+    await wait(100);
+    expect(counts['conversation:equal'], 'reordered').to.equal(1);
+    expect(counts['conversation:diff'], 'reordered').to.equal(undefined);
+    await read(new Map([['q1', 'a1']]));
+    await wait(100);
+    expect(counts['conversation:diff'], 'different').to.equal(1);
+  });
+
   it('keeps a synchronous method synchronous (isConnected is a boolean, not a promise)', () => {
     const repo = shadowWrap('thing', { isConnected: () => false }, () => ({ isConnected: () => true }), runPg);
     expect(isReadMethod('isConnected')).to.equal(false);
@@ -198,13 +211,13 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
   it('never blocks or fails the caller: a slow PostgreSQL read times out, an error is counted, writes are untouched', async () => {
     const wrote: unknown[] = [];
     const repo = shadowWrap('thing', { findOpen: async () => 1, findMessage: async () => 2, create: async (x: unknown) => (wrote.push(x), 'ok') }, () => ({
-      findOpen: () => wait(2000).then(() => 1), findMessage: async () => { throw new Error('boom'); }, create: async () => { throw new Error('must not run'); },
+      findOpen: () => new Promise(() => undefined), findMessage: async () => { throw new Error('boom'); }, create: async () => { throw new Error('must not run'); },
     }), runPg);
-    const t0 = Date.now();
     expect(await repo.findOpen()).to.equal(1);
     expect(await repo.findMessage()).to.equal(2);
     expect(await repo.create('x')).to.equal('ok');
-    expect(Date.now() - t0).to.be.lessThan(150);
+    // The PostgreSQL read never answers: a caller that waited for it would return only after the timeout was counted.
+    expect(counts['thing:timeout']).to.equal(undefined);
     await wait(400);
     expect(counts['thing:timeout']).to.equal(1);
     expect(counts['thing:error']).to.equal(1);

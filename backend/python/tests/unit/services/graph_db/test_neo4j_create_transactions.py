@@ -309,7 +309,7 @@ async def _repair_default_kb(provider: Neo4jProvider) -> None:
 _PATHS: dict[str, tuple[Callable[[Neo4jProvider], Awaitable[None]], int]] = {
     # name: (create, statements it sends when nothing fails)
     "agent": (_create_agent, 9),
-    "team": (_create_team, 2),
+    "team": (_create_team, 3),  # the members' flagged memberships read first (a team write is no sync: _write_team_memberships), then the grant
     "knowledge_base": (_create_kb, 4),
     "default_knowledge_base": (_create_default_kb, 4),
     "default_knowledge_base_repair": (_repair_default_kb, 3),
@@ -320,7 +320,7 @@ _PATHS: dict[str, tuple[Callable[[Neo4jProvider], Awaitable[None]], int]] = {
 # batch_upsert_nodes does), and the statement it would have been.
 _REPORTED_FAILURES: dict[str, tuple[str, str, int]] = {
     "agent": ("batch_create_edges", "agentHasKnowledge", 9),
-    "team": ("batch_create_edges", "permission", 2),
+    "team": ("batch_create_edges", "permission", 3),
     "knowledge_base": ("batch_create_edges", "userAppRelation", 4),
     "default_knowledge_base": ("batch_upsert_nodes", "apps", 1),
 }
@@ -448,8 +448,9 @@ class TestAgentMcpServers:
         assert [w["name"] for w in body["warnings"]] == ["github"]
         assert body["warnings"][0]["error"].startswith("We couldn't add GitHub to the agent.")
         assert [m["name"] for m in body["agent"]["mcpServers"]] == ["linear"]
-        # The check for a leftover link, which a real rollback leaves nothing for.
-        assert len(server.reads) == 1
+        # The check for a leftover link, which a real rollback leaves nothing for (the other read is the agent's
+        # definition, for its first version: OWD-14).
+        assert len([q for q in server.reads if "(source:AgentInstance {id: $key})-[r:AGENT_HAS_MCP_SERVER]" in q]) == 1
         agent_tx, github_tx, linear_tx = server.transactions
         assert agent_tx.committed and linear_tx.committed
         assert github_tx.rolled_back and not github_tx.committed

@@ -65,6 +65,11 @@ class TestHttpStatusCodeClassification:
         result = MessageErrorClassifier.classify_by_http_status(408)
         assert result == MessageErrorType.TRANSIENT
 
+    def test_classify_by_http_status_retryable_409(self) -> None:
+        """Test that 409 (connector unusable until reconnected) is transient."""
+        result = MessageErrorClassifier.classify_by_http_status(409)
+        assert result == MessageErrorType.TRANSIENT
+
     def test_classify_by_http_status_retryable_429(self):
         """Test that 429 Too Many Requests is transient."""
         result = MessageErrorClassifier.classify_by_http_status(429)
@@ -1343,3 +1348,13 @@ class TestWorkerDeathRetryIsReadFromExplicitCausesOnly:
             wrapped = self._wrap(later)
 
         assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TERMINAL
+
+
+def test_a_body_larger_than_the_whole_spool_budget_is_terminal() -> None:
+    """A retry would download the same body to the same refusal; the room for it never comes."""
+    from app.utils.spool import SpoolBodyTooLarge
+
+    assert MessageErrorClassifier.classify_by_exception(
+        SpoolBodyTooLarge("the body is larger than the spool budget")
+    ) == MessageErrorType.TERMINAL
+

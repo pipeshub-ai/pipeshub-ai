@@ -161,6 +161,7 @@ from app.utils.loop_lag_monitor import LoopLagMonitor
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
+from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
@@ -2420,6 +2421,41 @@ async def _republish_stranded_records(
     return republished + rate_limited_resent
 
 
+async def run_pdf_page_limit_audit_once(app_container: IndexingAppContainer, graph_provider: IGraphDBProvider) -> None:
+    """The start-up audit of indexed PDFs over the page limit, on the replica that wins the leader lock."""
+    from app.modules.indexing.pdf_page_limit_audit import (
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_pdf_page_limit_audit,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    logger = app_container.logger()
+    lock = None
+    try:
+        blob_storage = app_container.blob_storage()
+        if inspect.isawaitable(blob_storage):
+            blob_storage = await blob_storage
+        lock = VectorMembershipBackfillLeaderLock(
+            logger, await MessagingUtils._get_redis_config(app_container), f"pdf_page_limit_audit:{uuid4().hex}",
+            ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+        )
+
+        async def read_prefix(vrid: str, org_id: str, max_bytes: int) -> tuple[bytes, int | None] | None:
+            return await blob_storage.read_stored_prefix(vrid, org_id, max_bytes)
+
+        await run_pdf_page_limit_audit(
+            app_container.config_service(), graph_provider, read_prefix, logger, lock=lock,
+        )
+    except Exception:
+        logger.error("PDF page-limit audit failed", exc_info=True)
+    finally:
+        if lock is not None:
+            await lock.close()
+
+
 async def run_stale_recovery_loop(
     app_container: IndexingAppContainer,
     graph_provider: IGraphDBProvider,
@@ -2605,25 +2641,11 @@ _TOPIC_RETRY_MAX_S = 300.0
 
 
 async def _check_redis_eviction_policy(app_container: Any, logger: logging.Logger) -> None:  # noqa: ANN401
-    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets).
+    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets), and
+    stop the start on an ``allkeys-*`` policy. The result is also what ``/health`` reports."""
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
-    Reads the Redis the replay set is written to (the configuration service's Redis config, which is also what the
-    record handler uses under the PostgreSQL broker). Best effort: a Redis that cannot be read leaves the warning
-    unset and indexing starts anyway.
-    """
-    from app.modules.indexing.replay_set import check_eviction_policy
-    from app.services.vector_db.rebuild_state import redis_from_config_service
-
-    redis = None
-    try:
-        redis = await redis_from_config_service(app_container.config_service())
-        await check_eviction_policy(redis, logger)
-    except Exception as exc:
-        logger.warning("Redis eviction policy not checked: %s", type(exc).__name__)
-    finally:
-        if redis is not None:
-            with contextlib.suppress(Exception):
-                await redis.aclose()
+    await check_main_redis_eviction_policy(app_container.config_service(), logger, "indexing")
 
 
 def warn_if_deferral_fields_write(logger: logging.Logger) -> None:
@@ -3156,6 +3178,12 @@ async def _bind_fleet_state(app_container: Any, logger: logging.Logger) -> Fleet
     # Trial leases are renewed from this (main) loop, so a stall of the worker loop cannot lapse one.
     get_trial_renewer().start()
     logger.info("Fleet breaker and pause budget bound to Redis (namespace %r)", fleet.namespace)
+    if uses_pg_state():
+        # The state Redis is in-process here (PostgreSQL as KV store and broker): the send budget is this process's own.
+        logger.warning(
+            "The per-document send cap is kept in this process (REDIS_MODE=postgres): with several indexing replicas "
+            "each allows its own 3 sends, and a restart starts every document's budget again"
+        )
     return fleet
 
 
@@ -3171,6 +3199,21 @@ def _on_worker_loop(worker: WorkerLoop, work: Callable[[], Awaitable[object]]) -
     return run
 
 
+async def _send_hold_notice(producer: Any, document: dict[str, Any]) -> bool:  # noqa: ANN401
+    """Publish a provider hold notice in its own org, so it can be signed (and is not dropped where the envelope is
+    enforced), in the shape a signature covers whole."""
+    from app.core.org_context import for_org
+    from app.services.notification.notification_service import notification_message
+
+    org = document.get("orgId")
+    if not org:
+        # A hold re-indexed without its org cannot be told to anyone (no consumer delivers it): handled, not retried.
+        return True
+    key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
+    with for_org(org, job="provider_hold_notice"):
+        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=notification_message(document, org), key=key))
+
+
 async def _run_provider_hold_leader(
     fleet: FleetRedis,
     concurrency_manager: IDistributedLeaseManager | None,
@@ -3184,8 +3227,7 @@ async def _run_provider_hold_leader(
     owner = f"provider_hold:{uuid4().hex}"
 
     async def send(document: dict[str, Any]) -> bool:
-        key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
-        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=document, key=key))
+        return await _send_hold_notice(producer, document)
 
     keeper = HoldKeeper(fleet, FleetBreaker(fleet), sender=send, logger=logger)
 
@@ -3397,6 +3439,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.scope_sweep_task = spawn_detached(
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
         )
+
+    app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
 
     # On every store, not only Neo4j: on the loop records are indexed on, beside the
     # consumers whose slot use (process-wide, see LLMGateway) it yields to. The class-units
@@ -3715,6 +3759,8 @@ async def health_check(request: Request) -> JSONResponse:
                 container.logger().warning("Resource governor stats failed: %s", stats_error)
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
+
+        content["spool"] = spool_status()
 
         if parse_wiring.classes_enabled():
             # Per cost class: how many wait, how many run, how long the oldest waiter has waited.

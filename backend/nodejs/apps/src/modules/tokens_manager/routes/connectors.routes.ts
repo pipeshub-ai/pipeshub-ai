@@ -102,6 +102,7 @@ import {
 } from '../consts/constants';
 import {
   getGoogleWorkspaceConfig,
+  getGoogleWorkspaceIndividualCredentials,
   setGoogleWorkspaceIndividualCredentials,
   getRefreshTokenCredentials,
   getRefreshTokenConfig,
@@ -117,6 +118,11 @@ import {
 import { integerCheck } from '../../../libs/utils/zod-formats';
 import { ConnectorId, ConnectorIdToNameMap } from '../../../libs/types/connector.types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  AllowlistOptions,
+  DelegatedAllowlist,
+  requireSessionAuthExcept,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { CrawlingSchedulerService } from '../../crawling_manager/services/crawling_service';
 
@@ -159,6 +165,100 @@ const failedCall = (
   response.statusCode !== undefined && response.statusCode >= 500
     ? withCause(new InternalServerError(message), { status: response.statusCode })
     : new InternalServerError(message);
+
+/** No refresh token from Google and none usable stored: only a new grant brings one. The app is the org's own Google client. */
+export const NO_REFRESH_TOKEN_MESSAGE =
+  "Google didn't send a refresh token, and PipesHub has no usable one saved for you. Remove this app's access in your Google account's third-party access settings (https://myaccount.google.com/permissions; it is listed under your organisation's Google app name), then connect Google Workspace again.";
+
+/**
+ * The refresh token to store with this consent's access token. Google sends one only on the first offline consent
+ * for this client, so a repeat consent keeps the one stored for this PipesHub user, unless it has expired.
+ */
+const refreshTokenFor = async (
+  req: AuthenticatedUserRequest,
+  tokenData: { refresh_token?: string; refresh_token_expires_in?: number },
+  config: AppConfig,
+): Promise<{ refreshToken: string; refreshTokenExpiry?: number }> => {
+  // Google's lifetime describes the grant's refresh token: the new one, or the stored one it did not resend.
+  const googleExpiry = tokenData.refresh_token_expires_in
+    ? tokenData.refresh_token_expires_in * 1000 + Date.now()
+    : undefined;
+  if (tokenData.refresh_token) {
+    return {
+      refreshToken: tokenData.refresh_token,
+      refreshTokenExpiry: googleExpiry,
+    };
+  }
+  const stored = await getGoogleWorkspaceIndividualCredentials(
+    req,
+    config.cmBackend,
+    config.scopedJwtSecret,
+  );
+  if (stored.statusCode !== 200) {
+    throw failedCall(
+      'Error reading the stored Google Workspace credentials',
+      stored,
+    );
+  }
+  const {
+    refresh_token: storedToken,
+    refresh_token_expiry_time: storedExpiry,
+  } = (stored.data ?? {}) as {
+    refresh_token?: string;
+    refresh_token_expiry_time?: unknown;
+  };
+  // Only an absent expiry means "does not expire"; 0, NaN or a non-number is not a time still ahead.
+  const expiryAhead =
+    typeof storedExpiry === 'number' && storedExpiry > Date.now();
+  const expiryAbsent = storedExpiry === undefined || storedExpiry === null;
+  if (!storedToken || !(expiryAbsent || expiryAhead)) {
+    throw new BadRequestError(NO_REFRESH_TOKEN_MESSAGE);
+  }
+  logger.info('Google sent no refresh token; keeping the stored one');
+  return {
+    refreshToken: storedToken,
+    refreshTokenExpiry:
+      googleExpiry ?? (expiryAhead ? storedExpiry : undefined),
+  };
+};
+
+/**
+ * What a token may send when it changes or creates a connector: names, sync and filter
+ * settings, and which sign-in form the connector uses. Everything else the controllers read
+ * (`auth`, `baseUrl`, `oauthConfigId`, and any key added later) holds a credential, links an
+ * OAuth app or names the host credentials are sent to, so it takes an interactive session.
+ * Allowed keys, and why each is safe:
+ *  - `sync`, `filters`: schedules and what to index; neither holds a credential or a host.
+ *  - `connectorType`, `instanceName`, `scope`: which connector, what to call it, who owns it.
+ *  - `authType`: picks the sign-in form; the credentials for it are in `auth`, which is refused.
+ *  - `connectorId`: which saved connector the connection check reads stored settings from.
+ *  - `config` (create): only its `sync` and `filters`; `config.auth` is refused.
+ */
+const CONNECTOR_UPDATE_ALLOWED: DelegatedAllowlist = {
+  sync: true,
+  filters: true,
+};
+const CONNECTOR_AUTH_UPDATE_ALLOWED: DelegatedAllowlist = {};
+const CONNECTOR_CREATE_ALLOWED: DelegatedAllowlist = {
+  connectorType: true,
+  instanceName: true,
+  scope: true,
+  authType: true,
+  config: ['sync', 'filters'],
+};
+const CONNECTOR_TEST_ALLOWED: DelegatedAllowlist = {
+  authType: true,
+  connectorId: true,
+};
+
+// An off-list key is refused whenever it is present, even empty, because an empty `auth` on a
+// save route clears what is stored. These are the empty ones a real caller sends and that store
+// nothing: the SDK connection-check examples send `auth: {}` (and the check's schema requires
+// `auth`), and mcp-server `add_web_source` and the SDK create examples send `config: { auth: {} }`.
+const EMPTY_AUTH_OK: AllowlistOptions = { emptyAllowed: ['auth'] };
+const EMPTY_CONFIG_AUTH_OK: AllowlistOptions = {
+  emptyAllowed: ['config.auth'],
+};
 
 // ============================================================================
 // Validation Schemas
@@ -732,6 +832,7 @@ export function createConnectorRouter(
   router.post(
     '/registry/:connectorType/test-connection',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(CONNECTOR_TEST_ALLOWED, EMPTY_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(testConnectorConnectionSchema),
     testConnectorConnection(config)
@@ -771,6 +872,9 @@ export function createConnectorRouter(
   router.post(
     '/',
     authMiddleware.authenticate,
+    // A token may create a connector without credentials; setting them, or linking an OAuth
+    // app, takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_CREATE_ALLOWED, EMPTY_CONFIG_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(createConnectorInstanceSchema),
     createConnectorInstance(config)
@@ -1162,6 +1266,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config',
     authMiddleware.authenticate,
+    // A token may change sync and filter settings; anything else takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceConfigSchema),
     updateConnectorInstanceConfig(config, scheduler)
@@ -1174,6 +1280,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config/auth',
     authMiddleware.authenticate,
+    // A token may send no key here: credential changes take an interactive session.
+    requireSessionAuthExcept(CONNECTOR_AUTH_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceAuthConfigSchema),
     updateConnectorInstanceAuthConfig(config)
@@ -1404,10 +1512,11 @@ export function createConnectorRouter(
         // Verify ID token
         verifyGoogleWorkspaceToken(req, tokenData?.id_token);
 
-        // Calculate refresh token expiry
-        const refreshTokenExpiryDate = tokenData.refresh_token_expires_in
-          ? tokenData.refresh_token_expires_in * 1000 + Date.now()
-          : undefined;
+        const { refreshToken, refreshTokenExpiry } = await refreshTokenFor(
+          req,
+          tokenData,
+          config,
+        );
 
         // Store credentials
         const credentialsResponse = await setGoogleWorkspaceIndividualCredentials(
@@ -1415,9 +1524,9 @@ export function createConnectorRouter(
           config.cmBackend,
           config.scopedJwtSecret,
           tokenData.access_token,
-          tokenData.refresh_token,
+          refreshToken,
           tokenData.expires_in * 1000 + Date.now(),
-          refreshTokenExpiryDate,
+          refreshTokenExpiry,
           enableRealTimeUpdates,
           topicName,
         );
@@ -1445,7 +1554,8 @@ export function createConnectorRouter(
         const receivedScopes = tokenData.scope.split(' ');
         const enabledApps = Object.keys(scopeToAppMap)
           .filter((scope) => receivedScopes.includes(scope))
-          .map((scope) => scopeToAppMap[scope]);
+          .map((scope) => scopeToAppMap[scope])
+          .filter((app): app is GoogleWorkspaceApp => app !== undefined);
 
         // Prepare event for sync service. The producer is the container's shared one, connected at start-up and
         // reconnected by publish itself: it is neither started nor stopped here.
