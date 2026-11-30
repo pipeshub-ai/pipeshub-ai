@@ -256,7 +256,7 @@ describe('a Claude Code that is not installed names the version to build', () =>
       'ENGINE_UNAVAILABLE',
     );
     expect((claude as Error).message).to.equal(
-      `This coding engine isn't installed on this server. Needs Claude Code ${version}, built from your own claude binary — see deployment/sandbox-images/claude-code/build.sh`,
+      `This coding engine isn't installed on this server. Needs Claude Code ${version}, built from your own claude binary — run ./install.sh --add-claude-code on the server (deployment/sandbox-images/claude-code/build.sh)`,
     );
     const codex = await service
       .setChoice('org-1', 'user-1', 'codex')
