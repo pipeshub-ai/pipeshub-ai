@@ -876,7 +876,8 @@ def slot_pool_limit(host: ConcurrencyHost, pool: str) -> int:
         if pool == Pool.INDEX_LIGHT.value:
             return lane.light_limit
         return lane.heavy_limit if pool == Pool.INDEX_HEAVY.value else lane.limit
-    governor = host.governor
+    # The PostgreSQL consumer has no governor attribute: it runs MAX_CONCURRENT_INDEXING handlers, the limit returned here.
+    governor = getattr(host, "governor", None)
     if governor is None:
         return messaging_env.max_concurrent_indexing
     if pool == SHARED_INDEX_SLOT_POOL:
