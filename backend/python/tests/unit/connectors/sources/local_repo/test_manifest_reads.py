@@ -144,3 +144,29 @@ def test_rows_made_before_the_object_counts_existed_are_counted_by_the_first_ope
         assert ManifestDB.ref_count(c, "s") == 1
     forget()
     assert db._current()
+
+
+def test_a_read_of_a_database_made_before_the_counts_does_not_wait_for_a_writer_and_the_next_write_counts(tmp_path):
+    path = tmp_path / "manifest.db"
+    db = ManifestDB(path)
+    with db.tx() as c:
+        c.execute("INSERT INTO files (path, sha, size, blocks, state) VALUES ('a', 's', 10, 4096, 0)")
+        c.execute("DELETE FROM meta WHERE k IN ('refs_built', 'physical_bytes')")
+        c.execute("DELETE FROM refs")
+    forget()
+    writer = sqlite3.connect(path, isolation_level=None, timeout=60, check_same_thread=False)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('held', '1')")
+    try:
+        t = time.monotonic()
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+        assert time.monotonic() - t < 1.0, "a read waited for the writer to count the objects"
+        assert not db._current()  # not counted yet: that is left to a write connection
+    finally:
+        writer.execute("COMMIT")
+        writer.close()
+    with db.tx() as c:
+        assert ManifestDB.get_meta(c, "physical_bytes") == "4096"
+    with db.read() as c:
+        assert ManifestDB.get_meta(c, "refs_built") == "1"

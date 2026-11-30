@@ -1,7 +1,7 @@
 """What a repository holds is counted in inodes: staged copies of bytes share one object, and once committed each path has an inode of its own (the
 first takes over the object's); superseded versions count until collected; the counter equals a recount, and the disk, after every kind of change."""
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib
@@ -125,7 +125,7 @@ def test_the_counter_equals_a_recount_after_random_pushes_commits_removals_and_c
     texts = [f"content {i}\n" * rng.randint(1, 600) for i in range(8)]  # few contents, so paths share them
     leases = []
     repo.store([e("d0/f0.py", texts[0])])
-    for step in range(60):
+    for _step in range(60):
         op = rng.choice(["push", "push", "remove", "commit", "lease", "release", "janitor", "folder"])
         if op == "push":
             repo.store([e(f"d{rng.randint(0, 4)}/f{rng.randint(0, 9)}.py", rng.choice(texts)) for _ in range(rng.randint(1, 4))])

@@ -28,6 +28,6 @@ The service runs one connectors worker. A second process on the same volume (a r
 
 ## Going back to an earlier release
 
-The store counts each distinct object once, however many files and history entries name it. A process checks, once when it first opens a repository, whether an earlier release (one that does not count this way) wrote to it, and recounts if so. It does not check again while it runs.
+The store counts each distinct object once, however many files and history entries name it. Every time a process opens a repository it checks whether an earlier release (one that does not count this way) wrote to it since the last check, and if so it sets the count again from the repository's rows (a full pass over them). So an earlier release that keeps writing while a counting process stays up is noticed on that process's next open of the repository, and the figure used to admit uploads is corrected then.
 
-To go back to an earlier release and forward again, stop every process of the earlier release before you restart the release that counts. If an earlier-release process keeps writing while a counting process stays up, the counting process does not notice those writes, and the figure used to admit uploads can drift until the next restart.
+To go back to an earlier release and forward again, stop every process of the earlier release before you restart the release that counts: while an earlier release keeps writing, each open of the repository sets the count again from the rows, which costs time on a large repository.

@@ -141,7 +141,7 @@ class ManifestDB:
             return conn
 
     @staticmethod
-    def _prepare(conn: sqlite3.Connection) -> bool:
+    def _prepare(conn: sqlite3.Connection, wait: bool = True) -> bool:
         """Make the schema current. False when the object count could not be made yet (it is tried again on the next write connection)."""
         conn.executescript(_SCHEMA)
         columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
@@ -151,20 +151,23 @@ class ManifestDB:
                     conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_VERSIONED)
         conn.executescript(_REFS)
-        return ManifestDB._backfill_refs(conn)
+        return ManifestDB._backfill_refs(conn, wait)
 
     @staticmethod
-    def _backfill_refs(conn: sqlite3.Connection) -> bool:
+    def _backfill_refs(conn: sqlite3.Connection, wait: bool = True) -> bool:
         """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them.
         Whether it is done (False when the database stayed busy: the next open tries again)."""
         if conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
             return True
         conn.execute("PRAGMA busy_timeout = 50")  # fail fast, so the loop below decides how long to wait
-        for attempt in range(100):  # another process may be writing: wait for it, and say so if it does not let go
+        for attempt in range(100 if wait else 1):  # another process may be writing: wait for it, and say so if it does not let go
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 break
             except sqlite3.OperationalError:
+                if not wait:  # a reader does not wait: the next write connection counts
+                    conn.execute("PRAGMA busy_timeout = 60000")
+                    return False
                 if attempt == 99:
                     logging.getLogger(__name__).warning("local repo: could not count the objects of %s (the database stayed busy); it is counted on a later open", conn.execute("PRAGMA database_list").fetchone()[2])
                     conn.execute("PRAGMA busy_timeout = 60000")
@@ -186,6 +189,30 @@ class ManifestDB:
             raise
         finally:
             conn.execute("PRAGMA busy_timeout = 60000")
+
+    def ensure(self) -> None:
+        """Make the schema and the object counts current, waiting for a writer if one holds the lock (the open path; a read never waits)."""
+        if not self._prepared():
+            self._connect().close()
+
+    def _prepare_for_read(self) -> None:
+        """Bring the database up to date for a reader without waiting for anyone: if the write lock is held, the reader goes on with what is there
+        (the object counts it would have made wait for the next write connection) and the schema is tried again on the next read."""
+        if not _PREPARE_LOCK.acquire(blocking=False):
+            return
+        try:
+            conn = self._open()
+            try:
+                conn.execute("PRAGMA busy_timeout = 0")
+                if self._prepare(conn, wait=False):
+                    _PREPARED[str(self.path)] = _identity(self.path)
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) and "busy" not in str(exc):
+                    raise
+            finally:
+                conn.close()
+        finally:
+            _PREPARE_LOCK.release()
 
     def _connect_read(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
@@ -246,14 +273,14 @@ class ManifestDB:
     def read(self) -> Iterator[sqlite3.Connection]:
         """A connection that cannot write: it never takes the write lock, so it does not wait behind a writer (WAL), and a write on it raises.
 
-        A database that does not exist yet, or that an earlier release made, is brought up to date first by the write path (once); a database that
-        is already current is only read."""
+        A database that does not exist yet, or that an earlier release made, is brought up to date first (once), without waiting for a writer: behind a
+        held write lock the read goes on with what is there; a database that is already current is only read."""
         if not self._prepared():
             if self._current():
                 with contextlib.suppress(OSError):
                     _PREPARED[str(self.path)] = _identity(self.path)
             else:
-                self._connect().close()
+                self._prepare_for_read()
         conn = self._connect_read()
         try:
             yield conn

@@ -1,7 +1,7 @@
 """Several real processes writing one repository that shares bytes between paths, while the collection of what no row names runs: the counts stay exact and no
 row names an object that is gone."""
 
-# ruff: noqa: ANN001, ANN201, ANN202, S101
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib

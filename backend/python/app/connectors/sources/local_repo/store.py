@@ -507,6 +507,7 @@ class Repo:
         An earlier writer is noticed from everything its writes change: ``change_seq`` beyond ``e1_seq`` (its uploads, removals, import), a
         ``committed_epoch`` other than ``e1_epoch`` (its commit, which it also resumes by itself from a janitor), or a ``repo.json`` generation other
         than ``e1_repo_generation`` (its commit writes the generation there)."""
+        db.ensure()  # the open path waits (once per process) for the counts to be made; the reads below and every later one do not
         stored = read_json_object(self.dir / "repo.json")
         with db.read() as conn:
             version = ManifestDB.get_meta(conn, "schema_version")
