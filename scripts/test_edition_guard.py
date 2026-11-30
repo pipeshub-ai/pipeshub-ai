@@ -536,7 +536,16 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                      "String('../billing/secret')", "String(['../billing/secret'])",
                      "decodeURIComponent('%2e%2e/billing/secret')", "String.fromCharCode(46, 46) + '/billing/secret'",
                      "String.raw({raw: ['../billing/secret']})", "/x/.source", "'.'.repeat(2 ** 1) + '/billing/secret'",
-                     "Buffer.from('Li4vYmlsbGluZy9zZWNyZXQ=', 'base64').toString()", "JSON.parse('\"../billing/secret\"')"):
+                     "Buffer.from('Li4vYmlsbGluZy9zZWNyZXQ=', 'base64').toString()", "JSON.parse('\"../billing/secret\"')",
+                     # Keywords and literal words are never variables; numeric and parse globals are globals.
+                     "void 0 || '../billing/secret'", "typeof 1 === 'number' && '../billing/secret'",
+                     "'.'.repeat(parseInt('2')) + '/billing/secret'", "'.'.repeat(parseFloat('2')) + '/billing/secret'",
+                     "'.'.repeat(Number('2')) + '/billing/secret'", "Boolean(1) && '../billing/secret'",
+                     "isNaN(0) || '../billing/secret'", "isFinite(1) && '../billing/secret'",
+                     "new String('../billing/secret').toString()", "delete [].x && '../billing/secret'",
+                     "'x' in {} || '../billing/secret'", "[] instanceof Array && '../billing/secret'",
+                     "this && '../billing/secret'", "null ?? '../billing/secret'", "undefined || '../billing/secret'",
+                     "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'"):
             for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
