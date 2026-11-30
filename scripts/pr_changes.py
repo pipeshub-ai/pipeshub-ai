@@ -392,17 +392,18 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "gitlab": ("gitlab",),
     "gitlab_personal": ("gitlab",),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
-    "linear": ("linear",),
+    # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
+    "linear": ("linear", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
-    "salesforce": ("salesforce",),
+    "salesforce": ("salesforce", "demo"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb",),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk",),
+    "zendesk": ("zendesk", "demo"),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
 # A connector test folder's markers, where they differ from its name.
