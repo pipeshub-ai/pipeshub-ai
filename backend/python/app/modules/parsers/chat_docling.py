@@ -84,7 +84,8 @@ def docx_to_blocks(content: bytes, caps: DocumentCaps) -> BlocksContainer:
     from app.modules.parsers.excel.workbook_model import _enforce_growth_limit
 
     package_check(content, caps)
-    restore, _ = _enforce_growth_limit(caps.memory_limit_bytes)
+    # 0 in a thread of the service (no workers): the limit would apply to the whole service.
+    restore, _ = _enforce_growth_limit(caps.memory_limit_bytes) if caps.memory_limit_bytes else (None, None)
     try:
         from docling.datamodel.base_models import DocumentStream
 

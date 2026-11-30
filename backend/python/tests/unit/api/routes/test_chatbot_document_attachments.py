@@ -461,7 +461,9 @@ async def test_upload_docx_dispatches_to_docling():
         "app.services.chat_attachments.documents.parse_pool.submit_dedicated",
         new_callable=AsyncMock,
         return_value=fake_blocks,
-    ) as mock_docx:
+    ) as mock_docx, patch(
+        "app.services.chat_attachments.documents.parse_pool.parse_pool_workers", return_value=1,
+    ):
         bs = AsyncMock()
         bs.save_binary_to_storage = AsyncMock(return_value=("ext", None))
         mock_bs_cls.return_value = bs

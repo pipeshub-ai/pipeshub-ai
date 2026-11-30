@@ -40,6 +40,9 @@ async def _upload(content: bytes, submit: Any, **patches: Any) -> tuple[Any, Asy
     graph = AsyncMock()
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
     blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    patches.setdefault(
+        "app.services.chat_attachments.documents.parse_pool.parse_pool_workers", MagicMock(return_value=1),
+    )
     started = [patch(target, value) for target, value in patches.items()]
     for each in started:
         each.start()
@@ -148,9 +151,28 @@ async def test_a_document_is_read_in_the_docling_pool_at_docling_s_charge() -> N
 
     submit = AsyncMock(return_value=_blocks())
 
-    out, _ = await _upload(make_docx("H", ["p"]), submit)
+    out, _ = await _upload(
+        make_docx("H", ["p"]), submit,
+        **{"app.services.chat_attachments.documents.parse_pool.parse_pool_workers": MagicMock(return_value=1)},
+    )
 
     assert out["attachments"][0]["parseMode"] == "docling"
     assert submit.await_args.args[0] == documents._POOL
     assert documents._POOL.workers == 1
     assert submit.await_args.kwargs["kind"] is ParseKind.DOCLING_DOCX
+
+
+@pytest.mark.asyncio
+async def test_with_the_workers_turned_off_a_document_is_still_read_in_a_thread() -> None:
+    read = MagicMock(return_value=_blocks())
+    submit = AsyncMock()
+
+    out, _ = await _upload(
+        make_docx("H", ["p"]), submit,
+        **{"app.services.chat_attachments.documents.parse_pool.parse_pool_workers": MagicMock(return_value=0),
+           "app.services.chat_attachments.documents.docx_to_blocks": read},
+    )
+
+    assert out["attachments"][0]["parseMode"] == "docling"
+    submit.assert_not_called()
+    assert read.call_args.args[1].memory_limit_bytes == 0

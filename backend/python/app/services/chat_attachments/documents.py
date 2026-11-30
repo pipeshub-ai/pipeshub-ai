@@ -9,6 +9,7 @@ the upload is cancelled. Logs carry the record id and the request's correlation 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 import weakref
@@ -48,6 +49,8 @@ CAPS = DocumentCaps(
     max_picture_bytes=16 * _MIB,
     memory_limit_bytes=2048 * _MIB,
 )
+
+_THREAD_CAPS = dataclasses.replace(CAPS, memory_limit_bytes=0)
 
 
 class DocumentAttachmentError(Exception):
@@ -130,10 +133,15 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
         ) from exc
     try:
         async with asyncio.timeout_at(deadline):
-            blocks = await parse_pool.submit_dedicated(
-                _POOL, docx_to_blocks, content, CAPS, label=f"chat attachment {record_id}", size=len(content),
-                timeout=max(1.0, deadline - loop.time()), kind=_PARSE_KIND,
-            )
+            if parse_pool.parse_pool_workers() > 0:
+                blocks = await parse_pool.submit_dedicated(
+                    _POOL, docx_to_blocks, content, CAPS, label=f"chat attachment {record_id}", size=len(content),
+                    timeout=max(1.0, deadline - loop.time()), kind=_PARSE_KIND,
+                )
+            else:
+                # Workers off (PARSE_POOL_WORKERS=0, or no POSIX): read in a thread as before, with no memory limit
+                # (it would bind the whole service) and no way to stop it past the deadline, only to stop waiting.
+                blocks = await asyncio.to_thread(docx_to_blocks, content, _THREAD_CAPS)
     except DocumentRefused as refused:
         _log("parse", record_id, started, len(content), outcome=refused.reason, cause=refused.cause or "-")
         raise _refusal(file_name, refused) from refused
