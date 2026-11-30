@@ -177,12 +177,7 @@ from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
-from app.utils.user_lookup import (
-    get_caller_user,
-    get_org_or_503,
-    get_user_or_503,
-    is_live_identity,
-)
+from app.utils.user_lookup import get_caller_user, get_org_or_503, get_user_or_503
 from app.utils.user_messages import action_failed
 from app.web.config import resolve_web_search
 
