@@ -2009,6 +2009,52 @@ components:
         vendorSignIn: { type: boolean, description: "Whether this server can carry a person's own vendor sign-in in a coding engine (Claude in Claude Code): a live worker advertises `vendor_signin` (the sign-in add-on, EGRESS_CONNECT_TUNNELS, and the signed host list; SIGNGAP). False: personal accounts cannot be turned on and such a person's tasks run on the org's model access" }
         choice: { type: string, description: "`org_default`, `none` or an engine kind" }
         autoRoute: { type: boolean, description: "Whether a chat turn that may use a coding engine hands work bigger than a chat reply (research across many sources, planning, long reports, many tool calls) to it on its own (DEEPROUTE). The org's switch, on by default; absent from a Node older than DEEPROUTE" }
+        setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+    CodingEngineSetup:
+      type: object
+      additionalProperties: false
+      description: "Every check coding engines need on this server and org (ENGINE-SETUP), as the AI settings page and the operator's engine-readiness CLI show them. Answered by GET only; absent from a PUT"
+      required: [ready, readyEngines, checks]
+      properties:
+        ready: { type: boolean, description: "True only when engine_sandbox, engine_runs and labs are ok and at least one engine is ok on isolation, images and models (readyEngines is not empty)" }
+        readyEngines:
+          type: array
+          maxItems: 32
+          description: "The engines ok on every per-engine check, in release order; the org's, not narrowed by the caller's groups"
+          items: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+        checks:
+          type: array
+          maxItems: 16
+          description: "In this order: engine_sandbox, engine_runs, isolation, images, models, labs"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, state]
+            properties:
+              id:
+                type: string
+                enum: [engine_sandbox, engine_runs, isolation, images, models, labs]
+                description: "engine_sandbox: the broker reports an engine sandbox (engineSandbox). engine_runs: a live worker runs engines (executor_engine). isolation: the broker offers a runtime at each engine's floor (gVisor). images: each engine's image is there and its profile signed (enginesUnavailable, enginesUntrusted). models: the org's models may reach each engine. labs: the org's Labs Agent harness switch"
+              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet" }
+              engines:
+                type: array
+                maxItems: 32
+                description: "isolation, images and models only: each engine's own state; the check's is the worst of them"
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [kind, state]
+                  properties:
+                    kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+                    state: { type: string, enum: [ok, action_needed, unknown] }
+              fix:
+                type: object
+                additionalProperties: false
+                description: "Present only while the check is action_needed. server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
+                required: [kind, value]
+                properties:
+                  kind: { type: string, enum: [server_command, app_link, doc_link] }
+                  value: { type: string, minLength: 1, maxLength: 512 }
     EngineSignInView:
       type: object
       description: The caller's own Claude account in Claude Code (SIGNIN); never a token
@@ -87812,6 +87858,46 @@ paths:
               schema: { type: string }
         '401': { description: Missing or refused worker credential }
 
+  /agent-harness/internal/engine-readiness:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Read the coding-engine setup checks for the operator's engine-readiness CLI
+      operationId: internalAgentHarnessEngineReadiness
+      x-internal: true
+      description: |
+        ENGINE-SETUP: what `node dist/scripts/engine-readiness.js` prints, read inside the app
+        container with the deployment's worker credential, which the CLI reads from the
+        configuration store itself. `setup` is the one `GET …/model-accounts/coding-engine` answers
+        an org admin, with `server_command` fixes; `engines` gives each engine's own reason, and is
+        left out when the org's models cannot be read. `orgId` names the org; without it, the
+        install's oldest org. `fresh=1` asks the sandbox broker again. Served on the internal
+        listener only (`AGENT_HARNESS_INTERNAL_PORT`).
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: query, required: false, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+        - { name: fresh, in: query, required: false, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200':
+          description: The org's setup checks
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgId, setup]
+                properties:
+                  orgId: { type: string }
+                  setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+                  engines:
+                    type: array
+                    description: "The org's engines as CodingEngineView lists them, each with why it cannot be used now"
+                    items: { type: object }
+        '400': { description: A query parameter this route does not take }
+        '401': { description: Missing or refused worker credential }
+        '404': { description: This install has no organization yet }
+        '503': { description: "Coding engines are not configured here, or the org's engine profile cannot be read" }
+
   /agent-harness/internal/runs/claim:
     post:
       tags: [Agent Harness Internal]
@@ -89449,16 +89535,25 @@ paths:
         prefix: `ENGINE_UNAVAILABLE`, or the vendor rule's, such as `OFFERING_NOT_PERMITTED`, for
         the org's configured models), the org's default engine, and the caller's own choice
         (ENGPICK). A default-chat Agent-mode turn hands code and file work to the engine chosen.
+        It also answers `setup` (ENGINE-SETUP): every check coding engines need on this server and
+        org (`engine_sandbox`, `engine_runs`, `isolation`, `images`, `models`, `labs`), each `ok`,
+        `action_needed` or `unknown` (its source could not be read: never ok, never "not
+        installed"), and `ready`. Only an org admin's answer carries `server_command` fixes;
+        anyone else's has a guide in their place. The broker's answer is reused for 30 s; an
+        admin's `fresh=1` asks it again, and anyone else's `fresh=1` is read as without it.
       security:
         - bearerAuth: []
         - oauth2: [user:read]
+      parameters:
+        - { name: fresh, in: query, required: false, description: "`1`: an org admin's re-check, which asks the sandbox broker again instead of reusing its last answer. Ignored for anyone else", schema: { type: string, enum: ['1'] } }
       responses:
         '200':
-          description: The allowed engines, the org's default and the caller's choice
+          description: The allowed engines, the org's default, the caller's choice and the setup checks
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CodingEngineView'
+        '400': { description: "A query parameter other than `fresh`, or `fresh` other than `1`" }
         '401': { description: Not authenticated }
         '403': { description: The token lacks user:read }
         '503': { description: "Coding engines are not configured here, or the engine profile, models or vendor rules cannot be read" }

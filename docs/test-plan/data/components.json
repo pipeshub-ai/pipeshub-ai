@@ -2640,6 +2640,8 @@
         "backend/python/harness_core/testing/contracts/model_accounts.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/model-prices-release.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/coding-engine-service.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/engine-setup.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/engine-readiness-route.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/coding-engines.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/coding-engines.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/coding-engine-preferences/mongo.ts",
@@ -2672,6 +2674,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/engpick-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/engine-setup*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/coding-engine-preferences*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/coding-engine-preferences-contract.ts",
         "backend/python/tests/unit/harness_core/access/**",
