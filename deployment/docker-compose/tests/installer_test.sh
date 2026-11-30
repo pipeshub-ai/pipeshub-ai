@@ -1501,10 +1501,30 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   [[ -n "$heal" && -n "$conv" && "$heal" -lt "$conv" ]] && pass "before MongoDB restarts with a key" || fail "before MongoDB restarts with a key"
 )
 
+echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
+  info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
+  ENV_FILE="$TMP_ROOT/rec.env"; PROJECT_NAME=rec; COMPOSE_FILES=(-f x.yml)
+  QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  # MARKER_HOLDS / OPENED_HOLDS: what each record of the running Qdrant's volume holds.
+  docker() { case "${*: -1}" in "$QDRANT_MARKER") echo "${MARKER_HOLDS:-}" ;; "$QDRANT_OPENED") echo "${OPENED_HOLDS:-}" ;; esac; }
+  rec() { echo "QDRANT_STORAGE_VERSION=1.19.2" >"$ENV_FILE"; record_qdrant_storage_version; }
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.19.2; rec)"
+  check_exact "a start that wrote the marker but never finished opening leaves .env as it was" "$(cat "$ENV_FILE")" "QDRANT_STORAGE_VERSION=1.19.2"
+  check "and says so" "$out" "WARN Qdrant 1.20.2 has not recorded a finished open"
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.20.2; rec)"
+  check_exact "a finished open is recorded in .env" "$(grep -c '^QDRANT_STORAGE_VERSION=1.20.2$' "$ENV_FILE") $(grep -c . <<<"$out" || true)" "1 0"
+)
+
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
   eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+  eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
@@ -1565,7 +1585,11 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   }
   stop_qdrant_probe() { echo stop >>"$ORDER"; }
   # Counts per opened release: COUNTS_<minor> overrides the default.
-  qdrant_probe_counts() { local v; v="$(tail -1 "$OPENED")"; v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"; }
+  # COUNT_FAILS_<minor>=1: that release's count request fails.
+  qdrant_probe_counts() {
+    local v f; v="$(tail -1 "$OPENED")"; f="COUNT_FAILS_$(qdrant_minor "$v")"; [[ -z "${!f:-}" ]] || return 1
+    v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"
+  }
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
@@ -1759,6 +1783,33 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(KEEP_ENV=true; run 1.15.5 "" none)"
   check_exact "even when .env names the pinned release" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
 
+  # A count that fails, before or after a step, stops the probe and says so, under set -e as install.sh runs.
+  out="$(COUNT_FAILS_15=1; set -e; run 1.15.5 "")"
+  check "a failed count before the walk is reported" "$out" "DIE Qdrant 1.15.5 opened"
+  check_exact "and stops the probe first" "$(tail -1 "$ORDER")" "stop"
+  out="$(COUNT_FAILS_17=1; set -e; run 1.15.5 "")"
+  check "a failed count after a step is reported, naming the step to resume from" "$out" "The volume records 1.17"
+  check_exact "and stops that probe too" "$(tail -1 "$ORDER")" "stop"
+
+  # A guessed source (the shipped 1.15.5, nothing else to tell) is opened before the next minor is let in.
+  out="$(PINNED=qdrant/qdrant:v1.16.3; run "" "")"
+  check_exact "a guessed 1.15.5 is opened by the walk, not just written down, before 1.16" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 "
+  out="$(PINNED=qdrant/qdrant:v1.16.3; OVERRIDE=1.15.5; run "" "")"
+  check_exact "while a release the operator states keeps the one-minor shortcut" "$(cat "$OPENED") $(cat "$RECORD")" " 1.15.5"
+
+  # The release settings as Compose reads them: quoted values name the release inside the quotes.
+  printf 'QDRANT_STORAGE_VERSION="1.19.2"\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "a quoted QDRANT_STORAGE_VERSION names the release inside the quotes" "$(cat "$RECORD")" "1.19.2"
+  check_exact "and is taken, not refused as no release" "$(grep -c '^DIE' <<<"$out" || true)" "0"
+  printf "PIPESHUB_QDRANT_STORAGE_VERSION='1.18.3'\n" >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "and so does a quoted PIPESHUB_QDRANT_STORAGE_VERSION" "$(head -1 "$OPENED")" "1.18.3"
+  # Under set -e, as install.sh runs: an invalid release reaches its own message instead of ending the run silently.
+  printf 'QDRANT_STORAGE_VERSION=bogus\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; set -e; run "" "" none)"
+  check "an invalid saved release is reported, under set -e" "$out" "DIE QDRANT_STORAGE_VERSION in ${ENV_FILE} names bogus, which is not a Qdrant release"
+
   out="$(OVERRIDE=1.18.3; run "" "")"
   check_exact "an unmarked volume walks from the release PIPESHUB_QDRANT_STORAGE_VERSION names" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
   out="$(OVERRIDE=1.18.3; run "" 1.16.3)"
@@ -1792,13 +1843,14 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
   # A wall-clock deadline: short, since sleep is a no-op here and a step that never finishes spins until it.
   PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
-  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks-tree"
+  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks tree"  # a space: the fixture must quote it as the probe would
   qdrant_volume_write() { echo "$(basename "$3") $4" >>"$WROTE"; }
   stop_qdrant_probe() { :; }
   qdrant_probe_get() { echo "HTTP/1.0 200 OK"; }
   qdrant_probe_counts() { echo "docs 1"; }
   # EXEC: fail (the exec itself fails, printing nothing), fail-once (then the real check), or real: the probe's
-  # script run with sh on $TREE in place of /qdrant/storage.
+  # script run with sh on $TREE in place of /qdrant/storage, passed as an argument so a space in it stays one word, and
+  # its own status returned, as docker exec returns it.
   docker() {
     case "$1" in
       inspect) echo true ;;
@@ -1809,7 +1861,8 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
         # docker exec <probe> timeout <secs> sh -c <script>: the time the scan was given, then the script itself.
         [[ "$3" == timeout ]] && echo "$4" >>"$TMP_ROOT/rocks.timeouts"
         local script="${*: -1}"
-        sh -c "${script//\/qdrant\/storage/$TREE}" ;;
+        sh -c "${script//\/qdrant\/storage/\"\$1\"}" sh "$TREE"
+        return ;;
     esac
     return 0
   }
