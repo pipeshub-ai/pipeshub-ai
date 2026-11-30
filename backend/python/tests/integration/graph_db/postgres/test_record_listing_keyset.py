@@ -115,13 +115,16 @@ async def _analyse_as_owner() -> None:
 
 # ANALYZE changes the statistics every concurrent statement plans by: the case runs alone, as the folder's other plan gates do.
 @pytest.mark.pg_table_lock
-async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plan gate: a page reads the isOfType edges of its own records (by the record's key), never the org's type edges for each record."""
+@pytest.mark.parametrize("analysed", [False, True], ids=["fresh-load-no-statistics", "owner-analysed"])
+async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkeypatch: pytest.MonkeyPatch, analysed: bool) -> None:
+    """Plan gate: a page reads the isOfType edges of its own records (by the record's key), never the org's type edges for each record, on a
+    store just loaded (no statistics yet: the first minute after a bulk sync, before autovacuum has analysed) and on one with statistics."""
     p, mine = world
     # The org's other type edges: the gate is for a store of any size, so they are many enough that a rescan per record would show.
     await p.batch_create_edges(
         [{"from_id": f"x{i:05d}", "from_collection": "records", "to_id": f"x{i:05d}", "to_collection": "files"} for i in range(8000)], "isOfType")
-    await _analyse_as_owner()
+    if analysed:
+        await _analyse_as_owner()
     sent: list[tuple[str, tuple]] = []
     inner = p._p
     original = inner._lrows
@@ -138,7 +141,7 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkey
         return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
     plan = plan_gate.root(await p._q(explain, None))
     # the probe stops at the first edge of a record, and the type read takes one: a few rows per record of the page (349 for 50 records), and not
-    # the org's type edges for each record (476,300 for the same page on a store without statistics)
+    # the org's type edges for each record (476,300 for the same page before the probe named the record's collection, on a store without statistics)
     assert examined(plan, "edges") <= 8 * PAGE, f"{examined(plan, 'edges')} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
     # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
     unbounded = [
