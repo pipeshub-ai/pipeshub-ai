@@ -61,6 +61,29 @@ async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_g
     assert sorted(r["from_id"] for r in kept) == ["x0", "x1", "x3"]
 
 
+@pytest.mark.parametrize("member", ["groups", "roles", "teams"])
+async def test_a_trashed_record_keeps_and_restores_only_collaborators_an_existing_group_holds(pg_db, member) -> None:
+    """External collaborators of app1: x1 a member of g (a node), x2 of gone (none), x3 of late (a node when r2 is trashed, gone before it is restored).
+    Trashing notes no one for gone, and restoring gives back no one for late: only x1 keeps the App."""
+    p, org = PostgresGraphProvider(logging.getLogger("live-group"), pg_db), new_org()
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("r1", "r2")], "records")
+        await p.batch_upsert_nodes([{"_key": x, "orgId": org, "email": f"{x}@example.com"} for x in ("x1", "x2", "x3")], "users")
+        await p.batch_upsert_nodes([{"_key": k, "name": k, "orgId": org, "connectorId": "app1"} for k in ("g", "late")], member)
+        await p.batch_create_edges([edge(x, "users", "app1", "apps", isExternalUser=True, syncState="COMPLETED", lastSyncUpdate=1) for x in ("x1", "x2", "x3")], "userAppRelation")
+        await p.batch_create_edges([_perm("x1", "users", "g", member), _perm("x2", "users", "gone", member), _perm("x3", "users", "late", member),
+                                    _perm("g", member, "r1", "records", "GROUP"), _perm("gone", member, "r1", "records", "GROUP"),
+                                    _perm("late", member, "r2", "records", "GROUP")], "permission")
+        await p.stash_external_memberships(["r1", "r2"])
+        noted = await pg_db.run(lambda tx: tx.fetch("""SELECT from_id, doc->'keptExternal' AS kept FROM graph.edges WHERE org_id = $1 AND coll = 'permission'
+            AND to_coll = 'records' AND doc ? 'keptExternal' ORDER BY from_id""", org))
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = 'late'", org, member), write=True)      # its edges outlive it
+        restored = await p.restore_external_memberships(["r1", "r2"])
+    assert {r["from_id"]: json.loads(r["kept"]) if isinstance(r["kept"], str) else r["kept"] for r in noted} == {"g": ["users/x1"], "late": ["users/x3"]}
+    assert restored == [("users", "x1", "app1")]
+
+
 async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_template(pg_db) -> None:
     """u is a member of the team t (a node) and of gone (none). Each is shared a collection, a team connector and an agent template; only t's are u's."""
     p, org = PostgresGraphProvider(logging.getLogger("live-group"), pg_db), new_org()
