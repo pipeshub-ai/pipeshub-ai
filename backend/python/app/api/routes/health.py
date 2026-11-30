@@ -1083,14 +1083,17 @@ async def handle_model_change(
         )
 
     if _spaces_per_org(retrieval_service):
-        # The org's embedding space is tied to the model that first wrote to it, and it can hold entity points with no managed records
-        # collection (so no dimension above): the org's points decide, not the records survey. While the org holds no point at all (a
-        # model picked after the default one pinned an empty space) the change is allowed: the indexing service replaces the space on
-        # the first write that carries the new model, and the database refuses if a point exists by then. This is a read only.
+        # The org's embedding space is tied to the model that first wrote to it: the org's points decide, not the records survey. Entity
+        # points do not count: they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
+        # (``EntityVectorStore.recreate_stale_collection``), and an org that has them from its creation could otherwise never pick a
+        # model. While the org holds no other point the change is allowed: the space is replaced on the first write that carries the new
+        # model, and the database refuses if a point exists by then. This is a read only.
         identity = f"{new_identity}:{embedding_size}" if new_identity else None
         current = f"{current_identity}:{existing_vector_size}" if current_identity and existing_vector_size else None
         try:
-            holds_points = await retrieval_service.vector_db_service.org_holds_points()
+            holds_points = await retrieval_service.vector_db_service.org_holds_points(
+                except_collection=CollectionType.ENTITIES.value
+            )
             # Going (back) to the model and dimension the space already takes changes nothing: an admin can always return to it.
             accepts = not holds_points or await retrieval_service.vector_db_service.org_space_accepts(
                 identity, embedding_size, current
