@@ -427,15 +427,17 @@ async def test_a_mention_copy_that_loses_a_race_leaves_what_the_winner_wrote(gra
     waiting: list[asyncio.Task[Any]] = []
 
     async def hooked(self: Any, statement: str, binds: dict, transaction: str | None = None) -> Any:  # noqa: ANN401
-        if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_CYPHER) and not once:
-            once.append(1)
-            if backend == "neo4j":
-                waiting.append(asyncio.create_task(provider.update_node(source, RECORDS, {"contentRev": "r2"})))
-                await asyncio.sleep(1.5)
-                assert not waiting[0].done(), "a re-index of the source waits for the commit of the copy that holds its lock"
-            else:
-                assert await provider.copy_named_entity_mentions(source, target, fence=fence) >= 1, "copy A wins"
-                assert await provider.update_node(source, RECORDS, {"contentRev": "r2"}), "and the source is indexed again"
+        if statement not in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_FENCED_CYPHER) or once:
+            return await real(self, statement, binds, transaction)
+        once.append(1)
+        if backend == "neo4j":
+            rows = await real(self, statement, binds, transaction)  # the statement has taken the locks; the transaction is still open
+            waiting.append(asyncio.create_task(provider.update_node(source, RECORDS, {"contentRev": "r2"})))
+            await asyncio.sleep(1.5)
+            assert not waiting[0].done(), "a re-index of the source waits for the commit of the copy that holds its lock"
+            return rows
+        assert await provider.copy_named_entity_mentions(source, target, fence=fence) >= 1, "copy A wins"
+        assert await provider.update_node(source, RECORDS, {"contentRev": "r2"}), "and the source is indexed again"
         return await real(self, statement, binds, transaction)
 
     monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", hooked)
@@ -449,7 +451,32 @@ async def test_a_mention_copy_that_loses_a_race_leaves_what_the_winner_wrote(gra
     assert [row["name"] for row in await provider.get_named_entities_for_record(target)] == ["Acme"]
 
 
-async def test_the_arango_mention_copy_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_without_explicit_transactions_the_mention_copy_still_checks_and_writes_in_one_statement(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``NEO4J_CREATE_TRANSACTIONS`` off: the source moves to another revision just before the copy's statement runs. The statement checks
+    the revisions it writes under, so the copy raises and writes nothing."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, backend = graph
+    if backend != "neo4j":
+        return  # ArangoDB has no such setting: see the tests around it
+    source, target = await _fenced_pair(provider, org_id)
+    monkeypatch.setattr(provider, "opens_explicit_transaction", lambda *_a, **_k: False)
+    real = graph_ops.NamedEntityGraph._execute
+    moved: list[int] = []
+
+    async def hooked(self: Any, statement: str, binds: dict, transaction: str | None = None) -> Any:  # noqa: ANN401
+        if statement == graph_ops.COPY_FENCED_CYPHER and not moved:
+            moved.append(1)
+            assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
+        return await real(self, statement, binds, transaction)
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", hooked)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    assert moved and await provider.get_named_entities_for_record(target) == []
+
+
+async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
     """After the value rows the source moves: the mention edges and the value rows this copy created go, an earlier value row of the
     target stays, and a mention the target's own next revision rewrote since is not the copy's to take back."""
     from app.modules.named_entities import graph_ops

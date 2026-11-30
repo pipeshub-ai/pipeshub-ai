@@ -8853,10 +8853,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
-            fence (Optional[CopyFence]): with it the copy runs in one transaction that first takes the write locks of both
-                records (in key order), reads the revisions they hold and, when either is not the fence's, refuses by raising
-                ``CopyFenceError`` with nothing written. Nothing can move a record to another revision until the transaction
-                ends, so there is nothing to take back. In a caller's ``transaction`` the caller commits.
+            fence (Optional[CopyFence]): with it each edge type is copied by one statement that takes the write locks of both
+                records (in key order), checks the revisions they hold and writes only if both are the fence's; a refusal
+                raises ``CopyFenceError``. The statements run in one transaction (the caller's, which commits, or one of
+                its own), so nothing can move a record until it ends and there is nothing to take back. Without real
+                transactions (``NEO4J_CREATE_TRANSACTIONS`` off) each statement is still atomic, but the edge types are
+                separate statements: a twin that moves between two of them gets the earlier types copied for the old
+                revision, the later ones refused (the copy then stays owed, or ends ``SKIPPED`` holding those edges).
 
         Returns:
             bool: True if successful, False otherwise
@@ -8876,31 +8879,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="copy_document_relationships")
             return False
 
-    async def _lock_and_check_revisions(
-        self, source_key: str, target_key: str, fence: CopyFence, transaction: str | None
-    ) -> None:
-        """Take the write locks of both records (a no-op write, in key order so two copies never wait on each other in opposite orders)
-        and read their revisions in the same transaction: raises ``CopyFenceError`` unless both exist and hold the fence's."""
-        rows = await self.client.execute_query(
-            """
-            MATCH (record:Record) WHERE record.id IN [$source_key, $target_key]
-            WITH record ORDER BY record.id
-            SET record.id = record.id
-            RETURN record.id AS key, coalesce(record.contentRev, '') AS rev
-            """,
-            parameters={"source_key": source_key, "target_key": target_key},
-            txn_id=transaction,
-        )
-        held = {row["key"]: row["rev"] for row in rows or []}
-        if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
-            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
-
     async def _in_copy_transaction(
         self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
     ) -> bool:
         """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
-        deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) there is no lock to hold: ``work`` runs
-        as before, checking the revisions once."""
+        deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) ``work`` runs as separate
+        auto-commit statements."""
         if transaction is not None:
             return await work(transaction)
         if not self.opens_explicit_transaction(True):
@@ -8922,13 +8906,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def _copy_relationships_fenced(self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence) -> bool:
         async def work(tx: str | None) -> bool:
-            await self._lock_and_check_revisions(source_key, target_key, fence, tx)
-            await self._copy_all_relationship_types(source_key, target_key, tx)
+            await self._copy_all_relationship_types(source_key, target_key, tx, fence)
             return True
 
         return await self._in_copy_transaction(transaction, work)
 
-    async def _copy_all_relationship_types(self, source_key: str, target_key: str, transaction: str | None) -> None:
+    async def _copy_all_relationship_types(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence | None = None
+    ) -> None:
         relationship_types = [
             edge_collection_to_relationship(edge)
             for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
@@ -8954,10 +8939,48 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await self._retry_idempotent_write(
                 lambda rel_type=rel_type: self._copy_relationships_of_type(
                     source_key, target_key, rel_type,
-                    label_to_collection_by_rel_type.get(rel_type, {}), transaction,
+                    label_to_collection_by_rel_type.get(rel_type, {}), transaction, fence,
                 ),
                 transaction,
             )
+
+    async def _copy_relationships_of_type_fenced(
+        self, source_key: str, target_key: str, rel_type: str, transaction: str | None, fence: CopyFence
+    ) -> None:
+        """One statement: lock both records (a no-op write, in key order), check their revisions, and only if both are the fence's copy
+        the edges the target lacks. The check and the write cannot be separated by another writer, with or without an explicit transaction."""
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND [$source_key, $target_key] AS key
+            MATCH (record:Record {{id: key}})
+            WITH record ORDER BY record.id
+            SET record.id = record.id
+            WITH collect(record) AS held
+            WITH [x IN held WHERE x.id = $source_key][0] AS source, [x IN held WHERE x.id = $target_key][0] AS target
+            WITH source, target, (
+                source IS NOT NULL AND target IS NOT NULL
+                AND coalesce(source.contentRev, '') = $source_rev AND coalesce(target.contentRev, '') = $target_rev
+            ) AS ok
+            CALL {{
+                WITH source, target, ok
+                MATCH (source)-[r:{rel_type}]->(node)
+                // An edge the target already has keeps its own spelling.
+                WHERE ok AND NOT EXISTS {{ MATCH (target)-[:{rel_type}]->(node) }}
+                MERGE (target)-[c:{rel_type}]->(node)
+                ON CREATE SET c.createdAtTimestamp = coalesce(r.createdAtTimestamp, $now),
+                              c.extractedName = r.extractedName, c.extractedNames = r.extractedNames
+                RETURN count(c) AS made
+            }}
+            RETURN ok, made
+            """,
+            parameters={
+                "source_key": source_key, "target_key": target_key, "source_rev": fence.source_rev, "target_rev": fence.target_rev,
+                "now": get_epoch_timestamp_in_ms(),
+            },
+            txn_id=transaction,
+        )
+        if not rows or not rows[0].get("ok"):
+            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
 
     async def _copy_relationships_of_type(
         self,
@@ -8966,7 +8989,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         rel_type: str,
         label_to_collection: dict[str, str],
         transaction: str | None,
+        fence: CopyFence | None = None,
     ) -> None:
+        if fence is not None:
+            await self._copy_relationships_of_type_fenced(source_key, target_key, rel_type, transaction, fence)
+            return
         query = f"""
         MATCH (source:Record {{id: $source_key}})-[r:{rel_type}]->(target)
         // An edge the target already has keeps its own spelling.

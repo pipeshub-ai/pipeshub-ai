@@ -26996,8 +26996,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             for collection in edge_collections:
                 # Insert-only, and what it returns is the document revision of each edge this call made: an edge the target has (a copy
-                # that got there first, the record's own next revision) is neither rewritten nor noted. A schema that allows no marker
-                # field on the edge needs none: every write to a document gives it a new revision.
+                # that got there first, the record's own next revision) is neither rewritten nor noted. The edge schemas allow no marker
+                # field, so the revision is the marker. It names this call's edge only while no other writer matches the same edge inside
+                # the window: an UPSERT that matches an existing edge leaves its revision as it was. The record lease the settles of
+                # a copy hold (and its own stage writes hold) is what rules that out; see docs/indexing-service.md.
                 made = await self.http_client.execute_aql(
                     f"""
                     FOR edge IN {collection}

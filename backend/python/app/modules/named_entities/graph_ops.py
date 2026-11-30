@@ -468,8 +468,9 @@ FOR e IN {_EDGE}
 # The copy under a fence (``CopyFence``): the same statement, run only while both records hold the revision the settle read. A record
 # with no ``contentRev`` holds the empty one.
 # The fenced copy on ArangoDB creates only the mention edges the target does not have; what it returns is the document revision of each
-# edge it made, so a refusal removes exactly those still at that revision (an edge another writer made, or rewrote since, has
-# another one and is left). The edge schemas allow no marker field, and none is needed: every write gives a document a new revision.
+# edge it made, so a refusal removes exactly those still at that revision. The edge schemas allow no marker field, so the revision is the
+# marker; it names this call's edge only while no other writer matches the same edge inside the window (an UPSERT that matches leaves the
+# revision as it was), which the record lease of the settles of a copy rules out.
 COPY_FENCED_AQL = f"""
 FOR e IN {_EDGE}
   FILTER e._from == CONCAT("{_RECORDS}/", @source)
@@ -496,8 +497,32 @@ FOR key IN [@source, @target]
   LET record = DOCUMENT(CONCAT("{_RECORDS}/", key))
   RETURN {{key: key, found: record != null, rev: record.contentRev || ""}}
 """
-# The fenced copy on Neo4j runs in one transaction that starts here: the no-op write takes the write locks of both records (in key
-# order), so neither can move to another revision until the transaction ends, and the revisions are read under those locks.
+# The fenced copy on Neo4j: the edges are copied by one statement that takes the write locks of both records (a no-op write, in key
+# order), checks their revisions and copies only if both are the fence's, so a writer cannot come between the check and the write, with or
+# without an explicit transaction. In one, the locks are also held until it ends.
+COPY_FENCED_CYPHER = f"""
+UNWIND [$source, $target] AS key
+MATCH (record:{_RECORD_LABEL} {{id: key}})
+WITH record ORDER BY record.id
+SET record.id = record.id
+WITH collect(record) AS held
+WITH [x IN held WHERE x.id = $source][0] AS src, [x IN held WHERE x.id = $target][0] AS dst
+WITH src, dst, (
+  src IS NOT NULL AND dst IS NOT NULL
+  AND coalesce(src.contentRev, "") = $sourceRev AND coalesce(dst.contentRev, "") = $targetRev
+) AS ok
+CALL {{
+  WITH src, dst, ok
+  MATCH (src)-[e:{_REL}]->(n:{_LABEL})
+  WHERE ok AND dst.orgId = e.orgId
+  MERGE (dst)-[c:{_REL}]->(n)
+  ON CREATE SET c = properties(e)
+  ON MATCH SET c += properties(e)
+  RETURN count(c) AS copied
+}}
+RETURN ok, copied
+"""
+# The same locks and revisions, read alone: used between the edges and the value rows.
 LOCK_RECORDS_CYPHER = f"""
 MATCH (record:{_RECORD_LABEL}) WHERE record.id IN [$source, $target]
 WITH record ORDER BY record.id
@@ -1253,15 +1278,20 @@ class NamedEntityGraph:
         return await self._copy_values(rows, target_key, copied)
 
     async def copy_mentions_locked(self, source_key: str, target_key: str, fence: CopyFence, transaction: str | None) -> int:
-        """The fenced copy on Neo4j, inside the caller's transaction: lock both records, read their revisions, then copy the mention
-        edges and the value rows. Raises ``CopyFenceError``, with nothing written, unless both hold the fence's revisions."""
-        rows = await self._execute(LOCK_RECORDS_CYPHER, {"source": source_key, "target": target_key}, transaction) or []
-        held = {row["key"]: row["rev"] for row in rows}
-        if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
-            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
-        edges = await self._execute(COPY_CYPHER, {"source": source_key, "target": target_key}, transaction) or []
-        copied = int(edges[0].get("copied") or 0) if edges and isinstance(edges[0], dict) else len(edges)
+        """The fenced copy on Neo4j: the edges by one statement that locks both records, checks their revisions and copies only if both are
+        the fence's (``CopyFenceError``, with nothing written, otherwise); then the value rows. Outside an explicit transaction the revisions
+        are read once more before the value rows, which can still be separated from the edges by a move of the source."""
+        binds = {"source": source_key, "target": target_key, "sourceRev": fence.source_rev, "targetRev": fence.target_rev}
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        edges = await self._execute(COPY_FENCED_CYPHER, binds, transaction) or []
+        if not edges or not edges[0].get("ok"):
+            raise stale
+        copied = int(edges[0].get("copied") or 0)
         values = await self._execute(RECORD_VALUES_CYPHER, {"recordId": source_key}, transaction) or []
+        if transaction is None:
+            held = {row["key"]: row["rev"] for row in await self._execute(LOCK_RECORDS_CYPHER, binds) or []}
+            if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
+                raise stale
         return await self._copy_values([row.get("entity", row) for row in values], target_key, copied, transaction)
 
     async def _copy_values(self, rows: list[dict[str, Any]], target_key: str, copied: int, transaction: str | None = None) -> int:

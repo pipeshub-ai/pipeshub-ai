@@ -1384,6 +1384,19 @@ def _topic_edge(copy_key: str, topic: str) -> dict[str, Any]:
     return {"from_id": copy_key, "from_collection": RECORDS, "to_id": topic, "to_collection": TOPICS, "createdAtTimestamp": 1}
 
 
+def _after_the_locking_statement(provider: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch, between: Any) -> None:
+    """Neo4j: run ``between`` once, right after the statement that locks both records and copies, while the copy's transaction is open."""
+    real_query = provider.client.execute_query  # type: ignore[attr-defined]
+
+    async def execute_query(query: str, *args: Any, **kwargs: Any) -> Any:
+        rows = await real_query(query, *args, **kwargs)
+        if "SET record.id = record.id" in query:
+            await between()
+        return rows
+
+    monkeypatch.setattr(provider.client, "execute_query", execute_query)  # type: ignore[attr-defined]
+
+
 async def _race_world(provider: IGraphDBProvider, run: str, label: str) -> tuple[str, str, str, str]:
     org = f"org-{label}-{run}"
     twin, copy = f"twin-{run}", f"copy-{run}"
@@ -1423,6 +1436,8 @@ async def test_a_copy_that_loses_a_race_leaves_the_edges_the_winning_copy_wrote(
         return await real(edges, collection, *args, **kwargs)
 
     monkeypatch.setattr(provider, "batch_create_edges", batch_create_edges)
+    if neo4j:
+        _after_the_locking_statement(provider, monkeypatch, between)
     if not neo4j:
         real_aql = provider.http_client.execute_aql  # type: ignore[attr-defined]
 
@@ -1475,6 +1490,7 @@ async def test_a_copy_that_loses_a_race_leaves_the_edge_the_copys_own_next_revis
 
     monkeypatch.setattr(provider, "batch_create_edges", batch_create_edges)
     if neo4j:
+        _after_the_locking_statement(provider, monkeypatch, between)
         assert await provider.copy_document_relationships(twin, copy, fence=fence) is True
         await asyncio.gather(*waiting)
     else:
@@ -1493,7 +1509,39 @@ async def test_a_copy_that_loses_a_race_leaves_the_edge_the_copys_own_next_revis
     assert (await _get(provider, copy))["contentRev"] == "rev-2"
 
 
-async def test_the_arango_copy_takes_back_only_the_edges_it_created_and_still_has_as_it_wrote_them(world, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_without_explicit_transactions_the_relationship_copy_still_checks_and_writes_in_one_statement(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``NEO4J_CREATE_TRANSACTIONS`` off: the twin is indexed again onto rev-2, and its classification replaces its edges, just before the
+    copy's statement runs. The statement checks the revisions it writes under, so the copy (still rev-1) gets nothing of rev-2."""
+    from app.models.blocks import SemanticMetadata
+    from app.modules.transformers.graphdb import GraphDBTransformer
+
+    provider, run = world
+    if not isinstance(provider, Neo4jProvider):
+        return  # ArangoDB has no such setting: its copy is covered by the tests around this one
+    org, twin, copy, topic = await _race_world(provider, run, "notx")
+    newer = f"newer-{run}"
+    with for_org(org, job="dup-test"):
+        await provider.create_taxonomy_node_if_absent(TOPICS, {"id": newer, "name": "newer", "normalizedName": "newer", "orgId": org, "createdAtTimestamp": 1})
+    monkeypatch.setattr(provider, "opens_explicit_transaction", lambda *_a, **_k: False)
+    real_query = provider.client.execute_query  # type: ignore[attr-defined]
+    moved: list[int] = []
+
+    async def execute_query(query: str, *args: Any, **kwargs: Any) -> Any:
+        if "SET record.id = record.id" in query and "BELONGS_TO_TOPIC" in query and not moved:  # the statement of the topic edges
+            moved.append(1)
+            assert await _move(provider, org, twin, "rev-2")
+            with for_org(org, job="dup-test"):
+                await GraphDBTransformer(provider, logger).write_taxonomy(twin, SemanticMetadata(topics=["newer"]))
+        return await real_query(query, *args, **kwargs)
+
+    monkeypatch.setattr(provider.client, "execute_query", execute_query)  # type: ignore[attr-defined]
+    with pytest.raises(CopyFenceError):
+        await provider.copy_document_relationships(twin, copy, fence=CopyFence(REV, REV))
+    assert moved
+    assert await _topics_of(provider, copy) == [], "nothing of the twin's rev-2 edges (or of rev-1's) was written"
+
+
+async def test_a_copy_without_record_locks_takes_back_only_the_edges_it_created_and_still_has_as_it_wrote_them(world, monkeypatch: pytest.MonkeyPatch) -> None:
     """ArangoDB has no record lock to take. The edge a copy created is removed again when a record moved, unless another writer
     rewrote it since (its document revision changed)."""
     provider, run = world
