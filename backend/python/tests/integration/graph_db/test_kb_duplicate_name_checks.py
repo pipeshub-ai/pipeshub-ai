@@ -33,6 +33,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.models.entities import FileRecord, RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org_binding import InOrg
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -165,7 +166,7 @@ async def kb(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
         async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
             return processor
 
-        service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb)
+        service = InOrg(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb), org_id)
         created = await service.create_knowledge_base(user_id=user_id, org_id=org_id, name=f"kb {run}")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]

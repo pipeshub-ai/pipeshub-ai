@@ -41,7 +41,8 @@ async def add_user(env: Env, role: str | None, *, org_id: str | None = None) -> 
     assert await env.graph.batch_upsert_nodes(
         [{"_key": key, "userId": user_id, "orgId": org_id or env.org_id, "email": f"{user_id}@example.com", "isActive": True}], CollectionNames.USERS.value)
     if role:
-        granted = await env.kb_service.create_kb_permissions(env.kb_id, env.user_id, user_ids=[user_id], team_ids=[], role=role)
+        with env.bound():
+            granted = await env.kb_service.create_kb_permissions(env.kb_id, env.user_id, user_ids=[user_id], team_ids=[], role=role)
         assert granted.get("success") is not False, granted
     return user_id
 
