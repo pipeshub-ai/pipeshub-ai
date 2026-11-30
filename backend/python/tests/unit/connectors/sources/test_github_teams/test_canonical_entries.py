@@ -70,11 +70,11 @@ class TestCanonicalisation:
         assert values[SyncFilterKey.INCLUDE_PATHS.value]["value"] == ["Acme/widgets#42:chrome/", "Acme/widgets#42:content/"]
         assert not needs_canonicalisation(values, values)
 
-    async def test_a_commit_pin_gets_the_default_branch_qualified(self) -> None:
+    async def test_a_commit_pin_without_a_branch_stores_none_so_a_renamed_default_branch_still_works(self) -> None:
         c, _ = _connector()
         values = _values(pins=[f"acme/widgets@{SHA}"])
         await canonicalise_entries(values, c)
-        assert values[SyncFilterKey.PINNED_REVISIONS.value]["value"] == [f"Acme/widgets#42@{SHA}~refs/heads/main"]
+        assert values[SyncFilterKey.PINNED_REVISIONS.value]["value"] == [f"Acme/widgets#42@{SHA}"]  # the default branch is read at run time
 
     async def test_a_typed_ref_is_qualified_by_looking_under_heads_then_tags(self) -> None:
         c, _ = _connector()

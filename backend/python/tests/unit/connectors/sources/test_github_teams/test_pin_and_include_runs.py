@@ -238,8 +238,8 @@ async def _full(c: MagicMock, paths: tuple[str, ...]) -> tuple[bool, ReposSync]:
     return await sync._full_sync(make_repo(), A), sync
 
 
-class TestATruncatedListingIsJudgedBeforeAnythingIsWritten:
-    """The subtree walk (a tree too large for one call) checks the Include paths in a first pass, so a missing one refuses before any write."""
+class TestATruncatedListingIsWalkedOnceAndJudgedBeforeThePrune:
+    """The subtree walk (a tree too large for one call) lists the tree once, filters or not; a missing Include path stops the prune."""
 
     @staticmethod
     def _walk(c: MagicMock) -> ReposSync:
@@ -262,21 +262,31 @@ class TestATruncatedListingIsJudgedBeforeAnythingIsWritten:
         c.record_sync_point.update_sync_point = AsyncMock()
         return sync
 
-    async def test_a_missing_include_writes_nothing_and_names_the_entry(self) -> None:
+    async def test_a_missing_include_stops_the_prune_and_names_the_entry(self) -> None:
         c = make_mock_connector()
         c._include = ("src/", "contnet/")
         sync = self._walk(c)
         assert await sync._full_sync_untruncated(make_repo(), A) is False
-        sync._persist_tree_entries.assert_not_awaited()
         sync._prune_deleted_paths.assert_not_awaited()
         assert "contnet/" in str(c.logger.error.call_args)
+        written = [call.args[0] for call in c.record_sync_point.update_sync_point.await_args_list]
+        assert any("code-refusal" in k for k in written)  # remembered for this commit; the checkpoint is not advanced by the caller
 
-    async def test_when_every_include_selects_something_the_second_pass_writes(self) -> None:
+    async def test_the_tree_is_listed_once_when_a_filter_is_set(self) -> None:
         c = make_mock_connector()
-        c._include = ("src/",)
+        c._include = ("src/", "lib/")
         sync = self._walk(c)
         assert await sync._full_sync_untruncated(make_repo(), A) is True
+        assert c.runtime.ds_call.await_count == 3  # the root, then each of its two folders: one call each, not two passes of them
         sync._persist_tree_entries.assert_awaited()
+        sync._prune_deleted_paths.assert_awaited_once()
+
+    async def test_the_tree_is_listed_once_when_the_filter_is_an_exclude(self) -> None:
+        c = make_mock_connector()
+        sync = self._walk(c)
+        sync._policy = PathPolicy(exclude_globs=("lib/",))
+        assert await sync._full_sync_untruncated(make_repo(), A) is True
+        assert c.runtime.ds_call.await_count == 2  # the root and src; lib is not walked at all
 
 
 class TestPruneGuards:

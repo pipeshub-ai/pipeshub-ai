@@ -110,7 +110,8 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
             if ref is None:
                 if not repo.default_branch:
                     raise CanonicalisationError(f"{text!r}: {repo.full_name} has no default branch; add `~<branch>`")
-                ref = f"refs/heads/{repo.default_branch}"
+                # Stored with no ref: the default branch is read at run time, so renaming it (master to main) does not break a commit that is
+                # still on it. The proof is kept per resolved ref, so a rename costs one new compare.
             else:
                 ref = await qualified(repo, ref, text)
         new_pins.append(canonical_pin(PinEntry(repo.owner.login, repo.name, int(repo.id), pin.revision, ref)))

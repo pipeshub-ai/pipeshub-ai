@@ -56,6 +56,15 @@ async def _resolve(resolver: PinResolver, text: str, **kw: object) -> object:
     return await resolver.resolve(make_repo(default_branch="main"), parse_pin_entry(text), **kw)  # type: ignore[arg-type]
 
 
+class TestARenamedDefaultBranch:
+    async def test_a_commit_pin_with_no_branch_follows_the_default_branch_after_a_rename(self) -> None:
+        git, resolver = _world()
+        git.refs["heads/trunk"] = git.refs.pop("heads/main")  # master to main, here main to trunk
+        entry = parse_pin_entry(f"acme/widgets@{'a' * 40}")  # saved with no ref
+        target = await resolver.resolve(make_repo(default_branch="trunk"), entry)
+        assert target.sha == "a" * 40 and target.ref == "refs/heads/trunk"
+
+
 class TestContainment:
     @pytest.mark.parametrize(
         ("name", "sha", "accepted"),

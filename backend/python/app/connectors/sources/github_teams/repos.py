@@ -95,7 +95,11 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.github.github_async import GhObject
 
@@ -145,6 +149,9 @@ def _oversized(file_path: str, repo_name: str, size: int) -> HTTPException:
             "metadata synced, content not indexed"
         ),
     )
+
+
+_EXCLUDE_MEANING_KEY = "exclude_meaning"
 
 
 class _Walk:
@@ -326,6 +333,12 @@ class ReposSync:
         dirty = bool(checkpoint and checkpoint.get("applying"))
         marker_written = False
 
+        if last_sha is not None and exclude_meaning_stale(
+            code_exclude_globs(c.sync_filters), checkpoint.get(_EXCLUDE_MEANING_KEY),
+        ):
+            # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
+            last_sha = None
         if last_sha is None or dirty:
             if dirty:
                 self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
@@ -517,6 +530,7 @@ class ReposSync:
             GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
             GitHubLiterals.SYNCED_BRANCH.value: branch,
             GitHubLiterals.FULL_NAME.value: repo.full_name,
+            _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
         }
         if include:
             data["included"] = list(include)  # remembered, so a vanished include list is not read as "the whole repository"
@@ -632,30 +646,23 @@ class ReposSync:
                 queue.append((child_path, child_sha, False))
 
     async def _full_sync_untruncated(self, repo: GhObject, head_sha: str) -> bool:
-        """Subtree walk for a repo whose recursive Git Tree came back truncated, in two passes when filters are set.
+        """Subtree walk for a repo whose recursive Git Tree came back truncated, in one pass.
 
-        The first pass lists every node and only counts what the filters keep (``FilterTally``: a few counters, memory flat); a refusal (an Include
-        path that selects nothing, or filters that leave no file) is decided there, before anything is written, as on the single-call path. The
-        second pass persists each node as the walk proceeds rather than accumulating it — the streaming shape the GitLab connector uses — so a walk
-        that dies at 90% keeps the 90%. Out-of-order arrival is safe: a blob whose parent folder has not been written yet gets a placeholder parent
-        from the data-entities processor, upgraded in place when the real folder record arrives. Without filters one pass is made.
+        Each node is persisted as the walk proceeds rather than accumulated — the streaming shape the GitLab connector uses — so a walk that dies at 90%
+        keeps the 90%, and the tree is listed once (every ``git/trees`` call counts against the rate limit, and a giant tree has thousands). What the
+        filters keep is counted on the way (``FilterTally``: a few counters, memory flat). A refusal (an Include path that selects nothing, or filters
+        that leave no file) only has to stop the prune: nothing is removed until the end, and what was written meanwhile are files the filters keep.
+        Out-of-order arrival is safe: a blob whose parent folder has not been written yet gets a placeholder parent from the data-entities
+        processor, upgraded in place when the real folder record arrives.
         """
         tally = FilterTally(self._policy)
-        if tally.active:
-            first = _Walk()
-            async for entries in self._tree_nodes(repo, head_sha, first):
-                tally.add(p for p, kind, *_ in entries if kind == "blob")
-            if first.ok:  # a partial listing proves nothing about what is missing
-                why = tally.refusal(repo.full_name, head_sha)
-                if why is not None:
-                    await self._refuse(repo, head_sha, why)
-                    return False
-
         walk = _Walk()
         all_ok = True
         walked_paths: set[str] = set()
         folders_walked = blobs_walked = 0
         async for node in self._tree_nodes(repo, head_sha, walk):
+            if tally.active:
+                tally.add(p for p, kind, *_ in node if kind == "blob")
             kept = self._kept_entries(node)
             if kept:
                 ok, n_folders, n_blobs = await self._persist_tree_entries(repo, kept, head_sha)
@@ -674,7 +681,13 @@ class ReposSync:
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
         # Deliberately no pruning after a partial walk: anything "missing" may simply not have been walked.
-        return all_ok and await self._prune_deleted_paths(repo, walked_paths)
+        if not all_ok:
+            return False
+        why = tally.refusal(repo.full_name, head_sha)
+        if why is not None:
+            await self._refuse(repo, head_sha, why)
+            return False
+        return await self._prune_deleted_paths(repo, walked_paths)
 
     async def _persist_tree_entries(
         self, repo: GhObject, entries: list[tuple[str, str, str, int | None]],
