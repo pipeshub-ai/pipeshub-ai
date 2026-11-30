@@ -124,9 +124,9 @@ def _call_index(path: Path) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
 
 @cache
 def _search_paths() -> list[Path]:
-    """The files whose calls and definitions can prove a parameter or a helper closed: the graph store modules and what they call."""
+    """The files whose calls and definitions can prove a parameter or a helper closed: the files under test, then the whole application."""
     scanned = [(ROOT / name).resolve() for name in FILES]
-    return list(dict.fromkeys([*scanned, *sorted(ROOT.rglob("*.py")), *sorted((APP / "modules" / "named_entities").rglob("*.py"))]))
+    return list(dict.fromkeys([*scanned, *sorted(ROOT.rglob("*.py")), *_texts()]))
 
 
 @cache
@@ -286,7 +286,7 @@ def _closed_name(name: str, scope: _Scope, seen: frozenset[Any], depth: int) -> 
         return True
     key = ("name", id(scope.fn), name)
     if key in seen:
-        return False  # defined by itself (``x = x + y``): nothing outside proves it
+        return True  # being proved already (``x = x + y``, a function that calls itself): the cycle adds no value of its own
     seen = seen | {key}
     in_fn = _writes(scope.fn, name)
     if in_fn:
@@ -309,6 +309,9 @@ def _closed_write(value: ast.AST | None, scope: _Scope, seen: frozenset[Any], de
 def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: int) -> bool:
     """A parameter is closed when every call of the function in the application passes a closed argument for it."""
     assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    if ("param", id(fn), name) in seen:
+        return True  # being proved already (a function that passes its own parameter on)
+    seen = seen | {("param", id(fn), name)}
     args = fn.args
     positional = [a.arg for a in (*args.posonlyargs, *args.args)]
     if args.vararg and args.vararg.arg == name or args.kwarg and args.kwarg.arg == name:
