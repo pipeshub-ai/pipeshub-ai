@@ -27,7 +27,11 @@ from app.services.graph_db.common.utils import (
     record_created_at_insert_only,
     record_insert_doc,
 )
-from app.services.graph_db.interface.graph_db_provider import UNSUPPORTED_PAGE_FIELDS
+from app.services.graph_db.interface.graph_db_provider import (
+    UNSUPPORTED_PAGE_FIELDS,
+    WAITING_RECORD_STATUSES,
+    WaitingRecordPage,
+)
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     CODE_FILE,
@@ -113,6 +117,10 @@ async def _upsert_record_docs(tx: Tx, org: str, docs: list[dict]) -> None:
 
 _RECORD_BY_EXTERNAL_PAGE = 100       # the function's LIMIT
 _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, doc FROM graph.record_by_external($1, $2)"       # the vetted read of graph_0004
+
+
+# The most rows one call of graph.records_waiting_page returns (the range of its p_limit).
+_WAITING_FUNCTION_MAX = 1000
 
 
 class RecordsMixin(PgBase):
@@ -418,6 +426,52 @@ class RecordsMixin(PgBase):
                   AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
                 ORDER BY n.id COLLATE ucs_basic LIMIT $5""", org, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, connector_id, after, n), None)
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
+
+    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
+        """Pages of the vetted read of graph_0027 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
+        several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
+        plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
+        the planner sorts every waiting record of the org under row-level security). A failure raises: an empty page reads as "nothing left"."""
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_record_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        org = current_org_id()
+        n = max(1, int(limit))
+        after = after_key or ""
+        async def plain(after_key_: str, count: int) -> list[Any]:
+            return await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_waiting_record_page */ SELECT n.id, n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
+                  AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
+                ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT $5""", org, status, connector_id, after_key_, count), None)
+
+        try:
+            rows: list[Any] = []
+            if isinstance(connector_id, str) and 0 < len(connector_id) <= 200:
+                while len(rows) < n:
+                    if len(after) > 200:
+                        # A chunk ended on an id the function refuses as a cursor: the rest of the page is read by the plain statement.
+                        rows += await plain(after, n - len(rows))
+                        break
+                    take = min(_WAITING_FUNCTION_MAX, n - len(rows))
+                    page = await self._q(lambda tx, take=take, after=after: tx.fetch(
+                        "/* pipeshub:graph.records_waiting_page */ SELECT node_id AS id, doc FROM graph.records_waiting_page($1, $2, $3, $4)",
+                        connector_id, status, after, take), None)
+                    rows += page
+                    if len(page) < take:
+                        break
+                    after = page[-1]["id"]
+            else:
+                rows = await plain(after, n)
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
+        docs = [_arango(_doc(r["doc"]), "records") for r in rows]
+        # Row-level security shows only the org's own partition: a row of another org is never seen here, so none is counted.
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+
+    async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        """A key page of the mapping documents: ``get_documents_paginated``'s primary-key keyset, so a cross-org page is refused under a system scope as there."""
+        return await self.get_documents_paginated(
+            "virtualRecordToDocIdMapping", limit=max(1, int(limit)), filters={"orgId": org_id} if org_id else None, sort_field="_key",
+            raise_on_error=True, after_key=after_key or "")
 
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         """One statement per batch: the update re-reads the status of a row it waited for, so a record another writer moved on is left alone."""

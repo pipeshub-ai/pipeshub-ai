@@ -57,6 +57,7 @@ from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.org_context import MissingOrgContext, org_optional
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
+    GraphIndexNotReady,
     GraphLockUnavailableError,
     GraphQueryError,
     PermissionVerificationUnavailableError,
@@ -299,10 +300,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
+    WAITING_RECORD_STATUSES,
     AccessibleContainers,
     CodeFileInfo,
     FolderChangedDuringDelete,
     IGraphDBProvider,
+    WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -1036,6 +1039,12 @@ FOR r IN @@records OPTIONS {{ indexHint: "{TRASH_LIST_INDEX}" }}
 # records[orgId, deletedAtTimestamp, _key]: one org's trash, in purge order. An
 # index with these fields that already exists keeps its own name.
 PURGE_WALK_INDEX = "records_org_deleted_at"
+# The index a page of waiting records seeks: found by its definition (ensureIndex answers an existing definition under the name it has).
+_WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
+# Fixed names, so that an index rebuilt after a drop is the one the hint names (an unnamed index gets a new generated name on every build). An install that
+# already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
+_WAITING_PAGE_INDEX_NAME = "records_waiting_page"
+_MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
 # Waiting this long for the purge's exclusive locks means syncs are busy; the next tick tries again.
 _PURGE_LOCK_TIMEOUT_SECONDS = 30
@@ -1157,6 +1166,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
         self._purge_walk_index = PURGE_WALK_INDEX
+        self._index_names: dict[tuple[str, tuple[str, ...], bool], str] = {}
+        self._missing_index_said: set[tuple[str, tuple[str, ...], bool]] = set()
         # Edge collections per graph, read once: see _edge_collections_of_graph.
         self._edge_collections_by_graph: dict[str, list[str]] = {}
 
@@ -1735,6 +1746,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
             ["virtualRecordId"],
         )
+        # COMPOSITE: one org's mappings by key, the orphan sweep's keyset walk (an org filter with the key sort needs both in one index).
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            ["orgId", "_key"],
+            name=_MAPPING_ORG_KEY_INDEX_NAME,
+        )
 
         # COMPOSITE: externalRecordId + connectorId (ALWAYS queried together)
         # Pattern: FOR record IN records FILTER record.externalRecordId == @id AND record.connectorId == @cid
@@ -1824,6 +1841,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORDS.value,
             ["orgId", "connectorId", "indexingStatus", "_key"],
+            name=_WAITING_PAGE_INDEX_NAME,
         )
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
@@ -3613,6 +3631,105 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return list(rows or [])
 
+    async def _index_name_by_fields(self, collection: str, fields: list[str], *, sparse: bool = False) -> str | None:
+        """The name of a collection's non-sparse persistent index on ``fields``, found by definition and remembered; None (said once) where it does
+        not exist yet. (ensureIndex answers an existing definition under the name it has, so a name is never assumed.)"""
+        cache_key = (collection, tuple(fields), sparse)
+        if cache_key not in self._index_names:
+            for index in await self.http_client.get_indexes(collection):
+                if index.get("type") == "persistent" and index.get("fields") == fields and bool(index.get("sparse")) == sparse and index.get("name"):
+                    self._index_names[cache_key] = str(index["name"])
+                    break
+            else:
+                # Not remembered: the next page looks again, so it is hinted as soon as the schema is applied. Said once per index and process.
+                if cache_key not in self._missing_index_said:
+                    self._missing_index_said.add(cache_key)
+                    self.logger.warning("An index of %s on %s is not there yet; its pages are read without it until the schema is applied", collection, fields)
+                return None
+        return self._index_names[cache_key]
+
+    def _index_hint_failed(self, error: Exception, cache_key: tuple[str, tuple[str, ...], bool]) -> bool:
+        """Whether ``error`` is the server refusing a forced index hint (error 1577: the index is gone, or has another name since a rebuild). The remembered
+        name is dropped, so the next call looks the index up again, and the caller skips the scan for this pass."""
+        refused = getattr(error, "error_num", None) == 1577 or "index hint" in str(error).lower()
+        if refused:
+            self._index_names.pop(cache_key, None)
+        return refused
+
+    async def _waiting_page_index_name(self) -> str | None:
+        return await self._index_name_by_fields(CollectionNames.RECORDS.value, _WAITING_PAGE_FIELDS)
+
+    @override
+    async def get_waiting_record_page(
+        self,
+        org_id: str,
+        connector_id: str,
+        status: str,
+        after_key: str | None,
+        limit: int,
+        *,
+        count_foreign: bool = True,
+    ) -> list[dict[str, Any]]:
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_record_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        # A range seek of the (orgId, connectorId, indexingStatus, _key) index, forced: a hint the server cannot use is an error here, not a
+        # silent change of plan (the same read without the connector took the status index and sorted every waiting record per page).
+        try:
+            index = await self._waiting_page_index_name()
+            if index is None:
+                # Without it the planner reads the status index and sorts every waiting record per page: a scan of a recovery job skips the pass instead.
+                raise GraphIndexNotReady("the index of the waiting records is not there: the scan is skipped for this pass")
+            options = " OPTIONS { indexHint: @index, forceIndexHint: true }"
+            bind: dict[str, Any] = {
+                "@records": CollectionNames.RECORDS.value,
+                "org_id": org_id,
+                "connector_id": connector_id,
+                "status": status,
+                "after": after_key or "",
+                "limit": max(1, int(limit)),
+            }
+            bind["index"] = index
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR r IN @@records{options}
+                    FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r._key > @after
+                    SORT r._key
+                    LIMIT @limit
+                    RETURN r
+                """,
+                bind,
+            )
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(_WAITING_PAGE_FIELDS), False)):
+                raise GraphIndexNotReady("the index of the waiting records is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
+        docs = list(rows or [])
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+
+    @override
+    async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        try:
+            if org_id is None:
+                # The primary index, in key order.
+                query, bind = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @limit RETURN d", {}
+            else:
+                index = await self._index_name_by_fields(collection, ["orgId", "_key"])
+                if index is None:
+                    raise GraphIndexNotReady("the index of the mappings of an org is not there: the scan is skipped for this pass")
+                query = "FOR d IN @@c OPTIONS { indexHint: @index, forceIndexHint: true } FILTER d.orgId == @org_id AND d._key > @after SORT d._key LIMIT @limit RETURN d"
+                bind = {"org_id": org_id, "index": index}
+            rows = await self.http_client.execute_aql(query, {"@c": collection, "after": after_key or "", "limit": max(1, int(limit)), **bind})
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            if org_id is not None and self._index_hint_failed(e, (collection, ("orgId", "_key"), False)):
+                raise GraphIndexNotReady("the index of the mappings of an org is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError("Could not page the virtual record mappings") from e
+        return list(rows or [])
+
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if isinstance(rid, str) and rid]
         if not keys:
@@ -3727,17 +3844,23 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def stage_states_stale(
         self, statuses: list[str], updated_before_ms: int, limit: int
     ) -> list[dict[str, Any]]:
-        rows = await self._stage_aql(
-            """
-            FOR doc IN @@collection
-                FILTER doc.status IN @statuses AND doc.updatedAtMs < @before
-                SORT doc.updatedAtMs ASC
-                LIMIT @limit
-                RETURN doc
-            """,
-            {"statuses": statuses, "before": updated_before_ms, "limit": limit},
-        )
-        return [self._stage_doc_from_arango(row) for row in rows]
+        # One ordered seek of (status, updatedAtMs) per status: the oldest `limit` of each, then the oldest `limit` of those. One read for
+        # the list of statuses sorted every old state of them on each poll.
+        found: list[dict[str, Any]] = []
+        for status in dict.fromkeys(statuses):
+            rows = await self._stage_aql(
+                """
+                FOR doc IN @@collection
+                    FILTER doc.status == @status AND doc.updatedAtMs < @before
+                    SORT doc.updatedAtMs ASC
+                    LIMIT @limit
+                    RETURN doc
+                """,
+                {"status": status, "before": updated_before_ms, "limit": limit},
+            )
+            found.extend(self._stage_doc_from_arango(row) for row in rows)
+        found.sort(key=lambda doc: doc.get("updatedAtMs") or 0)
+        return found[:limit]
 
     @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:

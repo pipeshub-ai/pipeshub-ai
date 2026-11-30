@@ -1,0 +1,384 @@
+"""The keyset page of the waiting records (``get_waiting_record_page``) on each graph store: the walk is exact, shifts nothing when records
+leave the status, costs a page whatever the store holds, and refuses to be mistaken for an empty store.
+
+Runs in backend-matrix on both graph jobs (NEO4J_IT_URI, ARANGO_IT_URL): the ``world`` fixture here has those two stores, so each case id names the stores
+of its leg. The PostgreSQL half is ``postgres/test_waiting_record_pages_pg.py``, which runs these same cases in pg-runtime (PG_CORE_URL). The scale cases read WAITING_PAGES_SMALL and WAITING_PAGES_LARGE (records in the store, default 20,000 and 200,000).
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.core.org_context import for_org
+from app.exceptions.graph_db_exceptions import GraphQueryError
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
+    RECORDS,
+    World,
+    record_doc,
+    world,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+
+PAGE_ROWS = 100      # the rows of the page the cost cases read
+QUEUED = ProgressStatus.QUEUED.value
+NOT_STARTED = ProgressStatus.NOT_STARTED.value
+COMPLETED = ProgressStatus.COMPLETED.value
+
+
+async def small_world(w: World) -> dict[str, Any]:
+    """Two organisations sharing a connector id, several statuses, ids with equal prefixes and upper case."""
+    c1, c2 = w.connector("c1"), w.connector("c2")
+    names = ["a", "a1", "a10", "a2", "B", "b", "x%C3%A9", "x%C3%A91", "z" * 30, "0", "00", "9"]
+    docs = []
+    expected: dict[tuple[str, str, str], list[str]] = {}
+    for i, name in enumerate(names):
+        for org, connector in ((w.org, c1), (w.org, c2), (w.other_org, c1)):
+            status = (QUEUED, NOT_STARTED, COMPLETED)[(i + len(connector)) % 3] if connector != c2 else QUEUED
+            key = f"{name}-{connector}-{org}"
+            docs.append(record_doc(key, org, connector, status))
+            expected.setdefault((org, connector, status), []).append(key)
+    await w.seed(docs)
+    return {"c1": c1, "c2": c2, "expected": expected}
+
+
+def by_store_order(w: World, keys: list[str]) -> list[str]:
+    """The order each store returns keys in: byte order (all three compare keys byte by byte (ArangoDB keys are ASCII, so the non-ASCII case is a percent-encoded one))."""
+    return sorted(keys, key=lambda k: k.encode("utf-8"))
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 7, 11, 12, 13, 24, 1000])
+async def test_the_walk_returns_every_waiting_record_of_the_org_once_in_key_order_for_any_page_size(world: World, limit: int) -> None:  # noqa: F811
+    s = await small_world(world)
+    for (org, connector, status), keys in s["expected"].items():
+        if status not in (QUEUED, NOT_STARTED):
+            continue
+        got = await world.walk(org, connector, status, limit)
+        # ArangoDB sorts and compares keys by its collation, not by bytes: the order is the store's own, asked of the store.
+        expected = by_store_order(world, keys)
+        if world.store == "arango":
+            expected = await world.provider.http_client.execute_aql(
+                "FOR r IN @@c FILTER r.orgId == @o AND r.connectorId == @c AND r.indexingStatus == @s SORT r._key RETURN r._key",
+                {"@c": CollectionNames.RECORDS.value, "o": org, "c": connector, "s": status})
+        assert got == expected, (org, connector, status, limit)
+        assert sorted(got) == sorted(keys) and len(got) == len(set(got)), (org, connector, status, limit)
+
+
+async def test_a_page_is_never_longer_than_its_limit_and_the_last_is_short(world: World) -> None:  # noqa: F811
+    s = await small_world(world)
+    queued = s["expected"][(world.org, s["c2"], QUEUED)]
+    page = await world.page(world.org, s["c2"], QUEUED, None, 5)
+    assert len(page) == 5 and len(queued) == 12
+    walked = await world.walk(world.org, s["c2"], QUEUED, 5)
+    assert await world.page(world.org, s["c2"], QUEUED, walked[-1], 5) == []
+
+
+async def test_another_orgs_records_of_the_same_connector_id_are_never_returned_and_are_counted_where_the_read_sees_them(world: World) -> None:  # noqa: F811
+    s = await small_world(world)
+    got = await world.walk(world.org, s["c1"], QUEUED, 4) + await world.walk(world.org, s["c1"], NOT_STARTED, 4)
+    assert got
+    assert all(k.endswith(world.org) for k in got)
+    other = await world.walk(world.other_org, s["c1"], QUEUED, 4) + await world.walk(world.other_org, s["c1"], NOT_STARTED, 4)
+    assert other and all(k.endswith(world.other_org) for k in other)
+    # The rows of the other org on this connector are read by the connector's seek where the store's index does not lead with the org (Neo4j): they are
+    # counted and not returned, and the cursor moves past them. ArangoDB's index leads with the org and PostgreSQL's partition is the org's: nothing foreign is seen.
+    page = await world.page(world.org, s["c1"], QUEUED, None, 1000)
+    mine = [d for d in page if d["_key"].endswith(world.org)]
+    assert len(mine) == len(page)
+    if world.store == "neo4j":
+        assert page.foreign_org_rows >= 1 and page.rows_read == len(page) + page.foreign_org_rows
+        assert page.last_key and page.last_key >= max(d["_key"] for d in page)
+    else:
+        assert page.foreign_org_rows == 0 and page.rows_read == len(page)
+    # A walk of a connector that belongs to no org asks not to count (nor read) the other orgs' rows.
+    with for_org(world.org, job="test"):
+        unowned = await world.provider.get_waiting_record_page(world.org, s["c1"], QUEUED, None, 1000, count_foreign=False)
+    assert unowned.foreign_org_rows == 0 and unowned.rows_read == len(unowned) == len(page)
+
+
+async def test_a_status_that_is_not_waiting_is_refused_not_answered_empty(world: World) -> None:  # noqa: F811
+    s = await small_world(world)
+    for status in (COMPLETED, ProgressStatus.IN_PROGRESS.value, "queued", ""):
+        with pytest.raises(ValueError):  # the message names the statuses
+            await world.page(world.org, s["c1"], status, None, 5)
+
+
+async def test_the_whole_document_comes_back_with_its_key(world: World) -> None:  # noqa: F811
+    c = world.connector("c1")
+    await world.seed([record_doc(world.key("only"), world.org, c, QUEUED, queuedAtTimestamp=123)])
+    [doc] = await world.page(world.org, c, QUEUED, None, 10)
+    assert doc["_key"] == world.key("only")
+    assert doc["connectorId"] == c and doc["indexingStatus"] == QUEUED and doc["queuedAtTimestamp"] == 123 and doc["orgId"] == world.org
+
+
+async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
+    """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
+    (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""
+    c = world.connector("c1")
+    keys = [world.key(f"r{i:03d}") for i in range(60)]
+    await world.seed([record_doc(k, world.org, c, QUEUED) for k in keys])
+    leaving = {keys[2], keys[3], keys[9], keys[10], keys[11], keys[40], keys[41], keys[59]}
+
+    changed: set[str] = set()
+
+    async def move_out(page_number: int, so_far: list[str]) -> None:
+        if page_number == 1:
+            changed.update([k for k in leaving if k in so_far] + [keys[40], keys[41]])
+            await world.set_status(world.org, sorted(changed), COMPLETED)
+
+    got = await world.walk(world.org, c, QUEUED, 10, between=move_out)
+    assert changed, "the departures ran"
+    staying = [k for k in keys if k not in changed]      # every record that was not moved is still waiting, wherever it is
+    assert sorted(set(got)) == sorted(got), "a record was returned twice"
+    assert set(staying) <= set(got), f"lost: {sorted(set(staying) - set(got))}"
+    assert not ({keys[40], keys[41]} & set(got)), "a record that left before the cursor reached it was returned"
+
+
+async def test_the_offset_walk_loses_a_record_per_departure_which_is_why_the_sweep_does_not_use_one(world: World) -> None:  # noqa: F811
+    """Negative control, on main's read: get_documents_paginated with skip. The same departures lose records there."""
+    c = world.connector("c1")
+    keys = [world.key(f"r{i:03d}") for i in range(40)]
+    await world.seed([record_doc(k, world.org, c, QUEUED) for k in keys])
+    seen: list[str] = []
+    offset = 0
+    with for_org(world.org, job="test"):
+        first = await world.provider.get_documents_paginated(RECORDS, skip=offset, limit=10, filters={"indexingStatus": QUEUED, "orgId": world.org}, sort_field="_key")
+    seen += [d["_key"] for d in first]
+    await world.set_status(world.org, [d["_key"] for d in first[:5]], COMPLETED)   # five already-read records are picked up
+    offset = len(first)
+    while True:
+        with for_org(world.org, job="test"):
+            page = await world.provider.get_documents_paginated(RECORDS, skip=offset, limit=10, filters={"indexingStatus": QUEUED, "orgId": world.org}, sort_field="_key")
+        seen += [d["_key"] for d in page]
+        if len(page) < 10:
+            break
+        offset += len(page)
+    still_waiting = {d for d in keys if d not in {x["_key"] for x in first[:5]}}
+    assert still_waiting - set(seen), "the offset walk was expected to lose records here"
+
+
+async def test_a_read_that_fails_raises_and_is_not_an_empty_page(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    c = world.connector("c1")
+    if world.store == "neo4j":
+        monkeypatch.setattr(world.provider.client, "execute_query", _boom)
+    elif world.store == "arango":
+        monkeypatch.setattr(world.provider.http_client, "execute_aql", _boom)
+    else:
+        monkeypatch.setattr(world.provider, "_q", _boom)
+    with pytest.raises(GraphQueryError):
+        await world.page(world.org, c, QUEUED, None, 5)
+
+
+async def _boom(*_args: object, **_kwargs: object) -> None:
+    raise ConnectionError("the store is down")
+
+
+# ---- the plan: no sort, the index named for the page, whatever the store holds ---------------------------------------------------
+
+
+async def neo4j_profile(w: World, query: str, **params: Any) -> tuple[int, list[str]]:  # noqa: ANN401
+    """Db hits and operator names of a statement, read from PROFILE with the provider's own driver."""
+    assert isinstance(w.provider, Neo4jProvider)
+    driver = w.provider.client.driver
+    async with driver.session(database=w.provider.client.database) as session:
+        result = await session.run("PROFILE " + query, params)
+        summary = await result.consume()
+
+    def walk(p: dict[str, Any]) -> tuple[int, list[str]]:
+        hits, ops = int(p.get("dbHits") or 0), [str(p["operatorType"]).split("@")[0]]
+        for child in p.get("children", []):
+            h, o = walk(child)
+            hits, ops = hits + h, ops + o
+        return hits, ops
+
+    if os.environ.get('PROFILE_DUMP'):
+        print(summary.profile['args'].get('string-representation'))
+    return walk(summary.profile)
+
+
+def waiting_page_plan_ok(ops: list[str]) -> bool:
+    return not any(o in ("Sort", "Top", "PartialTop", "Skip", "NodeByLabelScan") for o in ops) and "NodeIndexSeek" in ops
+
+
+# ANALYZE (PostgreSQL) changes the statistics every concurrent statement plans by: the case runs alone, as the folder's other plan gates do.
+@pytest.mark.pg_table_lock
+async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    c = world.connector("c1")
+    await world.seed([record_doc(world.key(f"r{i:03d}"), world.org, c, QUEUED) for i in range(300)]
+                     + [record_doc(world.key(f"o{i:03d}"), world.other_org, c, QUEUED) for i in range(300)]
+                     + [record_doc(world.key(f"d{i:03d}"), world.org, world.connector("c2"), COMPLETED) for i in range(300)])
+    if world.store == "neo4j":
+        from app.services.graph_db.neo4j import neo4j_provider as m
+
+        query = m.waiting_record_page_query(m._WAITING_PAGE_HINT)
+        hits, ops = await neo4j_profile(world, query, connector_id=c, status=QUEUED, after="", org_id=world.org, limit=100)
+        assert waiting_page_plan_ok(ops), ops
+    elif world.store == "arango":
+        # The statement the provider sends, as it sends it (captured at the client), explained: not a copy of its text.
+        client = world.provider.http_client
+        session = await client._get_session()
+        sent: list[tuple[str, dict[str, Any]]] = []
+        real = client.execute_aql
+
+        async def spy(query: str, bind_vars: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            sent.append((query, dict(bind_vars or {})))
+            return await real(query, bind_vars, *args, **kwargs)
+
+        monkeypatch.setattr(client, "execute_aql", spy)
+        await world.page(world.org, c, QUEUED, "", 100)
+        query, bind = sent[-1]
+        assert "forceIndexHint" in query and bind.get("index"), "the provider forces the index it was written for"
+        async with session.post(f"{client.base_url}/_db/{client.database}/_api/explain", json={"query": query, "bindVars": bind}) as resp:
+            plan = (await resp.json())["plan"]["nodes"]
+        kinds = [n["type"] for n in plan]
+        assert "IndexNode" in kinds and "SortNode" not in kinds, kinds
+    else:
+        # The function's own statement is planned inside it, with the bound org as a constant: read what it used, not a copy of its text. The scans of
+        # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
+        # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
+        await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
+        with for_org(world.org, job="test"):
+            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+
+        async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
+            await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
+            rows = await tx.fetch("SELECT coalesce(sum(pg_stat_get_xact_numscans(oid)), 0)::bigint AS n FROM pg_class WHERE relkind = 'i' AND relname LIKE '%nodes_record_waiting'")
+            return int(rows[0]["n"])
+
+        with for_org(world.org, job="test"):
+            assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
+        await postgres_buffers(world, c, None)                  # the first call of a session also reads the function's plan
+        buffers = min([await postgres_buffers(world, c, None) for _ in range(3)])
+        assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
+
+
+async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
+    """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
+    with for_org(world.org, job="test"):
+        rows = await world.provider._q(lambda tx: tx.fetch(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or ""), None)
+    plan = rows[0][0]
+    plan = json.loads(plan) if isinstance(plan, str) else plan
+    root = plan[0]["Plan"]
+    return int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0))
+
+
+@pytest.mark.pg_table_lock
+async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World) -> None:  # noqa: F811
+    """Db hits (Neo4j) or buffers read (PostgreSQL) of one page, with the waiting set fixed and the rest of the store grown tenfold. Main's page grew
+    with the store (Neo4j: 1.9M hits per page at a million records)."""
+    small, large = int(os.environ.get("WAITING_PAGES_SMALL", "20000")), int(os.environ.get("WAITING_PAGES_LARGE", "200000"))
+    c = world.connector("c1")
+    waiting = [record_doc(world.key(f"w{i:05d}"), world.org, c, QUEUED) for i in range(2000)]
+
+    def filler(n: int, offset: int) -> list[dict[str, Any]]:
+        return [record_doc(world.key(f"f{offset + i:07d}"), world.org if i % 2 else world.other_org, world.connector(f"c{i % 20}"), COMPLETED) for i in range(n)]
+
+    async def cost() -> float:
+        if world.store == "neo4j":
+            from app.services.graph_db.neo4j import neo4j_provider as m
+
+            hits, ops = await neo4j_profile(world, m.waiting_record_page_query(m._WAITING_PAGE_HINT), connector_id=c, status=QUEUED,
+                                            after=world.key("w01000"), org_id=world.org, limit=100)
+            assert waiting_page_plan_ok(ops), ops
+            return float(hits)
+        if world.store == "arango":
+            import time
+
+            start = time.perf_counter()
+            for _ in range(20):
+                await world.page(world.org, c, QUEUED, world.key("w01000"), 100)
+            return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
+        with for_org(world.org, job="test"):
+            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await postgres_buffers(world, c, world.key("w01000"))        # the first call of a session also reads the function's own plan and the catalogs
+        return float(min([await postgres_buffers(world, c, world.key("w01000")) for _ in range(3)]))      # warm, the least of three: a cold read cannot widen the bound
+
+    async def main_cost() -> float:
+        """Negative control, Neo4j: main's page (the status and org filters, ORDER BY id, SKIP) in the plan it took on the live stack and at a million
+        records in the baseline, a seek of the orgId index and a sort (the planner chooses by statistics: with a small waiting set it may take the status
+        index instead, so the plan is forced here)."""
+        hits, _ = await neo4j_profile(world, "MATCH (n:Record) USING INDEX n:Record(orgId) WHERE n.indexingStatus = $s AND n.orgId = $o ORDER BY n.id ASC SKIP $k LIMIT 100 RETURN n",
+                                      s=QUEUED, o=world.org, k=1000)
+        return float(hits)
+
+    await world.seed(waiting + filler(small, 0))
+    before = await cost()
+    old_before = await main_cost() if world.store == "neo4j" else 0.0
+    await world.seed(filler(large - small, small))
+    after = await cost()
+    if world.store == "neo4j":
+        old_after = await main_cost()
+        assert old_after >= old_before * 3, f"main's page was expected to grow with the store ({old_before} -> {old_after})"
+    print(f"\nwaiting-page cost on {world.store}: {before} at {small} records, {after} at {large}" + (f"; main's page {old_before} -> {old_after}" if world.store == "neo4j" else ""))
+    if world.store == "arango":
+        assert after <= max(before * 3, 15.0), (before, after)        # wall time, generous: only a store-sized cost would fail it
+    elif world.store == "postgres":
+        # An absolute bound per page, from the page size: one entry and one heap row per record of the page (a few buffers each, shared by the rows that fit
+        # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
+        # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
+        # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
+        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records"
+    else:
+        assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
+
+
+# ---- a page bigger than the vetted function's, and a connector id the function refuses --------------------------------------------------
+
+
+class _SpyTx:
+    def __init__(self, tx: Any, seen: list[str]) -> None:  # noqa: ANN401
+        self._tx, self._seen = tx, seen
+
+    async def fetch(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        self._seen.append(sql)
+        return await self._tx.fetch(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._tx, name)
+
+
+def record_postgres_statements(world: World, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: F811 - the parameter is the fixture's value
+    seen: list[str] = []
+    if world.store == "postgres":
+        real = world.provider._q
+
+        async def q(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            return await real(lambda tx: fn(_SpyTx(tx, seen)), *args, **kwargs)
+
+        monkeypatch.setattr(world.provider, "_q", q)
+    return seen
+
+
+async def test_a_page_of_more_than_a_thousand_rows_is_whole_and_in_order(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """STALE_INDEXING_RECOVERY_PAGE_SIZE can be set past the vetted function's 1,000: the page is then several calls, not a different statement."""
+    c = world.connector("c1")
+    keys = [world.key(f"r{i:05d}") for i in range(2300)]
+    await world.seed([record_doc(k, world.org, c, QUEUED) for k in keys])
+    seen = record_postgres_statements(world, monkeypatch)
+    page = await world.page(world.org, c, QUEUED, None, 1500)
+    assert len(page) == 1500 and len({d["_key"] for d in page}) == 1500
+    if world.store != "arango":
+        assert [d["_key"] for d in page] == keys[:1500]
+    rest = await world.page(world.org, c, QUEUED, page[-1]["_key"], 1500)
+    assert sorted(d["_key"] for d in page + rest) == sorted(keys)
+    if world.store == "postgres":
+        assert seen and all("records_waiting_page" in sql for sql in seen), "the vetted function served every part of the page"
+        assert len(seen) >= 3, seen
+
+
+async def test_a_connector_id_the_vetted_function_refuses_is_read_by_the_plain_statement_with_the_same_rows(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    c = world.connector("c" * 230)         # the function takes an id of at most 200 characters
+    other = world.connector("d" * 230)
+    keys = [world.key(f"r{i:03d}") for i in range(37)]
+    await world.seed([record_doc(k, world.org, c, QUEUED) for k in keys] + [record_doc(world.key("x"), world.org, other, QUEUED), record_doc(world.key("t"), world.other_org, c, QUEUED)])
+    seen = record_postgres_statements(world, monkeypatch)
+    got = await world.walk(world.org, c, QUEUED, 10)
+    assert sorted(got) == sorted(keys) and len(got) == len(set(got))
+    if world.store == "postgres":
+        assert seen and all("get_waiting_record_page" in sql and "records_waiting_page" not in sql for sql in seen), seen

@@ -22,7 +22,6 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Collection, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -86,6 +85,7 @@ from app.core.org_context import (
 )
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
+    GraphIndexNotReady,
     GraphLockUnavailableError,
     GraphMemoryLimitError,
     GraphQueryError,
@@ -258,10 +258,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
+    WAITING_RECORD_STATUSES,
     AccessibleContainers,
     CodeFileInfo,
     IGraphDBProvider,
     MoveDestinationMissing,
+    WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -916,17 +918,61 @@ def _trash_list_page_query(*, hinted: bool) -> str:
 _PURGE_WALK_INDEX = "record_org_deleted_at"
 _PURGE_WALK_HINT = "USING INDEX r:Record(orgId, deletedAtTimestamp, id)"
 _INDEX_NOT_FOUND = "Neo.ClientError.Schema.IndexNotFound"
+# The notification a server without dbms.cypher.hints_error sends when a statement's hinted index is missing or still populating.
+_HINTED_INDEX_NOT_FOUND = "Neo.ClientNotification.Schema.HintedIndexNotFound"
 # The record-people backfill's paging index, created by ensure_schema. By its
 # statistics the planner can prefer (orgId, recordType) and then sort every page.
 _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
+_PARKED_WALK_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, reason, id)"
+# Keyset pages of ``get_documents_paginated`` (label, filter fields in order) -> (index, hint) whose index ends with the key.
+_KEYSET_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
+    ("Record", ("connectorId", "indexingStatus", "reason")): (
+        "record_parked_while_off", _PARKED_WALK_HINT),
+}
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 # A connector's record listing reads its records in id order: by (connector, id), or (connector, status, id) for a status filter.
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
 _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
+# SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
+_WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
+
+
+def stale_stage_states_query(hint: str) -> str:
+    """One status's oldest stage states before a time, read from the (status, updatedAtMs) index in its own order so the statement stops at the
+    limit. ORDER BY must name the index's properties in sequence, or Neo4j sorts every old state of the status."""
+    label = collection_to_label(CollectionNames.STAGE_STATES.value)
+    return f"""
+    MATCH (n:{label})
+    {hint}
+    WHERE n.status = $status AND n.updatedAtMs < $before
+    WITH n ORDER BY n.status, n.updatedAtMs LIMIT $limit
+    RETURN properties(n) AS doc, n.updatedAtMs AS updated
+    """
+
+
+def org_mapping_page_query(label: str, hint: str) -> str:
+    return f"MATCH (n:{label}) {hint} WHERE n.orgId = $org_id AND n.id > $after RETURN n ORDER BY n.orgId, n.id LIMIT $limit"
+
+
+def waiting_record_page_query(hint: str, *, org_filtered: bool = False) -> str:
+    """The page of ``get_waiting_record_page``: a seek of record_connector_status_id read in its own order. orgId is a filter after the seek and
+    not in the ORDER BY (a name there that the index does not hold makes every page sort every match). The hint holds the plan whatever the
+    statistics say: unhinted, the planner took the orgId index and sorted the whole waiting set per page (1.9M db hits per page at 1M records). The org is not in
+    the statement: the connector belongs to one org, so a row of another org is an inconsistency, and the page returns it for the caller to count and skip
+    (``WaitingRecordPage.foreign_org_rows``), where an org filter after the seek dropped it unseen. ``org_filtered`` puts the org back for a connector that belongs to
+    no org (each org's walk of it must not read, or count, the others' rows).
+    "" for the first page: the composite index needs a predicate on each of its properties."""
+    return f"""
+    MATCH (r:Record)
+    {hint}
+    WHERE r.connectorId = $connector_id AND r.indexingStatus = $status AND r.id > $after{" AND r.orgId = $org_id" if org_filtered else ""}
+    WITH r ORDER BY r.connectorId, r.indexingStatus, r.id LIMIT $limit
+    RETURN r, r.orgId = $org_id AS own
+    """
 
 
 def _record_ids_by_type_page(hint: str) -> str:
@@ -989,6 +1035,19 @@ def _directory_group_row(row: Any) -> dict[str, str]:  # noqa: ANN401 - a driver
         key: str(row[key]) if row[key] is not None else ""
         for key in ("id", "externalId", "name", "connectorId", "appName")
     }
+# The sweeper's seek of the stage states by status and age (`stage_states_stale`).
+_STAGE_STATE_STALE_INDEX = "stage_state_status_updated"
+_STAGE_STATE_STALE_HINT = "USING INDEX SEEK n:StageState(status, updatedAtMs)"
+_MAPPING_PAGE_INDEX = "virtualrecordtodocidmapping_org_id_key"
+_MAPPING_PAGE_HINT = "USING INDEX SEEK n:Virtualrecordtodocidmapping(orgId, id)"      # the label of virtualRecordToDocIdMapping (a unit test pins it)
+# What each hinted index of a recovery scan is, by definition: ``CREATE INDEX ... IF NOT EXISTS`` does nothing when the same index exists under another
+# name, and the hint names the label and properties, so readiness is asked of whichever index that is.
+_HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    _UNSUPPORTED_PAGE_INDEX: ("Record", ("connectorId", "indexingStatus", "id")),
+    _STAGE_STATE_STALE_INDEX: ("StageState", ("status", "updatedAtMs")),
+    _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
+    "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
+}
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
@@ -1127,6 +1186,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._kh_scope_untrusted: set[str] = set()
         # The hinted indexes being read without, so each is logged once.
         self._hint_indexes_missing: set[str] = set()
+        self._index_online: set[str] = set()
         self._unique_id_verified: set[str] = set()
 
 
@@ -1618,6 +1678,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.append(
             f"CREATE INDEX {mapping_label.lower()}_virtual_record_id IF NOT EXISTS "
             f"FOR (n:{mapping_label}) ON (n.virtualRecordId)"
+        )
+        # The orphan sweep walks one org's mappings by key (keyset); with only the unique id indexed every page read the rows of every org
+        # in key order and dropped the others, and before the walk was a keyset, every page sorted the whole label.
+        indexes.append(
+            f"CREATE INDEX {mapping_label.lower()}_org_id_key IF NOT EXISTS "
+            f"FOR (n:{mapping_label}) ON (n.orgId, n.id)"
         )
 
         # SINGLE: connectorId (queried independently in many patterns)
@@ -2456,19 +2522,30 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             else:
                 return_expr = "n"
 
-            query = f"""
+            def statement(hint: str) -> str:
+                return f"""
             MATCH (n:{label})
+            {hint}
             {where_cypher}
             {order_cypher}
             SKIP $skip LIMIT $limit
             RETURN {return_expr}
             """
 
-            results = await self.client.execute_query(
-                query,
-                parameters=parameters,
-                txn_id=transaction,
-            )
+            seek = _KEYSET_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if seek is not None:
+                # Without the hint the planner takes the index's whole range of the filters and filters the cursor above it (a page then
+                # costs every match, not the page): SEEK reads from the cursor.
+                # A walk that can wait a pass: with its index missing or populating it raises ``GraphIndexNotReady`` instead of reading
+                # every match of the connector (the caller skips the pass).
+                results = await self._execute_hinted(
+                    statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
+            else:
+                results = await self.client.execute_query(
+                    statement(""),
+                    parameters=parameters,
+                    txn_id=transaction,
+                )
 
             if results:
                 documents = []
@@ -2482,6 +2559,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             return []
 
+        except GraphIndexNotReady:
+            raise
         except Exception as e:
             if raise_on_error:
                 raise
@@ -16358,6 +16437,27 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # A deadlock with a sync that links a record here: Neo4j aborted this side.
             raise GraphLockUnavailableError(f"The purge lost a lock race and will try again: {exc}") from exc
 
+    async def _index_ready(self, index: str) -> bool:
+        """Whether the named index is ONLINE. An ONLINE answer is remembered until a notification says otherwise; any other answer is asked again
+        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards."""
+        if index in self._index_online:
+            return True
+        definition = _HINTED_INDEX_DEFINITIONS.get(index)
+        try:
+            if definition is None:
+                rows = await self.client.execute_query("SHOW INDEXES YIELD name, state WHERE name = $name RETURN state", parameters={"name": index})
+            else:
+                rows = await self.client.execute_query(
+                    "SHOW INDEXES YIELD type, entityType, labelsOrTypes, properties, state "
+                    "WHERE type = 'RANGE' AND entityType = 'NODE' AND labelsOrTypes = [$label] AND properties = $properties RETURN state",
+                    parameters={"label": definition[0], "properties": list(definition[1])})
+        except Exception:
+            return True
+        ready = any(row.get("state") == "ONLINE" for row in rows or [])
+        if ready:
+            self._index_online.add(index)
+        return ready
+
     async def _execute_hinted(
         self,
         hinted: str,
@@ -16367,25 +16467,51 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         index: str,
         run: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+        background: bool = False,
     ) -> list[dict[str, Any]]:
         """Run *hinted*; if its hinted *index* is not ready, run *unhinted* and log that once per index. ``run``: what runs a statement
-        (the client's, or the knowledge hub's ``_kh_query``)."""
+        (the client's, or the knowledge hub's ``_kh_query``).
+
+        ``background``: a scan of a recovery job. It asks first whether the index is ONLINE and, if not (or if the server answers with the notification
+        anyway), raises ``GraphIndexNotReady`` instead of running anything: the unhinted twin is the planner's own plan, a scan of the label, which a
+        job that can wait a pass should not pay for. A read that must answer (``background`` false) keeps the twin."""
+        if background and not await self._index_ready(index):
+            self._note_hint_missing(index, None, step="index_not_ready")
+            raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
+        # The client reports the server's notifications; another runner (the knowledge hub's) has no such report.
+        notices: list[str] | None = [] if run is None else None
         run = run or self.client.execute_query
+        extra = {"notices": notices} if notices is not None else {}
         try:
-            rows = await run(hinted, parameters=parameters, txn_id=transaction)
+            rows = await run(hinted, parameters=parameters, txn_id=transaction, **extra)
         except ClientError as exc:
             # Raised only where the server sets dbms.cypher.hints_error; elsewhere a
             # missing or building index is a notification and the plan goes without it.
             if exc.code != _INDEX_NOT_FOUND:
                 raise
-            if index not in self._hint_indexes_missing:
-                # An expected fallback (the index is still being built), whatever class the driver error reads as.
-                error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False,
-                                        level=logging.WARNING, op="_execute_hinted", step="unhinted_fallback", index=index)
-                self._hint_indexes_missing.add(index)
+            self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
+            if background:
+                raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
+            return await run(unhinted, parameters=parameters, txn_id=transaction)
+        if notices and any(code == _HINTED_INDEX_NOT_FOUND for code in notices):
+            # The server ran the statement without the hint (the index is missing or still populating): the answer is right, but its
+            # plan is not the one this read was written for. Said once per index.
+            self._index_online.discard(index)
+            self._note_hint_missing(index, None, step="index_not_ready" if background else "unhinted_fallback")
+            if background:
+                raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
             return await run(unhinted, parameters=parameters, txn_id=transaction)
         self._hint_indexes_missing.discard(index)
         return rows
+
+    def _note_hint_missing(self, index: str, exc: ClientError | None, *, step: str = "unhinted_fallback") -> None:
+        if index in self._hint_indexes_missing:
+            return
+        # An expected fallback (the index is still being built), whatever class the driver error reads as.
+        error_class.log_failure(self.logger, "graph.provider.step_failed", exc or RuntimeError("hinted index not found"),
+                                include_error_text=False, level=logging.WARNING, op="_execute_hinted",
+                                step=step, index=index)
+        self._hint_indexes_missing.add(index)
 
     async def get_purgeable_trashed_records(
         self,
@@ -17629,6 +17755,62 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return [row["r"] for row in rows or []]
 
+    @override
+    async def get_waiting_record_page(
+        self,
+        org_id: str,
+        connector_id: str,
+        status: str,
+        after_key: str | None,
+        limit: int,
+        *,
+        count_foreign: bool = True,
+    ) -> list[dict[str, Any]]:
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_record_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+
+        try:
+            rows = await self._execute_hinted(
+                waiting_record_page_query(_WAITING_PAGE_HINT, org_filtered=not count_foreign),
+                waiting_record_page_query("", org_filtered=not count_foreign),
+                {"connector_id": connector_id, "status": status, "after": after_key or "", "org_id": org_id,
+                 "limit": max(1, int(limit))},
+                None,
+                index=_UNSUPPORTED_PAGE_INDEX,
+                background=True,
+            )
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
+        docs = [(self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value), bool(row.get("own"))) for row in rows or []]
+        own = [doc for doc, mine in docs if mine]
+        return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own))
+
+    @override
+    async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        label = collection_to_label(CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
+        n = max(1, int(limit))
+        try:
+            if org_id is None:
+                # The label's unique id index, in key order: the planner takes it by itself, so there is no hint to fall back from (and none of the
+                # hinted reads' bookkeeping, which this read must not touch: a success here said nothing about the org index).
+                rows = await self.client.execute_query(
+                    f"MATCH (n:{label}) WHERE n.id > $after RETURN n ORDER BY n.id LIMIT $limit", parameters={"after": after_key or "", "limit": n},
+                )
+            else:
+                # Hinted: with the id's unique index and the org's index both on offer the planner took the unique one for a range and then filtered and
+                # sorted every mapping of every org (116,000 db hits per page at 60,000 mappings, against 301).
+                rows = await self._execute_hinted(
+                    org_mapping_page_query(label, _MAPPING_PAGE_HINT), org_mapping_page_query(label, ""),
+                    {"org_id": org_id, "after": after_key or "", "limit": n}, None, index=_MAPPING_PAGE_INDEX, background=True,
+                )
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            raise GraphQueryError("Could not page the virtual record mappings") from e
+        return [self._neo4j_to_arango_node(dict(row["n"]), CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value) for row in rows or []]
+
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if isinstance(rid, str) and rid]
         if not keys:
@@ -17745,18 +17927,23 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def stage_states_stale(
         self, statuses: list[str], updated_before_ms: int, limit: int
     ) -> list[dict[str, Any]]:
-        label = collection_to_label(CollectionNames.STAGE_STATES.value)
-        rows = await self._stage_cypher(
-            f"""
-            MATCH (n:{label})
-            WHERE n.status IN $statuses AND n.updatedAtMs < $before
-            RETURN properties(n) AS doc, n.updatedAtMs AS updated
-            ORDER BY updated ASC
-            LIMIT $limit
-            """,
-            {"statuses": statuses, "before": updated_before_ms, "limit": limit},
-        )
-        return [dict(row["doc"]) for row in rows]
+        # One ordered seek of (status, updatedAtMs) per status: the oldest `limit` of each, read in the index's order so the statement
+        # stops at the limit, then the oldest `limit` of those. `status IN $list ... ORDER BY updated` read every old state of the
+        # statuses and sorted them on each poll (75k hits at 75k old states, against ~200 here, whatever the backlog). ORDER BY must name
+        # the index's properties in sequence (`n.status, n.updatedAtMs`), or Neo4j sorts.
+        found: list[dict[str, Any]] = []
+        for status in dict.fromkeys(statuses):
+            rows = await self._execute_hinted(
+                stale_stage_states_query(_STAGE_STATE_STALE_HINT),
+                stale_stage_states_query(""),
+                {"status": status, "before": updated_before_ms, "limit": limit},
+                None,
+                index=_STAGE_STATE_STALE_INDEX,
+                background=True,
+            )
+            found.extend(dict(row["doc"]) for row in rows or [])
+        found.sort(key=lambda doc: doc.get("updatedAtMs") or 0)
+        return found[:limit]
 
     @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:

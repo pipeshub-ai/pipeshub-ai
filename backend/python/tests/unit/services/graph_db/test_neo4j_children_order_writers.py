@@ -223,7 +223,6 @@ NO_DOCUMENT_HANDED_OUT = {
     "soft_delete_records": "returns the marked records' ids and counts",
     "stage_state_get": "StageState nodes",
     "stage_states_for_revision": "StageState nodes",
-    "stage_states_stale": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
     "migrate_person_to_user": "a migration of a person's edges: returns its mode and counts",
     "reap_stale_external_app_relations": "user-app edges: returns counts",
