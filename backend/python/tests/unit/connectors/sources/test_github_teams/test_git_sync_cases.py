@@ -1014,3 +1014,38 @@ async def test_a_stop_on_the_incremental_git_path_is_its_own_outcome_and_compare
     assert await repos.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is git_sync.STOPPED
     assert await repos._incremental_sync(rig.source.repo(), "a" * 40, rig.source.head()) is False
     assert not rig.rest.await_count, "Compare (REST) was used after a stop"
+
+
+async def test_a_renamed_repositorys_blob_fetches_and_its_listing_use_the_new_name(rig: SyncRig) -> None:
+    """Review thread: the rename is remembered for every fetch of the repository, not only the listing: the content cache asks
+    for its remote through the same name, so a blob fetch after the rename goes to the new address."""
+    repos, _ = rig.repos()
+    g = repos.git
+    repo = rig.source.repo()
+    key = g.key_of(repo.id)
+    g._repos[key] = repo
+    before = (await g.content._remote_for(key)).url
+    g._names[repo.id] = "acme/renamed"
+    after = (await g.content._remote_for(key)).url
+    assert before.endswith(f"{repo.full_name}.git") and after.endswith("acme/renamed.git"), (before, after)
+    assert g._remote(repo).url == after and g._listing(repo).runner.remote_url == after, "the listing runner uses another name"
+
+
+async def test_the_fetches_report_to_the_sync_so_a_finished_fetch_eases_the_raised_limit(rig: SyncRig) -> None:
+    """Review thread: wiring, not arithmetic: the observers the listing runner and the content cache report to are the sync's own,
+    so removing either callback fails here (a listing is settled with its entry count, a chunk is observed at once)."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    g = repos.git
+    repo = rig.source.repo()
+    key = g.key_of(repo.id)
+    runner = g._listing(repo).runner
+    assert runner.observer is not None and g.content._observer == g._observe
+    g._stall_factor["listing"] = 4.0
+    runner.observer(FetchObservation("listing", 10, 0, 1.0, 0.1))
+    g._settle_listing(key, 10)
+    assert g._stall_factor["listing"] == 2.0, "a finished listing fetch did not reach the sync's learning"
+    g._stall_factor["chunk"] = 4.0
+    g.content._observer(FetchObservation("chunk", 10, 10, 1.0, 0.1))
+    assert g._stall_factor["chunk"] == 2.0, "a finished chunk fetch did not reach the sync's learning"
