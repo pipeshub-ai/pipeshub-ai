@@ -202,7 +202,7 @@ async def test_a_caller_on_another_event_loop_does_not_await_this_loops_run() ->
     def other_loop() -> None:
         try:
             asyncio.run(registry._ensure_payload_indexes("records"))
-        except BaseException as e:  # noqa: BLE001
+        except BaseException as e:
             errors.append(e)
 
     thread = threading.Thread(target=other_loop)
