@@ -156,3 +156,55 @@ async def test_where_libreoffice_is_not_installed_a_ppt_is_told_to_be_saved_as_p
         "old.ppt is an older PowerPoint (.ppt) file, which this server can't read. "
         "Save it as .pptx in PowerPoint and attach that."
     )
+
+
+def _run(script: str, tmp_path: Path) -> list[str]:
+    import subprocess
+    import sys
+
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True, env=env)
+    return out.stdout.split()
+
+
+def test_every_kept_profile_is_removed_when_the_process_exits(tmp_path: Path) -> None:
+    """One per event loop, including a loop already gone, whose entry the profiles' weak map has lost."""
+    script = (
+        "import asyncio, gc\n"
+        "from app.services.chat_attachments.presentations import _Profile\n"
+        "async def kept():\n"
+        "    return _Profile.get()\n"
+        "first = asyncio.run(kept())\n"
+        "gc.collect()\n"
+        "second = asyncio.run(kept())\n"
+        "print(first, second, first.exists(), second.exists())\n"
+    )
+    first, second, *existed = _run(script, tmp_path)
+
+    assert existed == ["True", "True"] and first != second
+    assert not os.path.exists(first) and not os.path.exists(second)
+
+
+def test_a_profile_left_by_a_process_that_died_is_removed_on_first_use(tmp_path: Path) -> None:
+    """A killed process runs no exit handler: the next one sweeps what it left, never a live process's profile."""
+    import subprocess
+    import sys
+
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    stale = tmp_path / f"pipeshub-chat-lo-{gone}-abc123"
+    live = tmp_path / f"pipeshub-chat-lo-{os.getpid()}-def456"
+    for each in (stale, live):
+        (each / "user").mkdir(parents=True)
+
+    _run(
+        "import asyncio\n"
+        "from app.services.chat_attachments.presentations import _Profile\n"
+        "async def kept():\n"
+        "    return _Profile.get()\n"
+        "print(asyncio.run(kept()))\n",
+        tmp_path,
+    )
+
+    assert not stale.exists()
+    assert live.exists()
