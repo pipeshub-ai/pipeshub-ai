@@ -106,7 +106,7 @@ describe('FirstPartyDeviceAppService', () => {
       },
     } as any)
     service = new FirstPartyDeviceAppService(
-      newLogger(),
+      newLogger() as any,
       mockEncryptionService,
       { getAllowedScopeNamesForRole: sinon.stub().returns([...AgentMcpScopes]) } as any,
       { mcpScopes: [...AgentMcpScopes] } as any,

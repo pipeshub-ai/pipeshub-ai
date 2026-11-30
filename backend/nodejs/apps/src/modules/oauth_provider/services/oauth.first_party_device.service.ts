@@ -54,14 +54,16 @@ export class FirstPartyDeviceAppService {
   async getOrCreate(): Promise<string | null> {
     // The app is the instance's, not the caller's: read and stored under the organisation that stores instance clients,
     // so whoever asks first, the row and its client_id are the same.
-    const orgId = await this.clientOrg()
+    const orgId = await this.clientOrg();
     if (orgId === null) {
-      return null
+      return null;
     }
     // Discovery and the device endpoint arrive with no session: the server itself runs this as that organisation.
     return docStore() === 'postgres'
-      ? forEnumeratedOrg(orgId, 'oauth.first_party_device', () => this.ensure(orgId))
-      : this.ensure(orgId)
+      ? forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
+          this.ensure(orgId),
+        )
+      : this.ensure(orgId);
   }
 
   private async ensure(orgId: string): Promise<string | null> {
