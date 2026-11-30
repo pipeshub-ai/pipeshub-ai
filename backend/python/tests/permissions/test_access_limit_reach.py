@@ -10,6 +10,7 @@ from app.config.constants.arangodb import CollectionNames
 
 from . import gen
 from .graph import TS
+from .layers import world_org
 from .limit_reach import ListFn, TeamFn, list_findings, org_apps, reach_findings
 from .scenario import load_all
 
@@ -44,7 +45,8 @@ async def _check(layer, worlds: list, tag: str) -> list[str]:
             async def entity(user: str, ns=ns) -> dict | None:
                 return await layer._provider.get_entity_access_context(user, ns.org)
 
-            bad = await reach_findings(world, layer._compiled(world), ns, entity, _team(layer, ns.org))
+            with world_org(ns):  # the reads run under the world's org, as a request of one of its viewers binds it
+                bad = await reach_findings(world, layer._compiled(world), ns, entity, _team(layer, ns.org))
             found += [f"{layer.name} {tag}-{start + offset}: {b}" for b in bad]
         await layer.release(chunk)
     return found

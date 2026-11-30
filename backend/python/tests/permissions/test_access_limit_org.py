@@ -8,6 +8,7 @@ import pytest
 
 from . import oracle
 from .graph import Namespace, compile_world
+from .layers import as_org
 from .model import Node, Parent, WorldBuilder
 
 ASKED = ["A", "d", "f"]
@@ -38,5 +39,6 @@ async def test_each_store_denies_an_org_app_of_another_org_asked_under_that_org(
     for layer in graph_layers:
         await layer.preload([WORLD])
         ns = await layer._ns(WORLD)
-        found = await layer._provider.check_access(ns.id("u"), f"{ns.org}-b", node_ids=[ns.id(n) for n in ASKED])
+        with as_org(f"{ns.org}-b"):  # asked under org B, as a request of org B binds it
+            found = await layer._provider.check_access(ns.id("u"), f"{ns.org}-b", node_ids=[ns.id(n) for n in ASKED])
         assert set(found.node_ids) == set(), layer.name
