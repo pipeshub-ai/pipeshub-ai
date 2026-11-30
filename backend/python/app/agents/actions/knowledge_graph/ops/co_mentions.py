@@ -37,6 +37,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
 )
 from app.agents.actions.knowledge_graph.views import _short
 from app.agents.agent_loop.entity_search_tool import entity_search_offered_in
+from app.core.org_context import spawn_in_request
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.coref import names_one_organization
 from app.modules.named_entities.domain.kinds import (
@@ -200,16 +201,21 @@ async def _organization_names(
     records = list(dict.fromkeys(readable.first_record[i] for i in accounts))
     if not records:
         return {}
+    tasks: list[asyncio.Task] = []
     try:
-        # A task group, not gather: one lookup that fails must cancel the others, not leave
-        # them running past the budget.
-        async with asyncio.timeout(_NAME_SECONDS), asyncio.TaskGroup() as group:
-            tasks = [group.create_task(graph.get_record_organizations(r, context.org_id)) for r in records]
-        linked = [task.result() for task in tasks]
+        tasks.extend(spawn_in_request(graph.get_record_organizations(r, context.org_id)) for r in records)
+        async with asyncio.timeout(_NAME_SECONDS):
+            linked = await asyncio.gather(*tasks)
     except Exception:
         # Only the heading and the self-rows depend on them: the listing stands without them.
         logger.warning("find_co_mentioned_entities: organisation name lookup failed", exc_info=True)
         return {}
+    finally:
+        # gather does not cancel the other lookups when one fails: left running, they would
+        # outlive the budget.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     by_record = dict(zip(records, linked))
     names: dict[str, str] = {}
     for account in accounts:
