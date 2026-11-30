@@ -339,9 +339,11 @@ let inProcessCache: InProcessCacheService | undefined;
 let postgresCache: PostgresCacheService | undefined;
 
 /** True when no Redis server is configured: `REDIS_MODE` is `postgres` or `inprocess`, or both the key-value store and the broker are PostgreSQL. */
-export function usesInProcessCache(): boolean {
+export function usesInProcessCache(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   // `postgres` and `inprocess` both mean no Redis server; any other value names one (standalone, cluster, an edition's)
-  const mode = defaultRedisMode().toLowerCase();
+  const mode = defaultRedisMode(env).toLowerCase();
   return mode === 'inprocess' || mode === 'postgres';
 }
 
