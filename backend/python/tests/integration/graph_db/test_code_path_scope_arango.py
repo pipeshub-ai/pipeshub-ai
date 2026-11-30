@@ -244,3 +244,7 @@ async def test_an_external_org_is_filled_and_marked(arango) -> None:
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(arango, monkeypatch) -> None:
     await world_of.org_with_leftovers_does_not_block_another(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(arango, monkeypatch) -> None:
+    await world_of.marked_org_is_skipped(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
