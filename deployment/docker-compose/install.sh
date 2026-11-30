@@ -4055,17 +4055,20 @@ qdrant_url_segment() { # args: JSON-escaped name
 # "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded. Names are
 # read whole, one per line (Qdrant allows spaces in one), and sent as one path segment each.
 qdrant_probe_counts() {
-  local body names name path status count out=""
+  local body names name path reply status count out=""
   body="$(qdrant_probe_get /collections)" || return 1
   [[ "$body" == *'"status":"ok"'* ]] || return 1
   names="$(qdrant_json_names "$body")"
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     path="$(qdrant_url_segment "$name")" || return 1
-    status="$(qdrant_probe_get "/collections/${path}" | grep -o '"result":{"status":"[a-z]*"' | cut -d'"' -f6)"
+    # Each reply is kept whole and its request's own status checked: in a pipeline, a request that printed part of a
+    # reply and then timed out would still yield the number in it, and a count from a failed request is no count.
+    reply="$(qdrant_probe_get "/collections/${path}")" || return 1
+    status="$(grep -o '"result":{"status":"[a-z]*"' <<<"$reply" | cut -d'"' -f6)" || true
     [[ -n "$status" && "$status" != "red" ]] || return 1
-    count="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}' \
-      | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)"
+    reply="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}')" || return 1
+    count="$(grep -o '"count":[0-9]*' <<<"$reply" | head -1 | cut -d: -f2)" || true
     [[ -n "$count" ]] || return 1
     out+="${name} ${count}"$'\n'
   done <<<"$names"
@@ -4077,25 +4080,13 @@ qdrant_probe_counts() {
 QDRANT_ROCKSDB_STATE="$(cat <<'ROCKSDB'
 rocksdb_state() {
   [ -d "$storage/collections" ] || { echo none; return 0; }
-  found="$(find "$storage/collections" -path '*/segments/*' \( -name '*.sst' -o -name 'MANIFEST-*' \) -print)" || return 2
-  state=none
-  old_ifs="$IFS"
-  IFS="$(printf '\n.')"
-  IFS="${IFS%.}"
-  set -f
-  for path in $found; do
-    case "$path" in
-      *.sst) state=data ;;
-      *)
-        logs="$(find "${path%/*}" -maxdepth 1 -name '[0-9]*.log' -size +0c -print)" || { state=error; break; }
-        [ -z "$logs" ] || state=data
-        ;;
-    esac
-  done
-  set +f
-  IFS="$old_ifs"
-  [ "$state" != error ] || return 2
-  echo "$state"
+  sst="$(find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+  [ -z "$sst" ] || { echo data; return 0; }
+  # Each MANIFEST's directory is scanned with its path passed whole (a collection name may hold a newline). With -exec
+  # ... {} + find's own status fails when any scan it runs fails, so a failed scan is "could not inspect", never "none".
+  logs="$(find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+    for manifest do find "${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
+  if [ -z "$logs" ]; then echo none; else echo data; fi
 }
 ROCKSDB
 )"
@@ -4298,12 +4289,19 @@ upgrade_qdrant_storage_locked() {
   # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
   # no running container of any project that mounts the volume.
   stop_qdrant_probe
-  local holders
-  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=qdrant"
-                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=pipeshub-ai"
-                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
+  # Each lookup on its own, its failure fatal: piped together, one that failed read as "nothing running".
+  local holders="" ids filter
+  for filter in "service=qdrant" "service=pipeshub-ai" "volume"; do
+    if [[ "$filter" == volume ]]; then
+      ids="$(docker ps -q --filter "volume=${volume}" 2>/dev/null)" || ids="!"
+    else
+      ids="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+        --filter "label=com.docker.compose.${filter}" 2>/dev/null)" || ids="!"
+    fi
+    [[ "$ids" != "!" ]] \
+      || die "Could not list the containers running on ${volume} (docker ps); nothing was changed. Run install.sh again once Docker answers."
+    holders+="${ids//$'\n'/ } "
+  done
   [[ -z "${holders// /}" ]] \
     || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
 

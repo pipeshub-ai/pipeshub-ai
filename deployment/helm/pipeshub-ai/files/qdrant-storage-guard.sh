@@ -21,6 +21,7 @@ set -eu
 storage="${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
 marker="$storage/.pipeshub-qdrant-version"
 opened="$storage/.pipeshub-qdrant-opened"
+lock="$storage/.pipeshub-qdrant-guard.flock"
 
 say() { echo "qdrant-storage-guard: $*" >&2; }
 refuse() {
@@ -58,25 +59,13 @@ qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\(
 # install.sh runs this same function in its upgrade probe (QDRANT_ROCKSDB_STATE); the installer tests keep it equal.
 rocksdb_state() {
   [ -d "$storage/collections" ] || { echo none; return 0; }
-  found="$(find "$storage/collections" -path '*/segments/*' \( -name '*.sst' -o -name 'MANIFEST-*' \) -print)" || return 2
-  state=none
-  old_ifs="$IFS"
-  IFS="$(printf '\n.')"
-  IFS="${IFS%.}"
-  set -f
-  for path in $found; do
-    case "$path" in
-      *.sst) state=data ;;
-      *)
-        logs="$(find "${path%/*}" -maxdepth 1 -name '[0-9]*.log' -size +0c -print)" || { state=error; break; }
-        [ -z "$logs" ] || state=data
-        ;;
-    esac
-  done
-  set +f
-  IFS="$old_ifs"
-  [ "$state" != error ] || return 2
-  echo "$state"
+  sst="$(find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+  [ -z "$sst" ] || { echo data; return 0; }
+  # Each MANIFEST's directory is scanned with its path passed whole (a collection name may hold a newline). With -exec
+  # ... {} + find's own status fails when any scan it runs fails, so a failed scan is "could not inspect", never "none".
+  logs="$(find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+    for manifest do find "${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
+  if [ -z "$logs" ]; then echo none; else echo data; fi
 }
 
 # Records that the release this Qdrant runs (the argument, else ./qdrant --version) finished opening the volume, once
@@ -95,12 +84,22 @@ record_opened() {
   [ -z "${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
   # A later start on this volume wrote another release: nothing this process opened is left to record.
   [ "$(first_line "$marker")" = "$release" ] || return 0
+  # Already recorded: ready at once, without the scan, so a readiness probe stays cheap once 1.16 has drained.
+  [ "$(first_line "$opened")" != "$release" ] || return 0
   # 1.16 is ready before its move off RocksDB is done: not finished, and not ready for the chart's rollout, until it is.
+  # Scanned before the lock below, so a slow scan never holds up a start.
   if [ "$(major "$release")" -eq 1 ] && [ "$(minor "$release")" -eq 16 ]; then
     [ "$(rocksdb_state)" = none ] || return 1
   fi
-  [ "$(first_line "$opened")" != "$release" ] || return 0
-  printf '%s\n' "$release" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"
+  # Under the start lock: a start reads the marker and this record together, so it sees both writes or neither, and a
+  # start that rewrote the marker meanwhile is seen here before anything is written.
+  command -v flock >/dev/null 2>&1 || return 1
+  (
+    flock -w "${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
+    [ "$(first_line "$marker")" = "$release" ] || exit 0
+    [ "$(first_line "$opened")" != "$release" ] || exit 0
+    printf '%s\n' "$release" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"
+  ) 8>>"$lock"
 }
 if [ "${1:-}" = "--record-opened" ]; then
   record_opened
@@ -123,7 +122,6 @@ is_release "$image" || refuse "./qdrant --version did not name a Qdrant release.
 # when the holder exits, however it exits, so nothing is ever left to take over and no start can remove another's.
 mkdir -p "$storage"
 command -v flock >/dev/null 2>&1 || refuse "flock is missing from this image, so this start cannot lock the volume against another."
-lock="$storage/.pipeshub-qdrant-guard.flock"
 # Tried in a subshell first: a redirection that fails on exec ends dash at once, before refuse can say why.
 ( : >>"$lock" ) 2>/dev/null || refuse "Could not open $lock."
 exec 9>>"$lock"
@@ -167,6 +165,15 @@ if [ -n "$recorded" ] && has_collections; then
   fi
   if [ "$(minor "$image")" -gt "$(minor "$recorded")" ] && ! "$finished"; then
     refuse "Qdrant $recorded started on this volume but never finished opening it (the last release that did: $(first_line "$opened" | grep . || echo none recorded)), so its migration may be incomplete and Qdrant $image must not open it yet. Start Qdrant $recorded again until it is ready, then upgrade."
+  fi
+  # Past 1.16 the move off RocksDB is checked on the volume itself, not taken from the record: a record written by an
+  # earlier probe, or by a loop that resumed past 1.16, may predate the move, and 1.17 cannot open what 1.16 left.
+  if [ "$(major "$recorded")" -eq 1 ] && [ "$(minor "$recorded")" -eq 16 ] && [ "$(minor "$image")" -gt 16 ]; then
+    case "$(rocksdb_state || echo error)" in
+      none) ;;
+      data) refuse "Qdrant 1.16 has not finished moving this volume off RocksDB, and Qdrant $image cannot open storage still on it. Start Qdrant $recorded again until it is ready (its readiness waits for the move), then upgrade." ;;
+      *) refuse "Could not inspect $storage/collections for RocksDB data, so whether Qdrant 1.16 finished moving this volume off it is unknown." ;;
+    esac
   fi
 fi
 

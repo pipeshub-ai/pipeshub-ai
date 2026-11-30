@@ -1538,7 +1538,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
       "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
       *"service=qdrant"*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
-      *"service=pipeshub-ai"*) [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
+      *"service=pipeshub-ai"*) [[ -z "${PS_FAILS:-}" ]] || return 1; [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
       *" stop pipeshub-ai qdrant"*)
         echo stop >>"$TMP_ROOT/qdrant.stopped"
         # CHANGE_ON_STOP: another install.sh run walks the volume while this one stops its stack and waits.
@@ -1735,6 +1735,9 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "before the volume is copied or opened" "$(grep -c '^open' "$ORDER" || true)" "0"
   out="$(APP_RUNNING=1; run 1.17.1 "")"
   check "and so does the app" "$out" "DIE Containers still running on qa_qdrant_storage"
+  out="$(PS_FAILS=1; run 1.17.1 "")"
+  check "a container lookup that fails stops the install, not read as nothing running" "$out" "DIE Could not list the containers running on qa_qdrant_storage"
+  check_exact "before the volume is copied or opened (lookup failed)" "$(grep -c '^open' "$ORDER" || true)" "0"
 
   out="$(run "" "")"
   check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,3p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|open 1.15.5|"
@@ -1878,8 +1881,12 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
     case "$1" in
       inspect) echo true ;;
       exec)
-        echo "$*" >>"$ARGS"
+        # One line per request (its bash script spans several), with the time left when it was made.
+        printf '%s left=%s\n' "$(tr '\n' ' ' <<<"$*")" "$(( ${QDRANT_STEP_DEADLINE:-0} - SECONDS ))" >>"$ARGS"
         [[ -z "${HANG:-}" ]] || { command sleep 1; return 124; }
+        # PARTIAL_COUNT: a count reply that is cut off by the request's timeout after its number.
+        if [[ -n "${PARTIAL_COUNT:-}" && "$*" == *"/points/count "* ]]; then printf '%s' '{"result":{"count":7'; return 124; fi
+        if [[ -n "${PARTIAL_STATUS:-}" && "$*" == *"GET /collections/"*" "* ]]; then printf '%s' '{"result":{"status":"green"'; return 124; fi
         case "$*" in
           *"GET /collections "*)
             if [[ -n "${ODD_NAMES:-}" ]]; then
@@ -1899,6 +1906,11 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   }
   : >"$ARGS"
   check_exact "a collection whose name has a space is counted under its whole name" "$(qdrant_probe_counts | tr '\n' '|')" "docs one 7|plain 3|"
+  # A reply cut off by its request's timeout is no count, even when the number came before the cut.
+  counted="$(PARTIAL_COUNT=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "a count request that timed out after its number fails the probe" "${counted##*$'\n'}" "rc=1"
+  counted="$(PARTIAL_STATUS=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "so does a status request that timed out" "${counted##*$'\n'}" "rc=1"
   check "and asked for as one path segment" "$(cat "$ARGS")" "GET /collections/docs%20one"
   check_exact "a name that needs no encoding is sent as it is" "$(qdrant_url_segment docs_one-2.x~)" "docs_one-2.x~"
   # Names JSON escapes: a tab, quotes, a backslash, a \u escape and a surrogate pair, each read whole and sent decoded.
@@ -1921,8 +1933,13 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
   past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
   [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
-  over="$(sed -n 's/.* timeout \([0-9]*\) bash .*/\1/p' "$ARGS" | awk '$1 > 3' | head -1)"
-  [[ -s "$ARGS" && -z "$over" ]] && pass "each request is cut off at what is left of the step" || fail "each request is cut off at what is left of the step"
+  # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
+  # second of slack: the two readings of SECONDS can fall either side of a second boundary).
+  requests="$(grep -c . "$ARGS")"
+  bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+  (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
+    || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
   QDRANT_STEP_DEADLINE=""
   : >"$ARGS"; qdrant_probe_get /readyz >/dev/null
   check "outside a step a request still has a timeout" "$(cat "$ARGS")" "timeout 30 bash"
@@ -1947,10 +1964,13 @@ echo "== The Qdrant walk runs after image verification and before anything start
   [[ -n "$build_up" && "$1" -lt "$build_up" ]] && pass "before a source build starts the stack (MongoDB)" || fail "before a source build starts the stack (MongoDB)"
   [[ -n "$pull_pin" && "$2" -gt "$pull_pin" && "$2" -lt "$pull_up" ]] \
     && pass "after the pulled images are verified, before they start (MongoDB)" || fail "after the pulled images are verified, before they start (MongoDB)"
-  first_mongo_fix="$(grep -n '^ *\(ensure_mongo_root_user\|migrate_mongo_to_replset\)$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  # Every call of a repair, not just the first, lies inside the helper's body.
   helper="$(grep -n '^prepare_mongo_for_launch() {' "$INNER_INSTALLER" | cut -d: -f1)"
-  [[ -n "$helper" && "$first_mongo_fix" -gt "$helper" ]] \
-    && pass "and nothing runs them outside that helper" || fail "and nothing runs them outside that helper"
+  helper_end="$(awk -v s="$helper" 'NR > s && /^}/ { print NR; exit }' "$INNER_INSTALLER")"
+  calls="$(grep -n '^ *\(ensure_mongo_root_user\|migrate_mongo_to_replset\)$' "$INNER_INSTALLER" | cut -d: -f1)"
+  outside="$(for c in $calls; do (( c > helper && c < helper_end )) || echo "$c"; done)"
+  [[ -n "$helper" && -n "$calls" && -z "$outside" ]] \
+    && pass "and nothing runs them outside that helper" || fail "and nothing runs them outside that helper (lines ${outside:-?})"
   # The walk can be declined at its backup prompt ("nothing was changed"); MongoDB's conversion cannot be undone, so it
   # runs only once the walk has gone ahead, in each path.
   set -- $walks; w1="$1" w2="$2"; set -- $mongos

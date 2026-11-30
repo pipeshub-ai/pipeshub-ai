@@ -1339,6 +1339,11 @@ qdrant:
   storageGuard:
     unmarkedVersion: ""
     checkRunningImage: true
+  # The readiness probe runs the storage guard's --record-opened. On Qdrant 1.16 it also scans the volume for RocksDB
+  # data until it has recorded the move off it; a probe killed by its timeout before the scan ends never becomes ready,
+  # so the timeout covers the scan of a large volume. Once recorded, the probe reads its records only.
+  readinessProbe:
+    timeoutSeconds: 30
   # io_uring for Qdrant's on-disk reads (Qdrant 1.19+). The container runtime's default seccomp profile
   # usually refuses the io_uring syscalls, and Qdrant then reads through mmap without saying so. Name a
   # Localhost seccomp profile that allows them, for example qdrant-io-uring.json after copying this chart's

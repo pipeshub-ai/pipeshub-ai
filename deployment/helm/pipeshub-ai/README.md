@@ -430,7 +430,13 @@ Two checks keep a release from skipping a step:
   `kubectl rollout status` returns, the release is recorded and the next step may start (except in recovery mode,
   below, which reports ready and records nothing). Qdrant 1.16.3 answers `/readyz` before it has moved the storage
   off RocksDB, which 1.17.1 needs finished, so on 1.16 the probe also waits until no segment holds RocksDB data (an
-  `.sst` file or a non-empty RocksDB log): the pod stays not ready, and the loop's `rollout status` waits, until then. The guard refuses an image older than the started release (an older patch
+  `.sst` file or a non-empty RocksDB log): the pod stays not ready, and the loop's `rollout status` waits, until then.
+  The probe scans only until it has recorded that, so a pod that is ready stays ready without scanning again; it has
+  `qdrant.readinessProbe.timeoutSeconds` (30) for the scan. The record alone is not trusted for that move: when a
+  later release is to start on a volume at 1.16, the init container scans the volume itself and refuses while
+  RocksDB data remains, so a record written by an earlier chart's probe, or a loop rerun that finds the StatefulSet
+  already on 1.16 and goes straight to 1.17.1, cannot start 1.17 on storage 1.16 has not finished. If 1.17.1 is
+  refused for this reason, set `qdrant.image` back to 1.16.3, let it become ready, and run the loop again. The guard refuses an image older than the started release (an older patch
   included), more than one minor newer, or one minor newer than a release that started and never became ready
   (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
   `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,
