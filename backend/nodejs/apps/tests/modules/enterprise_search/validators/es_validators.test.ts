@@ -292,7 +292,7 @@ describe('enterprise_search/validators/es_validators', () => {
           body: { query: 'hello', ...body, codeVectorScope: 'summary' },
         })
         expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
-        expect(result.data.body.codeVectorScope).to.equal('summary')
+        expect((result as { data: { body: { codeVectorScope?: string } } }).data.body.codeVectorScope).to.equal('summary')
       })
     }
 
