@@ -308,6 +308,14 @@ def org_optional[F: Callable[..., object]](fn: F) -> F:
     return fn
 
 
+def system_unscoped[F: Callable[..., object]](fn: F) -> F:
+    """Mark a method whose ``org_id`` may be None to ask for every org's rows (and of none), from inside :func:`system` only: the store
+    decides what an unscoped read means (a store that keeps every row under an org refuses it). An explicit org is checked as for any
+    method, and a call outside a system scope with no org is refused as before."""
+    fn._system_unscoped = True  # type: ignore[attr-defined]
+    return fn
+
+
 def instrument_org_methods(cls: type) -> None:
     """Wrap the coroutine methods `cls` defines that take an `org_id` argument with :func:`ambient_org`."""
     for name, fn in list(vars(cls).items()):
@@ -320,10 +328,13 @@ def instrument_org_methods(cls: type) -> None:
 
         def make(fn: Callable = fn, idx: int = idx, site: str = f"{cls.__name__}.{name}") -> Callable:
             optional = getattr(fn, "_org_optional", False)
+            unscoped = getattr(fn, "_system_unscoped", False)
 
             @functools.wraps(fn)
             async def wrapper(*args: object, **kwargs: object) -> object:
                 explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
+                if unscoped and not explicit and (ctx := _ctx.get()) is not None and ctx.kind == "system":
+                    return await fn(*args, **kwargs)
                 if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
                     ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
                 return await fn(*args, **kwargs)
