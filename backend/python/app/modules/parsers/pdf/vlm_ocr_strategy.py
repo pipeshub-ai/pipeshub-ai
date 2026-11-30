@@ -613,13 +613,15 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     _without_frames(outcome)
             # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
             # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
-            refusal = next((o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False), None)
+            refusals = [o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False]
             any_sent = bool(results) or unreadable_count > 0 or any(
                 isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
             )
-            if refusal is not None and any_sent:
-                refusal.sent = True
-                refusal.requests = max(refusal.requests, 1)
+            if any_sent:
+                # Every refusal: the one that ends the run is whichever settled first, not the first in task order.
+                for refusal in refusals:
+                    refusal.sent = True
+                    refusal.requests = max(refusal.requests, 1)
             raise
         finally:
             del tasks

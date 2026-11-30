@@ -129,9 +129,11 @@ async def test_the_placement_pin_is_still_asked_for_every_record(world) -> None:
 @pytest.mark.asyncio
 async def test_a_settings_store_that_cannot_be_read_is_not_taken_for_unchanged(world) -> None:
     vector_store, config, store, state, builds, key = world
+    good = store.get_key.side_effect
     store.get_key = AsyncMock(side_effect=ConnectionError("down"))
-    await vector_store.get_embedding_model_instance()  # reads as "never saved": the default model
-    store.get_key = AsyncMock(side_effect=lambda k, **_: state["models"] if k == key else None)
-    config._invalidation_callback(key)
-    await vector_store.get_embedding_model_instance()
-    assert builds[-1] is not None and builds[-1]["configuration"]["model"] == "text-embedding-3-small"
+    with pytest.raises(ConnectionError):  # no client yet: the record is retried, not embedded with the default model
+        await vector_store.get_embedding_model_instance()
+    assert builds == []
+    store.get_key = AsyncMock(side_effect=good)
+    await vector_store.get_embedding_model_instance()  # no change event needed: the settings were left dirty
+    assert builds[-1]["configuration"]["model"] == "text-embedding-3-small"

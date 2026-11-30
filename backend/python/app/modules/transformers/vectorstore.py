@@ -2461,7 +2461,16 @@ class VectorStore(Transformer):
         self._embedding_settings_dirty = False
 
         # Settings never saved means the default model, like an empty list.
-        ai_models = await load_ai_models(self.config_service)
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception:
+            # An unreadable store is not "no model saved": the default model would be built from it. Stay dirty, so the next record
+            # looks again, and go on with the client already built (a first record has none, and fails to be retried).
+            self._embedding_settings_dirty = True
+            if self.dense_embeddings is not None:
+                await require_embeddings_placement(self.config_service, self._embedding_entry)
+                return self.is_multimodal_embedding
+            raise
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
         self._embedding_entry = (
