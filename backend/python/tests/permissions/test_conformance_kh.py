@@ -49,6 +49,8 @@ from .kh_worlds import (
     FOLDERSTUB,
     HIDESEED,
     INHERITKID,
+    INHERITSEED,
+    SEEDREACH,
     KEYCLASH,
     KH_WORLDS,
     LEVELS,
@@ -678,6 +680,26 @@ async def test_a_child_inheriting_from_a_node_read_as_an_open_apps_member_is_lis
             assert not bad, f"{layer.name}\n{_describe(bad)}"
         finally:
             await layer.release([INHERITKID])
+
+
+async def test_a_seed_another_arm_admits_and_one_past_the_hop_limit_list_no_child_the_check_denies(graph_layers) -> None:
+    """INHERITSEED: the declared group s2, granted and OPEN, is admitted by its declaration, so it is no seed for r4 below r1. SEEDREACH: a seed 50 hops up
+    reads n50, and n51 is out of the check's reach, so a browse of n50 lists nothing. The listing applies the check's rule in both."""
+    oracle = OracleLayer()
+    assert not oracle.explain(INHERITSEED, "u", ["r4"])["r4"].admitted
+    seen = oracle.explain(SEEDREACH, "u", ["n50", "n51"])
+    assert (seen["n50"].admitted, seen["n51"].admitted) == (True, False)
+    for layer in graph_layers:
+        await layer.preload([INHERITSEED, SEEDREACH])
+        try:
+            assert await children_of(layer, INHERITSEED, "u", "r1", "record") == {}, layer.name
+            assert await children_of(layer, SEEDREACH, "u", "n50", "record") == {}, layer.name
+            assert await children_of(layer, SEEDREACH, "u", "n49", "record") == {"n50": False}, layer.name
+            for world, tag in ((INHERITSEED, "inheritseed"), (SEEDREACH, "seedreach")):
+                bad = _bad(await check_world(layer, world, tag))
+                assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([INHERITSEED, SEEDREACH])
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

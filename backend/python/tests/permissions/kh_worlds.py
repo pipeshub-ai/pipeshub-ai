@@ -937,8 +937,37 @@ grants: [[g, r1], [r, r4]]
 gates: [[u, A]]
 """))
 
+# INHERITSEED: INHERITKID with the declared group s2 OPEN and granted to the viewer. s2 is admitted by its declaration, so it is no seed for what hangs below
+# it (the check leaves out a seed another arm admits), and r4 stays denied.
+INHERITSEED = world_from_data(yaml.safe_load("""
+principals: [{id: u}, {id: g, kind: group}, {id: r, kind: role}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s0, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: s2, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: r1, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2], belongs: [s0, A]}
+  - {id: r4, kind: record, connector: A, parents: [r1], inherits: [r1], belongs: [s0]}
+grants: [[u, s2], [g, r1], [r, r4]]
+gates: [[u, A]]
+"""))
+
+# SEEDREACH: a granted OPEN record `seed` that hangs from nothing, with a chain of OPEN records n1..n51 each inheriting from the one above. The check looks at
+# most 50 hops up from a node: n50 (50 hops below the seed) is read, n51 (51 hops) is not, so a browse of n50 lists nothing.
+SEEDREACH_DEPTH = 51
+SEEDREACH = world_from_data({
+    "principals": [{"id": "u"}],
+    "nodes": [
+        {"id": "A", "kind": "app", "app_type": "DRIVE"},
+        {"id": "seed", "kind": "record", "connector": "A", "rule": "OPEN"},
+        *({"id": f"n{i}", "kind": "record", "connector": "A", "rule": "OPEN",
+           "parents": ["seed" if i == 1 else f"n{i - 1}"], "inherits": ["seed" if i == 1 else f"n{i - 1}"]} for i in range(1, SEEDREACH_DEPTH + 1)),
+    ],
+    "grants": [["u", "seed"]],
+    "gates": [["u", "A"]],
+})
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,
-             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID]
+             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH]

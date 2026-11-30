@@ -22537,15 +22537,21 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 AND {visible}))"""
 
     def _kh_v3_below_a_seed(self, p: str, *, state: bool) -> str:
-        """Whether ``p`` is a seed (a live OPEN node of this App the viewer is granted) or hangs below one over hops that each pass the seed hop: the
-        one way a node the walk from the App does not reach lists a child by the seed hop, as the check reads it (`below_seed`). A node the check admits
-        by another arm (a member of an open App, a declaration) lists on only the children that are seeds themselves. ``app`` must be in scope."""
+        """Whether ``p`` is an eligible seed or hangs below one over at most 49 hops that each pass the seed hop, so that a child of ``p`` is at most 50
+        hops below it: the one way a node the walk from the App does not reach lists a child by the seed hop, as the check reads it (`below_seed`). An
+        eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``$declaredScope``) does not admit: the check leaves
+        out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the children that are seeds
+        themselves. ``app`` must be in scope. The node itself is tried first: the walk up runs only where it is no eligible seed."""
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
-        hop = f"kh_hbs.relationshipType {hierarchy} AND {self._kh_v3_seed_hop('kh_cbs', 'kh_pbs', state=state)}"
-        return (f"EXISTS {{ UNWIND [{p}] + {self._kh_v3_reached(p, hop, 'bs', child='kh_cbs', parent='kh_pbs', rel='kh_hbs')} AS kh_sbs"
-                f" WITH kh_sbs WHERE (kh_sbs:Record OR kh_sbs:RecordGroup) AND kh_sbs.connectorId = app.id"
-                f" AND NOT {self._kh_deleted('kh_sbs', state=state)} AND coalesce(kh_sbs.accessRule, 'OPEN') = 'OPEN' AND kh_sbs.id IN $grantedIds"
-                f" RETURN 1 }}")
+        hop = f"sh.relationshipType {hierarchy} AND {self._kh_v3_seed_hop('s', 'sp', state=state)}"
+
+        def eligible(v: str) -> str:
+            return (f"(({v}:Record OR {v}:RecordGroup) AND {v}.connectorId = app.id AND NOT {self._kh_deleted(v, state=state)}"
+                    f" AND coalesce({v}.accessRule, 'OPEN') = 'OPEN' AND {v}.id IN $grantedIds"
+                    f" AND NOT {v}.id IN $declaredScope AND NOT any(g IN [({v})-[:BELONGS_TO]->(kh_sg:RecordGroup) | kh_sg.id] WHERE g IN $declaredScope))")
+
+        return (f"({eligible(p)} OR any(b IN {self._kh_v3_reached(p, hop, 'bs', child='s', parent='sp', rel='sh', hops=49)}"
+                f" WHERE {eligible('b')}))")
 
     def _kh_v3_hidden_elsewhere(self, c: str, p: str, *, state: bool = False) -> str:
         """Whether a group that hides its children lies above ``c``, a child of ``p`` that ``p`` is opened to list. ``p`` is open, so only another

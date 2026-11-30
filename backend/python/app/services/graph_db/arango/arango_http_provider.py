@@ -641,21 +641,24 @@ def _aql_way_below(v: str, *, every_hop: bool = True, from_app: str = "false", a
 
 
 def _aql_below_a_seed(p: str, tag: str) -> str:
-    """Whether ``p`` is a seed (a live OPEN node of this App the viewer is granted) or hangs below one over hops that each pass the hop below a seed
-    (``_aql_open_hop``): the one way a node the walk from the App does not reach lists a child by the hop below a seed, as the check reads it
-    (`below_seed`). A node the check admits by another arm (an open App's member, a declaration) lists on only the children that are seeds themselves.
-    ``@granted`` and ``@app_id`` must be in scope."""
+    """Whether ``p`` is an eligible seed or hangs below one over at most 49 hops that each pass the hop below a seed (``_aql_open_hop``), so that a child
+    of ``p`` is at most 50 hops below it: the one way a node the walk from the App does not reach lists a child by the hop below a seed, as the check
+    reads it (`below_seed`). An eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``@kh_scope``) does not
+    admit: the check leaves out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the
+    children that are seeds themselves. ``@granted``, ``@kh_scope`` and ``@app_id`` must be in scope."""
     v, e, t = f"kh_sv{tag}", f"kh_se{tag}", f"kh_st{tag}"
-    i, c, q = f"kh_si{tag}", f"kh_sc{tag}", f"kh_sq{tag}"
+    i, c, q, g = f"kh_si{tag}", f"kh_sc{tag}", f"kh_sq{tag}", f"kh_sg{tag}"
 
-    def is_seed(x: str) -> str:
+    def eligible(x: str) -> str:
+        in_scope = (f'(HAS(@kh_scope, {x}._key) OR (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", {x}) AND LENGTH('
+                    f"FOR {g} IN 1..1 OUTBOUND {x} {CollectionNames.BELONGS_TO.value} FILTER HAS(@kh_scope, {g}._key) LIMIT 1 RETURN 1) > 0))")
         return (f'({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
-                f" AND HAS(@granted, {x}._key))")
+                f" AND HAS(@granted, {x}._key) AND NOT {in_scope})")
 
-    return (f"({is_seed(p)} OR LENGTH(FOR {v}, {e}, {t} IN 1..50 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
+    return (f"({eligible(p)} OR LENGTH(FOR {v}, {e}, {t} IN 1..49 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
             f" PRUNE {e} != null AND {e}.relationshipType NOT IN {_HIERARCHY_AQL}"
             f' OPTIONS {{uniqueVertices: "path"}}'
-            f" FILTER {t}.edges[*].relationshipType ALL IN {_HIERARCHY_AQL} AND {is_seed(v)}"
+            f" FILTER {t}.edges[*].relationshipType ALL IN {_HIERARCHY_AQL} AND {eligible(v)}"
             f" FILTER LENGTH(FOR {i} IN 0..LENGTH({t}.edges) - 1 LET {c} = {t}.vertices[{i}] LET {q} = {t}.vertices[{i} + 1]"
             f" FILTER NOT ({_aql_open_hop(c, q, tag + 'w')}) LIMIT 1 RETURN 1) == 0"
             f" LIMIT 1 RETURN 1) > 0)")
