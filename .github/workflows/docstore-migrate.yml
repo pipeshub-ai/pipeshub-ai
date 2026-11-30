@@ -5,6 +5,8 @@ name: docstore-migrate
 # schema. A skip is a failure here: the suites skip only when a service is missing, which in CI means the workflow is broken.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:db label (CONTRIBUTING.md).
     branches:
       - 'main'
     paths:
@@ -25,16 +27,23 @@ on:
       - 'scripts/assert_no_skips.py'
       - '.github/workflows/docstore-migrate.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '40 1 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: docstore-migrate-${{ github.ref }}
+  group: docstore-migrate-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   migrate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     # MongoDB 8.0 publishes packages up to Ubuntu 24.04; ubuntu-latest (26.04) has none.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -178,12 +187,12 @@ jobs:
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 40 \
                 --expect-suite 'docstore-migrate: CLI end to end=40' ;;
             reverse)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 26 \
-                --expect-suite 'docstore-migrate: rollback and the reverse copy=26' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
+                --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
             switchover)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 44 \
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 45 \
                 --expect-suite 'docstore-migrate: offline and online switch-over=22' \
-                --expect-suite 'docstore-migrate: follow, drain, reset and schema=22' ;;
+                --expect-suite 'docstore-migrate: follow, drain, reset and schema=23' ;;
             rest)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" "$T/docstore-fence-junit.xml" "$T/mongo-fence-single-junit.xml" --allow "timing" --min-tests 100 \
                 --expect-suite 'docstore-migrate: identity collections=8' \
@@ -192,14 +201,16 @@ jobs:
                 --expect-suite 'docstore-migrate: conversation collections=5' \
                 --expect-suite 'docstore-migrate: content mappings=2' \
                 --expect-suite 'docstore-migrate: content, OAuth and platform data=18' \
-                --expect-suite 'docstore-migrate: carriers on PostgreSQL=10' \
-                --expect-suite 'docstore-migrate: carriers in a whole move=3' \
+                --expect-suite 'docstore-migrate: carriers on PostgreSQL=11' \
+                --expect-suite 'docstore-migrate: carriers in a whole move=4' \
+                --expect-suite 'docstore-migrate: carriers let go after a rollback=11' \
+                --expect-suite 'docstore-migrate: fields written with their documents=4' \
                 --expect-suite 'docstore-migrate: the control plane carried to PostgreSQL=8' \
                 --expect-suite 'docstore-migrate: ledgers, people=8' \
                 --expect-suite 'docstore-migrate: durable runs, journal and payloads on PostgreSQL=9' \
                 --expect-suite 'docstore-migrate: every refusal is known past the job state=3' \
                 --expect-suite 'docstore-migrate: table coverage=3' \
-                --expect-suite 'fence cutover waits for fenced writes=3' \
+                --expect-suite 'fence cutover waits for fenced writes=4' \
                 --expect-suite 'pre-flight _id check=1' \
                 --expect-suite 'Mongo store fence deadline=2' \
                 --expect-suite 'store fence against PostgreSQL=15' \
