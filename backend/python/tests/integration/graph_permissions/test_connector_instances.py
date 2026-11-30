@@ -260,11 +260,14 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_
     """Both shapes in one world. ``p`` has a node in each org, and its org-B node, stored first, also holds a membership edge
     into org A: every read under org A takes the org-A node. ``q`` has one node, whose own orgId names org B, with its only
     membership edge into org A: it is a person of org A through that edge. ``r`` has one node of org B with its edge to org B:
-    it is not found under org A, so nothing of org A is listed or reached for it."""
+    it is not found under org A, so nothing of org A is listed or reached for it. ``q``'s org-B node also holds org B's own
+    unlimited connectors (one direct, one APP_LEVEL through a team) and a collection of org B shared with it: none of them is
+    org A's, so none is listed or reached under org A."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-l-{suffix}", f"org-m-{suffix}"
     p, q, r = (f"{x}-{suffix}" for x in ("p", "q", "r"))
-    ids = {name: f"{name}-{suffix}" for name in ("pThere", "pHere", "qNode", "rNode", "pMine", "qMine", "company", "theirs")}
+    ids = {name: f"{name}-{suffix}" for name in ("pThere", "pHere", "qNode", "rNode", "pMine", "qMine", "company", "theirs",
+                                                 "qTeam", "qDrive", "qLevel", "qKb")}
 
     def _limited(key: str, limit: str, created_by: str) -> dict:
         return app(ids[key], ids[key], connector="JIRA", app_group="Test", orgId=org, permissionModel="APP_LEVEL",
@@ -279,13 +282,23 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_
         _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
         _limited("pMine", "CREATOR", p), _limited("qMine", "CREATOR", q), _limited("company", "ORG", f"someone-{suffix}"),
         _limited("theirs", "CREATOR", f"someone-{suffix}"),
+        # Org B's own, on q's org-B node: unlimited, so only the request org keeps them out of org A.
+        _node("Teams", ids["qTeam"], orgId=other, name="Q team"),
+        app(ids["qDrive"], ids["qDrive"], connector="DRIVE", app_group="Test", orgId=other),
+        app(ids["qLevel"], ids["qLevel"], connector="JIRA", app_group="Test", orgId=other, permissionModel="APP_LEVEL"),
+        app(ids["qKb"], ids["qKb"], connector="KB", app_group="Test", orgId=other),
+        rec(f"r-{ids['qKb']}", "kb file", origin="UPLOAD", connector_id=ids["qKb"], orgId=other,
+            virtualRecordId=f"v-{ids['qKb']}", indexingStatus="COMPLETED"),
     ]
     edges = [
         bt(ids["pHere"], org, entity_type="ORGANIZATION"), bt(ids["pThere"], other, entity_type="ORGANIZATION"),
         bt(ids["pThere"], org, entity_type="ORGANIZATION"), bt(ids["qNode"], org, entity_type="ORGANIZATION"),
         bt(ids["rNode"], other, entity_type="ORGANIZATION"),
+        user_app(ids["qNode"], ids["qDrive"]), perm(ids["qNode"], ids["qTeam"]), user_app(ids["qTeam"], ids["qLevel"]),
+        perm(ids["qNode"], ids["qKb"], role="OWNER"), bt(f"r-{ids['qKb']}", ids["qKb"]),
     ] + [{"type": "ORG_APP_RELATION", "from": org, "to": ids[k], "props": {"createdAtTimestamp": TS}}
-         for k in ("pMine", "qMine", "company", "theirs")]
+         for k in ("pMine", "qMine", "company", "theirs")] + [
+        {"type": "ORG_APP_RELATION", "from": other, "to": ids[k], "props": {"createdAtTimestamp": TS}} for k in ("qDrive", "qLevel", "qKb")]
     for key in ("pMine", "qMine", "company", "theirs"):
         group, record = f"g-{ids[key]}", f"r-{ids[key]}"
         nodes += [rg(group, group, group_type="PROJECT", connector="JIRA", connectorId=ids[key], orgId=org),
@@ -307,6 +320,8 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_
     for person, node, own in ((p, "pHere", "pMine"), (q, "qNode", "qMine")):
         reached = {ids[own], ids["company"]}
         assert await listed(person) == reached, person
+        team_keys = getattr(provider, "_get_user_accessible_team_app_keys", None) or provider._get_user_accessible_team_app_ids
+        assert set(await team_keys(person, org)) == reached, person
         context = await provider.get_entity_access_context(person, org)
         assert context["user_key"] == ids[node], person
         assert {a["id"] for a in context["apps"]} == reached, person

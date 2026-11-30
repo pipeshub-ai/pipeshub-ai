@@ -9160,6 +9160,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 kb_filter_clause = " WHERE kb.id IN $kb_ids"
             else:
                 kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false"
+            kb_filter_clause += " AND kb.orgId = $orgId"  # the asking user's node may be another org's, holding that org's shares
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
@@ -9200,7 +9201,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
                 WHERE ute.type = "USER"
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
-                WHERE tke.type = "TEAM" {' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
+                WHERE tke.type = "TEAM" AND kb.orgId = $orgId {' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -9241,7 +9242,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return {}
 
     async def _get_accessible_kb_ids(
-        self, user_id: str, *, include_hidden: bool = False
+        self, user_id: str, *, include_hidden: bool = False, org_id: str | None = None
     ) -> list[str]:
         """KB App ids this user can reach, directly or through a team.
 
@@ -9255,14 +9256,19 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         caller already has explicit ``kb_ids`` — the intersection in
         ``_get_kb_virtual_ids_cached`` must not discard a hidden KB that the
         caller explicitly requested.
+
+        With ``org_id``, only that org's KBs, reached from the person's node in that org (``_user_anchor``): the node may
+        be another org's, holding that org's shares.
         """
+        anchor = self._user_anchor("userDoc") if org_id is not None else "MATCH (userDoc:User {userId: $userId})"
         query = """
-        MATCH (userDoc:User {userId: $userId})
+        __ANCHOR__
 
         CALL {
             WITH userDoc
             OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {type: "KB"})
             WHERE __KB_EDGE_OK__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+              AND ($orgId IS NULL OR kb.orgId = $orgId)
             RETURN collect(DISTINCT kb.id) AS directIds
         }
 
@@ -9272,6 +9278,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE ute.type = "USER"
             OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {type: "KB"})
             WHERE tke.type = "TEAM" AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+              AND ($orgId IS NULL OR kb.orgId = $orgId)
             RETURN collect(DISTINCT kb.id) AS teamIds
         }
 
@@ -9279,9 +9286,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         UNWIND ids AS kbId
         WITH kbId WHERE kbId IS NOT NULL
         RETURN DISTINCT kbId AS kbId
-        """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp"))
+        """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__ANCHOR__", anchor)
         results = await self.client.execute_query(
-            query, parameters={"userId": user_id, "includeHidden": include_hidden}
+            query, parameters={"userId": user_id, "includeHidden": include_hidden, "orgId": org_id}
         )
         return [r.get("kbId") for r in results if r.get("kbId")]
 
@@ -9351,7 +9358,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE ((size($source_ids) = 0 AND coalesce(app.isHidden, false) = false)
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
-              AND (app.accessLimit IS NULL OR (app.orgId = $org_id AND __LIMIT_ADMITS__))
+              // The request org's apps only: the person's node may be another org's, holding that org's edges.
+              AND app.orgId = $org_id
+              AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
             RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
         }
 
@@ -9577,7 +9586,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         try:
             accessible = await self._get_accessible_kb_ids(
-                user_id, include_hidden=bool(kb_ids)
+                user_id, include_hidden=bool(kb_ids), org_id=org_id
             )
             accessible_set = set(accessible)
             targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
@@ -19696,14 +19705,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # Intermediate WITH after the first OPTIONAL MATCH avoids an M×N
         # Cartesian product when both paths return multiple rows.
         # A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_cypher).
+        # Every arm keeps the request org's apps: the person's node may be another org's, holding that org's edges.
         query = f"""
         MATCH (u:User {{userId: $user_id}})
         {_cypher_person_of_org("u", "$org_id")}
         OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {{scope: $team_scope}})
-        WHERE a1.accessLimit IS NULL
+        WHERE a1.orgId = $org_id AND a1.accessLimit IS NULL
         WITH u, collect(DISTINCT a1.id) AS direct_ids
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {{scope: $team_scope}})
-        WHERE a2.accessLimit IS NULL
+        WHERE a2.orgId = $org_id AND a2.accessLimit IS NULL
         WITH u, direct_ids, collect(DISTINCT a2.id) AS team_ids
         OPTIONAL MATCH (a3:App {{scope: $team_scope}})
         WHERE a3.orgId = $org_id AND a3.accessLimit IS NOT NULL AND {_cypher_limit_admits("a3", "u")}

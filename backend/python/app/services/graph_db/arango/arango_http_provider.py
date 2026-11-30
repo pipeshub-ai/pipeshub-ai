@@ -2997,9 +2997,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         FILTER user_doc != null
         LET user_from = CONCAT("{CollectionNames.USERS.value}/", user_doc._key)
+        // Every arm keeps the request org's apps: the person's node may be another org's, holding that org's edges.
         LET direct_keys = (
             FOR app IN OUTBOUND user_from {CollectionNames.USER_APP_RELATION.value}
-                FILTER app.scope == @team_scope AND app.accessLimit == null
+                FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit == null
                 RETURN app._key
         )
         LET team_keys = (
@@ -3008,7 +3009,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
                 FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
-                    FILTER app.scope == @team_scope AND app.accessLimit == null
+                    FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit == null
                     RETURN app._key
         )
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
@@ -26670,7 +26671,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "FILTER kb._key IN @kb_ids"
                 if kb_ids
                 else "FILTER kb.isHidden != true"
-            )
+            ) + " FILTER kb.orgId == @orgId"  # the asking user's node may be another org's, holding that org's shares
             metadata_filter_lines = []
             if metadata_filters:
                 if metadata_filters.get("departments"):
@@ -26734,6 +26735,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             bind_vars: dict = {
                 "userId": user_id,
+                "orgId": org_id,
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "@users": CollectionNames.USERS.value,
@@ -27303,8 +27305,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         LET accessible_apps = (
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
-                FILTER app != null
-                FILTER app.accessLimit == null OR (app.orgId == @org_id AND {_aql_limit_admits("app", "userDoc")})
+                // The request org's apps only: the person's node may be another org's, holding that org's edges.
+                FILTER app != null AND app.orgId == @org_id
+                FILTER app.accessLimit == null OR {_aql_limit_admits("app", "userDoc")}
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
