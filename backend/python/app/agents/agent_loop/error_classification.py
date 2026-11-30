@@ -345,6 +345,9 @@ def classify_error(error_msg: str) -> tuple[str, str]:
 # and only its value, which is not known here, could be masked for sure. Its code already says the key was
 # rejected, and the AI model check in Workspace → AI Models shows the provider's reason with the configured
 # credentials masked by value.
+# What marks a failure as a key's, whatever class its other words give it (a key named like a quota hint): an
+# answer whose text has any of these keeps no provider reason either.
+_KEY_FAILURE_HINTS = (*_AUTH_HINTS, "api key", "api_key", "apikey", "api-key", "invalid_api_key")
 _DETAIL_CODES = frozenset({
     "quota_exceeded",
     "model_not_found",
@@ -367,6 +370,9 @@ def error_detail(error_msg: str | None) -> str | None:
     if not error_msg:
         return None
     if classify_error(error_msg)[0] not in _DETAIL_CODES:
+        return None
+    lower = error_msg.lower()
+    if any(hint in lower for hint in _KEY_FAILURE_HINTS):
         return None
     return _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE), mask=_BARE_KEY_RE)
 

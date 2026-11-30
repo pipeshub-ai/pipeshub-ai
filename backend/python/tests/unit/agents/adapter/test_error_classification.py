@@ -384,6 +384,22 @@ class TestErrorDetail:
             assert classify_error(raw)[0] == "auth_error", raw
             assert error_detail(raw) is None, raw
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            # A key named like a quota hint: the answer reads as quota_exceeded, but the failure is the key's.
+            "Error code: 401 - {'error': {'message': 'Incorrect API key provided: credit_balance.', "
+            "'code': 'invalid_api_key'}}",
+            "Error code: 429 - {'error': {'message': 'insufficient_quota for api_key abc.def', 'type': 'insufficient_quota'}}",
+            "Error code: 404 - {'error': {'message': 'No deployment for this API key: abc123', 'code': 'DeploymentNotFound'}}",
+        ],
+    )
+    def test_a_keys_failure_in_another_class_gives_none(self, raw: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert classify_error(raw)[0] != "auth_error"
+        assert error_detail(raw) is None
+
     def test_keys_links_and_account_ids_are_removed(self) -> None:
         from app.agents.agent_loop.error_classification import error_detail
 
