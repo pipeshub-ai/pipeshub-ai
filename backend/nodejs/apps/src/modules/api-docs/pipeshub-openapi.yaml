@@ -6246,8 +6246,8 @@ components:
               maxLength: 300
               description: |
                 The reason another service gave in words (for a failed AI-model check, the provider's or gateway's own
-                message), already masked where it was made. Present only for a refusal that carries one; capped at 300
-                characters.
+                message), already masked where it was made. Present only for a refusal, a provider failure or a timeout that carries one; capped
+                at 300 characters.
             metadata:
               type: object
               description: Additional context (only present in development environments)

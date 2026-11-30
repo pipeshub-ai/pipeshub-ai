@@ -159,11 +159,14 @@ _MAX_TEXT_CHARS = 8192
 _POLICY_MARKERS = ("budget", "access")
 # The packages whose exceptions are a model provider's (or a gateway's) answer: an error raised by anything else may
 # quote document content shaped like a refusal.
-_PROVIDER_PACKAGES = ("openai", "anthropic", "google", "litellm", "httpx", "langchain_core.exceptions")
+_PROVIDER_PACKAGES = ("openai", "anthropic", "google", "litellm", "httpx")
 
 
 def _is_provider_error(exc: BaseException) -> bool:
     module = type(exc).__module__ or ""
+    # LangChain's own errors (OutputParserException ...) quote model output; a refusal under one is read through its cause.
+    if module == "langchain_core.exceptions" or module.startswith("langchain_core.exceptions."):
+        return False
     return any(module == package or module.startswith(package + ".") for package in _PROVIDER_PACKAGES) or (
         module.startswith("langchain_")
     )
@@ -204,13 +207,15 @@ def policy_error_from_exception(
             text = str(current)
         except Exception:
             continue
-        hit = classify_gateway_text(text)
+        # Text is read as a refusal from a provider's own error; from any other exception only in the SDK's own
+        # "Error code: N - {...}" shape, so an error quoting a document is not taken for one.
+        hit = classify_gateway_text(text, require_prefix=not _is_provider_error(current))
         if hit is not None:
             return hit
     return None
 
 
-def classify_gateway_text(message: str) -> GatewayPolicyError | None:
+def classify_gateway_text(message: str, *, require_prefix: bool = False) -> GatewayPolicyError | None:
     """Classify an error already flattened to a string.
 
     Only a bounded prefix is read, and a text with no sign of a policy refusal is not parsed at all: a gateway body is a
@@ -218,6 +223,8 @@ def classify_gateway_text(message: str) -> GatewayPolicyError | None:
     """
     message = message[:_MAX_TEXT_CHARS]
     match = _ERROR_CODE_RE.search(message)
+    if match is None and require_prefix:
+        return None
     if match is None:
         lowered = message.lower()
         if not any(marker in lowered for marker in _POLICY_MARKERS):
@@ -239,13 +246,13 @@ def classify_gateway_text(message: str) -> GatewayPolicyError | None:
     return hit
 
 
-def classify_for_user(message: str) -> tuple[str, str] | None:
+def classify_for_user(message: str, *, require_prefix: bool = False) -> tuple[str, str] | None:
     """``(error_code, user_message)`` for a flattened budget or model-access refusal.
 
     A plain rate limit is left to the existing classifier, which already gives
     the right advice for it.
     """
-    hit = classify_gateway_text(message)
+    hit = classify_gateway_text(message, require_prefix=require_prefix)
     if hit is None or hit.kind is GatewayPolicyKind.RATE_LIMIT:
         return None
     return hit.error_code, hit.user_message()

@@ -310,3 +310,22 @@ def test_the_store_failure_that_wraps_a_refusal_with_from_is_still_one() -> None
         except VectorStoreError as outer:
             assert is_budget_refusal(outer)
             assert MessageErrorClassifier.classify_by_exception(outer) == MessageErrorType.TRANSIENT
+
+
+def test_an_application_error_that_quotes_a_budget_body_is_not_a_policy_refusal_for_chat() -> None:
+    quoting = ValueError("could not parse row {'type': 'budget_exceeded', 'message': 'from the CSV'}")
+    assert policy_error_from_exception(quoting) is None
+    assert classify_exception(quoting)[0] != BUDGET_EXCEEDED_CODE
+    assert classify_model_exception(quoting) != BUDGET_EXCEEDED_CODE
+
+
+def test_langchain_own_errors_quote_model_output_and_are_not_a_refusal() -> None:
+    from langchain_core.exceptions import OutputParserException
+
+    quoting = OutputParserException("bad output {'type': 'budget_exceeded', 'message': 'budget exceeded: 1 >= 1'}")
+    assert not is_budget_refusal(quoting)
+    assert error_class.classify_error(quoting) != "rate_limited"
+    # a genuine provider refusal under a LangChain wrapper is still read through its cause
+    wrapper = OutputParserException("call failed")
+    wrapper.__cause__ = _openai_402()
+    assert is_budget_refusal(wrapper)

@@ -257,7 +257,7 @@ def _extract_provider_message(error_msg: str) -> str | None:
     return None
 
 
-def classify_error(error_msg: str) -> tuple[str, str]:
+def classify_error(error_msg: str, *, strict_gateway_body: bool = False) -> tuple[str, str]:
     """Returns `(error_code, user_message)` for a raw error string.
 
     `error_code` is one of `content_filter` / `request_too_large` /
@@ -280,7 +280,9 @@ def classify_error(error_msg: str) -> tuple[str, str]:
     # A gateway that enforces per-user budgets and model access answers with the
     # statuses broken providers use; read before the generic 429/403 hints, whose
     # advice ("wait a minute", "the API key is wrong") would be wrong for these.
-    gateway = classify_for_user(error_msg)
+    # ``strict_gateway_body``: the text of an exception may quote a document, so a body is read only in the SDK's own
+    # "Error code: N - {...}" shape.
+    gateway = classify_for_user(error_msg, require_prefix=strict_gateway_body)
     if gateway is not None:
         return gateway
 
@@ -368,7 +370,7 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     refusal = policy_error_from_exception(exc)
     if refusal is not None and refusal.kind is not GatewayPolicyKind.RATE_LIMIT:
         return refusal.error_code, refusal.user_message()
-    return classify_error(str(exc))
+    return classify_error(str(exc), strict_gateway_body=True)
 
 
 def model_call_failure_message(code: str) -> str:
@@ -441,7 +443,7 @@ def classify_model_exception(exc: BaseException) -> str:
     529. Those read as ``unknown`` and failed the run with no retry; here the exception chain decides them.
     A failure nothing in the chain explains stays ``unknown``.
     """
-    code, _ = classify_error(str(exc))
+    code, _ = classify_error(str(exc), strict_gateway_body=True)
     if code != "unknown":
         return code
     refusal = policy_error_from_exception(exc)
