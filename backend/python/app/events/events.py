@@ -1866,12 +1866,15 @@ class EventProcessor:
         # The record is in its run already (its attempt began it): this continues it. Read again, because `doc` does not
         # carry what the attempt's own write stamped.
         current = await self.graph_provider.get_document(_record_key(doc), CollectionNames.RECORDS.value) or doc
+        parked_at = get_epoch_timestamp_in_ms()
         self._require_persisted(
             await self.update_record_fields(
                 doc,
                 {
                     "indexingStatus": ProgressStatus.QUEUED.value,
-                    **run_reference(current, WriteKind.QUEUE, get_epoch_timestamp_in_ms()),
+                    # The clock the stranded sweep ages a waiting record from: a row parked without it is read by the recovery pass for ever.
+                    "queuedAtTimestamp": parked_at,
+                    **run_reference(current, WriteKind.QUEUE, parked_at),
                 },
             ),
             "Failed to persist QUEUED status for duplicate record",
