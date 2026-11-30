@@ -226,7 +226,7 @@ class ScratchStore:
     def totals(self) -> dict[str, Any]:
         """Store calls and faults of every table, the writes the rows table took after ``freeze``, and (when tracked) the
         distinct keys the units asked for, in all and for the two tables that grow."""
-        out: dict[str, Any] = {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
+        out: dict[str, Any] = {"sql_calls": self.calls, "reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
                                "fallbacks": sum(t.fallbacks for t in self.tables),
                                "cold_reads": sum(t.cold_reads for t in self.tables),
                                "bloom_skips": sum(t.bloom_skips for t in self.tables),
