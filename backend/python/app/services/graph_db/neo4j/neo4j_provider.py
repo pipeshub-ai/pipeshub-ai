@@ -1212,6 +1212,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self.fleet_verdict: FleetVerdict = UnknownFleet()
         self._parked_flag_ready = False
         self._reason_index_retired = False
+        self._backfilled_at: int | None = None
         self._unique_id_verified: set[str] = set()
 
 
@@ -2118,13 +2119,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             oldest: int | None = await self.fleet_verdict.oldest_schema_generation()
         except Exception:
             oldest = None
-        if oldest is not None and oldest < SCHEMA_GENERATION:
-            self._parked_flag_ready = False          # an older member was seen: the next clean read backfills again
+        if oldest is not None and oldest < SCHEMA_GENERATION and oldest != self._backfilled_at:
+            self._parked_flag_ready = False          # an older member is new to us: the next read backfills (once for this verdict)
         clean = oldest is not None and oldest >= SCHEMA_GENERATION
-        if not clean and not await self._reason_index_gone():
+        gone = False if clean else await self._reason_index_gone()
+        if not clean and not gone:
             return self._parked_flag_ready if oldest is None else False
         if not self._parked_flag_ready:
-            await self._backfill_parked_flag()
+            complete = await self._backfill_parked_flag()
+            self._backfilled_at = oldest
+            if not complete:
+                return gone          # a held row left some unflagged: the reason read serves while its index exists, and the next read tries again
             self._parked_flag_ready = True
             settle = getattr(self.fleet_verdict, "settle", None)
             if settle is not None:
@@ -2135,10 +2140,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                             op="_parked_flag_in_use", step="settle_fleet_verdict")
         return True
 
-    async def _backfill_parked_flag(self, batch: int = 5000) -> None:
-        """Flag the records parked before the flag existed, or by a member that did not set it. A keyset pass per connector on
-        ``record_connector_status_id`` (connector, status, id), so each row of AUTO_INDEX_OFF is read once whatever the batch count."""
+    async def _backfill_parked_flag(self, batch: int = 5000, write_batch: int = 500) -> bool:
+        """Flag the records parked before the flag existed, or by a member that did not set it; True when every one was reached.
+
+        Per connector, a keyset read of the rows that need it (``record_connector_status_id``: connector, status, id; no lock taken), then
+        the writes in small batches that touch only those rows. A row held by a writer delays and fails its own batch (logged, left for the
+        next read), not the pass."""
         label = collection_to_label(CollectionNames.RECORDS.value)
+        complete = True
         apps = await self.client.execute_query(f"MATCH (a:{collection_to_label(CollectionNames.APPS.value)}) RETURN a.id AS id")
         for app in apps or []:
             after = ""
@@ -2149,16 +2158,30 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     {_PARKED_BACKFILL_HINT}
                     WHERE n.connectorId = $connector AND n.indexingStatus = $off AND n.id > $after
                     WITH n ORDER BY n.connectorId, n.indexingStatus, n.id LIMIT $batch
-                    SET n.parkedWhileOff = CASE WHEN n.reason = $reason THEN true ELSE n.parkedWhileOff END
-                    WITH collect(n.id) AS ids
-                    RETURN size(ids) AS done, CASE WHEN size(ids) = 0 THEN null ELSE ids[size(ids) - 1] END AS last
+                    RETURN n.id AS id, n.reason = $reason AND n.parkedWhileOff IS NULL AS needs
                     """,
                     parameters={"connector": app["id"], "off": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF,
                                 "after": after, "batch": batch},
                 )
-                if not rows or int(rows[0].get("done") or 0) < batch or not rows[0].get("last"):
+                ids = [r["id"] for r in rows or [] if r.get("needs")]
+                for start in range(0, len(ids), write_batch):
+                    try:
+                        await self.client.execute_query(
+                            f"""
+                            MATCH (n:{label}) WHERE n.id IN $ids AND n.indexingStatus = $off AND n.reason = $reason AND n.parkedWhileOff IS NULL
+                            SET n.parkedWhileOff = true
+                            """,
+                            parameters={"ids": ids[start:start + write_batch], "off": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF},
+                            timeout=5.0,          # a row held by a writer fails this batch after a moment, not the pass
+                        )
+                    except Exception as exc:
+                        complete = False
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.WARNING,
+                                                op="_backfill_parked_flag", step="flag_batch")
+                if len(rows or []) < batch:
                     break
-                after = rows[0]["last"]
+                after = rows[-1]["id"]
+        return complete
 
     def _generate_fulltext_indexes(self) -> list[str]:
         """Full-text indexes, which use a different DDL form to range indexes.

@@ -399,7 +399,7 @@ async def test_a_verdict_that_turns_older_during_the_start_retires_nothing_in_th
     assert len(kept) in (0, len(OLD)), f"a partial retirement: kept {kept}"
     assert len(kept) == len(OLD), "the verdict was older when it was read again before the drops: nothing is retired"
     # A member that joins after that read, between two DROP statements, cannot be excluded by the guard: the loop re-reads before each DROP and
-    # stops at the first refusal (unit test), and the fleet's admission has to refuse an older member once a retirement has run (one-way-doors.md).
+    # stops at the first refusal (unit test), and the fleet's admission has to refuse an older member once a retirement has run.
 
 
 async def test_a_drop_that_fails_is_logged_and_the_rest_of_the_start_and_the_other_drops_go_on(neo: Neo4jProvider, caplog: pytest.LogCaptureFixture) -> None:
@@ -449,7 +449,7 @@ class ProfilingBackfill:
 
     async def __aenter__(self) -> ProfilingBackfill:
         async def spy(query: str, parameters: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            if "parkedWhileOff = CASE" not in query:
+            if "SET n.parkedWhileOff" not in query:
                 return await self._run(query, parameters, *args, **kwargs)
             async with self.provider.client.driver.session(database=self.provider.client.database) as session:
                 result = await session.run("PROFILE " + query, parameters or {})
@@ -552,4 +552,87 @@ async def test_after_the_reason_index_is_retired_no_verdict_sends_a_read_to_it(n
                     sort_field="_key", raise_on_error=True, after_key="")
             assert [d["_key"] for d in page] == [f"a-{run}"], "the walk reads by the flag, not by the retired index"
     finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_the_backfill_writes_only_rows_that_need_the_flag_and_a_held_row_delays_nothing_else(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
+    parked = [record(f"p{i:04d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(1200)]
+    held = record(f"h-{run}", org, connector, OFF, run)              # AUTO_INDEX_OFF from the indexing filters: no reason, not ours to write
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [*parked, held]})
+    try:
+        async with neo.client.driver.session(database=neo.client.database) as session:
+            tx = await session.begin_transaction()
+            await (await tx.run("MATCH (n:Record {id: $k}) SET n.touched = true", k=held["id"])).consume()       # a writer holds that row's lock
+            try:
+                assert await asyncio.wait_for(neo._backfill_parked_flag(batch=500, write_batch=100), 20) is True
+            finally:
+                await tx.rollback()
+        flagged = await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff = true RETURN count(n) AS c", parameters={"r": run})
+        assert flagged == [{"c": 1200}]
+        async with ProfilingBackfill(neo) as profiled:
+            await neo._backfill_parked_flag()
+        assert profiled.statements == 0, "a second pass writes nothing: no statement sets the flag"
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_a_batch_held_by_a_writer_fails_alone_and_the_pass_reports_it_incomplete(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
+    rows = [record(f"p{i:04d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(300)]
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": rows})
+    try:
+        async with neo.client.driver.session(database=neo.client.database) as session:
+            tx = await session.begin_transaction()
+            await (await tx.run("MATCH (n:Record {id: $k}) SET n.touched = true", k=rows[0]["id"])).consume()
+            try:
+                complete = await asyncio.wait_for(neo._backfill_parked_flag(batch=500, write_batch=100), 60)
+            finally:
+                await tx.rollback()
+        assert complete is False
+        flagged = await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff = true RETURN count(n) AS c", parameters={"r": run})
+        assert flagged == [{"c": 200}], "only the held row's batch of 100 was left"
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_an_older_member_that_stays_up_after_the_retirement_costs_one_backfill_per_walk_not_one_per_page(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+        record(f"p{i:04d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF, parkedWhileOff=True) for i in range(250)]})
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    assert "record_parked_while_off" not in await indexes(neo)
+    backfills = 0
+    real = neo._backfill_parked_flag
+
+    async def counting(*a: Any, **k: Any) -> bool:  # noqa: ANN401
+        nonlocal backfills
+        backfills += 1
+        return await real(*a, **k)
+
+    try:
+        neo.fleet_verdict, neo._parked_flag_ready, neo._backfilled_at = Fleet(0), False, None
+        neo._backfill_parked_flag = counting
+        after, seen = "", 0
+        with for_org(org, job="test"):
+            while True:
+                page = await neo.get_documents_paginated(
+                    "records", limit=50, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+                    sort_field="_key", raise_on_error=True, after_key=after)
+                seen += len(page)
+                if len(page) < 50:
+                    break
+                after = page[-1]["_key"]
+        assert seen == 250 and backfills == 1, backfills
+    finally:
+        neo._backfill_parked_flag = real
         await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
