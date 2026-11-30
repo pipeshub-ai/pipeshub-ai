@@ -212,6 +212,16 @@ class TestABackgroundScanSkipsAnIndexThatIsNotOnline:
             _, label, props = re.search(r"USING INDEX(?: SEEK)? (\w+):(\w+)\(([^)]*)\)", hint).groups()
             assert module._HINTED_INDEX_DEFINITIONS[index] == (label, tuple(p.strip() for p in props.split(",")))
 
+    async def test_the_parked_walk_page_skips_the_pass_while_its_index_is_populating(self) -> None:
+        """A keyset page of the parked-records walk is a recovery scan: it raises (the broad handler of the page read lets it through) and reads nothing."""
+        statements: list[str] = []
+        provider = _provider(self._client(["POPULATING"], statements))
+        with pytest.raises(GraphIndexNotReady):
+            await provider.get_documents_paginated(
+                "records", limit=5, filters={"connectorId": "c", "indexingStatus": "AUTO_INDEX_OFF", "reason": "r"}, sort_field="_key",
+                after_key="", raise_on_error=False)
+        assert all(s.startswith("SHOW INDEXES") for s in statements), statements
+
     async def test_the_scans_of_the_providers_are_background(self) -> None:
         for name, call in (
             ("get_waiting_record_page", lambda p: p.get_waiting_record_page("o", "c", "QUEUED", None, 5)),

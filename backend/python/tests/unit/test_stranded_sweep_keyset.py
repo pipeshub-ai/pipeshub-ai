@@ -256,3 +256,58 @@ async def test_a_connector_of_no_org_is_read_with_the_org_in_the_seek_and_its_ot
         )
     counting = {c.args[1]: c.kwargs["count_foreign"] for c in graph.get_waiting_record_page.await_args_list}
     assert counting == {"legacy": False, "own": True}
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_refuses_the_cross_org_app_scan_has_no_unowned_connector_and_is_not_an_error() -> None:
+    from app.core.org_context import SystemContextNotAllowed
+    from app.indexing_main import unowned_connector_ids
+
+    graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[])
+    graph.get_documents_paginated = AsyncMock(side_effect=SystemContextNotAllowed("refused"))
+    assert await unowned_connector_ids(graph, [], 100) == []
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_walk_reuses_the_connector_list_the_unowned_scan_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.indexing_main as module
+
+    listed: list[str] = []
+    real = module.org_connector_ids
+
+    async def counting(graph_provider, org_id, page_size) -> list[str]:
+        listed.append(org_id)
+        return await real(graph_provider, org_id, page_size)
+
+    monkeypatch.setattr(module, "org_connector_ids", counting)
+    graph = _sweep_graph({QUEUED: _rows("a", 3)}, active_ids={"a"})
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": "a"}])
+    owned: dict[str, list[str]] = {}
+    await module.unowned_connector_ids(graph, ["org-1"], 100, owned)
+    assert owned == {"org-1": ["a"]} and listed == ["org-1"]
+
+    async def run_coordination(coro) -> object:
+        return await coro
+
+    with _stranded_env():
+        await module._republish_stranded_records(
+            graph_provider=graph, logger=MagicMock(), producer=AsyncMock(), run_coordination=run_coordination, concurrency_manager=None,
+            page_size=100, org_id="org-1", owned_connectors=owned["org-1"],
+        )
+    assert listed == ["org-1"], "the org's walk reused the list the unowned scan made"
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_scan_skipped_for_its_index_is_counted_every_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.indexing_main as module
+    from app.exceptions.graph_db_exceptions import GraphIndexNotReady
+
+    seen: list[tuple] = []
+    monkeypatch.setattr(module.INDEX_NOT_READY_SKIPS, "inc", lambda *labels, value=1.0: seen.append(labels))
+    graph = MagicMock()
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=GraphIndexNotReady("not online"))
+    for _ in range(2):
+        await module._sweep_orphaned_virtual_record_mappings(
+            graph_provider=graph, pipeline=MagicMock(), logger=MagicMock(), page_size=10, org_id="org-1")
+    assert seen == [("orphan_mappings",), ("orphan_mappings",)]

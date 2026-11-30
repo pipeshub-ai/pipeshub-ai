@@ -864,6 +864,14 @@ class IGraphDBProvider(ABC):
         failed block passed to ``begin_transaction``."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether *error* means the transaction block ran out of time and was
+        rolled back whole, so it can be run again. Apart from
+        :meth:`is_transient_error` because an attempt can cost a whole timeout,
+        so callers retry it on a smaller budget. Backends with no such timeout,
+        or whose transactions cannot guarantee nothing landed, answer False."""
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         """Whether *error* came from colliding with a concurrent writer (a
         deadlock, a lock timeout, a write-write conflict). Unlike
@@ -3047,7 +3055,7 @@ class IGraphDBProvider(ABC):
         (connector, status, key) and its order is the index's, so no store sorts the waiting set. The result carries ``rows_read`` and ``last_key``: where
         the store reads other orgs' rows (Neo4j) a page can hold fewer than ``limit`` of this org's records, or none, and more can follow, so the
         walk ends when ``rows_read`` is below ``limit`` and otherwise continues from ``last_key``. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
-        no org passes it, since every org's rows on such a connector are legitimately another org's. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
+        no org passes it, since every org's rows on such a connector are legitimately another org's. On Neo4j that read filters the org after the seek, so a page of a connector that holds many rows of other orgs ahead of this one's costs those rows: the cost bound of the page holds for a connector of one org, which is every connector but a legacy one that belongs to none. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
         offset. A failure raises ``GraphQueryError`` (an empty page reads as "nothing left", and the sweeps act on that).
         """
         pass
@@ -8036,6 +8044,30 @@ class IGraphDBProvider(ABC):
 
     async def kh_scope_sync_ended(self, connector_id: str, generation: int | None = None) -> None:
         """The writer that owns ``generation`` is done."""
+
+    async def transaction_timeout_seconds(self) -> float:
+        """How long one transaction may run on this store before it is cancelled, in seconds; 0 when it is not known. A job that
+        writes a large page in one transaction chunks it by this and the measured time per row (``services/graph_db/page_budget.py``)."""
+        return 0.0
+
+    def deterministic_edge_key(self, from_ref: str, to_ref: str, kind: str) -> str | None:
+        """A primary key for the edge ``from_ref -> to_ref`` of ``kind``, the same for every writer, or None when the store needs
+        none (it merges on the edge's ends). A store whose edge write is an UPSERT that two writers can both miss in uses it so that
+        the second insert collides on the primary key and its transaction is retried, with no index over existing data."""
+        return None
+
+    async def ensure_record_group_walk_index(self) -> None:
+        """Build, for the length of a one-time walk of a record group's records by key, the index that makes each page a seek (a store whose
+        keyset page needs none does nothing). The job drops it with ``drop_record_group_walk_index`` when it is finished, so the index is no
+        permanent cost of writing records."""
+
+    async def drop_record_group_walk_index(self) -> None:
+        """Drop what ``ensure_record_group_walk_index`` built; nothing to drop is not an error."""
+
+    async def transaction_memory_cap(self) -> int:
+        """The most memory one transaction may hold on this store, in bytes; 0 when it reports none. A job that pages through a
+        large graph derives its page from this and the process's own budget (``services/graph_db/page_budget.py``) instead of a fixed number."""
+        return 0
 
     async def kh_scope_mark_changed(self, connector_id: str) -> None:
         """A write outside a sync changed the tree: stop listing it from scopes until it is re-stamped."""

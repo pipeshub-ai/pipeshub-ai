@@ -12,6 +12,7 @@ import asyncio
 import bisect
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import random
@@ -54,7 +55,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
-from app.core.org_context import MissingOrgContext, org_optional
+from app.core.org_context import MissingOrgContext, org_optional, system_unscoped
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphIndexNotReady,
@@ -2833,7 +2834,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 write = f"""
                 FOR pr IN @pairs
                     {recheck}
-                    INSERT {{_from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",
+                    INSERT {{_key: {self._AQL_EDGE_KEY.format(kind='"PARENT_CHILD"', f="pr[0]", t="pr[1]")},
+                             _from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",
                              createdAtTimestamp: DATE_NOW(), updatedAtTimestamp: DATE_NOW()}} INTO @@nr
                     RETURN 1"""
             n = 0
@@ -3709,6 +3711,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
     @override
+    @system_unscoped
     async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         try:
@@ -4589,6 +4592,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    _RECORD_GROUP_WALK_FIELDS = ["orgId", "recordGroupId", "_key"]
+
+    async def ensure_record_group_walk_index(self) -> None:
+        """For the one-time repository browse migration's walk: a keyset page of one record group's records, in key order, is a seek of it
+        (the standing index of the collection ends in the status, so it orders nothing by key)."""
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, self._RECORD_GROUP_WALK_FIELDS, name="records_org_group_key")
+
+    async def drop_record_group_walk_index(self) -> None:
+        for index in await self.http_client.get_indexes(CollectionNames.RECORDS.value):
+            if index.get("fields") == self._RECORD_GROUP_WALK_FIELDS and index.get("name") == "records_org_group_key":
+                await self.http_client.drop_index(index["id"])
+
     async def update_node(
         self,
         key: str,
@@ -4830,19 +4846,22 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.debug(f"🚀 Batch creating edges: {collection}")
 
             # Translate edges from generic format to ArangoDB format
-            arango_edges = self._translate_edges_to_arango(edges)
+            arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
 
             if collection != CollectionNames.NODE_RELATIONS.value:
                 batch_query = f"""
                 FOR edge IN @edges
                     UPSERT {{ _from: edge._from, _to: edge._to }}
                     INSERT edge
-                    UPDATE edge
+                    UPDATE UNSET(edge, "_key")
                     IN @@collection
                     {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN NEW"}
                 """
-                results = await self._run_under_app_lock(      # the apps' documents before the edges are written
-                    batch_query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction)
+                results = await self._retry_clashes(
+                    lambda: self._run_under_app_lock(      # the apps' documents before the edges are written
+                        batch_query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction),
+                    transaction,
+                )
                 made = _created_ends(results, collection) if report else results or []
                 self.logger.debug(f"✅ Successfully created {len(made)} edges in collection '{collection}'.")
                 return len(made) if count_created else True
@@ -4855,18 +4874,22 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             hierarchy = [e for e in arango_edges if not self._is_link(e)]
             created = 0
             if hierarchy:
-                done = await self.http_client.execute_aql(
-                    f"""
+                hierarchy_query = f"""
                     FOR edge IN @edges
                         UPSERT FILTER CURRENT._from == edge._from AND CURRENT._to == edge._to
                             AND (CURRENT.relationshipType == null OR CURRENT.relationshipType IN @hierarchy)
                         INSERT edge
-                        UPDATE edge
+                        UPDATE UNSET(edge, "_key")
                         IN @@collection
                         {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN 1"}
-                    """,
-                    {"edges": hierarchy, "hierarchy": sorted(HIERARCHY_RELATION_TYPES), "@collection": collection},
-                    txn_id=transaction,
+                    """
+                done = await self._retry_clashes(
+                    lambda: self.http_client.execute_aql(
+                        hierarchy_query,
+                        {"edges": hierarchy, "hierarchy": sorted(HIERARCHY_RELATION_TYPES), "@collection": collection},
+                        txn_id=transaction,
+                    ),
+                    transaction,
                 )
                 created += len(_created_ends(done, collection)) if report else 0
             if links:
@@ -4889,6 +4912,32 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    # ``deterministic_edge_key`` as an AQL expression, for the statements that write edges themselves (a migration, the stub-user merge).
+    # SHA256 answers lower-case hex, as hashlib's hexdigest does.
+    _AQL_EDGE_KEY = 'CONCAT("u1-", SUBSTRING(SHA256(CONCAT({kind}, "|", {f}, "|", {t})), 0, 32))'
+
+    def deterministic_edge_key(self, from_ref: str, to_ref: str, kind: str) -> str | None:
+        """``u1-`` plus 32 hex digits of the SHA-256 of the ends and the kind: the same key from every writer, so two that both
+        miss in the UPSERT of ``create_edges_if_absent`` collide on the primary key (1210) and the loser is retried. Edges written
+        before keep their random keys and are matched by their ends, so nothing existing is touched."""
+        return "u1-" + hashlib.sha256(f"{kind}|{from_ref}|{to_ref}".encode()).hexdigest()[:32]
+
+    def _keyed(self, collection: str, edges: list[dict]) -> list[dict]:
+        """``edges`` (ArangoDB format) with the deterministic key on each new membership or hierarchy edge that names none, so that any two
+        writers that create the same edge (a sync, a backfill, two replicas) collide on the primary key instead of both inserting. The key
+        kind is the collection for membership and the relationship type for hierarchy, which is what the repository backfill derives too.
+        An edge that exists is matched by its ends and keeps its key; links (``recordLinks``) and every other collection are untouched."""
+        if collection not in (CollectionNames.BELONGS_TO.value, CollectionNames.NODE_RELATIONS.value):
+            return edges
+        keyed = []
+        for edge in edges:
+            if "_key" in edge or "_from" not in edge or "_to" not in edge or (collection == CollectionNames.NODE_RELATIONS.value and self._is_link(edge)):
+                keyed.append(edge)
+                continue
+            kind = collection if collection == CollectionNames.BELONGS_TO.value else (edge.get("relationshipType") or collection)
+            keyed.append({**edge, "_key": self.deterministic_edge_key(edge["_from"], edge["_to"], kind)})
+        return keyed
+
     async def create_edges_if_absent(
         self,
         edges: list[dict],
@@ -4910,7 +4959,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if not edges:
                 return 0 if count_created else None
 
-            arango_edges = self._translate_edges_to_arango(edges)
+            arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
+
             query = f"""
             FOR edge IN @edges
                 UPSERT {{ _from: edge._from, _to: edge._to }}
@@ -4919,7 +4969,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 IN @@collection
                 {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else ""}
             """
-            done = await self._run_under_app_lock(query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction)
+            done = await self._retry_clashes(
+                lambda: self._run_under_app_lock(query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction),
+                transaction,
+            )
             made = _created_ends(done, collection) if report else []
             return len(made) if count_created else None
 
@@ -4946,11 +4999,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         async def write() -> list:
             return await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=txn)
 
+        return await self._retry_clashes(write, txn)
+
+    async def _retry_clashes(self, write: Callable[[], Awaitable[_T]], txn: str | None) -> _T:
+        """Run an idempotent single write that two writers can both attempt: errorNum 1200 (a write conflict) is retried with backoff and
+        errorNum 1210 (the other writer's insert of the same key or unique value) runs once more, so the UPSERT matches what that writer
+        created. Inside a caller's transaction a retry cannot see the other writer's edge, and the server reports that clash as a 1200 write
+        conflict the caller reruns, so both are raised at once."""
         try:
             return await self._retry_write_conflicts(write, txn)
         except ArangoQueryError as exc:
-            # Inside a transaction a retry cannot see the other writer's edge, and
-            # the server reports that clash as a 1200 write conflict the caller reruns.
             if exc.error_num != ARANGO_UNIQUE_CONSTRAINT_VIOLATED or txn is not None:
                 raise
             return await self._retry_write_conflicts(write, txn)
@@ -9169,6 +9227,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f" AND other.{field} == e.{field}"
                 for field in STUB_EDGE_IDENTITY_FIELDS.get(collection, ())
             )
+            # A membership edge the merge writes carries the key every writer gives it (see ``deterministic_edge_key``).
+            edge_key = (
+                ", _key: " + self._AQL_EDGE_KEY.format(kind='"belongsTo"', f="newFrom", t="newTo")
+                if collection == CollectionNames.BELONGS_TO.value else ""
+            )
             query = f"""
             FOR e IN {collection}
                 FILTER e._from == @stub_id OR e._to == @stub_id
@@ -9182,7 +9245,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         RETURN 1
                 )
                 FILTER exists == null
-                INSERT MERGE(UNSET(e, "_id", "_key", "_rev"), {{_from: newFrom, _to: newTo}})
+                INSERT MERGE(UNSET(e, "_id", "_key", "_rev"), {{_from: newFrom, _to: newTo{edge_key}}})
                     INTO {collection}
                 RETURN 1
             """

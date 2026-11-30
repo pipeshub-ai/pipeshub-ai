@@ -1,6 +1,6 @@
 """``get_app_user_links`` against a real Neo4j and a real ArangoDB.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d
 Run: pytest tests/integration/graph_db/test_app_user_links.py -m integration
 
 The links are what a sync reads to find the users whose connector access it may withdraw. An account with
