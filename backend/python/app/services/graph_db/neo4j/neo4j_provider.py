@@ -944,11 +944,16 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
+_PARKED_FLAG_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, parkedWhileOff, id)"
 _PARKED_WALK_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, reason, id)"
 # Keyset pages of ``get_documents_paginated`` (label, filter fields in order) -> (index, hint) whose index ends with the key.
 _KEYSET_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("Record", ("connectorId", "indexingStatus", "reason")): (
         "record_parked_while_off", _PARKED_WALK_HINT),
+    # The same walk once it filters on the flag (the reads are rewritten, see ``_parked_flag_in_use``): held by a hint, since with stale
+    # statistics the planner took Record(connectorId, id) and sorted the connector's records.
+    ("Record", ("connectorId", "indexingStatus", "parkedWhileOff")): ("record_parked_flag", _PARKED_FLAG_HINT),
+    ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "orgId")): ("record_parked_flag", _PARKED_FLAG_HINT),
 }
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
@@ -1061,6 +1066,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _STAGE_STATE_STALE_INDEX: ("StageState", ("status", "updatedAtMs")),
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
+    "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
 }
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
@@ -17517,7 +17523,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return 0
         coll = CollectionNames.RECORDS.value
         self.validator.validate_node_update(coll, dict(fields))
-        fields = _owned(fields)
+        fields = with_parked_flag(_owned(fields))
         label = collection_to_label(coll)
         rows = await self.client.execute_query(
             f"""

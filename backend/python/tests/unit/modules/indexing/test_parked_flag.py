@@ -6,6 +6,7 @@ invisible to the turn-on re-queue and the stranded-record sweeps. The static tes
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from app.modules.indexing.record_diagnostics import (
     with_parked_flag,
 )
 from app.utils.user_errors import CONNECTOR_OFF
+from tests.support import app_tree
 
 APP = Path(__file__).resolve().parents[4] / "app"
 OFF = ProgressStatus.AUTO_INDEX_OFF.value
@@ -31,7 +33,7 @@ OFF = ProgressStatus.AUTO_INDEX_OFF.value
 EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
     ("indexing_main.py", "process_single_record"): ("W", 1),                              # update_recovery_status dict
     ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors"): ("W", 1),      # update_node dict
-    ("indexing_main.py", "_pages_parked_while_off"): ("R", 1),                            # the walk's filter (the review's sixth "writer")
+    ("indexing_main.py", "_parked_while_off_filters"): ("R", 1),                          # the walk's filter (the review's sixth "writer")
     ("indexing_main.py", "_expire"): ("R", 1),                                            # compares the stored reason
     ("modules/indexing/connector_off_events.py", "connector_off_updates"): ("W", 1),
     ("services/messaging/kafka/handlers/entity.py", "<module>"): ("R", 1),                # _PARKED_WHILE_OFF: the re-queue filter and its expected value
@@ -46,11 +48,11 @@ WRITER_SITES = sum(n for kind, n in EXPECTED.values() if kind == "W")
 MESSAGE = CONNECTOR_OFF
 
 
-def _references(path: Path) -> dict[str, int]:
-    """References to the reason in one file by enclosing function. Aliases (``import CONNECTOR_OFF as X``), attributes
+def _references_in(text: str) -> dict[str, int]:
+    """References to the reason in one file's text by enclosing function. Aliases (``import CONNECTOR_OFF as X``), attributes
     (``user_errors.CONNECTOR_OFF``), ``getattr(m, "CONNECTOR_OFF")``, the name as text, and the message itself all count, so a variable,
     a subscript assignment or a second write in a listed function changes a count."""
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    tree = ast.parse(text)
     aliases = {"CONNECTOR_OFF"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -73,17 +75,36 @@ def _references(path: Path) -> dict[str, int]:
     return counts
 
 
-def test_every_reference_to_the_turn_off_reason_is_accounted_for_by_function_and_count() -> None:
+def _references(path: Path) -> dict[str, int]:
+    return _references_in(path.read_text(encoding="utf-8-sig"))
+
+
+@functools.lru_cache(maxsize=1)
+def _scan() -> tuple[dict[tuple[str, str], int], list[str]]:
+    """One pass over the tree's cached sources (``tests/support/app_tree``): the references by (file, function), and the files that star-import
+    the reason's module. A file is parsed only when its text can hold one (a substring test first), so the pass costs a few files, not 2,250."""
     found: dict[tuple[str, str], int] = {}
-    for path in APP.rglob("*.py"):
+    stars: list[str] = []
+    for path, text in app_tree.sources(APP):
         rel = str(path.relative_to(APP))
         if rel.startswith("telemetry") or rel == "utils/user_errors.py":
             continue
-        text = path.read_text()
-        if "CONNECTOR_OFF" not in text and MESSAGE not in text:
+        holds_reason = "CONNECTOR_OFF" in text or MESSAGE in text
+        holds_star = "import *" in text and "user_errors" in text
+        if not (holds_reason or holds_star):
             continue
-        for fn, n in _references(path).items():
-            found[(rel, fn)] = n
+        if holds_reason:
+            for fn, n in _references_in(text).items():
+                found[(rel, fn)] = n
+        if holds_star and any(
+            isinstance(n, ast.ImportFrom) and n.module == "app.utils.user_errors" and any(a.name == "*" for a in n.names) for n in ast.walk(ast.parse(text))
+        ):
+            stars.append(rel)
+    return found, stars
+
+
+def test_every_reference_to_the_turn_off_reason_is_accounted_for_by_function_and_count() -> None:
+    found, _ = _scan()
     expected = {key: n for key, (_kind, n) in EXPECTED.items()}
     assert found == expected, (
         "a reference to CONNECTOR_OFF that is not listed, or a changed count. A writer must set the flag "
@@ -92,12 +113,7 @@ def test_every_reference_to_the_turn_off_reason_is_accounted_for_by_function_and
 
 
 def test_a_star_import_of_the_reason_module_is_not_used_to_hide_a_writer() -> None:
-    offenders = [
-        str(path.relative_to(APP)) for path in APP.rglob("*.py")
-        if any(isinstance(n, ast.ImportFrom) and n.module == "app.utils.user_errors" and any(a.name == "*" for a in n.names)
-               for n in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))))
-    ]
-    assert offenders == []
+    assert _scan()[1] == []
 
 
 def test_the_guard_sees_the_forms_that_slipped_past_the_first_one(tmp_path: Path) -> None:

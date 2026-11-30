@@ -5,6 +5,7 @@ the review's R-2 and R-4), and the flag is a Neo4j index key only.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import uuid
@@ -67,9 +68,15 @@ async def indexes(p: Neo4jProvider) -> dict[str, str]:
 
 
 async def settle(p: Neo4jProvider) -> None:
-    """What a store that has been up for a while has and a bulk load has not yet: statistics for the planner."""
+    """What a store that has been up for a while has and a bulk load has not yet: statistics for the planner. Resampling is only scheduled by
+    the procedures, so the indexes the cases read are resampled by name and the call waits for the sampler before the plan caches are cleared.
+    (The parked walk no longer depends on it: its statement carries a hint.)"""
     await p.client.execute_query("CALL db.awaitIndexes(120)")
+    names = await p.client.execute_query("SHOW INDEXES YIELD name, labelsOrTypes WHERE any(l IN labelsOrTypes WHERE l IN ['Block', 'Record']) RETURN name")
+    for row in names:
+        await p.client.execute_query("CALL db.resampleIndex($name)", parameters={"name": row["name"]})
     await p.client.execute_query("CALL db.resampleOutdatedIndexes()")
+    await asyncio.sleep(3)
     await p.client.execute_query("CALL db.clearQueryCaches()")
 
 
@@ -282,6 +289,7 @@ async def test_the_parked_walk_filters_on_the_flag_once_the_fleet_is_clean_and_t
                     sort_field="_key", raise_on_error=True, after_key="p0100-" + run)
         hits, ops, plan = await cap.profile("MATCH (n:Record)")
         assert not (SCANS & set(ops)) and "Record(connectorId, indexingStatus, parkedWhileOff, id)" in plan, plan
+        assert "USING INDEX SEEK" in cap.statements[-1][0], "the walk's statement carries the hint"
         assert hits < 1500, hits       # 100 rows and their properties; the 20,000 failed rows are not read
         # the flag index holds only the parked rows: the 20,000 failed ones are in none of its entries
         rows = await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff IS NOT NULL RETURN count(n) AS c", parameters={"r": run})
@@ -406,3 +414,20 @@ async def test_a_drop_that_fails_is_logged_and_the_rest_of_the_start_and_the_oth
         neo.client.execute_query = real
     assert "block_org_qualified_name" not in dropped and len(dropped) == len(OLD) - 1
     assert "block_org_qualified_name" in await indexes(neo)
+
+
+async def test_a_parked_record_read_back_has_no_flag_and_its_document_writes_back_under_strict_validation(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector, key = f"org-{run}", f"conn-{run}", f"p-{run}"
+    await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(key, org, connector, OFF, run, reason=CONNECTOR_OFF, parkedWhileOff=True)})
+    try:
+        with for_org(org, job="test"):
+            document = await neo.get_document(key, "records")
+            assert document is not None and "parkedWhileOff" not in document
+            assert await flag_of(neo, key) is True, "the stored node still carries it"
+            document.pop("runTag")          # the cleanup tag of this test, not a record property
+            document["recordName"] = "renamed"
+            await neo.batch_upsert_nodes([document], "records")
+            assert await flag_of(neo, key) is True
+    finally:
+        await neo.client.execute_query("MATCH (n:Record {runTag: $r}) DETACH DELETE n", parameters={"r": run})
