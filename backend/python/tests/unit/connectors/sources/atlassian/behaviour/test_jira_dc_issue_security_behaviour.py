@@ -33,6 +33,7 @@ from test_jira_dc_sync_behaviour import (
 )
 
 from app.config.constants.arangodb import AccessRule
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.atlassian.jira_data_center.connector import (
     JiraDataCenterConnector,
 )
@@ -585,6 +586,44 @@ class TestFailClosed:
         serve_scheme(jira, {SECRET: [ALICE]})
         await sync(connector, jql_search, recent=[])
         assert all(readers(db, i) == {("USER", "alice@example.com")} for i in ("2", "3", "4"))
+
+    @pytest.mark.parametrize("signed_in", [False, True])
+    async def test_a_viewers_read_answered_401_stops_a_dead_sign_in_and_keeps_the_issue_as_stored(
+        self, jira, db, store, jql_search, signed_in,
+    ) -> None:
+        """Data Center answers 401 both for a dead sign-in and for a permission the account lacks. A sign-in revoked
+        mid-sync stops the run and keeps a stored, unchanged issue as stored; with the sign-in confirmed the 401 is a
+        permission, and the issue closes as on a refusal."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        secured = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(secured)
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[secured])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+        stored_rule = db.records["2"].access_rule
+
+        revoked: list[bool] = []
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            revoked.append(True)  # the token is revoked from this read on
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if revoked and not signed_in:
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        if signed_in:
+            await sync(connector, jql_search, recent=[])
+            assert db.records["2"].access_rule == AccessRule.RESTRICTED and readers(db, "2") == set()
+            return
+        with pytest.raises(ReconnectRequiredError):
+            await sync(connector, jql_search, recent=[])
+        assert db.records["2"].access_rule == stored_rule and readers(db, "2") == {("USER", "alice@example.com")}
+        assert any("reconnected" in n["title"] for n in notes.sent)
 
     async def test_an_account_refused_the_scheme_hides_secured_issues_and_names_the_permission(
         self, jira, db, store, jql_search,

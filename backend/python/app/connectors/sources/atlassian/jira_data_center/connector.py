@@ -4059,9 +4059,9 @@ class JiraDataCenterConnector(BaseConnector):
     ) -> list[Permission]:
         """Grant a leveled issue to exactly the synced users Jira lists as able to browse it: their own grants, inheriting
         nothing, since a reader need not read its project or its parent (a Browse holder such as its reporter). OPEN, as
-        a grant alone admits there. A read that fails for now (5xx, 429, no answer) keeps the rule and grants of
-        ``stored``, the stored issue when Jira did not change it. Any other failed read leaves it RESTRICTED with no
-        grant (no one) until the next sync."""
+        a grant alone admits there. A read that fails for now (5xx, 429, no answer, a 401 with the sign-in not confirmed)
+        keeps the rule and grants of ``stored``, the stored issue when Jira did not change it; a 401 with the sign-in dead
+        stops the run. Any other failed read leaves it RESTRICTED with no grant (no one) until the next sync."""
         record.inherit_permissions, record.rewrite_permissions, record.inherit_permissions_from_group = False, True, False
         record.access_rule = AccessRule.RESTRICTED
         directory = self._grant_directory(users)
@@ -4077,8 +4077,10 @@ class JiraDataCenterConnector(BaseConnector):
         if viewers is None:
             if status == HttpStatusCode.FORBIDDEN.value:
                 self._unreadable_security[project_key] = UNREADABLE_VIEWERS_PERMISSION
-            elif stored is not None and http_status_is_transient(status):
-                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes.
+            elif stored is not None and (http_status_is_transient(status) or (
+                    status == HttpStatusCode.UNAUTHORIZED.value and not await self._stop_if_signed_out())):
+                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes. A 401
+                # stops the run when the sign-in is dead, and closes only when Jira confirms the sign-in (a permission).
                 self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); "
                                     "it keeps what is stored")
                 record.access_rule, record.rewrite_permissions = stored.access_rule, False
@@ -5924,6 +5926,8 @@ class JiraDataCenterConnector(BaseConnector):
                         all_records.extend(attachment_records)
                 except Exception as e:
                     self.logger.error(f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
+            except ReconnectRequiredError:
+                raise  # a dead sign-in stops the run: nothing written, nothing given up on
             except Exception as e:
                 if isinstance(issue, dict) and (failed_id := str(issue.get("id") or "")):
                     self._issues_not_written.add(failed_id)
