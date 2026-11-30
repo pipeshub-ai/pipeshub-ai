@@ -150,9 +150,11 @@ def test_the_traps_bite_a_checkout_of_the_same_repository_gives_other_bytes(tmp_
         ["git", f"--git-dir={served.bare}", "for-each-ref", "--count=1", "--format=%(objectname)", "refs/heads"],
         capture_output=True, check=True, env=env, text=True,
     ).stdout.strip()
-    archive = subprocess.run(
-        ["git", f"--git-dir={served.bare}", "archive", "--format=tar", commit], capture_output=True, check=True, env=env,
-    ).stdout
+    done = subprocess.run(
+        ["git", f"--git-dir={served.bare}", "archive", "--format=tar", commit], capture_output=True, check=False, env=env,
+    )
+    assert done.returncode == 0, f"git archive exited {done.returncode}: {done.stderr.decode(errors='replace')}"  # the cause, in the log
+    archive = done.stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         assert "ignored.txt" not in tar.getnames(), "export-ignore acts on archives"
         member = tar.extractfile("subst.txt")
@@ -187,10 +189,27 @@ async def test_bytes_that_do_not_hash_to_their_sha_are_a_miss_never_served(serve
         (loose / forged[2:]).write_bytes(zlib.compress(b"blob 5\0hello"))
         raw = subprocess.run(
             ["git", f"--git-dir={cache.content_dir(KEY)}", "cat-file", "blob", forged],
-            capture_output=True, check=False, env={"PATH": os.environ["PATH"]},
+            capture_output=True, check=False, env=isolated_git_env(),
         )
         assert raw.stdout == b"hello", "the control: git itself serves the forged object"
         assert await cache.read_blob(KEY, forged) is None, "the cache served bytes that do not hash to the requested sha"
         assert await cache.read_blob(KEY, served.shas["crlf.html"]) == FILES["crlf.html"], "and the server still works"
+    finally:
+        await cache.close()
+
+
+async def test_the_same_chunk_fetched_for_two_records_keeps_both_ids_in_the_pack_manifest(served: Served) -> None:
+    """Review thread, at its call site: the same wants fetched again (same objects, same pack) for a second record must leave both
+    ids in the manifest: the pack is not unused while the first record has not finished."""
+    cache = served.cache()
+    try:
+        sha = served.shas["crlf.html"]
+        plan = served.plan(["crlf.html"])
+        first = await cache.fetch_chunk(KEY, plan, stop=Never(), budget=BUDGET, members={sha: ["rec-old"]})
+        second = await cache.fetch_chunk(KEY, plan, stop=Never(), budget=BUDGET, members={sha: ["rec-new"]})
+        assert first.failure is None and second.failure is None
+        assert set(first.packs) & set(second.packs), "the premise: the second fetch produced the same pack"
+        ids = {r for pack in cache.pack_members(KEY) for r in pack.record_ids}
+        assert ids == {"rec-old", "rec-new"}, ids
     finally:
         await cache.close()

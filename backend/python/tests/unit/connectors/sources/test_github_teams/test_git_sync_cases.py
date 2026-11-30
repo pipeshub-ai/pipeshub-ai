@@ -1049,3 +1049,57 @@ async def test_the_fetches_report_to_the_sync_so_a_finished_fetch_eases_the_rais
     g._stall_factor["chunk"] = 4.0
     g.content._observer(FetchObservation("chunk", 10, 10, 1.0, 0.1))
     assert g._stall_factor["chunk"] == 2.0, "a finished chunk fetch did not reach the sync's learning"
+
+
+async def test_a_small_delta_that_is_still_too_large_for_its_repository_falls_back_to_a_full_walk(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A delta smaller than one batch (250 changes in a 300-path repository) is judged too: the cutoff is also checked on the last,
+    partial batch, not only when a batch fills."""
+    from app.connectors.core.base.content_cache.source_choice import DeltaRates
+
+    repos, _ = rig.repos()
+    g = repos.git
+    assert git_sync.DELTA_BATCH > 250
+    g._delta_rates = lambda: DeltaRates(delta_per_path_s=2.0, full_listing_s=0.0, full_per_path_s=1.0)  # type: ignore[method-assign]
+    assert await g._stream_delta(diff_n(250), total=300) is None, "250 changes of 300 paths were taken as a delta"
+    assert await g._stream_delta(diff_n(100), total=300) is not None, "the control: 100 changes of 300 stay a delta"
+
+
+async def test_a_stop_between_the_listing_and_the_content_fetch_applies_no_upsert(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``delta_content`` answers STOPPED: ``_incremental_sync`` returns False and writes none of the changed files."""
+    repos, _ = rig.repos()
+    sha = "c" * 40
+
+    async def delta(self: object, repo: object, a: str, b: str) -> object:
+        return {}, {"new.py": sha}, {}
+
+    async def content(self: object, repo: object, upserts: object, head: str) -> object:
+        return git_sync.STOPPED
+
+    upserted: list[object] = []
+
+    async def upsert(*a: object, **k: object) -> bool:
+        upserted.append(a)
+        return True
+
+    monkeypatch.setattr(git_sync.GitSync, "delta", delta)
+    monkeypatch.setattr(git_sync.GitSync, "delta_content", content)
+    monkeypatch.setattr(repos, "_upsert_code_files", upsert)
+    assert await repos._incremental_sync(rig.source.repo(), "a" * 40, rig.source.head()) is False
+    assert not upserted, "the changed files were applied after the stop"
+
+
+async def test_delta_content_answers_stopped_when_the_stop_arrives_during_the_content_fetch(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``delta_content`` itself: a stop raised while its steps are consumed is ``STOPPED``, not ``None`` (None is REST)."""
+    repos, _ = rig.repos()
+    g = repos.git
+
+    async def git_is_cheaper(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(source=SimpleNamespace(value="git"))
+
+    async def stopped(*_a: object, **_k: object) -> None:
+        raise git_sync.FetchStopped(git_sync.StopReason.EVENT)
+
+    monkeypatch.setattr(g, "_price", git_is_cheaper)
+    monkeypatch.setattr(g, "_gate", stopped)
+    blob = git("rev-parse", "HEAD:" + git("ls-tree", "-r", "--name-only", "HEAD", cwd=rig.source.seed).split("\n")[0], cwd=rig.source.seed).strip()
+    assert await g.delta_content(rig.source.repo(), {"f.py": blob}, rig.source.head()) is git_sync.STOPPED
