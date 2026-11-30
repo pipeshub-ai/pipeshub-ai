@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMPOSE_DIR = REPO_ROOT / "deployment" / "docker-compose"
+COMPOSE_DIR = REPO_ROOT / "deployment" / "docker-compose" / "integration"
 
 
 def graph_service() -> str:

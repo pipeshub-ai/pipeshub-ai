@@ -101,7 +101,7 @@ jobs:
 
       - name: Build the stack
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml build
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -118,15 +118,15 @@ jobs:
 
       - name: Start services
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml up -d
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml up -d
 
       - name: Pull the Ollama models
         working-directory: deployment/docker-compose
         run: |
           for model in "$TEST_OLLAMA_LLM_MODEL" "$TEST_OLLAMA_EMBEDDING_MODEL"; do
-            timeout 900 docker compose -f docker-compose.integration.neo4j.yml exec -T ollama ollama pull "$model"
+            timeout 900 docker compose -f integration/docker-compose.integration.neo4j.yml exec -T ollama ollama pull "$model"
           done
-          docker compose -f docker-compose.integration.neo4j.yml exec -T ollama ollama list
+          docker compose -f integration/docker-compose.integration.neo4j.yml exec -T ollama ollama list
 
       - name: Wait for the stack
         run: |
@@ -183,15 +183,15 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs
-          for svc in $(docker compose -f docker-compose.integration.neo4j.yml config --services); do
-            docker compose -f docker-compose.integration.neo4j.yml logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f integration/docker-compose.integration.neo4j.yml config --services); do
+            docker compose -f integration/docker-compose.integration.neo4j.yml logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/${svc}.log" 2>&1 || true
           done
 
       - name: Tear down services
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml down -v
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml down -v
 
       - name: Upload reports artifact
         if: always()

@@ -16,7 +16,7 @@ database settings in its [environment variables](../../README.md#environment-var
 
 ```bash
 cd deployment/docker-compose
-docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.bookstack-sim.yml up -d
+docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.bookstack-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/bookstack_sim.env; set +a
 pytest -m bookstack_sim -v
