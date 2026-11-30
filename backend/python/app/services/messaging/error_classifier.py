@@ -221,6 +221,27 @@ def is_expected_outcome(exc: BaseException | None) -> bool:
     return is_source_refusal(exc) or is_record_deleted(exc) or bool(getattr(exc, "expected_outcome", False))
 
 
+def is_budget_refusal(exc: BaseException) -> bool:
+    """Whether the model gateway refused a call in ``exc``'s chain for budget (HTTP 402, or another status by gateway
+    version). Read from each link's own response, or from the flattened text a wrapper kept of it
+    (``VectorStoreError.details``)."""
+    from app.services.model_identity.errors import (
+        GatewayPolicyKind,
+        classify_gateway_text,
+        policy_error_from_exception,
+    )
+
+    hit = policy_error_from_exception(exc)
+    if hit is None:
+        for link in _iter_exception_chain(exc):  # type: ignore[arg-type]
+            details = getattr(link, "details", None)
+            text = details.get("error") if isinstance(details, dict) else None
+            hit = classify_gateway_text(text) if isinstance(text, str) else None
+            if hit is not None:
+                break
+    return hit is not None and hit.kind is GatewayPolicyKind.BUDGET
+
+
 def _classify_aiohttp_transport_error(exc: Exception) -> Optional[str]:
     """Return TRANSIENT if exc is an aiohttp transport-layer error.
     
@@ -338,6 +359,12 @@ class MessageErrorClassifier:
         # 0a3. The records schema was narrower than this process's and the transaction was aborted with nothing kept:
         # the next delivery finds the schema wide. Its root is the store's 400, which would otherwise read as terminal.
         if any(isinstance(chain_exc, RecordSchemaNarrowError) for chain_exc in chain):
+            return MessageErrorType.TRANSIENT
+
+        # 0a4. The model gateway refused for budget (HTTP 402, or another status by version). The budget resets or is
+        # raised, so the job waits and is retried with back-off; it is not the document's fault, and wrapping it in a
+        # store or extraction error must not change that.
+        if is_budget_refusal(exc):
             return MessageErrorType.TRANSIENT
 
         # 0b. Scan full chain for aiohttp transport errors before HTTP status rules.

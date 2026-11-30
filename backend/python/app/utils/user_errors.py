@@ -414,6 +414,11 @@ def _ai_messages(model: str) -> dict[str, str]:
             "An admin can add credit with the provider or choose another model in "
             "Workspace → AI Models, then Reindex the file."
         ),
+        "budget_exceeded": (
+            f"The {model}'s usage limit has been reached, so this file wasn't indexed. It is tried "
+            "again on its own; an admin can raise the limit or choose another model in "
+            "Workspace → AI Models."
+        ),
         "auth_error": (
             f"The {model} rejected PipesHub's API key, so this file wasn't indexed. An "
             "admin can update the key in Workspace → AI Models, then Reindex the file."

@@ -24,7 +24,11 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
@@ -180,6 +184,10 @@ def _classify_link(link: BaseException) -> str | None:
         or isinstance(link, _types("anthropic", "AuthenticationError", "PermissionDeniedError"))
     ):
         return "misconfigured"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link):
+        return "rate_limited"
     status = extract_status_code(link)  # type: ignore[arg-type]
     error_code = getattr(link, "error_code", None)
     if isinstance(error_code, str) and error_code:

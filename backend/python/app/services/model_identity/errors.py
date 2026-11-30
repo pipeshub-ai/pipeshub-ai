@@ -30,7 +30,7 @@ BUDGET_EXCEEDED_CODE = "budget_exceeded"
 MODEL_ACCESS_DENIED_CODE = "model_access_denied"
 
 _BUDGET_TYPES = frozenset({"budget_exceeded"})
-_BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget")
+_BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget", "budget exceeded:")
 _MODEL_ACCESS_TYPE_SUFFIX = "model_access_denied"
 _MODEL_ACCESS_PHRASES = (
     "not allowed to access model",
@@ -38,6 +38,9 @@ _MODEL_ACCESS_PHRASES = (
     "does not have access to model",
 )
 _ERROR_CODE_RE = re.compile(r"Error code:\s*(\d+)\s*-\s*", re.IGNORECASE)
+# An SDK that flattens the response into its message without the OpenAI prefix: the Gemini SDK ("402 None. {...}"),
+# LiteLLM ("litellm.APIError: {...}"). The status, when there is one, opens the message or the body.
+_LEADING_STATUS_RE = re.compile(r"(?<![\w.])([1-5]\d\d)\b(?=[^{]{0,40}\{)")
 _MAX_RETRY_AFTER_SECONDS = 3600.0
 
 
@@ -162,6 +165,9 @@ def policy_error_from_exception(exc: BaseException) -> GatewayPolicyError | None
             return current
         status = getattr(current, "status_code", None)
         body = getattr(current, "body", None)
+        if status is None and isinstance(getattr(current, "code", None), int):
+            # google.genai's APIError: the HTTP status is ``code`` and the response body is ``details``.
+            status, body = current.code, getattr(current, "details", None)
         response = getattr(current, "response", None)
         headers = getattr(response, "headers", None)
         if isinstance(status, int) and body is not None:
@@ -177,13 +183,21 @@ def policy_error_from_exception(exc: BaseException) -> GatewayPolicyError | None
 def classify_gateway_text(message: str) -> GatewayPolicyError | None:
     """Classify an error already flattened to a string."""
     match = _ERROR_CODE_RE.search(message)
-    if match is None:
-        return None
     # SDKs append hints ("For troubleshooting, visit ...") after the body.
-    start, end = message.find("{", match.end()), message.rfind("}")
+    start, end = message.find("{", match.end() if match else 0), message.rfind("}")
     if start < 0 or end < start:
         return None
-    return classify_gateway_error(int(match.group(1)), message[start : end + 1])
+    if match is not None:
+        status: int | None = int(match.group(1))
+    else:
+        # Without the OpenAI prefix only the body decides, and only a policy refusal is read: a bare 429 with some
+        # braces in its text is left to the callers that know the status.
+        leading = _LEADING_STATUS_RE.search(message[: start + 1])
+        status = int(leading.group(1)) if leading else None
+    hit = classify_gateway_error(status, message[start : end + 1])
+    if hit is not None and match is None and hit.kind is GatewayPolicyKind.RATE_LIMIT:
+        return None
+    return hit
 
 
 def classify_for_user(message: str) -> tuple[str, str] | None:

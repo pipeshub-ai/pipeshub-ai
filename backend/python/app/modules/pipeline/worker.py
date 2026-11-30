@@ -12,6 +12,7 @@ FAILED a terminal error that dead-letters the job.
 import asyncio
 import logging
 import os
+import random
 import socket
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -59,6 +60,7 @@ from app.services.messaging.config import (
     compute_retry_backoff_seconds,
 )
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
@@ -108,6 +110,24 @@ class StageWaitsForPrecision(StagePaused):
     """
 
     pauses_consumer = False
+
+
+class StageWaitsForBudget(StagePaused):
+    """The model gateway refused a call of the stage for budget (HTTP 402).
+
+    The budget is raised or resets, so the job is parked and comes back later, with no delivery attempt counted and no
+    count toward the delivery backstop: it is never dead-lettered for a refusal that has nothing to do with it. Only
+    this message waits; jobs that call no refused model keep flowing.
+    """
+
+    pauses_consumer = False
+
+
+# How long a job refused for budget waits before it is delivered again: five minutes, spread by up to 20 % so a refused
+# stage does not come back all at once. Each return costs one refused call, so a budget that stays spent for a day costs
+# a job about 290 of them.
+BUDGET_REFUSAL_DELAY_S = 300.0
+_BUDGET_REFUSAL_JITTER = 0.2
 
 
 class StageInBackoff(StagePaused):
@@ -194,6 +214,11 @@ class StageJobHandler:
             # A flip of the weight precision may sit under any wrapper the stage put around it.
             flip = precision_flip_in(exc)
             if flip is None:
+                if is_budget_refusal(exc):
+                    delay = BUDGET_REFUSAL_DELAY_S * (1.0 + random.uniform(0.0, _BUDGET_REFUSAL_JITTER))
+                    raise StageWaitsForBudget(
+                        f"The model gateway refused for budget: {type(exc).__name__}", delay_s=delay
+                    ) from exc
                 raise
             raise StageWaitsForPrecision(str(flip), delay_s=flip.delay_s) from exc
         # The consumer releases the job's permit on INDEXING_COMPLETE; nothing held a parse slot.

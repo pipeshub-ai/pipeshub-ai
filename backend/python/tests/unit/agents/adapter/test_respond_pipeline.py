@@ -602,3 +602,24 @@ class TestCancelledPath:
 
         assert result["status"] == "stopped"
         assert "reasoning" in result
+
+
+class TestBudgetRefusal:
+    async def test_a_gateway_402_budget_refusal_answers_with_the_usage_limit_not_a_generic_failure(self) -> None:
+        """The Gemini SDK flattens the gateway's top-level body into ``402 None. {...}`` (no ``Error code:``)."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: LangChain transport error (complete): 402 None. {'type': 'budget_exceeded', "
+                "'message': 'model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars'}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "budget_exceeded"
+        assert "usage limit" in result["answer"]
+        assert result["answer"] != _USER_MESSAGES["unknown"]
