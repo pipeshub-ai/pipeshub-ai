@@ -202,24 +202,68 @@ async def test_percentiles_come_from_the_histogram() -> None:
 
 
 async def test_overhead_is_under_50_us_per_call(monkeypatch: pytest.MonkeyPatch) -> None:  # T6
-    """CPU of the calling thread (collector paused), not the host's clock: a busy gate host moves a wall-clock reading, not this."""
+    """The thread's CPU per call with the metrics on against off, in rounds that alternate the two. Noise only ever adds time, so the
+    smallest reading of each configuration is the least disturbed one; the budget is on their difference."""
     async def noop() -> list:
         return []
 
     provider = Provider(FakeGraphClient(noop))
-    n = 10_000
+    n, rounds = 2_000, 9
 
     async def spent() -> float:
         with thread_cpu() as cpu:
             for _ in range(n):
                 await provider.get_widget("w")
-        return cpu.seconds
+        return cpu.seconds / n * 1e6
 
     await spent()  # the statement-name cache
-    on = await spent()
-    monkeypatch.setenv("GRAPH_CALL_METRICS", "off")
-    off = await spent()
-    assert (on - off) / n * 1e6 <= 50
+    on: list[float] = []
+    off: list[float] = []
+    for _ in range(rounds):
+        monkeypatch.delenv("GRAPH_CALL_METRICS", raising=False)
+        on.append(await spent())
+        monkeypatch.setenv("GRAPH_CALL_METRICS", "off")
+        off.append(await spent())
+    overhead = min(on) - min(off)
+    assert overhead <= 50, f"{overhead:.1f} us per call (on {sorted(on)}, off {sorted(off)})"
+
+
+async def test_the_measured_path_takes_no_lock_and_does_no_io_per_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deterministic, whatever the host: with the sink off, one measured call takes the registry lock once (to add its figures, as the
+    health snapshot reads them) and never the sink's, starts no thread and opens no file."""
+    import builtins
+    import threading
+
+    async def noop() -> list:
+        return []
+
+    provider = Provider(FakeGraphClient(noop))
+    await provider.get_widget("w")      # the statement-name cache
+    taken: list[str] = []
+
+    class Counting:
+        def __init__(self, name: str, inner: object) -> None:
+            self.name, self.inner = name, inner
+
+        def __enter__(self) -> object:
+            taken.append(self.name)
+            return self.inner.__enter__()  # type: ignore[attr-defined]
+
+        def __exit__(self, *exc: object) -> object:
+            return self.inner.__exit__(*exc)  # type: ignore[attr-defined]
+
+    reg = gcm._REGISTRY
+    monkeypatch.setattr(reg, "_lock", Counting("registry", reg._lock))
+    monkeypatch.setattr(reg, "_sink_lock", Counting("sink", reg._sink_lock))
+    monkeypatch.setattr(reg, "_sink_start_lock", Counting("start", reg._sink_start_lock))
+    opened: list[object] = []
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda *a, **k: (opened.append(a), real_open(*a, **k))[1])
+    threads = threading.active_count()
+
+    await provider.get_widget("w")
+
+    assert taken == ["registry"] and not opened and threading.active_count() == threads
 
 
 @pytest.mark.parametrize("value", ["inf", "-5", "nan", "abc", "1e400", "0"])
