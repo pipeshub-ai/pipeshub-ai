@@ -143,10 +143,11 @@ class TestDecision:
         assert await decide_knowledge_graph_policy(state) is first
         assert settings.reads == 1
 
-    async def test_an_unreadable_store_answers_the_defaults(self) -> None:
+    async def test_an_unreadable_store_keeps_people_and_companies_off(self) -> None:
+        # An org may have turned people and companies off: a failed read must not bring them back.
         state: dict[str, Any] = {"config_service": _Settings(_flags(False, True), fail=True)}
         policy = await decide_knowledge_graph_policy(state)
-        assert policy.mode is KnowledgeGraphMode.FULL
+        assert policy.mode is KnowledgeGraphMode.TAXONOMY
         assert policy.named_entities is False
 
     async def test_it_is_logged_once_with_the_conversation_and_no_content(
