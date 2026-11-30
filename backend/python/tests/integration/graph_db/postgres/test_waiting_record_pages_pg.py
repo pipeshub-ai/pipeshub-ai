@@ -73,3 +73,36 @@ async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_loa
         assert ordered["due"] <= 2000, f"the due seek read {ordered['due']} buffers (as called: {plain})"
     finally:
         await restore_autovacuum(world)
+
+
+async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connector(world) -> None:  # noqa: ANN001, F811
+    """The cursor of a seek carries a lower bound on the clock, so the index starts at the cursor: a page deep into a connector's due rows reads as little as the first."""
+    import json
+    import os
+    import time
+
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres.records import _ordered_by_the_index
+
+    c = world.connector("deep")
+    now = int(time.time() * 1000)
+    n = int(os.environ.get("WAITING_DEPTH_ROWS", "20000"))
+    base = now - 10 * 86_400_000
+    docs = [record_doc(world.key(f"q{i:06d}"), world.org, c, "QUEUED", queuedAtTimestamp=base + i, retryNotBefore=base + i, deferralPending=True) for i in range(n)]
+    await world.seed(docs)
+    async def buffers(sql: str, *args: object) -> int:
+        best = None
+        for _ in range(3):                       # the least of three warm calls: the first reads the function's plan and the catalogs
+            with for_org(world.org, job="t"):
+                rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)), None)
+            plan = (json.loads(rows[0][0]) if isinstance(rows[0][0], str) else rows[0][0])[0]["Plan"]
+            b = int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
+            best = b if best is None else min(best, b)
+        return best
+
+    depth = n - 100
+    after_clock, after_id = float(base + depth - 1), world.key(f"q{depth - 1:06d}")
+    due = await buffers("SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, $3, $4, 100)", c, float(now), after_clock, after_id)
+    deferral = await buffers("SELECT node_id FROM graph.records_waiting_split('deferral', '', 'QUEUED', $1, $2, $3, 100)", float(now), after_clock, after_id)
+    bound = 3 * 100 + 50
+    assert due <= bound and deferral <= bound, f"a page {depth} rows deep read {due} (due) and {deferral} (deferral) buffers"

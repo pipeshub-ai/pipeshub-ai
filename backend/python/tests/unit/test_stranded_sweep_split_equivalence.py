@@ -19,6 +19,7 @@ from tests.support.fake_record_graph import FakeRecordGraph
 from tests.support.waiting_split_reference import split_page
 
 HOUR = 3_600_000
+_FROZEN: dict[str, int] = {"now": 0}
 SEEDS = [11, 202, 3003, 40004, 505005, 6060606, 70707070, 808080808]
 PUSHED = "pb1:" + "a" * 64 + ":" + "b" * 16
 
@@ -72,6 +73,9 @@ def _world(seed: int, now: int) -> FakeRecordGraph:
 
 
 async def _sent(graph: FakeRecordGraph, monkeypatch: pytest.MonkeyPatch, *, legacy: bool, split: bool) -> set[str]:
+    # One instant for both sweeps of a world: the worlds put records within a second of the age cutoff, and two sweeps a few milliseconds apart (more on a loaded host)
+    # would otherwise decide a record on either side of it.
+    monkeypatch.setattr("app.indexing_main.get_epoch_timestamp_in_ms", lambda: _FROZEN["now"])
     monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
     monkeypatch.setenv("STRANDED_SWEEP_LEGACY_WALK", "true" if legacy else "false")
     if not split:
@@ -104,6 +108,7 @@ async def _backfill(graph: FakeRecordGraph, now: int) -> None:
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_the_seeks_alone_send_what_the_walk_of_the_waiting_set_sends(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
     now = get_epoch_timestamp_in_ms()
+    _FROZEN["now"] = now
     walk = await _sent(_world(seed, now), monkeypatch, legacy=True, split=False)
     backfilled = _world(seed, now)
     await _backfill(backfilled, now)
@@ -115,6 +120,7 @@ async def test_the_seeks_alone_send_what_the_walk_of_the_waiting_set_sends(seed:
 @pytest.mark.asyncio
 async def test_the_walk_and_the_seeks_together_send_each_record_once(monkeypatch: pytest.MonkeyPatch) -> None:
     now = get_epoch_timestamp_in_ms()
+    _FROZEN["now"] = now
     graph = _world(SEEDS[0], now)
     monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
     monkeypatch.setenv("STRANDED_SWEEP_LEGACY_WALK", "true")

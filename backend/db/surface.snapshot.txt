@@ -2174,7 +2174,7 @@ funcacl graph.records_page_by_connector(text,text,integer) pipeshub_query EXECUT
 funcacl graph.records_unsupported_page(text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
-func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=1caff3328a9c6807df29f5aa975e509e ext=-
+func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c7130453d8f5aa6853bf03144c1290f8 ext=-
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_connectors EXECUTE

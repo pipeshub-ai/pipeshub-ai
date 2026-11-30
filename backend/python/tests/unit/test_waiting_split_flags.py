@@ -28,6 +28,9 @@ def test_the_deferral_flag_is_written_by_the_deferral_the_claim_and_the_clearing
         "services/graph_db/common/utils.py",              # INTERNAL_RECORD_FIELDS: never returned by the API
         "services/graph_db/neo4j/neo4j_provider.py",      # the index's definition
         "services/graph_db/arango/arango_http_provider.py",
+        "modules/indexing/waiting_backfill.py",           # the backfill sets it where a wait is pending and the record was written without it
+        "services/graph_db/interface/graph_db_provider.py",   # mark_waiting_records(..., deferring): the contract of that write
+        "services/graph_db/postgres/records.py",          # its PostgreSQL statement
     }
 
 

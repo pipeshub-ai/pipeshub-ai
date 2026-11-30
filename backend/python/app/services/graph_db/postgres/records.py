@@ -484,6 +484,7 @@ class RecordsMixin(PgBase):
         if not rows:
             return 0
         org = current_org_id()
+        _VALIDATOR.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
         try:
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n

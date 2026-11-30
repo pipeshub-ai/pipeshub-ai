@@ -757,12 +757,14 @@ functions:
         RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
           WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
             AND jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' AND n.doc->'queuedAtTimestamp' <= to_jsonb(p_bound)
+            AND n.doc->'queuedAtTimestamp' >= to_jsonb(p_after_clock)       -- a lower bound at the cursor's clock: the index starts there, so a page costs a page at any depth
             AND (n.doc->'queuedAtTimestamp' > to_jsonb(p_after_clock) OR (n.doc->'queuedAtTimestamp' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
           ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.doc->'queuedAtTimestamp', n.id COLLATE ucs_basic LIMIT p_limit;
       ELSIF p_kind = 'deferral' THEN
         RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
           WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'deferralPending' = 'true'
             AND jsonb_typeof(n.doc->'retryNotBefore') = 'number' AND n.doc->'retryNotBefore' <= to_jsonb(p_bound)
+            AND n.doc->'retryNotBefore' >= to_jsonb(p_after_clock)
             AND (n.doc->'retryNotBefore' > to_jsonb(p_after_clock) OR (n.doc->'retryNotBefore' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
           ORDER BY n.doc->>'indexingStatus', n.doc->'retryNotBefore', n.id COLLATE ucs_basic LIMIT p_limit;
       ELSIF p_kind = 'upload' THEN
