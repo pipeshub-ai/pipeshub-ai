@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -15,6 +16,9 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 )
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.interface.graph_db_provider import KH_SKIP_READS
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 from .test_kh_search import (
     ORG,
@@ -246,3 +250,38 @@ def test_the_reads_before_a_numbered_page_share_one_request_scoped_slot_and_the_
     skips = [s for s in slots if s is not None]
     assert len(skips) == 6 and slots.count(None) == 2      # three reads before each page, then the page
     assert len({id(s) for s in skips}) == 2      # one slot per request
+
+
+def _placing(listing: list[dict], caps: list[int] | None = None) -> tuple[Callable[..., Awaitable[SearchPage]], list[tuple[str | None, int, int]]]:
+    """A fetch that passes over ``skip`` rows in the read of its page (``search_page``), each read stopping after ``caps`` rows when given (a bound)."""
+    reads: list[tuple[str | None, int, int]] = []
+    capped = iter(caps or [])
+
+    async def fetch(token: str | None, rows: int, skip: int = 0) -> SearchPage:
+        reads.append((token, rows, skip))
+        start = int(token or 0)
+        end = min(len(listing), start + min(skip + rows, next(capped, skip + rows)))
+        placed = min(skip, end - start)
+        got = listing[start + placed:end]
+        return SearchPage(rows=got, total=len(listing), counts_by_type={}, start_index=start + placed + 1 if got else 0, end_index=start + placed + len(got),
+                          next_cursor=str(end) if end < len(listing) else None, prev_cursor=None, skipped=placed,
+                          placed_cursor=str(start + placed) if skip and placed == skip else None, scan_cursor=str(end) if not got and end < len(listing) else None)
+    return fetch, reads
+
+
+@pytest.mark.parametrize(("page", "caps", "reads"), [(3, None, 1), (1, None, 1), (3, [60], 2), (3, [30, 30, 100], 3), (25, None, 2), (3, [120], 2), (3, [100], 2)])
+def test_a_numbered_page_is_placed_and_read_in_one_read_and_goes_on_where_a_bound_stopped_it(page, caps, reads) -> None:
+    """Past the rows a large read takes (``kh_skip_rows``) the rows before are read as before; the rest are passed over in the read of the page. A read
+    that stopped at a bound before it passed them all goes on from where it got to; one that stopped inside the page (or at its first row) reads the page
+    alone from where it starts, so the page is as full as one read after the rows before it."""
+    listing = [row(f"r{i:03d}", f"r{i:03d}") for i in range(2000)]
+    fetch, seen = _placing(listing, caps)
+    got = asyncio.run(KnowledgeHubService._walk_pages(_svc(), fetch, None, page, 50, placing=True))      # type: ignore[arg-type]
+    assert [r["id"] for r in got.rows] == [f"r{i:03d}" for i in range((page - 1) * 50, page * 50)]
+    assert len(seen) == reads
+
+
+def test_a_numbered_page_placed_past_the_end_is_empty() -> None:
+    fetch, seen = _placing([row(f"r{i:03d}", f"r{i:03d}") for i in range(120)])
+    got = asyncio.run(KnowledgeHubService._walk_pages(_svc(), fetch, None, 4, 50, placing=True))      # type: ignore[arg-type]
+    assert (got.rows, got.next_cursor, got.prev_cursor, got.start_index) == ([], None, None, 0) and len(seen) == 1

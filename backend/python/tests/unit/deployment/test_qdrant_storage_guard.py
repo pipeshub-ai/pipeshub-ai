@@ -358,6 +358,17 @@ class _Readyz:
 
     def close(self) -> None:
         self.server.shutdown()
+        self.server.server_close()
+
+
+def test_the_stand_in_server_releases_its_port_when_closed() -> None:
+    import socket
+
+    ready = _Readyz(200)
+    ready.close()
+    assert ready.server.socket.fileno() == -1
+    with socket.socket() as client:
+        assert client.connect_ex(("127.0.0.1", int(ready.port))) != 0
 
 
 def _record_opened(storage: Path, port: str, release: str | None = None, **env: str) -> subprocess.CompletedProcess[str]:
@@ -551,11 +562,34 @@ def _qdrant_with_a_volume(path: Path) -> dict | None:
     for svc in services.values():
         if not str(svc.get("image", "")).startswith("qdrant/qdrant"):
             continue
-        for mount in svc.get("volumes") or []:
-            source, _, target = str(mount).partition(":")
-            if target.split(":")[0] == "/qdrant/storage" and not source.startswith((".", "/", "$")):
-                return svc
+        if any(_named_volume_at(mount, "/qdrant/storage") for mount in svc.get("volumes") or []):
+            return svc
     return None
+
+
+def _named_volume_at(mount: str | dict, path: str) -> bool:
+    """Whether a Compose ``volumes:`` entry, short (``src:dst[:mode]``) or long (a mapping), mounts a named volume at
+    ``path``. A bind mount (a path or a variable as the source) is the operator's directory, not a volume."""
+    if isinstance(mount, dict):
+        source, target = str(mount.get("source") or ""), str(mount.get("target") or "")
+        return target == path and mount.get("type", "volume") == "volume" and bool(source)
+    source, _, target = str(mount).partition(":")
+    return target.split(":")[0] == path and bool(source) and not source.startswith((".", "/", "$", "~"))
+
+
+@pytest.mark.parametrize(("mount", "named"), [
+    ("qdrant_storage:/qdrant/storage", True),
+    ("qdrant_storage:/qdrant/storage:rw", True),
+    ({"type": "volume", "source": "qdrant_storage", "target": "/qdrant/storage"}, True),
+    ({"source": "qdrant_storage", "target": "/qdrant/storage"}, True),
+    ("./data:/qdrant/storage", False),
+    ("${DATA}:/qdrant/storage", False),
+    ({"type": "bind", "source": "./data", "target": "/qdrant/storage"}, False),
+    ({"type": "volume", "source": "qdrant_storage", "target": "/qdrant/snapshots"}, False),
+    ({"type": "tmpfs", "target": "/qdrant/storage"}, False),
+])
+def test_a_named_storage_volume_is_found_in_either_compose_syntax(mount: str | dict, named: bool) -> None:
+    assert _named_volume_at(mount, "/qdrant/storage") is named
 
 
 def test_every_compose_qdrant_on_a_named_volume_runs_the_guard() -> None:
@@ -668,7 +702,7 @@ def test_the_chart_readme_loop_checks_every_pod_is_drained_before_1_17() -> None
     loop = _readme_loop()
     check = loop[loop.index('if [ "$minor" -eq 16 ]; then'):loop.index("done", loop.index('if [ "$minor" -eq 16 ]; then'))]
     assert loop.index('rollout status "statefulset/$REL-qdrant" --timeout=2h || break') < loop.index('if [ "$minor" -eq 16 ]')
-    assert "{.spec.replicas}" in check and 'seq 0 $(( replicas - 1 ))' in check
+    assert "{.spec.replicas}" in check and 'while [ "$i" -lt "$replicas" ]' in check and 'in $(seq' not in check
     assert 'exec "$REL-qdrant-$i" -c qdrant' in check and "/qdrant/storage/.pipeshub-qdrant-drained" in check
     tail = loop[loop.index('if [ "$minor" -eq 16 ]'):]
     assert "break; }" in tail[:tail.index("fi\ndone") + 7]
@@ -927,3 +961,147 @@ def test_the_recorder_writes_the_finished_open_only_under_the_start_lock(tmp_pat
         ready.close()
     assert free.returncode == 0, free.stderr
     assert _recorded(storage, OPENED) == "1.19.2"
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("timeout"), reason="the probe's scan is bounded by timeout")
+def test_a_hung_drain_scan_is_ended_records_nothing_and_a_later_probe_scans_again(tmp_path: Path) -> None:
+    """A scan whose find hangs would hold the drain lock for ever, leaving the pod not ready: the background scan is
+    bounded, so it is ended, records no drain and gives the lock back, and the next probe's scan records it."""
+    storage = tmp_path / "storage"
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    (storage / MARKER).write_text("1.16.3\n")
+    hung = tmp_path / "hung-find"
+    hung.mkdir()
+    (hung / "find").write_text("#!/bin/sh\nexec sleep 120\n")
+    (hung / "find").chmod(0o755)
+    ready = _Readyz(200)
+    try:
+        first = _record_opened(storage, ready.port, PATH=f"{hung}:{os.environ['PATH']}",
+                               PIPESHUB_QDRANT_DRAIN_SCAN_SECS="1")
+        assert first.returncode != 0
+        assert _scan_running(storage)  # the hung scan holds the drain lock
+        assert _settled(storage)  # until it is ended, and gives the lock back
+        assert _recorded(storage, DRAINED) is None  # an ended scan is no proof of the drain
+        assert _record_opened(storage, ready.port).returncode != 0  # this probe starts a fresh scan
+        assert _drain_recorded(storage)
+        out = _record_opened(storage, ready.port)
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+
+_POD = "pipeshub-ai-qdrant-{}"
+
+
+def _run_readme_loop(
+    tmp_path: Path,
+    replicas: str,
+    *,
+    records: dict[int, str | None] | None = None,
+    exec_fails: frozenset[int] = frozenset(),
+    seq: str | None = None,
+    rollout_ok: bool = True,
+) -> list[str]:
+    """The chart README's upgrade loop, run from Qdrant 1.16 with stub kubectl and helm: the image tags helm was asked
+    to apply, in order.
+
+    ``replicas`` is the shell the stub runs for the replica-count lookup. A pod's ``exec`` runs the loop's own drain
+    check against ``tmp_path/pods/<pod>`` holding ``records[i]`` as its drain record (no record for ``None`` or a pod
+    not listed); an ``exec`` on a pod in ``exec_fails`` fails before it runs. Each pod checked is appended to
+    ``tmp_path/checked``. ``seq``, when given, is the body of a ``seq`` put first on the PATH. With ``rollout_ok``
+    false, every rollout wait after the first ``helm upgrade`` fails."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    pods = tmp_path / "pods"
+    for i, record in (records or {}).items():
+        (pods / _POD.format(i)).mkdir(parents=True)
+        if record is not None:
+            (pods / _POD.format(i) / ".pipeshub-qdrant-drained").write_text(f"{record}\n")
+    failing = " ".join(_POD.format(i) for i in sorted(exec_fails))
+    stubs = {
+        "helm": '#!/bin/sh\nfor a do case "$a" in qdrant.image.tag=*) echo "${a#*=}" >>"$APPLIED" ;; esac; done\n',
+        "kubectl": (
+            '#!/bin/sh\ncase "$*" in\n'
+            f"  *.spec.replicas*) {replicas} ;;\n"
+            "  *'.image}'*) echo qdrant/qdrant:v1.16.3-unprivileged ;;\n"
+            # The wait before the release is read passes; with rollout_ok false, the one after a helm upgrade fails.
+            f"  *'rollout status'*) {'exit 0' if rollout_ok else '[ -s \"$APPLIED\" ] && exit 1; exit 0'} ;;\n"
+            "  *' exec '*)\n"
+            '    pod="$4"; echo "$pod" >>"$CHECKED"\n'
+            f'    case " {failing} " in *" $pod "*) exit 1 ;; esac\n'
+            '    while [ "$1" != "--" ]; do shift; done\n'
+            '    shift 3; script="$1"; shift\n'  # past "--", "sh" and "-c"
+            '    exec sh -c "$(printf %s "$script" | sed "s#/qdrant/storage#$PODS/$pod#")" "$@" ;;\n'
+            "esac\n"),
+    }
+    if seq is not None:
+        stubs["seq"] = f"#!/bin/sh\n{seq}\n"
+    for name, body in stubs.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    applied = tmp_path / "applied"
+    loop = _readme_loop().removeprefix("```bash")
+    subprocess.run(["bash", "-c", loop], capture_output=True, text=True, timeout=60, check=False,
+                   env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "APPLIED": str(applied),
+                        "CHECKED": str(tmp_path / "checked"), "PODS": str(pods)})
+    return applied.read_text().split() if applied.exists() else []
+
+
+def _checked(tmp_path: Path) -> list[str]:
+    path = tmp_path / "checked"
+    return path.read_text().split() if path.exists() else []
+
+
+def _submits_1_17(applied: list[str]) -> bool:
+    return any(tag.startswith("v1.17.") for tag in applied)
+
+
+ALL_DRAINED = {0: "1.16.3", 1: "1.16.3", 2: "1.16.3"}
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+@pytest.mark.parametrize("replicas", ["exit 1", "exit 0", "echo 0", "echo two"])
+def test_the_readme_loop_never_submits_1_17_when_the_replica_count_cannot_be_read(tmp_path: Path, replicas: str) -> None:
+    """A failed or empty lookup would check no pod and let 1.17 through while a replica may still hold RocksDB data."""
+    applied = _run_readme_loop(tmp_path, replicas, records=ALL_DRAINED)
+    assert applied and applied[0].startswith("v1.16.")  # the running release is applied again first
+    assert not _submits_1_17(applied), applied
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+def test_the_readme_loop_goes_on_to_1_17_only_after_every_pod_reports_the_drain(tmp_path: Path) -> None:
+    applied = _run_readme_loop(tmp_path, "echo 3", records=ALL_DRAINED)
+    assert applied[0].startswith("v1.16.") and _submits_1_17(applied), applied
+    assert _checked(tmp_path) == [_POD.format(i) for i in range(3)]
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+@pytest.mark.parametrize("seq", ["exit 1", "echo 0; exit 1"], ids=["no-output", "partial-output"])
+def test_a_failing_seq_never_lets_an_undrained_pod_through(tmp_path: Path, seq: str) -> None:
+    """Pod enumeration must not depend on an external counter: with ``seq`` failing, with or without part of its output,
+    every pod is still checked and the undrained last one still stops 1.17."""
+    applied = _run_readme_loop(tmp_path, "echo 3", records={0: "1.16.3", 1: "1.16.3", 2: None}, seq=seq)
+    assert not _submits_1_17(applied), applied
+    assert _checked(tmp_path) == [_POD.format(i) for i in range(3)]
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+def test_a_failed_exec_on_one_pod_never_submits_1_17(tmp_path: Path) -> None:
+    applied = _run_readme_loop(tmp_path, "echo 3", records=ALL_DRAINED, exec_fails=frozenset({1}))
+    assert not _submits_1_17(applied), applied
+    assert _checked(tmp_path) == [_POD.format(i) for i in range(3)]
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+@pytest.mark.parametrize("record", [None, "1.16.2", "", "1.17.1"], ids=["missing", "older", "empty", "newer"])
+def test_a_missing_or_mismatched_drain_record_never_submits_1_17(tmp_path: Path, record: str | None) -> None:
+    applied = _run_readme_loop(tmp_path, "echo 3", records={**ALL_DRAINED, 1: record})
+    assert not _submits_1_17(applied), applied
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+def test_resuming_at_1_16_reapplies_the_chart_and_waits_for_its_rollout_before_any_drain_check(tmp_path: Path) -> None:
+    """A Ready from the previous chart's probe, or an old opened record, is no proof of the drain: 1.16 is applied
+    again first, and a rollout that does not finish stops the loop before any pod is checked or 1.17 submitted."""
+    applied = _run_readme_loop(tmp_path, "echo 3", records=ALL_DRAINED, rollout_ok=False)
+    assert [tag.split("-")[0] for tag in applied] == ["v1.16.3"]
+    assert _checked(tmp_path) == []

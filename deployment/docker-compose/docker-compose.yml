@@ -586,9 +586,36 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
-      # Vector points per record: A (default), B (one per text block) or C (B plus
-      # 5 table rows per point). See docs/indexing-service.md.
+      # Vector points per record: A (default), B (one per text block), C (B plus
+      # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
+      # default 32, sentence points a block; a block over 50,000 characters or longer than
+      # the embedding model's input is windowed as under A, outside the budget).
+      # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
+      - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
+      # Vector storage layout, traffic and self-correction; empty means the built-in default
+      # (docs/deployment/vector-storage-autotune.md, docs/indexing-service.md knob table).
+      - VECTOR_STORAGE_PRESET=${VECTOR_STORAGE_PRESET:-}
+      - VECTOR_QUANTIZATION=${VECTOR_QUANTIZATION:-}
+      - VECTOR_BINARY_ENCODING=${VECTOR_BINARY_ENCODING:-}
+      - VECTOR_BINARY_QUERY_ENCODING=${VECTOR_BINARY_QUERY_ENCODING:-}
+      - VECTOR_TURBO_BITS=${VECTOR_TURBO_BITS:-}
+      - VECTOR_MEMORY_ORIGINALS=${VECTOR_MEMORY_ORIGINALS:-}
+      - VECTOR_MEMORY_QUANTIZED=${VECTOR_MEMORY_QUANTIZED:-}
+      - VECTOR_MEMORY_HNSW=${VECTOR_MEMORY_HNSW:-}
+      - VECTOR_MEMORY_PAYLOAD=${VECTOR_MEMORY_PAYLOAD:-}
+      - VECTOR_MEMORY_PAYLOAD_INDEXES=${VECTOR_MEMORY_PAYLOAD_INDEXES:-}
+      - VECTOR_MEMORY_SPARSE_INDEX=${VECTOR_MEMORY_SPARSE_INDEX:-}
+      - VECTOR_STORAGE_AUTOTUNE=${VECTOR_STORAGE_AUTOTUNE:-}
+      - VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=${VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY:-}
+      - VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S=${VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S:-}
+      # Moves an existing collection toward the layout above, one rebuild at a time; off by default.
+      - VECTOR_STORAGE_RECONCILE_ENABLED=${VECTOR_STORAGE_RECONCILE_ENABLED:-}
+      - VECTOR_DB_MEMORY_CHECK_INTERVAL_S=${VECTOR_DB_MEMORY_CHECK_INTERVAL_S:-}
+      - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
+      - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
+      - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -610,6 +637,11 @@ services:
       # host as the app user, with its network access. Off unless "true"; catalog
       # and remote (HTTP) MCP servers are unaffected.
       - MCP_ALLOW_CUSTOM_STDIO=${MCP_ALLOW_CUSTOM_STDIO:-false}
+      # Admin-added remote MCP servers (first) and API toolsets (second) may use private
+      # (RFC1918, ULA, CGNAT) addresses only while the value is "true" (the default); any
+      # other value blocks them. Loopback, link-local and cloud metadata stay blocked either way.
+      - MCP_ALLOW_PRIVATE_NETWORK_URLS=${MCP_ALLOW_PRIVATE_NETWORK_URLS:-true}
+      - API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS=${API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS:-true}
 
       # Code sandbox. Unset means docker, as before: the app creates sandboxes
       # through docker-socket-proxy (the sandbox profile). install.sh writes
@@ -1223,9 +1255,9 @@ services:
         qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
-          sst="$$(find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+          sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
           [ -z "$$sst" ] || { echo data; return 0; }
-          logs="$$(find "$$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+          logs="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
             for manifest do find "$${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
           if [ -z "$$logs" ]; then echo none; else echo data; fi
         }
@@ -1243,7 +1275,11 @@ services:
         }
         drain_in_background() {
           command -v flock >/dev/null 2>&1 || return 1
-          ( flock -n 7 || exit 0; drain_now "$$1" ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
+          (
+            flock -n 7 || exit 0
+            if command -v timeout >/dev/null 2>&1; then scan_timeout="$${PIPESHUB_QDRANT_DRAIN_SCAN_SECS:-1800}"; fi
+            drain_now "$$1"
+          ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
         }
         record_opened() {
           release="$${1:-$$(qdrant_release)}"

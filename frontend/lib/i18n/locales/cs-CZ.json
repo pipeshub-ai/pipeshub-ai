@@ -183,8 +183,6 @@
       "historyTooLarge": "Tato konverzace je příliš dlouhá na pokračování. Pokračujte v novém chatu.",
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Obraťte se na správce.",
       "engineProfileUntrusted": "Programovací engine tohoto agenta není pro toto nasazení podepsán, takže zde nemůže běžet. Obraťte se na správce.",
-      "engineSandboxMissing": "Programovací enginy potřebují doplněk sandboxu, který v tomto nasazení není nainstalovaný. Obraťte se na správce.",
-      "engineRunsOff": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "configUnavailable": "Nastavení vaší organizace se teď nepodařilo načíst, proto se nic nespustilo. Za chvíli zprávu odešlete znovu.",
       "placement": "Tento agent zde pro vaši organizaci nemůže běžet. Obraťte se na správce.",
       "accountMissing": "Účet modelu tohoto agenta tu není nastaven. Požádejte svého správce, ať v Modelech AI nastaví model pro tento engine, a odešlete znovu.",
@@ -227,7 +225,6 @@
       "sandboxUnavailable": "Pro spuštění této úlohy nebyl volný žádný sandbox, proto se nic neprovedlo. Zkuste to za pár minut znovu; pokud se to opakuje, obraťte se na správce.",
       "storeUnavailable": "Úložiště souborů nebylo několik minut dostupné, proto se tato úloha zastavila. Zkuste to za pár minut znovu; pokud se to opakuje, obraťte se na správce.",
       "eventFlood": "Programovací nástroj posílal mnohem víc aktualizací, než úloha zvládne, proto byl zastaven. Pošlete zprávu znovu; pokud se to opakuje, obraťte se na správce.",
-      "gvisorUnavailable": "Programovací enginy potřebují na tomto serveru běhové prostředí sandboxu gVisor. Požádejte správce, aby ho nainstaloval — návod k instalaci: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "Programovací engine se nemohl spojit s nástroji PipesHub, proto se tato úloha zastavila dřív, než ji dokončil. Odešlete zprávu znovu; pokud se to opakuje, obraťte se na správce.",
       "egressVolumeExceeded": "Tato úloha přenesla více dat, než jedna úloha na tomto serveru smí, a proto byla zastavena. Zadejte menší úlohu nebo se na limit zeptejte svého správce.",
       "secretBlocked": "PipesHub zablokoval požadavek této úlohy, protože vypadal, že obsahuje tajný údaj (klíč API nebo přístupový token), a úloha se zastavila. Odstraňte tajný údaj ze zprávy nebo souborů a pošlete ji znovu.",
@@ -241,7 +238,8 @@
       "operatorStoppedEgress": "Správce vypnul přístup k internetu pro programovací sandboxy, a proto se tato úloha zastavila. Odešlete zprávu znovu; asistent odpoví bez programovacího enginu.",
       "imageUntrusted": "Image sandboxu tohoto agenta není podepsán klíčem, kterému tento server důvěřuje, takže se nic nespustilo. Obraťte se na správce.",
       "outOfMemory": "Této úloze došla paměť a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
-      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu."
+      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
+      "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI."
     },
     "toolFailure": {
       "unavailable": "{{tool}} není dostupný.",
@@ -3233,7 +3231,8 @@
         "aiAccounts": "Účty AI",
         "schedules": "Plány",
         "memories": "Vzpomínky",
-        "aiSettings": "Nastavení AI"
+        "aiSettings": "Nastavení AI",
+        "agentActivity": "Aktivita agentů"
       }
     },
     "actions": {
@@ -6300,6 +6299,29 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
+    },
+    "agentActivity": {
+      "title": "Aktivita agentů",
+      "subtitle": "Volání v tomto pracovním prostoru provedená s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny, od nejnovějších. Úspěšná čtení jsou seskupena po minutách. Volání z přihlášeného panelu se nezaznamenávají a záznamy se uchovávají 30 dní.",
+      "filterKind": "Typ tokenu",
+      "filterStatus": "Stav",
+      "allKinds": "Všechny typy tokenů",
+      "allStatuses": "Všechny stavy",
+      "kindPat": "Osobní přístupový token",
+      "kindOauth": "Aplikace OAuth",
+      "kindDelegated": "Servisní token",
+      "columnUser": "Uživatel",
+      "columnToken": "Token",
+      "columnRequest": "Požadavek",
+      "columnStatus": "Stav",
+      "columnTime": "Čas",
+      "scopeDenied": "Chybí oprávnění",
+      "rolledUp": "Volání: {{calls}}",
+      "loadMore": "Načíst další",
+      "retry": "Zkusit znovu",
+      "loadError": "Aktivitu agentů se nepodařilo načíst.",
+      "emptyTitle": "Zatím žádná volání",
+      "emptyDescription": "Zde se zobrazí volání provedená s přístupovými tokeny."
     }
   },
   "filePreview": {
@@ -6331,7 +6353,7 @@
     "createdBy": "Vytvořil(a)",
     "agentNamePlaceholder": "např. Bot podpory",
     "serviceAgentBadge": "Servisní agent",
-    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem svého autora, takže všichni, kdo ho používají, vidí výsledky z toho, co může číst autor.",
+    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem servisního účtu, se kterým je svázán, nebo s přístupem svého autora, pokud svázán není, takže všichni, kdo ho používají, vidí stejné výsledky.",
     "convertToServiceAgentTooltip": "Trvalé: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s přístupem autora. Nelze vrátit zpět.",
     "convertToServiceAgentTooltipNewAgent": "Vytvoří tohoto agenta jako servisního agenta: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s vaším přístupem.",
     "convertToServiceAgentTooltipNoOrg": "Trvalé: sady nástrojů na úrovni agenta a vyhledávání ve znalostech s přístupem autora. Pomocí tlačítka Sdílet určete, kdo k němu má přístup. Nelze vrátit zpět.",
@@ -6531,6 +6553,8 @@
     "notAuthenticatedReason": "neověřeno",
     "manageAgentCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tuto sadu nástrojů",
     "setAgentCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tuto sadu nástrojů",
+    "setAgentMcpCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tento MCP server",
+    "manageAgentMcpCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tento MCP server",
     "notConfiguredTooltip": "Nenakonfigurováno (pouze položka registru)",
     "configureToolsetTooltip": "Nastavit sadu nástrojů",
     "authenticateToolsetTooltip": "Ověřit tuto sadu nástrojů",
@@ -6547,10 +6571,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(bez názvu)",
     "svcAcctKnowledgeTitle": "Zdroje znalostí",
-    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci — nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
+    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci, nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
     "svcAcctKnowledgeNote2": "Uživatelé ve vaší organizaci mohou vidět odpovědi čerpané z obsahu, ke kterému máte v těchto zdrojích přístup vy, i když by k němu sami běžně přístup neměli.",
     "svcAcctToolsetsTitle": "Sady nástrojů používají přihlašovací údaje agenta",
-    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji — nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
+    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji, nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
     "svcAcctToolsetsNote2Convert": "Před převodem odeberte z plátna všechny uzly sad nástrojů, které stále používají přihlášení jednotlivých uživatelů. Poté je přidejte zpět a pomocí ikony klíče uložte přihlašovací údaje pro tohoto agenta.",
     "svcAcctOrgTitle": "Přístup v celé organizaci",
     "svcAcctOrgDesc": "Kdokoli ve vaší organizaci může tohoto agenta najít, otevřít a spustit. Neexistuje žádná samostatná soukromá kopie.",
@@ -8039,7 +8063,6 @@
       "notInstalledHow": "{{engine}} není na tomto serveru nainstalován, takže ho zatím nelze vybrat. Nejde o nastavení: kdo spravuje váš server PipesHub, ho nainstaluje příkazem {{command}} a pak ho tu půjde vybrat.",
       "notInstalledClaudeCode": "{{engine}} není na tomto serveru nainstalovaný, takže ho zatím nelze vybrat. Vyžaduje Claude Code {{version}} sestavený z vaší vlastní binárky claude – viz {{command}}.",
       "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. V Docker Compose spusťte ./install.sh --enable-engines. Jinak nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
-      "runsOffMember": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "isolation": {
         "required": "Kódovací enginy vyžadují na tomto serveru běhové prostředí sandboxu gVisor —",
         "guide": "návod k instalaci",
@@ -8047,7 +8070,66 @@
         "noSyscallFilter": "Programovací enginy běží v gVisoru bez jeho vlastního filtru systémových volání — o jednu vrstvu ochrany méně.",
         "syscallFilterGuide": "jak ho zapnout"
       },
-      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný."
+      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný.",
+      "setup": {
+        "title": "Nastavení enginů",
+        "count": "{{ok}} z {{total}} připraveno",
+        "ready": "Programovací enginy jsou připravené: {{engines}}",
+        "showChecks": "Zobrazit kontroly",
+        "hideChecks": "Skrýt kontroly",
+        "recheck": "Zkontrolovat znovu",
+        "rechecking": "Kontroluje se…",
+        "recheckFailed": "Kontroly teď nešlo spustit znovu. Zkuste to za chvíli.",
+        "state": {
+          "ok": "V pořádku",
+          "action_needed": "Vyžaduje akci",
+          "unknown": "Nešlo zkontrolovat"
+        },
+        "names": {
+          "engine_sandbox": "Sandbox enginů",
+          "engine_runs": "Běh enginů",
+          "isolation": "Izolace sandboxu",
+          "images": "Image enginů",
+          "models": "Přístup k modelům",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "Tento server nemá sandbox pro enginy.",
+          "engine_runs": "Žádný worker na tomto serveru nespouští programovací enginy.",
+          "isolation": "Běhové prostředí sandboxu, které tyto enginy potřebují, není nainstalované: {{engines}}.",
+          "images": "Nenainstalováno nebo nepodepsáno pro tento server: {{engines}}.",
+          "models": "Žádný z AI modelů vaší organizace nelze použít pro: {{engines}}.",
+          "labs": "Agent harness je v Labs vypnutý."
+        },
+        "unknown": "Teď to nešlo zkontrolovat. Nejde o selhání; zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "copyCommand": "Kopírovat příkaz",
+        "copied": "Příkaz zkopírován",
+        "copyFailed": "Příkaz nešlo zkopírovat. Označte ho a zkopírujte sami.",
+        "addModel": "Přidat model",
+        "turnOn": "Zapnout",
+        "openPage": "Otevřít",
+        "readGuide": "Přečíst návod",
+        "adminNotReady": "Programovací enginy ještě nejsou nastavené.",
+        "finishSetup": "Dokončit nastavení v Nastavení AI",
+        "notSetUpReason": "Zatím nenastaveno"
+      },
+      "cards": {
+        "title": "Enginy",
+        "ready": "Připraveno",
+        "needsSetup": "Vyžaduje nastavení",
+        "offForOrg": "Pro vaši organizaci vypnuto",
+        "version": "Verze {{version}}",
+        "needs": "Vyžaduje: {{checks}}",
+        "claudeCodeByo": "Claude Code běží z vašeho vlastního binárního souboru claude: jeho image se sestaví na vašem serveru z binárky, kterou dodáte.",
+        "adminGuide": "Příručka pro adminy",
+        "unavailableGroup": "Na tomto serveru nedostupné",
+        "unavailableHelp": "Tyto enginy nemají pro tento server podepsaný profil, takže tu nemohou běžet."
+      },
+      "banner": {
+        "notReady": "Programovací enginy ještě nejsou připravené.",
+        "openChecklist": "Otevřít kontrolní seznam nastavení",
+        "dismiss": "Zavřít"
+      }
     },
     "org": {
       "title": "Nastavení AI organizace",
@@ -8478,6 +8560,7 @@
   },
   "memoryChip": {
     "saved": "Uloženo do vašich vzpomínek",
+    "waiting": "Čeká na tvou kontrolu",
     "review": "Zkontrolovat"
   },
   "activityPanel": {

@@ -40,7 +40,12 @@ const world = () => {
     error: sinon.spy(),
     debug: sinon.spy(),
   };
-  const memories = { propose: sinon.stub(), recallForRun: sinon.stub(), proposedInTurn: sinon.stub().resolves([]) };
+  const memories = {
+    propose: sinon.stub(),
+    recallForRun: sinon.stub(),
+    proposedInTurn: sinon.stub().resolves([]),
+    searchForRun: sinon.stub().resolves([]),
+  };
   const authority = { authorizeAttempt: sinon.stub().resolves() };
   const controller = new AgentHarnessMemoryController(
     memories as never,
@@ -110,5 +115,44 @@ describe('agent harness memory controller refusals (P7.3)', () => {
       'run-1',
       { content: 'Prefers metric units', kind: 'preference', scope: 'user' },
     ]);
+  });
+
+  describe('ADR-MEM-03 D3: a run looks a memory up', () => {
+    const searching = (query: Record<string, unknown>) =>
+      ({
+        params: { runId: 'run-1' },
+        query,
+        body: {},
+        method: 'GET',
+        baseUrl: '/internal',
+        path: '/runs/run-1/memories/search',
+        harnessAttempt: claims,
+      }) as never;
+
+    it('searches the attempt\'s run with the words given, fenced like every worker call', async () => {
+      const w = world();
+      w.memories.searchForRun.resolves([{ memoryId: 'm-1', scope: 'user', kind: 'fact', content: 'Is CTO.', label: { complete: true, sources: [] } }]);
+      const next = sinon.spy();
+      await w.controller.search(searching({ attemptId: 'a-1', fence: '1', q: '  CTO role ' }), w.res as never, next);
+      expect(next.called).to.equal(false);
+      expect(w.authority.authorizeAttempt.firstCall.args[1]).to.deep.equal({ attemptId: 'a-1', fence: 1 });
+      expect(w.memories.searchForRun.firstCall.args).to.deep.equal(['org-1', 'run-1', 'CTO role']);
+      expect(w.res.json.firstCall.args[0]).to.have.nested.property('memories[0].memoryId', 'm-1');
+    });
+
+    it('refuses no words, too many, or an unfenced call, before anything is read', async () => {
+      for (const query of [
+        { attemptId: 'a-1', fence: '1', q: '   ' },
+        { attemptId: 'a-1', fence: '1', q: 'x'.repeat(501) },
+        { attemptId: 'a-1', q: 'CTO' },
+        { attemptId: 'a-1', fence: '1', q: 'CTO', extra: 'no' },
+      ]) {
+        const w = world();
+        const next = sinon.spy();
+        await w.controller.search(searching(query), w.res as never, next);
+        expect((next.firstCall.args[0] as BaseError).statusCode, JSON.stringify(query)).to.equal(400);
+        expect(w.memories.searchForRun.called).to.equal(false);
+      }
+    });
   });
 });

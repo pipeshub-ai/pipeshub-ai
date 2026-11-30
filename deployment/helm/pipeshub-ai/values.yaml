@@ -552,6 +552,16 @@ config:
   # with a shell in this pod; with sandbox.dind.enabled=true that extends to
   # root on the node. Catalog and remote (HTTP) MCP servers work either way.
   mcpAllowCustomStdio: false
+  # Remote MCP servers (mcpAllowPrivateNetworkUrls) and API toolsets
+  # (apiToolsetsAllowPrivateNetworkUrls) an org admin adds may use private (RFC1918,
+  # ULA, CGNAT) addresses while the app sees "true", its default. Set false to refuse
+  # those addresses. This does not block a cluster service on a public address: use a
+  # NetworkPolicy egress rule where org admins must not reach anything in the cluster.
+  # Left null, the chart passes nothing,
+  # so a value from extraEnvFrom still applies. Loopback, link-local and cloud metadata
+  # are always blocked.
+  mcpAllowPrivateNetworkUrls: null
+  apiToolsetsAllowPrivateNetworkUrls: null
   # Which coding sandbox `run_code` executes in. Unset, the service turns
   # code execution off; it is pinned here so a chart install is isolated.
   #
@@ -1209,6 +1219,36 @@ celery:
 # strategy would not resolve. Use the embedding-rebuild procedure instead.
 vectorDb:
   collectionStrategy: single
+  # Storage layout, traffic and self-correction, passed to the app and parsing pods under the
+  # environment name on the right. Empty leaves the variable unset, so the code's default applies;
+  # the values each takes are in docs/deployment/qdrant-search-tuning.md (layout, oversampling),
+  # docs/deployment/vector-storage-autotune.md (autotune) and docs/indexing-service.md (lanes).
+  # A layout setting applies to collections created after it is set, and makes the layout the
+  # operator's: the autotuner then only reports.
+  storagePreset: ""        # VECTOR_STORAGE_PRESET: default, balanced, low_memory
+  quantization: ""         # VECTOR_QUANTIZATION: none, scalar, product, binary, turbo
+  binaryEncoding: ""       # VECTOR_BINARY_ENCODING
+  binaryQueryEncoding: ""  # VECTOR_BINARY_QUERY_ENCODING
+  turboBits: ""            # VECTOR_TURBO_BITS
+  memory:                  # VECTOR_MEMORY_<STRUCTURE>: pinned, cached, cold (Qdrant 1.19+)
+    originals: ""
+    quantized: ""
+    hnsw: ""
+    payload: ""
+    payloadIndexes: ""
+    sparseIndex: ""
+  autotune:
+    mode: ""               # VECTOR_STORAGE_AUTOTUNE: auto (code default), plan, off
+    allowLossy: ""         # VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY
+    minIntervalSeconds: "" # VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S
+  # VECTOR_STORAGE_RECONCILE_ENABLED: "true" moves existing collections toward the layout above, one rebuild of
+  # every segment per change; off by default (docs/deployment/upgrading-vector-storage.md, "Going back").
+  reconcileEnabled: ""
+  memoryCheckIntervalSeconds: ""  # VECTOR_DB_MEMORY_CHECK_INTERVAL_S
+  indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
+  searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
+  slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  qdrantOversampling: ""   # QDRANT_OVERSAMPLING
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
@@ -1321,6 +1361,9 @@ qdrant:
   # the OCI format the runtime reads; not Compose's Docker-format file) into the kubelet's seccomp root
   # (/var/lib/kubelet/seccomp/) on every node Qdrant may run on; the Qdrant container then runs under it.
   # A node without the file cannot start the pod. Empty keeps the pod's profile (README "Qdrant and io_uring").
+  # WARNING: the profile is for Linux 5.1 or later only. It allows ptrace and process_vm_*, as Docker's does from
+  # 5.1 up, and the chart does not check the node's kernel. Pin Qdrant to 5.1+ nodes (qdrant.nodeSelector or an
+  # admission policy) before setting this; on an older node keep the runtime's default profile.
   ioUring:
     localhostProfile: ""
   persistence:
