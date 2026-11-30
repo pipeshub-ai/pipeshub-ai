@@ -42034,6 +42034,9 @@ paths:
                         format: date-time
                         nullable: true
                         description: When the key starts (startsLater) or ended (ended); null when missing.
+                      keyIncludesSync:
+                        type: boolean
+                        description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
                   permissionSync:
                     type: boolean
                   notForProduction:
