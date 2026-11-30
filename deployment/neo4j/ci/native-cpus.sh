@@ -11,7 +11,7 @@ name=$1 port=$2; shift 2
 cpus_list=("${@:-4 32 96 128}"); [ $# -gt 0 ] || cpus_list=(4 32 96 128)
 wrapper_field() { # wrapper_field FIELD LIMIT_MIB CPUS: one value of the wrapper's dry run in a fake cgroup of that size
   local d; d=$(mktemp -d); echo $(($2 * 1048576)) > "$d/memory.max"
-  PIPESHUB_NPROC=$3 PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$d" sh "$WRAPPER" 2>/dev/null | sed -n "s/^$1=//p"; rm -rf "$d"
+  PIPESHUB_NPROC=$3 PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$d" PIPESHUB_PROC_CGROUP="$d/none" sh "$WRAPPER" 2>/dev/null | sed -n "s/^$1=//p"; rm -rf "$d"
 }
 rc=0
 for cpus in "${cpus_list[@]}"; do

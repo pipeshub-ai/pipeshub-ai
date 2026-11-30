@@ -12,7 +12,7 @@ case "$size" in
     dir="$(mktemp -d)"; echo $((16384 * 1048576)) > "$dir/memory.max"
     # The signed configuration is the worst case, a node with 8 or more CPUs (8 GC threads, L_min 3977 MiB); a 4-CPU CI runner would
     # otherwise run the smaller 4-CPU one (3953 MiB, 4 GC threads). So the wrapper is told 8 CPUs here.
-    mib="$(PIPESHUB_NPROC=8 PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$dir" sh "$WRAPPER" 2>/dev/null | sed -n 's/^l_min=//p')"; rm -rf "$dir"
+    mib="$(PIPESHUB_NPROC=8 PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$dir" PIPESHUB_PROC_CGROUP="$dir/none" sh "$WRAPPER" 2>/dev/null | sed -n 's/^l_min=//p')"; rm -rf "$dir"
     export START_NEO4J_NPROC=8 ;;
   default) mib=4096 ;;
   *) mib="$size" ;;

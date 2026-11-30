@@ -84,7 +84,7 @@ within() { # within <name> <want MiB> <got text>: SHOW SETTINGS rounds to 3 sign
 # derived <limit MiB> [env...]: what the wrapper computes for a container of that limit (its own dry run, on a fake cgroup file)
 derived() {
   local dir; dir="$(mktemp -d)"; echo $(($1 * 1048576)) > "$dir/memory.max"; shift
-  env -i PATH="$PATH" "$@" PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$dir" sh "$WRAPPER" 2>/dev/null
+  env -i PATH="$PATH" "$@" PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$dir" PIPESHUB_PROC_CGROUP="$dir/none" sh "$WRAPPER" 2>/dev/null
   rm -rf "$dir"
 }
 field() { grep "^$2=" <<<"$1" | cut -d= -f2-; }

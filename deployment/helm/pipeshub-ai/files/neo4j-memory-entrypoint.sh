@@ -116,10 +116,10 @@ if [ -r "$cg/memory.max" ]; then                                   # cgroup v2, 
   read_limit "$cg/memory.max" || KNOWN=0
   limit=${LIMIT_READ:-}
   # A process in a child group of that namespace (/proc/self/cgroup says 0::/child) is held by the tighter of the child's and its
-  # ancestors' limits too. A path that does not resolve below the mount is an unknown limit, not the mount root's.
-  if [ -n "$rel" ] && [ "$rel" != / ]; then
-    if [ -d "$cg$rel" ]; then walk_limits "$cg$rel" "$cg" 0; else KNOWN=0; fi
-  fi
+  # ancestors' limits too. A path that does not resolve below the mount is NOT an unknown limit: when the mount root has its own memory.max, the
+  # mount IS the container's group (a runtime that bind-mounts the container's cgroup there while /proc/self/cgroup still names the host path),
+  # so the root's limit is the one that applies.
+  if [ -n "$rel" ] && [ "$rel" != / ] && [ -d "$cg$rel" ]; then walk_limits "$cg$rel" "$cg" 0; fi
 elif [ -r "$cg/cgroup.controllers" ] && grep -qw memory "$cg/cgroup.controllers" 2>/dev/null; then   # cgroup v2, the host's namespace (or a nested group)
   # The group must exist below the mount (a path that does not resolve would otherwise read "max" from some parent and size the store from
   # the host). It may have no memory.max of its own and inherit its ancestors'; a limit file that is there and cannot be read is unknown.

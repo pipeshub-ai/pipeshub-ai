@@ -94,11 +94,10 @@ def probe(
     own = _read(cgroup_root / "memory.max")
     if own is not None:
         # A process in a child group of that namespace (``0::/child``) is held by the tighter of the child's and its ancestors' limits too.
-        # A path that does not resolve below the mount is an unknown limit, not the mount root's.
+        # A path that does not resolve below the mount is NOT an unknown limit: the mount root has its own memory.max, so the mount IS the
+        # container's group (a runtime that bind-mounts the container's cgroup there while /proc/self/cgroup still names the host path).
         limit = _limit(own)
-        if not at_root:
-            if not directory.is_dir():
-                return result(None, f"{rel} does not resolve under {cgroup_root}", determined=False)
+        if not at_root and directory.is_dir():
             below, _found, unreadable = walk(directory, include_top=False)
             if unreadable:
                 return result(None, f"cannot read a memory.max between {directory} and {cgroup_root}", determined=False)

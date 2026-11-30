@@ -556,8 +556,8 @@ def test_a_process_in_a_child_group_is_held_by_the_childs_limit(tmp_path: Path) 
     assert settings_of(run_wrapper(looser))["limit"] == "4096" == str(reference(looser).limit)
     at_root = write(tmp_path / "c", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/\n"})
     assert settings_of(run_wrapper(at_root))["limit"] == "6144" == str(reference(at_root).limit)
-    unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # does not resolve: unknown, not the mount root's limit
-    assert run_wrapper(unresolved).returncode == 1 and reference_unknown(unresolved)
+    unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # does not resolve, and the mount root has a limit of its own: the mount is the container's group, the root's limit applies
+    assert settings_of(run_wrapper(unresolved))["limit"] == "6144" == str(reference(unresolved).limit)
 
 
 @pytest.mark.parametrize("share", ["1.001", "1.5", "2", "1.", "-1", "0", "0.0", "abc"])
