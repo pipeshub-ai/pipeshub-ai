@@ -354,7 +354,7 @@ class EntityVectorStore:
         self._init_failed_hash: str | None = None
         self._init_lock = asyncio.Lock()
         # One payload-index ensure per collection at a time, keyed with the drops this store has made (see _ensure_payload_indexes).
-        self._index_ensures: dict[tuple[str, int], asyncio.Task[None]] = {}
+        self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
         self._drops = 0
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
@@ -928,6 +928,8 @@ class EntityVectorStore:
         ticket = await epochs.begin_reset(name)
         self._drops += 1
         await self.vector_db_service.delete_collection(name)
+        # Again once it is gone: an ensure that began during the deletion read the old schema, and the replacement must not join it.
+        self._drops += 1
         await epochs.confirm_reset(ticket)
 
     async def _create_collection(self, name: str) -> None:
@@ -958,7 +960,7 @@ class EntityVectorStore:
         segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
         this store starts a new key, so nobody joins the run of a collection that is gone."""
-        key = (name, self._drops)
+        key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
         ensures = self.__dict__.setdefault("_index_ensures", {})  # a store built without __init__ (a test double) has none yet
         running = ensures.get(key)
         if running is None:

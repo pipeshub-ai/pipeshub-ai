@@ -60,18 +60,6 @@ async def test_a_store_that_cannot_tell_gets_every_entity_index_created() -> Non
     assert store.vector_db_service.create_index.await_count == FIELDS
 
 
-async def test_a_caller_after_this_store_dropped_the_collection_starts_its_own_run() -> None:
-    every = await _all_fields()
-    store = _store(every)
-    old = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
-    await asyncio.sleep(0)
-    store._drops += 1
-    store._state["present"].clear()
-    await store._ensure_payload_indexes("entities")
-    await old
-    assert store._state["present"] == set(every)
-
-
 async def test_a_store_built_without_init_still_ensures_its_indexes() -> None:
     """Test doubles are made with ``object.__new__``; the ensure must not depend on state only ``__init__`` sets."""
     store = _store(frozenset())
@@ -104,3 +92,46 @@ async def test_a_caller_after_a_drop_does_not_adopt_a_read_taken_before_it() -> 
     gate.set()
     await asyncio.gather(old, new)
     assert store._state["present"] == set(every)
+
+
+async def test_the_drop_advances_the_generation_again_once_the_collection_is_gone() -> None:
+    """An ensure that began during the deletion must not be joined by the replacement's."""
+    from unittest.mock import MagicMock, patch
+
+    store = _store(frozenset())
+    seen: list[int] = []
+
+    async def delete(name: str) -> None:
+        seen.append(store._drops)
+
+    store.vector_db_service.delete_collection = AsyncMock(side_effect=delete)
+    store.config_service = MagicMock()
+    epochs = MagicMock()
+    epochs.begin_reset = AsyncMock(return_value="t")
+    epochs.confirm_reset = AsyncMock()
+    with patch("app.modules.transformers.entity_vectorstore.CollectionPinStore") as pins:
+        pins.return_value.epochs = epochs
+        await store._drop_collection("entities")
+    assert seen == [1] and store._drops == 2
+
+
+async def test_a_caller_on_another_event_loop_does_not_await_this_loops_run() -> None:
+    import threading
+
+    every = await _all_fields()
+    store = _store(frozenset(), delay=0.05)
+    first = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await asyncio.sleep(0.01)
+    errors: list[BaseException] = []
+
+    def other_loop() -> None:
+        try:
+            asyncio.run(store._ensure_payload_indexes("entities"))
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    thread = threading.Thread(target=other_loop)
+    thread.start()
+    await asyncio.get_running_loop().run_in_executor(None, thread.join)
+    await first
+    assert errors == [] and store._state["present"] == set(every)

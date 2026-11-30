@@ -207,8 +207,9 @@ class _IndexEnsureRun:
     """One payload-index ensure in flight: the observation generation it started under, and the memory tier its
     remaining creates carry (a caller that joins may supply it)."""
 
-    def __init__(self, generation: int, memory: MemoryTier | None) -> None:
+    def __init__(self, generation: int, memory: MemoryTier | None, loop: asyncio.AbstractEventLoop) -> None:
         self.generation = generation
+        self.loop = loop
         self.memory = memory
         self.task: asyncio.Task[None]
 
@@ -573,8 +574,9 @@ class CollectionRegistry:
         # generation moved) a caller starts its own, so it never adopts the outcome of a collection that is gone.
         generation = self._indexed.generation(name)
         run = self._index_ensures.get(name)
-        if run is None or run.generation != generation:
-            run = _IndexEnsureRun(generation=generation, memory=memory)
+        loop = asyncio.get_running_loop()
+        if run is None or run.generation != generation or run.loop is not loop:  # a task is awaited only on its own loop
+            run = _IndexEnsureRun(generation=generation, memory=memory, loop=loop)
             run.task = spawn_in_request(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[name] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(name, run, done))

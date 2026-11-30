@@ -188,3 +188,25 @@ async def test_the_memory_tier_of_a_caller_that_joins_a_run_is_sent() -> None:
     await asyncio.gather(first, joined)
     tiers = {c.kwargs["field_schema"].get("memory") for c in store.vdb.create_index.await_args_list}
     assert tiers == {"cold"}
+
+
+async def test_a_caller_on_another_event_loop_does_not_await_this_loops_run() -> None:
+    import threading
+
+    store = _network(_Store(indexed=ALL - FENCE), delay=0.05)
+    registry, _ = _registry(store)
+    first = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    await asyncio.sleep(0.01)
+    errors: list[BaseException] = []
+
+    def other_loop() -> None:
+        try:
+            asyncio.run(registry._ensure_payload_indexes("records"))
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    thread = threading.Thread(target=other_loop)
+    thread.start()
+    await asyncio.get_running_loop().run_in_executor(None, thread.join)
+    await first
+    assert errors == []
