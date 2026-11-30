@@ -422,3 +422,18 @@ def test_a_key_written_after_it_was_pinned_is_evicted_like_any_other(scratch) ->
     assert not dict.__contains__(t, "k"), "the entry written after the unpin stays hot for ever"
     assert t["k"] == "w" * 50
     assert t._used >= 0
+
+
+def test_a_whole_pass_over_a_table_is_one_query_per_page_and_answers_as_the_table_does(scratch) -> None:
+    """items() and values() used to read each key on its own (a query per key, 115k for a 1,500-file build's rows)."""
+    scratch.cache_bytes = 3_000
+    d = scratch.dict()
+    for i in range(500):
+        d[f"k{i}"] = f"v{i}" * 5
+    d.pin("k7", "pinned")
+    d.pin("only-pinned", "p")
+    calls = scratch.calls
+    got = dict(d.items())
+    assert got["k7"] == "pinned" and got["k499"] == "v499" * 5 and len(got) == 500 and "only-pinned" not in got
+    assert len(list(d.values())) == 500
+    assert scratch.calls - calls <= 6, "a pass over 500 entries must be a few queries, not one per key"

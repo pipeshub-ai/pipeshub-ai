@@ -121,7 +121,10 @@ class BuildBudget:
         free = self.headroom()
         self.reservation = int(min(max(needed, self.floor_bytes), free * self.share))
         if self.reservation < self.floor_bytes:
-            raise WaitingOnMemory(f"{free} bytes free: below the {self.floor_bytes} a build needs")
+            share = int(free * self.share)
+            raise WaitingOnMemory(
+                f"{free} bytes free, of which a build may take {self.share:.0%} ({share}): below the {self.floor_bytes} it needs, "
+                f"so it waits for {int(self.floor_bytes / self.share)} free")
         return self.reservation
 
     async def unit_bytes(self) -> int:

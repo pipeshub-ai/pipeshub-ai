@@ -173,8 +173,8 @@ class KindFlag:
         self._index, self._callable = index, callable_flag
 
     def __iter__(self):  # noqa: ANN204 -- one pass over the rows, for the rare caller that wants the members
-        for key in list(self._index.rows):
-            if key in self:
+        for key, row in self._index.rows.items():
+            if self._member(row):
                 yield key
 
     # Lookups answered from a candidate that carried its kind, and lookups that had to read the row (a plain key): the second
@@ -195,8 +195,9 @@ class KindFlag:
         else:
             KindFlag.answered_by_row += 1
         row = self._index.rows[block]
-        if row is None:
-            return False
+        return row is not None and self._member(row)
+
+    def _member(self, row: "BlockRow") -> bool:
         kind = row.kind
         if self._callable:
             return kind in CALLABLE_KINDS
@@ -278,6 +279,9 @@ class SymbolIndex:
     denormalised: bool = False
     _cands: dict[str, list] = field(default_factory=dict)
     _cand_items: int = 0
+    # While a scanned page is added: the names and references it gives each record, merged into the tables once per record (a record's
+    # blocks are spread over the scan, and each merge into a spilled table is a read and a write).
+    _staged: dict | None = None
 
     @classmethod
     def spilled(cls, store: Any) -> SymbolIndex:  # noqa: ANN401
@@ -321,10 +325,24 @@ class SymbolIndex:
     def add_docs(self, docs: Iterable[dict[str, Any]], paths: dict[str, str],
                  referenced_names: dict[str, tuple[str, ...]]) -> None:
         """Index block docs; called once per scanned page, so no full list is kept (SC-1)."""
-        for doc in docs:
-            row = BlockRow.from_doc(doc, paths)
-            if row.key:
-                self._add(row, referenced_names.get(row.record_id))
+        self._staged = {"names": {}, "refs": {}}
+        try:
+            for doc in docs:
+                row = BlockRow.from_doc(doc, paths)
+                if row.key:
+                    self._add(row, referenced_names.get(row.record_id))
+            staged = self._staged
+        finally:
+            self._staged = None
+        for table, key in ((self.names_by_record, "names"), (self.referenced_names_by_record, "refs")):
+            for record_id, items in staged[key].items():
+                _extend_set(table, record_id, items)
+
+    def _extend(self, kind: str, table: Any, record_id: str, items: Iterable[str]) -> None:  # noqa: ANN401
+        if self._staged is None:
+            _extend_set(table, record_id, items)
+        else:
+            self._staged[kind].setdefault(record_id, set()).update(items)
 
     def _add(self, row: BlockRow, file_refs: tuple[str, ...] | None) -> None:
         self.rows[row.key] = row
@@ -346,9 +364,9 @@ class SymbolIndex:
         # Fallback to block's resident facts for nodes projected before the
         # move, or for files that lack a codeFiles entry (uploaded .py).
         if file_refs:
-            _extend_set(self.referenced_names_by_record, row.record_id, file_refs)
+            self._extend("refs", self.referenced_names_by_record, row.record_id, file_refs)
         else:
-            _extend_set(self.referenced_names_by_record, row.record_id, [
+            self._extend("refs", self.referenced_names_by_record, row.record_id, [
                 *row.referenced_names,
                 *(name for name in (fact.get("toName") for fact in row.pending_edges) if isinstance(name, str) and name),
             ])
@@ -358,7 +376,7 @@ class SymbolIndex:
                 _append(self.by_name, row.name, encode_candidate(row, family or lang_family(None, row.file_path)))
             else:
                 _append(self.by_name, row.name, row.key)
-            _extend_set(self.names_by_record, row.record_id, [row.name])
+            self._extend("names", self.names_by_record, row.record_id, [row.name])
             if row.parent_block_id and row.kind in OVERRIDING_KINDS:
                 explicit = next((m[len(EXPLICIT):] for m in row.modifiers if m.startswith(EXPLICIT)), None)
                 if explicit:

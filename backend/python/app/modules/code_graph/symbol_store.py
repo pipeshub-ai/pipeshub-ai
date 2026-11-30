@@ -714,11 +714,27 @@ class SpillDict(dict):
         return KeysView(self)
 
     def items(self) -> ItemsView:
-        return _Items(self)
+        return _BulkItems(self)
 
     def values(self):  # noqa: ANN201
-        for key in list(self):
-            yield self[key]
+        for _, value in self._bulk():
+            yield value
+
+    def _bulk(self) -> Iterator[tuple[Any, Any]]:
+        """Every entry in one pass over the cold table (a query per page, not one per key); a unit's pinned values answer for
+        their keys. Nothing is added to the hot tier: a whole pass would only push out what the units are reading."""
+        self._whole()
+        pinned = self._pinned
+        with self._s.lock:
+            cursor = self._s.db.execute(f"SELECT v FROM {self._t}")
+        while True:
+            with self._s.lock:
+                page = cursor.fetchmany(2_000)
+            if not page:
+                return
+            for (blob,) in page:
+                key, value = pickle.loads(blob)
+                yield key, (pinned[key] if pinned and key in pinned else value)
 
     def prefetch(self, keys) -> None:  # noqa: ANN001
         """Read these keys from the cold table in a few queries instead of one by one when the ladder first asks for them.
@@ -892,6 +908,13 @@ class SpillMulti(SpillDict):
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
         dict.pop(self, key, None)
 
+    def items(self) -> ItemsView:
+        return _Items(self)
+
+    def values(self):  # noqa: ANN201
+        for key in list(self):
+            yield self[key]
+
     def __len__(self) -> int:
         self._whole()
         with self._s.lock:
@@ -906,6 +929,11 @@ class SpillMulti(SpillDict):
         with self._s.lock:
             keys = [k for (k,) in self._s.db.execute(f"SELECT DISTINCT k FROM {self._t}")]
         return iter(keys)
+
+
+class _BulkItems(ItemsView):
+    def __iter__(self):  # noqa: ANN204
+        yield from self._mapping._bulk()
 
 
 class _Items(ItemsView):

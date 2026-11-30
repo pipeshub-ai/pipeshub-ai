@@ -194,3 +194,9 @@ def test_the_verdict_gates_the_ratio_without_the_control_and_gates_the_unbounded
     assert verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0) == []
     assert any("unbounded-cache" in p for p in verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0, perfect_cache=2.05))
     assert verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0, perfect_cache=1.76) == []
+
+
+def test_a_small_corpus_is_given_the_least_headroom_a_build_is_admitted_with() -> None:
+    from tests.perf.code_graph_build.ratio import headroom_mb
+    assert headroom_mb(10_194, 0.8) == 128, "567 Go files asked for 98 MB and were refused (admission wants twice the 64 MiB floor)"
+    assert headroom_mb(400_006, 0.8) == 3663

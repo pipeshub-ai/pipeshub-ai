@@ -85,3 +85,19 @@ def test_with_no_limit_a_pod_request_then_the_os_are_used(monkeypatch) -> None:
     monkeypatch.delenv("PIPESHUB_MEMORY_REQUEST")
     monkeypatch.setattr(CgroupMemory, "_usage", staticmethod(lambda: (None, 0)))
     assert CgroupMemory().available() is None or CgroupMemory().available() > 0   # psutil answers, or unknown
+
+
+def test_the_refusal_states_the_rule_it_applied() -> None:
+    """A build takes `share` of the free memory and needs the floor: 98 MB free is refused because half of it is under 64 MiB, and
+    the message says so (it used to name 98 MB against 64 MiB, which reads as if 98 MB were enough)."""
+    free = 98_566_144
+    with pytest.raises(WaitingOnMemory) as refused:
+        BuildBudget(source=Scripted(free)).admit(10 * MIB)
+    text = str(refused.value)
+    assert str(free) in text and "50%" in text and str(free // 2) in text and str(64 * MIB) in text and str(128 * MIB) in text
+
+
+def test_admission_at_exactly_twice_the_floor_runs() -> None:
+    assert BuildBudget(source=Scripted(128 * MIB)).admit(10 * MIB) == 64 * MIB
+    with pytest.raises(WaitingOnMemory):
+        BuildBudget(source=Scripted(128 * MIB - 1)).admit(10 * MIB)

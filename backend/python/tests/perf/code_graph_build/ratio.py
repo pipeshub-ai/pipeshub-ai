@@ -103,7 +103,9 @@ def headroom_mb(blocks: int, fit: float) -> int:
     """The headroom whose reservation is ``fit`` of what the in-process build is estimated to need (the product's own rule:
     reservation = half the headroom, estimate = blocks x 5,000 B x 1.2): 0.8 is the most generous bounded case (a repo that
     just misses fitting), 0.4 a tight one."""
-    return int(blocks * 5_000 * 1.2 * fit * 2 / MiB) + 1
+    # A build is admitted only with twice its floor free (it takes half of the headroom; the floor is 64 MiB): a small corpus is run
+    # at that, which is a reservation above ``fit`` of its in-process estimate, not a refusal.
+    return max(int(blocks * 5_000 * 1.2 * fit * 2 / MiB) + 1, 128)
 
 
 def main() -> None:
