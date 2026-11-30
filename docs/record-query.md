@@ -249,11 +249,12 @@ order is over the records scanned, which the approximate total says.
 `next_cursor` is a keyset cursor: the place of the page's last row in the
 sort order (`"<sortTs>:<id>"` for newest first), base64-encoded and tied to
 the sort it was made for. It is opaque to the model, which copies it back
-unchanged. The next page starts strictly after that place, so a record that
-arrives or goes between calls neither repeats a row nor shifts the page.
-Nothing is held between calls: each page reads the current matches, so a
-record whose sort value changes between calls moves to its new place and can
-be listed again or passed over.
+unchanged. The next page starts strictly after that place. Nothing is held
+between calls, so the place is stable but the rows after it are the current
+matches: a record added after the place can take a row on the next page and
+push the others later, a record whose sort value changes between calls moves
+to its new place and can be listed again or passed over, and a scan stopped
+at its cap can read other candidates on a later call.
 A cursor the tool did not print for this sort is refused before any database
 work. A cursor is only a place in the order: every row on every page has
 passed the access check, so a forged cursor exposes nothing.

@@ -1,11 +1,12 @@
 """Paging a record query's matched rows with a keyset cursor.
 
 A cursor names the last row of the previous page by its place in the sort
-order (``"<sortTs>:<id>"`` for newest first), so a record added or removed
-between calls neither repeats a row nor shifts the page, and nothing is held
-between calls. Each page reads the current matches: a record whose sort value
-changes between calls moves to its new place, so it can be listed again or
-passed over. It is opaque to the model: base64 of the key, tied to the
+order (``"<sortTs>:<id>"`` for newest first), and nothing is held between
+calls. The place is stable, the rows after it are not: each page reads the
+current matches after that place, so a record added after it can take a row
+on the next page and push the rest later, a record whose sort value changes
+between calls moves to its new place and can be listed again or passed over,
+and a scan stopped at its cap can read other candidates on a later call. It is opaque to the model: base64 of the key, tied to the
 sort it was made for. A cursor is only a place in the order, never a record
 the caller may see: a forged one starts the page somewhere else among rows
 the access check already admitted.
