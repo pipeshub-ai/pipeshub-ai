@@ -60,7 +60,7 @@ export const ENGINE_SANDBOX_MISSING_MESSAGE =
  * broker was unreachable when the worker started): the sandbox may well be installed, so the fix is the switch.
  */
 export const ENGINE_RUNS_OFF_MESSAGE =
-  'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app';
+  'Coding engines are turned off on this server. On Docker Compose run ./install.sh --enable-engines, or set HARNESS_ENGINE_RUNS=true in .env and restart the app';
 
 /**
  * What a picker and a refusal say when an engine's image is there but its profile is signed by no key this
