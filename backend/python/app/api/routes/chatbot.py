@@ -919,14 +919,22 @@ async def _upload_chat_attachments(
                 except presentations.PresentationAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
-            storage_doc_id, _ = await blob_storage.save_binary_to_storage(
+            saving = spawn_in_request(blob_storage.save_binary_to_storage(
                 org_id=org_id,
                 record_id=record_id,
                 file_name=item.fileName,
                 extension=extension,
                 content_type=item.mimeType,
                 binary_data=file_binary,
-            )
+            ), name="chat-attachment-save")
+            try:
+                storage_doc_id, _ = await asyncio.shield(saving)
+            except asyncio.CancelledError:
+                # Cancelled mid-write (the caller left): wait for the write so the purge below can name it.
+                with contextlib.suppress(Exception):
+                    saved_id, _ = await saving
+                    stored.append((saved_id or "", virtual_record_id))
+                raise
             stored.append((storage_doc_id or "", virtual_record_id))
             external_record_id = storage_doc_id if storage_doc_id else record_id
 

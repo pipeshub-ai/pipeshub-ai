@@ -81,6 +81,12 @@ class _Upload:
                     each.stop()
 
 
+def _admission_timeout() -> BaseException:
+    from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
+
+    return ParseAdmissionTimeout("parsing", 50.0)
+
+
 def _blocks() -> BlocksContainer:
     return BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="Slide 1")])
 
@@ -302,6 +308,7 @@ async def test_a_chunked_body_is_refused_once_it_passes_the_limit() -> None:
         (MemoryError(), 422, "is too large or complex to read right now"),
         (PresentationRefused("malformed", cause="KeyError"), 400, "Couldn't read deck.pptx. It may be damaged."),
         (PresentationRefused("too_heavy"), 422, "is too large or complex to read right now"),
+        (_admission_timeout(), 503, "other presentations are being read right now"),
         (RuntimeError("bug"), 400, "Couldn't read deck.pptx. It may be damaged."),
     ],
 )

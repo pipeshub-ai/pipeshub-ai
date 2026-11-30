@@ -199,6 +199,8 @@ async def read_presentation(
 
     Raises :class:`PresentationAttachmentError`. A cancelled call kills the worker reading the deck.
     """
+    from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
+
     loop = asyncio.get_running_loop()
     started = time.monotonic()
     gate = _gate()
@@ -231,6 +233,9 @@ async def read_presentation(
                 "Try again later, or attach it as a PDF.",
             ) from exc
         raise PresentationAttachmentError(422, too_heavy(file_name)) from exc
+    except ParseAdmissionTimeout as exc:
+        _log_phase("parse", record_id, started, len(content), outcome="no_capacity")
+        raise PresentationAttachmentError(503, busy(file_name)) from exc
     except (MemoryError, BrokenProcessPool) as exc:
         _log_phase("parse", record_id, started, len(content), outcome="out_of_memory")
         raise PresentationAttachmentError(422, too_heavy(file_name)) from exc

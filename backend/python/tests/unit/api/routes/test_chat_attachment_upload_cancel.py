@@ -225,3 +225,37 @@ def test_a_real_client_that_closes_its_socket_mid_read_stops_the_parse_worker(
             thread.join(timeout=10)
             parse_pool.shutdown_parse_pool()
             parse_pool.set_resource_governor(None)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_lands_while_the_file_is_written_still_purges_it() -> None:
+    from app.api.routes.chatbot import (
+        AttachmentUploadRequest,
+        _parse_body,
+        _upload_chat_attachments,
+    )
+
+    writing = asyncio.Event()
+
+    async def slow_save(**_kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
+        writing.set()
+        await asyncio.sleep(0.3)
+        return "doc-late", None
+
+    blob = AsyncMock(save_binary_to_storage=slow_save)
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    req = _request(b"hello", 999)
+    payload = await _parse_body(req, AttachmentUploadRequest, "x")
+    req.json.return_value["attachments"][0]["mimeType"] = "text/plain"
+    payload.attachments[0].mimeType = "text/plain"
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ):
+        task = asyncio.ensure_future(_upload_chat_attachments(req, payload, graph, AsyncMock()))
+        await writing.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    blob.purge_document.assert_awaited_once_with("org-1", "doc-late")

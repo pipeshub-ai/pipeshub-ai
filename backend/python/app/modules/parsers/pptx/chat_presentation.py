@@ -98,12 +98,23 @@ def package_facts(content: bytes, caps: PresentationCaps) -> int:
 
 
 def _directory_size(content: bytes) -> int | None:
-    """The central directory's size from the end record, or None when there is no end record (not a zip)."""
+    """The central directory's size, or None when there is no end record (not a zip).
+
+    zipfile reads a ZIP64 end record in place of the classic one when a locator precedes it, so a file could declare
+    a small directory here and have zipfile parse a huge one: a deck within the caps never needs ZIP64, so its
+    presence counts as over the bound. The size is also taken from where the directory starts and ends, which a
+    lying size field cannot shrink.
+    """
     tail = content[-(65535 + 22):]
     at = tail.rfind(b"PK\x05\x06")
     if at < 0 or len(tail) - at < 22:
         return None
-    return int.from_bytes(tail[at + 12:at + 16], "little")
+    if b"PK\x06\x07" in tail or b"PK\x06\x06" in tail:
+        return _MAX_DIRECTORY_BYTES + 1
+    declared = int.from_bytes(tail[at + 12:at + 16], "little")
+    start = int.from_bytes(tail[at + 16:at + 20], "little")
+    end = len(content) - len(tail) + at
+    return max(declared, end - start) if 0 <= start <= end else _MAX_DIRECTORY_BYTES + 1
 
 
 def _check_xml_parts(archive: zipfile.ZipFile) -> None:
@@ -130,7 +141,8 @@ def _check_pictures(archive: zipfile.ZipFile, caps: PresentationCaps) -> None:
     from PIL import Image
 
     for info in archive.infolist():
-        if not info.filename.startswith("ppt/media/"):
+        # Any part can be a picture python-pptx decodes, wherever it lives: only XML is skipped.
+        if info.is_dir() or info.filename.endswith((".xml", ".rels")):
             continue
         try:
             with archive.open(info) as member, Image.open(member) as image:

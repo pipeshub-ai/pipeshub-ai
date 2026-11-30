@@ -293,3 +293,45 @@ def test_reading_a_deck_loads_neither_docling_nor_torch() -> None:
     out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True)
 
     assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+def test_a_zip64_record_is_refused_before_zipfile_parses_the_directory_it_points_at() -> None:
+    """zipfile prefers a ZIP64 end record to the classic one, whose size field the bound reads: a file could claim a
+    tiny directory there and have the event loop parse a huge one."""
+    import struct
+
+    deck = bytearray(decks.text_deck(1))
+    end = deck.rfind(b"PK\x05\x06")
+    locator = b"PK\x06\x07" + struct.pack("<IQI", 0, 0, 1)
+    hostile = bytes(deck[:end]) + locator + bytes(deck[end:])
+
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(hostile, CAPS)
+
+    assert refused.value.reason == "too_complex"
+
+
+def test_the_directory_bound_reads_where_the_directory_lies_not_the_size_it_claims() -> None:
+    import struct
+
+    from app.modules.parsers.pptx import chat_presentation
+
+    deck = bytearray(decks.text_deck(1))
+    end = deck.rfind(b"PK\x05\x06")
+    real = struct.unpack_from("<I", deck, end + 12)[0]
+    struct.pack_into("<I", deck, end + 12, 10)
+
+    assert chat_presentation._directory_size(bytes(deck)) == real
+
+
+def test_a_picture_outside_the_media_folder_is_checked_too() -> None:
+    deck = decks.picture_deck([decks.png()])
+    with zipfile.ZipFile(io.BytesIO(deck)) as archive:
+        media = next(name for name in archive.namelist() if name.startswith("ppt/media/"))
+    hostile = decks.rewrite_members(deck, {"ppt/elsewhere/huge.png": decks.declared_png(20_000, 20_000)})
+    assert media
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(hostile, CAPS)
+
+    assert refused.value.reason == "too_heavy"
