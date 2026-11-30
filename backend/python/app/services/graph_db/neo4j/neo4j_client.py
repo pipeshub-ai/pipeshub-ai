@@ -33,6 +33,7 @@ from neo4j.exceptions import (
 )
 
 from app.exceptions.graph_db_exceptions import MEMORY_LIMIT_CODES, GraphMemoryLimitError
+from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class
 from app.utils.db_query_log import note_server_ms, query_logged
@@ -77,6 +78,12 @@ WRITE_CONFLICT_CODES = frozenset({
     "Neo.TransientError.Transaction.LockAcquisitionTimeout",
 })
 WRITE_CONFLICT_ATTEMPTS = 6
+# The server ended the transaction at its timeout and rolled it back (TransactionTimedOut,
+# TransactionTimedOutClientConfiguration).
+TRANSACTION_TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOut"
+# What a statement waiting on another transaction's lock gets when its own transaction times out
+# meanwhile. It also follows an operator's TERMINATE or a shutdown, which a bounded retry survives.
+LOCK_CLIENT_STOPPED = "Neo.ClientError.Transaction.LockClientStopped"
 # CALL { ... } IN TRANSACTIONS commits batch by batch, so a later batch's
 # conflict leaves the earlier ones written: such a statement is not sent again.
 COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b", re.IGNORECASE)
@@ -154,7 +161,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
-    elif isinstance(code, str) and code.startswith("Neo.ClientError.Transaction.TransactionTimedOut"):
+    elif isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)
@@ -596,7 +603,7 @@ class Neo4jClient:
         txn_id = str(uuid.uuid4())
         if self.opens_explicit_transaction(explicit):
             try:
-                tx = await session.begin_transaction(timeout=self._transaction_timeout)
+                tx = await session.begin_transaction(timeout=limited_transaction_timeout(self._transaction_timeout))
             except BaseException as e:
                 _report_neo4j_failure(e)
                 await session.close()

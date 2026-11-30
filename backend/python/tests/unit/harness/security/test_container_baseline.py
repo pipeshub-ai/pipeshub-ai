@@ -40,18 +40,11 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.mongo-app-user.yml")
-# Contributor builds, legacy layouts and integration fixtures: never what install.sh or the docs start for an
-# install. docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a
-# service the base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline.
-NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
-               "docker-compose.integration.arango.yml", "docker-compose.integration.neo4j.yml",
-               "docker-compose.integration.bookstack-sim.yml", "docker-compose.integration.graph-db.yml",
-               "docker-compose.integration.kv.yml", "docker-compose.integration.messaging.yml",
-               "docker-compose.integration.redis-cluster.yml", "docker-compose.integration.salesforce-sim.yml",
-               "docker-compose.integration.servicenow-sim.yml", "docker-compose.integration.sharepoint-sim.yml",
-               "docker-compose.integration.vector-db.yml", "docker-compose.integration.zammad-sim.yml",
-               # Main's cost-class benchmark stack, started only by integration-tests/perf.
-               "docker-compose.bench.yml")
+# Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
+# docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
+# base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
+# fixtures live in integration/ (INTEGRATION_FILES below).
+NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.
@@ -476,17 +469,30 @@ def test_a_weakened_helm_container_is_caught() -> None:
 
 # --- the contributor, legacy and integration files (R38IDENT-FU-2) -----------------------------------------------
 
-# Compose files one directory down: the beta and hot-reload layouts, and the test-only overlays the shell suites
-# layer on an install. Each is classified like the files above, and none may open a hole.
+# The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
+INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
+                     "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.graph-db.yml",
+                     "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
+                     "integration/docker-compose.integration.redis-cluster.yml",
+                     "integration/docker-compose.integration.salesforce-sim.yml",
+                     "integration/docker-compose.integration.servicenow-sim.yml",
+                     "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.vector-db.yml",
+                     "integration/docker-compose.integration.zammad-sim.yml",
+                     # Main's cost-class benchmark stack, started only by integration-tests/perf.
+                     "integration/docker-compose.bench.yml")
+# Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
+# layer on an install, and the integration stacks. Each is classified like the files above, and none may open a hole.
 SUBDIR_FILES = ("beta/docker-compose.build.neo4j.slim.yml", "beta/docker-compose.build.opensearch.neo4j.yml",
                 "hot-reload/docker-compose.dev.arango.yml", "hot-reload/docker-compose.dev.neo4j.yml",
                 "tests/docker-compose.agent-harness.test.yml", "tests/docker-compose.airgap-install.yml",
-                "tests/docker-compose.sandbox-smoke.yml")
+                "tests/docker-compose.sandbox-smoke.yml", *INTEGRATION_FILES)
 # The files whose services that run an image the base file runs keep the base file's baseline.
 # docker-compose.sandbox-legacy.yml is held by test_every_shipped_service_keeps_the_baseline's rules once its proxy
 # moves off root; the tests/ overlays only layer onto the base file.
 BASELINE_FILES = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml",
-                  *(n for n in NOT_SHIPPED if n.startswith("docker-compose.integration.")), *SUBDIR_FILES[:4])
+                  *(n for n in INTEGRATION_FILES if "/docker-compose.integration." in n), *SUBDIR_FILES[:4])
 # Each image repository the base file runs, and the base-file service whose capability table and read-only rule it
 # takes. The app's image takes the service's own name: the app, the legacy Docker API proxy and etcd-tls run it
 # with different privileges.

@@ -31,9 +31,9 @@ class _OpenAIStage(ModelStage):
         return StageResult(outcome=StageOutcome.COMPLETED)
 
 
-async def test_poison_document_request_count_is_six(fleet, sim_clock, monkeypatch) -> None:
+async def test_poison_document_request_count_is_three(fleet, sim_clock, monkeypatch) -> None:
     """The fake hangs on document X and answers the others. Among healthy traffic X's failed sends are charged, so it is
-    FAILED after exactly 6 requests, with the reason, and no healthy document is failed. ``max_retries=0`` is set
+    FAILED after exactly 3 requests, with the reason, and no healthy document is failed. ``max_retries=0`` is set
     explicitly: the pause budget does not change the SDK's own retries."""
     patch_gateway_ceiling(monkeypatch, 2.5)
     server = await FakeLLMServer(lambda body: HANG if "DOC:poison" in body else OK).start()
@@ -52,6 +52,6 @@ async def test_poison_document_request_count_is_six(fleet, sim_clock, monkeypatc
         await server.stop()
     assert outcomes["poison"].status == "FAILED"
     assert "Reindex failed" in (outcomes["poison"].reason or "")
-    assert server.requests["poison"] == 6, "the fake must receive exactly 6 requests for the poison document"
+    assert server.requests["poison"] == 3, "the fake must receive exactly 3 requests for the poison document"
     assert all(o.status == "OK" for d, o in outcomes.items() if d != "poison")
     assert all(server.requests[f"healthy-{i}"] == 1 for i in range(600))

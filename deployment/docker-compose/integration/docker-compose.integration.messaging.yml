@@ -1,6 +1,6 @@
 # Brokers for the messaging integration tests (fair scheduling + lanes).
 #
-#   docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+#   docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 #   cd backend/python && pytest tests/integration/messaging -m integration
 #
 # Ports are deliberately non-standard so this can run beside a dev stack
@@ -10,6 +10,10 @@
 # baseline (ADR-OPS-02): no capability but those its image proves it needs, with
 # the reason beside each, no privilege gain, and memory and process limits.
 # tests/unit/harness/security/test_container_baseline.py checks it.
+# Without a name the project would take this folder's name, integration; CI and the tests address the
+# containers as docker-compose-<service>-1 (MINIO_CONTAINER in integration-tests.yml). -p still wins.
+name: docker-compose
+
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt:
@@ -30,8 +34,11 @@ services:
         soft: 100000
         hard: 100000
     container_name: kafka-messaging-it
+    # Kafka's start script gives up after 40 s of not reaching ZooKeeper and the container then stays down: start it only once ZooKeeper
+    # answers, however long that takes the runner.
     depends_on:
-      - zookeeper-messaging-it
+      zookeeper-messaging-it:
+        condition: service_healthy
     ports:
       - "29192:29192"
     environment:
@@ -72,6 +79,13 @@ services:
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
+    healthcheck:
+      # The same probe Kafka's start script uses: a client connection to the port.
+      test: ["CMD", "cub", "zk-ready", "localhost:2181", "5"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+      start_period: 5s
     deploy:
       resources:
         limits:

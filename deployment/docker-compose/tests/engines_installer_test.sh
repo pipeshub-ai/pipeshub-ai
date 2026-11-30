@@ -1185,6 +1185,20 @@ contains "naming the failed read" "$OUT" "Could not read how docker-socket-proxy
 eq "the app is restarted last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
 eq "and runs code on the broker, engines off" "$(app_env | grep -E '^(SANDBOX_MODE|HARNESS_ENGINE_RUNS)=' | sort | tr '\n' ' ')" \
   "HARNESS_ENGINE_RUNS=false SANDBOX_MODE=broker "
+# The lookup of the restarted proxy fails. A migrating run looks the proxy up twice in the snapshot, once in the plane's
+# health wait and then, after its restart, once to verify it: the 4th.
+docker_mode_install migrate-lookup-fails
+rm -f "$STATE/ps-count.docker-socket-proxy"
+: >"$DOCKER_LOG"
+RUN_ENV=(FAIL_PS_FROM=docker-socket-proxy@4)
+run_install --enable-engines
+RUN_ENV=()
+lacks "the restarted proxy's lookup fails: refused" "$RC" "0"
+eq "the restarted proxy's lookup fails: after its restart" "$(ups | grep -c 'docker-socket-proxy$')" "2"
+contains "the restarted proxy's lookup fails: naming it" "$OUT" "Could not read how docker-socket-proxy was started (docker compose ps failed)"
+eq "the restarted proxy's lookup fails: the app is restarted last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+eq "the restarted proxy's lookup fails: the app runs code on the broker, engines off" \
+  "$(app_env | grep -E '^(SANDBOX_MODE|HARNESS_ENGINE_RUNS)=' | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false SANDBOX_MODE=broker "
 # An exported HARNESS_ENGINE_RUNS=true that .env does not name: Compose would prefer it, so recovery writes off.
 docker_mode_install migrate-exported-on
 sed -i.bak '/^HARNESS_ENGINE_RUNS=/d' "$WORK/.env" && rm -f "$WORK/.env.bak"
