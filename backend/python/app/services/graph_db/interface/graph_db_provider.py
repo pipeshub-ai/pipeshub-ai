@@ -853,6 +853,14 @@ class IGraphDBProvider(ABC):
         failed block passed to ``begin_transaction``."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether *error* means the transaction block ran out of time and was
+        rolled back whole, so it can be run again. Apart from
+        :meth:`is_transient_error` because an attempt can cost a whole timeout,
+        so callers retry it on a smaller budget. Backends with no such timeout,
+        or whose transactions cannot guarantee nothing landed, answer False."""
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         """Whether *error* came from colliding with a concurrent writer (a
         deadlock, a lock timeout, a write-write conflict). Unlike
