@@ -65,8 +65,14 @@ export interface MemoryStore {
   /**
    * Deletes the memory and, transitively, the memories it superseded (FIX-R2 C2): a superseded memory
    * lives only as its correction's history, so it never outlives it or becomes current again.
+   * `expected`: delete only while the memory still holds this content (ADR-MEM-04: a forget buries the words it read,
+   * so an edit landing before the delete must not be what is deleted); false when it changed or is gone.
    */
-  delete(orgId: string, memoryId: string): Promise<boolean>;
+  delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean>;
   /**
    * Every memory derived from the session, whatever its scope (E7 `memories` step), and, transitively,
    * the memories those superseded. Counts every memory removed.
@@ -80,12 +86,20 @@ export interface MemoryStore {
   /**
    * ADR-MEM-03 D4: remembers that a person deleted a memory, without its words (idempotent). Tombstones are never
    * memories: no list, count or recall reads them. They go with the person's, the session's and the org's erasure.
+   * Burying a fact already buried keeps the first tombstone and adds the later memory to its `memoryIds`.
    */
   bury(tombstone: MemoryTombstone): Promise<void>;
   /** Which of `tombstoneIds` the org holds. */
   buried(orgId: string, tombstoneIds: readonly string[]): Promise<Set<string>>;
-  /** Lifts a tombstone: the person kept the same fact again. */
-  unbury(orgId: string, tombstoneId: string): Promise<void>;
+  /**
+   * Lifts a tombstone: the person kept the same fact again. `keep`: never one that deleting that memory buried
+   * (ADR-MEM-04: accepting a memory never lifts the tombstone its own delete is writing).
+   */
+  unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void>;
 }
 
 /**
