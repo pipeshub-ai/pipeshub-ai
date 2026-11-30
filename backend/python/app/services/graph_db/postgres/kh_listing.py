@@ -364,8 +364,6 @@ class KhListingMixin(PgBase):
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         base, where = where_of(org, app_sk, app_doc, filters, hidden)
-        if deep is not None:
-            where += kgl.within_sql(base, app_id, *deep)
         keys = None
         if scope is not None:
             keys = base.add(scope)
@@ -373,6 +371,9 @@ class KhListingMixin(PgBase):
         admitted_of = self._kh_admitted_of(sets, gset, admit)
         viewer = await self._kh_flat_viewer(sets, where, base, admit, gset, transaction, keys)
         admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), where
+        # A bound too wide to carry is no condition of the read: each window reads its candidates in the order (at most a window of them, whatever few lie within the
+        # bound) and marks the ones that do (``hit``), so no statement reads further than its window and the scan budget below holds between windows.
+        within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else None
         if viewer is not None and scope is not None:
             # The rows of a scope are read by their keys whatever the window, so each window read them all again: the classes admit inside the read, and one window is the page.
             page_where += f" AND {kgl.class_admit('r', pbase, viewer, raw=True)}"
@@ -383,40 +384,49 @@ class KhListingMixin(PgBase):
         window, t0 = min(WINDOW_MAX, max(need * 4, 100)), time.monotonic()
         # A first page whose windows reach the end of the listing has read every row its total counts, each with what the classes say of it (``ok``): counted from the windows,
         # the total needs no second read of the connector (a search for a rare word reads the whole connector to find its few rows, and the count read it again).
-        found = {"record": 0, "folder": 0, "recordGroup": 0} if include_total and viewer is not None and after is None else None
+        found = {"record": 0, "folder": 0, "recordGroup": 0} if include_total and (viewer is not None or within is not None) and after is None else None
         whole = False
-        while len(kept) < need:
+        # A bound too wide to carry has no count of its own (it would read the connector for its few rows): a first page reads on past its rows, up to COUNT_SCAN
+        # candidates, to count the rest; its total is exact when the windows reach the end, else a lower bound.
+        counting = within is not None and found is not None
+        while len(kept) < need or counting:
             p = kgl.Params(list(pbase.values))
             p.values[2] = window
             branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
             if scope is None:
-                got = await self._kq_page(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql), tuple(p.values), transaction)
+                got = await self._kq_page(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within), tuple(p.values), transaction)
             else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
                 sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys))
                 got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
-            allowed = None if viewer is not None else await admit([r["id"] for r in got]) if got else set()
-            kept += [r for r in got if (r["ok"] if allowed is None else r["id"] in allowed)][:need - len(kept)]
+            cand = got if within is None else [r for r in got if r["hit"]]
+            allowed = None if viewer is not None else await admit([r["id"] for r in cand]) if cand else set()
+            admitted = [r for r in cand if (r["ok"] if allowed is None else r["id"] in allowed)]
+            kept += admitted[:need - len(kept)]
             if found is not None:
-                for r in got:
-                    if r["ok"]:
-                        found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
+                for r in admitted:
+                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
             if len(got) < window:
                 whole = True
                 break
-            if len(kept) >= need:
+            if len(kept) >= need and (not counting or scanned + len(got) >= COUNT_SCAN):
                 break
             scanned += len(got)
             last = got[-1]
             value_col, order_col = kgl.SORTS[sort_field]
             boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
             if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
-                resume = boundary
+                if len(kept) < need:
+                    resume = boundary
                 break
             window = min(WINDOW_MAX, window * 8)
         total = counts = None
         capped = False
-        if whole and found is not None and sum(found.values()) <= COUNT_CAP:
+        if whole and found is not None and (within is not None or sum(found.values()) <= COUNT_CAP):
             total, counts = sum(found.values()), {k: v for k, v in found.items() if v}
+        elif within is not None:
+            # a bound too wide to carry is counted from the windows only (a count of the connector would read it whole for a few rows): what they admitted, a lower bound
+            # when they stopped before the end
+            total, counts, capped = (sum(found.values()), {k: v for k, v in found.items() if v}, True) if found is not None else (None, None, False)
         elif include_total:
             total, counts, capped = await self._kh_flat_exact(org, app_sk, where, base, viewer, transaction, keys) if viewer is not None else await self._kh_flat_count(org, app_sk, where, base, admit, transaction)
         # the arrow of a group or a folder: on exactly when a browse of it lists something
@@ -496,7 +506,8 @@ class KhListingMixin(PgBase):
             return await tx.fetch(kgl.UNPLACED, org, groups, app_id, WITHIN_MAX + 1)
         unplaced = await self._kq(lambda tx: kg_read.in_savepoint(tx, read_unplaced), transaction)
         if len(seen) + len(unplaced) > WITHIN_MAX:
-            return wide(min(depth, len(levels)) - 1)      # the groups that place them are of the first depth - 1 levels
+            # the groups that place them are of the first depth - 1 levels; at depth 0 only the connector's own records list (no hop, as carried)
+            return wide(max(0, min(depth, len(levels)) - 1))
         return sorted((seen - {app_sk}) | {r["sk"] for r in unplaced})
 
     async def _kh_name_hits(self, org: str, app_id: str, filters: dict[str, Any], transaction: str | None) -> list[int] | None:

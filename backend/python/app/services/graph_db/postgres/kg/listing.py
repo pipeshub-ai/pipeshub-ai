@@ -196,13 +196,16 @@ PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort',
                 "set_config('jit', $4, true)")
 
 
-def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None) -> str:
+def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
+             *, mark: str | None = None) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
     on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
-    rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children."""
+    rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
+    ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
-    reads = [f"(SELECT {COLS} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
+    cols = COLS if mark is None else f"{COLS}, ({mark}) AS hit"
+    reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
     if len(reads) == 1 and admit is None:
         return "/* pipeshub:kg.listing_page */ " + reads[0][1:-1]
     inner = reads[0] if len(reads) == 1 else f"SELECT * FROM ({' UNION ALL '.join(reads)}) r ORDER BY {o} LIMIT $3"
@@ -522,11 +525,12 @@ def within_sql(p: Params, app_id: str, shallow: list[int], frontier: list[int], 
     first ``k`` levels, ``frontier`` the rows of level ``k`` (the connector itself when ``k`` is 0) and ``hops`` the bound less ``k``. A row within the bound is one of the
     first levels or reaches level ``k`` in at most ``hops`` hops (its way up to the connector passes there); a record the hierarchy does not place (as :data:`UNPLACED`)
     belongs to the connector, or to a group that is one of the first levels or reaches level ``k`` in at most ``hops - 1`` hops."""
-    s, f = p.add(list(shallow)), p.add(list(frontier))
+    s = p.add(list(shallow))
+    f = p.add(list(frontier)) if hops >= 1 else "NULL"      # no hop left: nothing is read of the frontier (an unused parameter has no type)
     groups = (f"EXISTS (SELECT 1 FROM (SELECT r.group_sk AS sk UNION SELECT l.parent_sk FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 2) gs "
               f"JOIN kg.records g ON g.org_id = $1 AND g.sk = gs.sk AND g.kind = 2 WHERE g.sk = ANY({s}::bigint[]) OR {_reaches('g', f, hops - 1)})")
     unplaced = ("r.kind = 3 AND r.parent_sk IS NULL AND NOT EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 1) AND ("
                 "(r.coll = 3 AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_id = r.id AND e.from_coll = 'records' "
                 f"AND e.to_id = {p.add(app_id)} AND e.to_coll = 'apps')) OR {groups})")
-    return f" AND (r.sk = ANY({s}::bigint[]) OR {_reaches('r', f, hops)} OR ({unplaced}))"
+    return f"(r.sk = ANY({s}::bigint[]) OR {_reaches('r', f, hops)} OR ({unplaced}))"
 
