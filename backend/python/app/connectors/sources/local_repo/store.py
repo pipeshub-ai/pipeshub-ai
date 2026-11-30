@@ -1474,8 +1474,8 @@ class Repo:
                 raise StoreError("generation_collected")
             row = conn.execute("SELECT sha, size, mtime_ns FROM files WHERE path = ? AND state = 0 AND born <= ?", (path, g)).fetchone()
             if row is None:
-                row = conn.execute("SELECT sha, size, mtime_ns FROM history WHERE path = ?1 AND born <= ?2 AND (died IS NULL OR died > ?2) "
-                                   "ORDER BY born DESC LIMIT 1", (path, g)).fetchone()
+                row = conn.execute("SELECT sha, size, mtime_ns FROM history WHERE path = ? AND born <= ? AND (died IS NULL OR died > ?) "
+                                   "ORDER BY born DESC LIMIT 1", (path, g, g)).fetchone()
         return (row[0], int(row[1]), int(row[2])) if row else None
 
     def open_object(self, sha: str, size: int | None = None) -> int:
