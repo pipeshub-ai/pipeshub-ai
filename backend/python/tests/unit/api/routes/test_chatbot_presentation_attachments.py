@@ -499,7 +499,7 @@ class TestLegacyPpt:
         convert.assert_awaited_once()
         assert convert.await_args.args == (_PPT_LIKE, "ppt", "pptx")
         assert convert.await_args.kwargs["probe"] is False
-        assert convert.await_args.kwargs["profile_dir"] == presentations._Profile.path
+        assert convert.await_args.kwargs["profile_dir"] == presentations._Profile.current()
         assert out["read"] == [pptx]
         assert out["attachments"][0]["parseMode"] == "presentation"
         assert out["attachments"][0]["extension"] == "ppt"
@@ -633,13 +633,13 @@ class TestLegacyPpt:
         from app.exceptions.indexing_exceptions import DocumentProcessingError
 
         await self._upload(_PPT_LIKE, AsyncMock(return_value=decks.text_deck(1)))
-        kept = presentations._Profile.path
+        kept = presentations._Profile.current()
         assert kept is not None and kept.exists()
 
         with pytest.raises(HTTPException):
             await self._upload(_PPT_LIKE, AsyncMock(side_effect=DocumentProcessingError("killed")))
 
-        assert presentations._Profile.path is None
+        assert presentations._Profile.current() is None
         assert not kept.exists()
 
     @pytest.mark.asyncio

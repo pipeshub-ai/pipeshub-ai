@@ -80,6 +80,8 @@ _PICTURE_PART_BYTES = 1 * _MIB
 _CONVERSIONS = 1
 # Left of the upload's deadline when a conversion must have ended, so the converted deck can still be read.
 _CONVERT_RESERVE_S = 5.0
+# The least a conversion is given to run: a .ppt that would get its turn later is told the service is busy.
+_CONVERT_MIN_S = 5.0
 _ZIP_MAGIC = b"PK\x03\x04"
 _OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _MAX_ENTRIES = 10_000
@@ -224,25 +226,37 @@ def _gate(name: str = "parse") -> asyncio.Semaphore:
 
 
 class _Profile:
-    """One LibreOffice profile for this process's chat conversions, which the gate runs one at a time.
+    """One LibreOffice profile per event loop, whose convert gate runs its chat conversions one at a time: two loops
+    must not share one, as two runs at once lock each other out of it.
 
     Creating a profile costs a conversion seconds (4 s with one kept against 9 s fresh, measured), so it is kept,
     and dropped after any conversion that did not end cleanly: a killed LibreOffice can leave it locked.
     """
 
-    path: Path | None = None
+    _paths: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Path] = weakref.WeakKeyDictionary()
+
+    @classmethod
+    def current(cls) -> Path | None:
+        return cls._paths.get(asyncio.get_running_loop())
 
     @classmethod
     def get(cls) -> Path:
-        if cls.path is None or not cls.path.exists():
-            cls.path = Path(tempfile.mkdtemp(prefix="pipeshub-chat-lo-"))
-        return cls.path
+        loop = asyncio.get_running_loop()
+        path = cls._paths.get(loop)
+        if path is None or not path.exists():
+            path = cls._paths[loop] = Path(tempfile.mkdtemp(prefix="pipeshub-chat-lo-"))
+        return path
 
     @classmethod
     def drop(cls) -> None:
-        path, cls.path = cls.path, None
-        if path is not None:
-            shutil.rmtree(path, ignore_errors=True)
+        """This loop's profile; every loop's when called outside one (shutdown)."""
+        try:
+            paths = [cls._paths.pop(asyncio.get_running_loop(), None)]
+        except RuntimeError:
+            paths, cls._paths = list(cls._paths.values()), weakref.WeakKeyDictionary()
+        for path in paths:
+            if path is not None:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, record_id: str) -> bytes:
@@ -252,7 +266,7 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
     end = deadline - _CONVERT_RESERVE_S
     gate = _gate("convert")
     try:
-        async with asyncio.timeout_at(max(loop.time(), end - _CONVERT_RESERVE_S)):
+        async with asyncio.timeout_at(max(loop.time(), end - _CONVERT_MIN_S)):
             await gate.acquire()
     except TimeoutError as exc:
         _log_phase("convert", record_id, started, len(content), outcome="busy")

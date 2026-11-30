@@ -82,10 +82,10 @@ async def test_a_second_ppt_reuses_the_kept_profile(pool: None) -> None:
     ppt = await libreoffice_convert.convert_with_libreoffice(decks.text_deck(1), "pptx", "ppt")
 
     await read_presentation(ppt, "a.ppt", deadline=_deadline(), record_id="r-1")
-    profile = presentations._Profile.path
+    profile = presentations._Profile.current()
     await read_presentation(ppt, "b.ppt", deadline=_deadline(), record_id="r-2")
 
-    assert profile is not None and presentations._Profile.path == profile
+    assert profile is not None and presentations._Profile.current() == profile
     assert any(profile.iterdir())
 
 
@@ -137,7 +137,7 @@ async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(
         await asyncio.sleep(0.05)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    assert presentations._Profile.path is None  # a killed run may leave its profile locked
+    assert presentations._Profile.current() is None  # a killed run may leave its profile locked
 
 
 async def test_where_libreoffice_is_not_installed_a_ppt_is_told_to_be_saved_as_pptx(
