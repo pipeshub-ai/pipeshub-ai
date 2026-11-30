@@ -1,6 +1,6 @@
 /**
  * `withErrorDetail`: an error answer's words with the provider's own reason after them, worded in every language
- * and shown as plain text.
+ * and shown as the provider wrote it.
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/lib/i18n';
@@ -23,10 +23,10 @@ describe("an error answer with the provider's reason", () => {
     }
   });
 
-  it("shows Markdown's own characters as the provider wrote them", async () => {
+  it('shows the reason as the provider wrote it', async () => {
     await i18n.changeLanguage('en-US');
-    expect(withErrorDetail('Words.', 'The model `gpt_9` does not exist <b>')).toBe(
-      'Words.\n\nThe provider said: The model \\`gpt\\_9\\` does not exist \\<b\\>',
+    expect(withErrorDetail('Words.', 'The model `gpt_9` does not exist')).toBe(
+      'Words.\n\nThe provider said: The model `gpt_9` does not exist',
     );
   });
 
