@@ -726,3 +726,30 @@ async def test_a_first_listings_wait_never_exceeds_the_priors_slowest_honest_cas
     expected = g._listing_limits(key).expected_bytes
     from_size = _CHROMIUM_KB * g.rates.estimate("listing_bytes_per_kb", 2.0, 0.5)
     assert g._listing_limits(key).first_byte_s <= 2 * (max(expected, from_size) / 1e6 + 12.5) + 1e-6
+
+
+async def test_a_200_second_honest_host_gets_git_for_a_69_gb_repository_and_a_dead_one_plateaus_at_the_size_cap(rig: SyncRig) -> None:
+    """O-92: the per-repository growth may reach the size cap (the slowest honest first listing the priors measure for the
+    repository's size): that cap, not the data deadline of the small listing, governs the first-byte wait. A host that needs
+    200 s gets git within a few tries; a dead host's wait stops at the cap."""
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=False)
+    for _ in range(5):
+        g.rates.observe("listing_bytes_per_kb", 3.0)  # this account's listings: 3 bytes per KB of repository
+    cap = 2 * (_CHROMIUM_KB * 3.0 / 1e6 + 12.5)
+    assert cap > 200
+    out = _syncs_until_git(g, key, 200.0, others=False)
+    assert out[-1].startswith("ok") and len([o for o in out if o.startswith("killed")]) <= 4, out
+    dead = RepoKey("org1", "conn1", "dead")
+    g._size_kb[dead] = _CHROMIUM_KB
+    waits: list[float] = []
+    for _ in range(300):
+        if g._skipped_as_dead(dead):
+            continue
+        waits.append(g._listing_limits(dead).first_byte_s)
+        g._learn_listing_stall()
+        g._dead_on_first_listing(dead, git_cli.GitFailure("stalled", "first_byte"))
+    assert max(waits) == pytest.approx(cap) and waits[-1] == pytest.approx(cap), waits

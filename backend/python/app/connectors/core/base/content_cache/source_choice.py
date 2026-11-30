@@ -299,7 +299,7 @@ class Limits(NamedTuple):
 
 def fetch_limits(
     observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None,
-    size_kb: float | None = None, first_listing: bool = False,
+    size_kb: float | None = None, first_listing: bool = False, first_byte_cap_s: float | None = None,
 ) -> Limits:
     """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
     data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
@@ -312,7 +312,9 @@ def fetch_limits(
     data = data_deadline_s(observed, expected_bytes, key, kill_bps)
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
     grown = min(data * f, max(data, worst))
-    first = min(base * f, max(2.0 * base, grown))
+    # ``first_byte_cap_s``: a first listing's own growth may reach the slowest honest case for the repository's size (what the
+    # caller bounds it by), not only the data deadline of the (small) listing
+    first = min(base * f, max(2.0 * base, grown, first_byte_cap_s or 0.0))
     return Limits(first, first + grown, expected_bytes)
 
 

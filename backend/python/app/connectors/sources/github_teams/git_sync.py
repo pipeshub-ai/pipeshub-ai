@@ -441,20 +441,24 @@ class GitSync:
         expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.5)
         first_listing = key not in self._last_paths
         factor = self._stall_factor.get("listing", 1.0)
+        cap: float | None = None
         if first_listing:
             # a repository never listed grows by its own kills, not by the factor every other repository's finished listing eases
             factor = max(factor, 2.0 ** min(self._dead.get(key, [0, 0])[1], 20))
+            size = self._size_kb.get(key)
+            if size:
+                # The bound that governs its first-byte wait: the slowest honest first listing the priors measure for its size
+                # (the listing's bytes, or the size times this account's median listing bytes per KB, over 1 MB/s, plus the
+                # fixed work), never below the 25 s floor. The growth may reach it; it never goes above it.
+                from_size = size * self.rates.estimate("listing_bytes_per_kb", _PRIOR_LISTING_BYTES_PER_KB, 0.5)
+                worst = SLACK * (max(expected, from_size) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
+                cap = max(SLACK * PRIOR_FIRST_BYTE_S, worst)
         limits = fetch_limits(
             self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=factor,
             kill_bps=self._retry_bps.get("listing"), size_kb=self._size_kb.get(key) if first_listing else None,
-            first_listing=first_listing,
+            first_listing=first_listing, first_byte_cap_s=cap,
         )
-        if first_listing and self._size_kb.get(key):
-            # the repository's own growth never goes above the slowest honest first listing the priors measure for its size
-            size = self._size_kb[key]
-            from_size = size * self.rates.estimate("listing_bytes_per_kb", _PRIOR_LISTING_BYTES_PER_KB, 0.5)
-            worst = SLACK * (max(expected, from_size) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
-            cap = max(SLACK * PRIOR_FIRST_BYTE_S, worst)
+        if cap is not None:
             limits = limits._replace(first_byte_s=min(limits.first_byte_s, cap))
         return limits
 
