@@ -88,6 +88,7 @@ GROWING = {
     "match_capture": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    match extra:\n        case depth:\n            pass\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
     "star_capture": 'def f(label, items):\n    label = "Record"\n    match items:\n        case [*label]:\n            pass\n    return f"MATCH (n:{label}) RETURN n"\n',
     "unpacking_a_value": 'def f(row):\n    label, order = row\n    return f"MATCH (n:{label}) RETURN n ORDER BY {order}"\n',
+    "iterating_a_value": 'def f(table):\n    return [f"MATCH (n:{label}) SET n.{field} = 1" for _stage, (label, field) in table.items()]\n',
     "augmented": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    depth += extra\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
     "self_defined": 'def f(x):\n    y = y + x\n    return f"MATCH (n:{y}) RETURN n"\n',
 }
@@ -100,6 +101,7 @@ CLOSED = {
     "helper_returning_closed_text": 'def closed_hint_for_test(kind):\n    return "USING INDEX n:Record(id)" if kind else ""\n\ndef f(kind):\n    return f"MATCH (n:Record) {closed_hint_for_test(kind)} RETURN n"\n',
     "a_closed_loop": 'def f():\n    return [f"MATCH (n:{label}) RETURN n" for label in ("A", "B")]\n',
     "unpacking_a_closed_table": 'TABLE = {"a": ("Record", "n.id")}\n\ndef f(kind):\n    label, order = TABLE[kind]\n    return f"MATCH (n:{label}) RETURN n ORDER BY {order}"\n',
+    "iterating_a_closed_table": 'TABLE = {"a": ("m", "d")}\n\ndef f():\n    return [f"MATCH (n:{label}) SET n.{field} = 1" for _stage, (label, field) in TABLE.items()]\n',
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
     "an_explained_pragma": 'def f(label):\n    # vocabulary: closed (a label from the schema, checked by the validator)\n    return f"MATCH (n:{label}) RETURN n"\n',

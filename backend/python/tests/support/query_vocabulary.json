@@ -52,23 +52,11 @@
   "_cypher_read_by_app": [
    "v"
   ],
-  "_cypher_type_nodes_by_id": [
-   "i",
-   "label"
-  ],
   "_delete_all_edges_for_nodes": [
-   "label",
    "rel_pattern",
    "self._kh_after_edge_delete(rel_pattern, \"r\", \"n\", \"o\", count_as=\"deleted_count\")"
   ],
   "_delete_nodes_by_keys": [
-   "label"
-  ],
-  "_delete_records_with_their_types": [
-   "candidates",
-   "same_id"
-  ],
-  "_delete_type_docs_matching_record_keys": [
    "label"
   ],
   "_delete_unlinked_taxonomy_nodes": [
@@ -84,7 +72,6 @@
    "self._entity_candidate_order"
   ],
   "_generate_performance_indexes": [
-   "', '.join(f'n.{p}' for p in props)",
    "digest",
    "label",
    "label.lower()",
@@ -93,8 +80,7 @@
   ],
   "_generate_required_field_constraints": [
    "constraint_name",
-   "field",
-   "label"
+   "field"
   ],
   "_get_documents_by_ids": [
    "label"
@@ -102,9 +88,6 @@
   "_get_kb_virtual_ids": [
    "metadata_filter_clause",
    "time_range_filter_clause"
-  ],
-  "_get_taxonomy_entities_for_record_via_edge": [
-   "rel_type"
   ],
   "_get_virtual_ids_for_connector": [
    "matches",
@@ -335,9 +318,6 @@
    "head",
    "query"
   ],
-  "_sweep_orphan_type_docs_for_org": [
-   "label"
-  ],
   "_unique_id_constraint": [
    "label",
    "name"
@@ -354,8 +334,7 @@
   ],
   "backfill_hierarchy": [
    "_cypher_kh_tree_refresh(rel, \"parent\", \"child\")",
-   "int(batch_size)",
-   "match"
+   "int(batch_size)"
   ],
   "batch_create_edges": [
    "from_label",
@@ -378,9 +357,6 @@
    "label"
   ],
   "batch_upsert_node_relations": [
-   "endpoints",
-   "labels[0]",
-   "labels[1]",
    "refresh"
   ],
   "batch_upsert_nodes": [
@@ -489,13 +465,6 @@
   "delete_parent_child_edge_to_record": [
    "_cypher_kh_tree_refresh(rel_type, \"parent\", \"child\")"
   ],
-  "delete_records_and_relations": [
-   "label"
-  ],
-  "delete_records_recursive": [
-   "clear_survivors + \"\"\" UNWIND $root_ids AS rid MATCH (root:Record {id: rid, connectorId: $connector_id}) WHERE coalesce(root.isDeleted, false) = false AND EXISTS { MATCH (:Record {id: $folder_id}) (()-[c:NODE_RELATION WHERE c.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']]->()){1,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (root) } MATCH (root) (()-[c:NODE_RELATION WHERE c.relationshipType IN \"\"\" + traversal_types + \"\"\"]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (v:Record) WITH collect(DISTINCT root.id) AS root_ids, collect(DISTINCT v) AS vertices UNWIND vertices AS v OPTIONAL MATCH (v)-[:IS_OF_TYPE]->(t) WITH root_ids, v, properties(v) AS record, collect(t) AS linked, collect(properties(t)) AS type_docs \"\"\" + same_id",
-   "clear_survivors + \"\"\" UNWIND $root_ids AS rid MATCH (root:Record {id: rid, connectorId: $connector_id}) WHERE coalesce(root.isDeleted, false) = false AND EXISTS { MATCH (:Record {id: $folder_id}) (()-[c:NODE_RELATION WHERE c.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']]->()){1,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (root) } MATCH (root) (()-[c:NODE_RELATION WHERE c.relationshipType IN \"\"\" + traversal_types + \"\"\"]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,\"\"\" + str(CONTAINMENT_MAX_DEPTH) + \"\"\"} (v:Record) WITH collect(DISTINCT root.id) AS root_ids, collect(DISTINCT v) AS vertices UNWIND vertices AS v OPTIONAL MATCH (v)-[:IS_OF_TYPE]->(t) WITH root_ids, v, properties(v) AS record, collect(t) AS linked, collect(properties(t)) AS type_docs \"\"\" + same_id + \"\"\" UNWIND linked + [\"\"\" + candidates"
-  ],
   "drop_redundant_group_edges": [
    "_cypher_kh_tree_refresh(\"NODE_RELATION|INHERIT_PERMISSIONS\", \"child\")",
    "int(batch_size)"
@@ -574,12 +543,6 @@
    "org_rel",
    "where_clause"
   ],
-  "get_folder_children": [
-   "record_sort_field"
-  ],
-  "get_kb_children": [
-   "record_sort_field"
-  ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
    "\"CASE WHEN sentinel OR node IS NULL THEN false ELSE \" + own_from_app() + \" END\" if scoped_start and not flatten else \"false\"",
@@ -630,7 +593,6 @@
    "self._kh_v3_in_hidden_group(\"start\", \"vm\")",
    "self._kh_v3_reach_pattern(\"start\", hop=hop, hierarchy=hierarchy, child=\"ca\", parent=\"pa\", rel=\"kh_ru\", top=\"top\")",
    "self._kh_v3_seed_hop(\"cc\", \"pc\", state=state)",
-   "slim",
    "sort",
    "tail",
    "undecided",
@@ -672,9 +634,6 @@
    "i",
    "prev_node",
    "rel_var"
-  ],
-  "get_record_taxonomy_links": [
-   "relationships"
   ],
   "get_records_by_record_ids": [
    "_cypher_by_ids(\"r\", \"Record\", \"$record_ids\")"

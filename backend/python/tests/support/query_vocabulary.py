@@ -57,6 +57,8 @@ BOUNDED_CALLS = {"clamp_hops"}
 # String methods that map closed text to closed text (an argument must be closed too).
 STR_METHODS = {"join", "lower", "upper", "strip", "lstrip", "rstrip", "replace", "format", "removeprefix", "removesuffix", "title", "casefold"}
 # Builtins that map closed values to closed values.
+# Methods of a container that return its members (``TABLE.items()``, ``TABLE.get(k)``): closed when the container is.
+CONTAINER_METHODS = {"items", "keys", "values", "get", "copy", "pop", "setdefault"}
 PURE_CALLS = {"str", "sorted", "tuple", "list", "set", "frozenset", "dict", "len", "min", "max", "repr", "reversed", "zip", "enumerate", "range"}
 
 _MAX_DEPTH = 40
@@ -393,6 +395,8 @@ def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int
     if name in BOUNDED_CALLS:
         return True
     all_args = [*call.args, *(k.value for k in call.keywords)]
+    if isinstance(func, ast.Attribute) and name in CONTAINER_METHODS:
+        return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in all_args)
     if isinstance(func, ast.Attribute) and name in STR_METHODS:
         return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in all_args)
     if isinstance(func, ast.Name) and name in PURE_CALLS:
