@@ -266,6 +266,19 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
     expect(feedback.map((f) => String(f.feedbackProvider))).to.deep.equal([String(OWNER), String(RECIPIENT)])
   })
 
+  it("updateFeedback: a recipient rating the owner's answer is answered with the rating it gave, as the owner is", async () => {
+    const s = setup()
+    const given = async (user: typeof owner) => {
+      const out = await call(env, 'C14', user, s, { body: { isHelpful: true, categories: ['excellent_answer'] } })
+      expect(out.status, 'feedback status').to.equal(200)
+      const { timestamp: _at, metrics: _metrics, feedbackProvider: _by, ...rest } = (out.body as { feedback: Record<string, unknown> }).feedback
+      return rest
+    }
+    const owners = await given(owner)
+    expect(owners).to.deep.equal({ isHelpful: true, categories: ['excellent_answer'] })
+    expect(await given(recipient)).to.deep.equal(owners)
+  })
+
   it(`updateFeedback: sharing a conversation with one person does not let the rest of the org rate it`, async () => {
     const s = setup()
     const out = await call(env, 'C14', stranger, s, { body: { isHelpful: false } })
