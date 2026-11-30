@@ -270,6 +270,30 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       }
     });
 
+    it('a Redis vector store on REDIS_HOST:REDIS_PORT is probed; one on its own REDIS_VECTOR_HOST or port is not', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      try {
+        const at = { REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port), VECTOR_DB_TYPE: 'redis', VECTOR_REDIS_MODE: 'standalone' };
+        for (const same of [{}, { REDIS_VECTOR_HOST: '127.0.0.1' }, { REDIS_VECTOR_PORT: String(redis.port) }]) {
+          let thrown: unknown;
+          try {
+            await enforceStoreAuth({ ...POSTGRES_ONLY, ...at, ...same }, quiet);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown, JSON.stringify(same)).to.be.instanceOf(StoreAuthRefused);
+          expect((thrown as StoreAuthRefused).findings.map((f) => f.store), JSON.stringify(same)).to.deep.equal(['redis']);
+        }
+        for (const elsewhere of [{ REDIS_VECTOR_HOST: 'vector-redis' }, { REDIS_VECTOR_PORT: '1' }]) {
+          const env = { ...POSTGRES_ONLY, ...at, ...elsewhere };
+          expect(await enforceStoreAuth(env, quiet), JSON.stringify(elsewhere)).to.deep.equal([]);
+          expect(defaultStoreAuthProbes(env), JSON.stringify(elsewhere)).to.not.have.property('redis');
+        }
+      } finally {
+        await redis.close();
+      }
+    });
+
     it('a MONGO_URI without a password counts only while documents, or a repository kept there, use Mongo', () => {
       const env = { ...POSTGRES_ONLY, MONGO_URI: 'mongodb://mongodb:27017/es' };
       expect(configuredStoreAuthFindings(env)).to.deep.equal([]);

@@ -49,7 +49,18 @@ export function storeAuthMode(env: Env): StoreAuthMode {
 
 const empty = (value: string | undefined): boolean => !value?.trim();
 
-/** Whether anything talks to a Redis server: the cache (sessions, rate limits), the key-value store, the broker or a BullMQ crawl scheduler. */
+/** Whether the vector store's Redis is the server at REDIS_HOST:REDIS_PORT (its REDIS_VECTOR_* settings fall back to those). */
+function vectorStoreOnProbedRedis(env: Env): boolean {
+  if ((env.VECTOR_DB_TYPE ?? '').trim().toLowerCase() !== 'redis') return false;
+  const host = env.REDIS_HOST?.trim() || 'localhost';
+  const port = env.REDIS_PORT?.trim() || '6379';
+  return (
+    (env.REDIS_VECTOR_HOST?.trim() || host) === host &&
+    (env.REDIS_VECTOR_PORT?.trim() || port) === port
+  );
+}
+
+/** Whether anything talks to the Redis server at REDIS_HOST:REDIS_PORT: the cache (sessions, rate limits), the key-value store, the broker, a BullMQ crawl scheduler or the vector store. */
 function usesRedis(env: Env): boolean {
   const is = (value: string | undefined, store: string, unset = ''): boolean =>
     (value?.trim().toLowerCase() || unset) === store;
@@ -57,7 +68,8 @@ function usesRedis(env: Env): boolean {
     !usesInProcessCache(env) ||
     is(env.KV_STORE_TYPE, 'redis', 'redis') ||
     is(env.MESSAGE_BROKER, 'redis', 'redis') ||
-    is(env.CRAWL_SCHEDULER, 'bullmq')
+    is(env.CRAWL_SCHEDULER, 'bullmq') ||
+    vectorStoreOnProbedRedis(env)
   );
 }
 
