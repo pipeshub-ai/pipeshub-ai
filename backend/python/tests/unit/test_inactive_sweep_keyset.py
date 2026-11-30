@@ -128,3 +128,12 @@ async def test_a_connector_listing_that_fails_fails_the_pass() -> None:
     store.graph.get_org_apps = AsyncMock(side_effect=RuntimeError("graph is restarting"))
     with pytest.raises(RuntimeError):
         await sweep(store)
+
+
+async def test_records_of_a_connector_with_no_app_document_are_not_visited() -> None:
+    """The narrowing the sweep states: only the org's listed connectors are walked, so rows left by a connector delete that failed part-way wait for
+    a sweep of their own (the gone-connector net), not this one."""
+    store = Store([rec("q1", "gone")], {})
+    assert await sweep(store) == 0
+    assert store.record_reads == [] and store.waiting_reads == []
+    assert store.records["q1"]["indexingStatus"] == "QUEUED"

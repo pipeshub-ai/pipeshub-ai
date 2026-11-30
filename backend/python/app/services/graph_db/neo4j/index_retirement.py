@@ -13,18 +13,28 @@ fleet membership source (the one the upgrade gate reads) is wired in.
 """
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    import logging
 
 #: The generation of the schema code that no longer reads the indexes of ``RETIRED_INDEXES``. A member reports the generation it runs.
 SCHEMA_GENERATION = 1
 
 
 class FleetVerdict(Protocol):
+    """The fleet's schema generation, as the members of the services that run statements against the graph report it.
+
+    The answer must be **monotone**: once a member of a lower generation has been up, the lowest generation stays that low until the source is
+    told the records that member may have written are accounted for (``settle``, optional). A source that only reports who is up now cannot
+    see a member that joined and left between two reads, and its records would be missed by the flag reads. The members counted are the
+    indexing and connectors services; the query service runs read statements of the code-graph tools, none of which names a retired index
+    today, so it is left out (a retirement whose index a query statement needs must add it)."""
+
     async def oldest_schema_generation(self) -> int | None:
-        """The lowest schema generation among every indexing and connectors member that is up, or None when that is not known."""
+        """The lowest schema generation among those members, or None when that is not known."""
         ...
 
 
@@ -44,7 +54,7 @@ class Retirement:
 
 
 # One-way for a downgrade within the population time of the index: the older code's ``CREATE INDEX IF NOT EXISTS`` rebuilds it, and the
-# statements that need it are scans meanwhile (design/one-way-doors.md).
+# statements that need it are scans meanwhile (a one-way door for a downgrade).
 RETIRED_INDEXES: tuple[Retirement, ...] = (
     Retirement("block_org_record_qualified_name", replaced_by="block_record_id", why="the symbol lookup of a file reads the file's blocks by recordId"),
     Retirement("block_org_qualified_name", why="no statement filters Block on qualifiedName alone"),

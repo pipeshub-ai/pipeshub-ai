@@ -701,7 +701,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'lock_external_app_memberships',
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     # the park-flag backfill: sets the internal parkedWhileOff on rows parked before the flag, no caller payload
-    '_parked_flag_in_use',
+    '_backfill_parked_flag',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
     'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',

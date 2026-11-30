@@ -14,24 +14,31 @@ import threading
 import time
 import uuid
 
-_lock = threading.Lock()
-_last_ms = 0
-_counter = 0
+
+class _Clock:
+    """The last millisecond handed out and the counter within it, under one lock."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.last_ms = 0
+        self.counter = 0
+
+
+_clock = _Clock()
 _COUNTER_MAX = (1 << 12) - 1
 
 
 def new_time_ordered_id() -> str:
     """A UUID string that sorts by creation time (and then by the order of calls in this process)."""
-    global _last_ms, _counter
-    with _lock:
+    with _clock.lock:
         now = time.time_ns() // 1_000_000
-        if now > _last_ms:
-            _last_ms, _counter = now, int.from_bytes(os.urandom(2), "big") & 0x3FF     # a random start leaves room to count up
+        if now > _clock.last_ms:
+            _clock.last_ms, _clock.counter = now, int.from_bytes(os.urandom(2), "big") & 0x3FF     # a random start leaves room to count up
         else:
-            _counter += 1
-            if _counter > _COUNTER_MAX:         # more than 4,095 in one millisecond: borrow the next one
-                _last_ms, _counter = _last_ms + 1, 0
-        ms, counter = _last_ms, _counter
+            _clock.counter += 1
+            if _clock.counter > _COUNTER_MAX:         # more than 4,095 in one millisecond: borrow the next one
+                _clock.last_ms, _clock.counter = _clock.last_ms + 1, 0
+        ms, counter = _clock.last_ms, _clock.counter
     rand = int.from_bytes(os.urandom(8), "big") & ((1 << 62) - 1)
     value = (ms & ((1 << 48) - 1)) << 80 | 0x7 << 76 | counter << 64 | 0b10 << 62 | rand
     return str(uuid.UUID(int=value))

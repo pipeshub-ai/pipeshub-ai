@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.neo4j import collection_to_label
 from app.agents.actions.code_graph import ops as code_ops
 from app.core.org_context import for_org
 from app.services.graph_db.neo4j.index_retirement import (
@@ -154,7 +155,7 @@ async def seed_blocks(p: Neo4jProvider, org: str, connector: str, record: str, g
 async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_after_the_drops_whatever_the_label_holds(
     neo: Neo4jProvider, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B5 as the code sends it (`get_nodes_by_filters` with the name in the database filter): a seek of Block(recordId) that returns the one
+    """The symbol lookup of a file as the code sends it (`get_nodes_by_filters` with the name in the database filter): a seek of Block(recordId) that returns the one
     block, on a 12-block and on a 5,000-block file."""
     run = uuid.uuid4().hex[:8]
     org, connector, group = f"org-{run}", f"conn-{run}", f"grp-{run}"
@@ -180,8 +181,8 @@ async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_aft
             assert not (SCANS & set(ops)) and "Block(recordId)" in plan, plan
         # With 189 gone the seek reads the file's index entries and tests the name on them (about 2 hits per block); with the name picked in
         # Python every block of the file is returned with its properties (75,001 hits at 5,000 blocks).
-        assert hits[f"big-{run}"] < 20_000, ("B5 returns the file's blocks", hits)
-        # B6, the name lookup: the index without the orgId prefix is chosen, and a seek costs the rows of the name
+        assert hits[f"big-{run}"] < 20_000, ("the lookup returns the file's blocks", hits)
+        # The name lookup: the index without the orgId prefix is chosen, and a seek costs the rows of the name
         async with Captured(neo) as cap:
             await neo.get_documents_paginated("blocks", limit=100, filters={"orgId": org, "connectorId": connector, "nameFolded": "name3"}, sort_field="_key", raise_on_error=True)
         h6, ops6, plan6 = await cap.profile("nameFolded")
@@ -214,6 +215,11 @@ async def test_the_channel_lookup_that_187_was_thought_to_serve_has_an_index_wit
 
 
 # ---- the flag ----------------------------------------------------------------------------------------------------------------
+
+
+async def make_app(p: Neo4jProvider, org: str, connector: str, run: str) -> None:
+    """The connector instance the backfill and the parked walks go through (a record on a connector with no app is not walked)."""
+    await p.client.execute_query(f"CREATE (n:{collection_to_label('apps')}) SET n = $a", parameters={"a": {"id": connector, "orgId": org, "runTag": run}})
 
 
 def record(key: str, org: str, connector: str, status: str, run: str, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -259,6 +265,7 @@ async def test_the_parked_walk_filters_on_the_flag_once_the_fleet_is_clean_and_t
     run = uuid.uuid4().hex[:8]
     org, connector, other = f"org-{run}", f"conn-{run}", f"other-{run}"
     # records parked before the flag existed (reason, no flag), and a mass of failed records that carry a reason and are not parked
+    await make_app(neo, org, connector, run)
     parked = [record(f"p{i:04d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(250)]
     failed = [record(f"f{i:05d}-{run}", org, other, "FAILED", run, reason="x" * 240) for i in range(20_000)]
     for start in range(0, len(failed), 10_000):
@@ -338,6 +345,7 @@ async def test_every_status_writer_clears_the_flag_compare_and_set_restore_and_t
 async def test_a_member_below_the_generation_that_joins_later_turns_the_flag_read_back_to_the_reason(neo: Neo4jProvider) -> None:
     run = uuid.uuid4().hex[:8]
     org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
     await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [record(f"a{i}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(3)]})
 
     async def walk() -> list[str]:
@@ -431,3 +439,117 @@ async def test_a_parked_record_read_back_has_no_flag_and_its_document_writes_bac
             assert await flag_of(neo, key) is True
     finally:
         await neo.client.execute_query("MATCH (n:Record {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+class ProfilingBackfill:
+    """Runs the backfill's statements under PROFILE (they still write) and adds up their db hits."""
+
+    def __init__(self, provider: Neo4jProvider) -> None:
+        self.provider, self.hits, self.statements, self._run = provider, 0, 0, provider.client.execute_query
+
+    async def __aenter__(self) -> ProfilingBackfill:
+        async def spy(query: str, parameters: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if "parkedWhileOff = CASE" not in query:
+                return await self._run(query, parameters, *args, **kwargs)
+            async with self.provider.client.driver.session(database=self.provider.client.database) as session:
+                result = await session.run("PROFILE " + query, parameters or {})
+                rows = await result.data()
+                summary = await result.consume()
+
+            def walk(node: dict[str, Any]) -> int:
+                return int(node.get("dbHits") or 0) + sum(walk(c) for c in node.get("children", []))
+
+            self.hits += walk(summary.profile)
+            self.statements += 1
+            return rows
+
+        self.provider.client.execute_query = spy
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.provider.client.execute_query = self._run
+
+
+async def test_the_flag_backfill_reads_each_off_record_once_whatever_the_batch_count(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    parked, filtered = 50_000, 50_000
+    app = {"id": connector, "orgId": org, "name": "c", "isActive": True, "runTag": run}
+    await neo.client.execute_query(f"CREATE (n:{collection_to_label('apps')}) SET n = $a", parameters={"a": app})
+    for start in range(0, parked, 10_000):
+        await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+            record(f"p{i:06d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(start, start + 10_000)]})
+    for start in range(0, filtered, 10_000):
+        await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+            record(f"f{i:06d}-{run}", org, connector, OFF, run) for i in range(start, start + 10_000)]})
+    try:
+        await settle(neo)
+        async with ProfilingBackfill(neo) as profiled:
+            await neo._backfill_parked_flag()
+        assert await neo.client.execute_query("MATCH (n:Record {runTag: $r}) WHERE n.parkedWhileOff = true RETURN count(n) AS c", parameters={"r": run}) == [{"c": parked}]
+        assert profiled.statements >= parked // 5000
+        # Each of the 100,000 AUTO_INDEX_OFF rows is read a handful of times: a pass that rescanned what it had flagged reads ~1.8 million
+        assert profiled.hits < 100_000 * 5, profiled.hits      # 450,021 measured; the rescanning pass: 1,225,011
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS", parameters={"r": run})
+
+
+class LatchingFleet:
+    """A fleet source that reports what its members did, in order, and records that it was settled."""
+
+    def __init__(self, *answers: int | None | Exception) -> None:
+        self.answers, self.settled = list(answers), 0
+
+    async def oldest_schema_generation(self) -> int | None:
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def settle(self) -> None:
+        self.settled += 1
+
+
+async def test_an_older_member_seen_once_pins_the_reason_read_until_a_backfill_has_run_and_settles_the_source(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await neo.client.execute_query(f"CREATE (n:{collection_to_label('apps')}) SET n = $a", parameters={"a": {"id": connector, "orgId": org, "runTag": run}})
+    await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"a-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+    try:
+        neo.fleet_verdict = fleet = LatchingFleet(SCHEMA_GENERATION)
+        assert await neo._parked_flag_in_use() and fleet.settled == 1 and await flag_of(neo, f"a-{run}") is True
+        # an older member joins, parks one record without the flag, and the source reports it once: the read leaves the flag
+        await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"b-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+        neo.fleet_verdict = fleet = LatchingFleet(0, SCHEMA_GENERATION)
+        assert not await neo._parked_flag_in_use()
+        assert await flag_of(neo, f"b-{run}") is None
+        # the next clean answer backfills it (and tells the source), whatever the member did meanwhile
+        assert await neo._parked_flag_in_use() and fleet.settled == 1
+        assert await flag_of(neo, f"b-{run}") is True
+        # a verdict that cannot be read changes nothing
+        neo.fleet_verdict = LatchingFleet(RuntimeError("members unreadable"))
+        assert await neo._parked_flag_in_use()
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_after_the_reason_index_is_retired_no_verdict_sends_a_read_to_it(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await neo.client.execute_query(f"CREATE (n:{collection_to_label('apps')}) SET n = $a", parameters={"a": {"id": connector, "orgId": org, "runTag": run}})
+    await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"a-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    assert "record_parked_while_off" not in await indexes(neo)
+    try:
+        for verdict in (LatchingFleet(RuntimeError("unreadable")), LatchingFleet(None), LatchingFleet(0)):
+            neo.fleet_verdict, neo._parked_flag_ready, neo._reason_index_retired = verdict, False, False
+            with for_org(org, job="test"):
+                page = await neo.get_documents_paginated(
+                    "records", limit=100, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+                    sort_field="_key", raise_on_error=True, after_key="")
+            assert [d["_key"] for d in page] == [f"a-{run}"], "the walk reads by the flag, not by the retired index"
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})

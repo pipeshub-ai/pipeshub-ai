@@ -24,7 +24,7 @@ def test_a_clock_that_moves_back_does_not_move_ids_back() -> None:
 
 
 def test_more_than_the_counter_holds_in_one_millisecond_borrows_the_next() -> None:
-    with patch.object(m.time, "time_ns", return_value=m._last_ms * 1_000_000 + 10_000_000):
+    with patch.object(m.time, "time_ns", return_value=m._clock.last_ms * 1_000_000 + 10_000_000):
         ids = [new_time_ordered_id() for _ in range(m._COUNTER_MAX + 50)]
     assert ids == sorted(ids) and len(set(ids)) == len(ids)
 

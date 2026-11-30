@@ -42,7 +42,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
     ("modules/indexing/record_diagnostics.py", "parked_flag"): ("F", 3),
     ("modules/indexing/record_diagnostics.py", "cypher_parked_flag"): ("F", 1),
     ("services/graph_db/neo4j/neo4j_provider.py", "get_documents_paginated"): ("R", 1),
-    ("services/graph_db/neo4j/neo4j_provider.py", "_parked_flag_in_use"): ("F", 1),
+    ("services/graph_db/neo4j/neo4j_provider.py", "_backfill_parked_flag"): ("F", 1),
 }
 WRITER_SITES = sum(n for kind, n in EXPECTED.values() if kind == "W")
 MESSAGE = CONNECTOR_OFF

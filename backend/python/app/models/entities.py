@@ -1,16 +1,16 @@
-from collections.abc import Awaitable, Callable
 import builtins
+import json
 import logging
 import os
-import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional,Dict, List, Literal, TypeVar
+from typing import Any, Dict, List, Literal, Optional, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
+
 from pydantic import BaseModel, Field, PrivateAttr
-from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
-from app.utils.time_ordered_id import new_time_ordered_id
+
 from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
@@ -22,19 +22,21 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
+from app.connectors.sources.localKB.push.contract import PUSH_ORIGIN_FIELD
 from app.models._model_rebuild import rebuild_all_models
 from app.models.blocks import (
     BlocksContainer,
     SemanticMetadata,
 )
-from app.connectors.sources.localKB.push.contract import PUSH_ORIGIN_FIELD
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
+from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
 from app.utils.jinja_templates import one_line
 from app.utils.time_conversion import (
     format_day_for_llm,
     format_epoch_ms_for_llm,
     get_epoch_timestamp_in_ms,
 )
+from app.utils.time_ordered_id import new_time_ordered_id
 
 # Type variable for enum classes (must be after Enum import)
 EnumType = TypeVar('EnumType', bound=Enum)
