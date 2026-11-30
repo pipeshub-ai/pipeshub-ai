@@ -10,6 +10,12 @@ older_code_compatible = "refuses only an isOfType edge that does not start at a 
 # NOT VALID takes a brief lock and reads no row (4.6 ms on PostgreSQL 17 whatever the table holds); it is enforced for every later insert and update.
 # The rows already stored are not judged: validating them is a separate, deliberate step (ALTER TABLE ... VALIDATE CONSTRAINT) for an operator who wants
 # the proof, and a store that holds a stray row keeps starting.
+#
+# A stray row (an isOfType edge that starts at another collection) is read by nothing, since the record listings name from_coll = 'records', and no
+# release writes one, so there is no automatic repair. The constraint does refuse an UPDATE of such a row (the new row version is checked), but not a
+# DELETE: an operator finds them with
+#   SELECT org_id, from_coll, from_id, to_id FROM graph.edges WHERE coll = 'isOfType' AND from_coll <> 'records'
+# and deletes them; VALIDATE CONSTRAINT then succeeds.
 NAME = "edges_type_edge_from_record"
 
 

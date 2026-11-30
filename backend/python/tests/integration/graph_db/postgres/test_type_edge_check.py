@@ -43,6 +43,11 @@ async def test_the_migration_added_it_not_valid_and_a_row_already_stored_did_not
             assert await con.fetchval("SELECT count(*) FROM graph.edges WHERE org_id = $1 AND from_coll = 'users'", org) == 1
             with pytest.raises(asyncpg.CheckViolationError):
                 await con.execute(INSERT.replace("'k1', 'files'", "'k3', 'files'"), org, "users")
+            # The stray row is read by nothing (the listings name from_coll = 'records') and no release writes one, so it has no automatic repair. An
+            # UPDATE of it is refused, as it writes a row that is still not from a record; a DELETE is not checked, and is the operator's repair.
+            with pytest.raises(asyncpg.CheckViolationError):
+                await con.execute("UPDATE graph.edges SET doc = '{\"x\": 1}' WHERE org_id = $1 AND from_coll = 'users'", org)
+            assert await con.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_coll = 'users'", org) == "DELETE 1"
         finally:
             await con.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
             await con.execute(f"ALTER TABLE graph.edges DROP CONSTRAINT IF EXISTS {NAME}")
