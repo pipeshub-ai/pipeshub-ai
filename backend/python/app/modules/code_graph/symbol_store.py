@@ -170,6 +170,8 @@ class ScratchStore:
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
         self.frozen = False
+        # Count, per unit, the distinct keys each table is asked for (the partition working set); off unless a harness asks.
+        self.track_distinct = bool(os.environ.get("CODE_GRAPH_TRACK_DISTINCT"))
         self.epoch = 0
         self.shares = 0.0
         self.tables: list[SpillDict] = []
@@ -206,10 +208,22 @@ class ScratchStore:
         """The scan is done: writes to a table from here on are counted (``late_sets``), the rows table's should be none."""
         self.frozen = True
 
-    def totals(self) -> dict[str, int]:
-        """Store calls and faults of every table, and the writes the rows table took after ``freeze``."""
-        return {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
-                "rows_late_sets": sum(t.late_sets for t in self.tables if t.label == "rows")}
+    def end_unit(self) -> None:
+        """A unit is done: what it asked for is its working set; the next unit starts empty."""
+        for table in self.tables:
+            if table._seen is not None:
+                table.distinct += len(table._seen)
+                table._seen = set()
+
+    def totals(self) -> dict[str, Any]:
+        """Store calls and faults of every table, the writes the rows table took after ``freeze``, and (when tracked) the
+        distinct keys the units asked for, in all and for the two tables that grow."""
+        out: dict[str, Any] = {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
+                               "rows_late_sets": sum(t.late_sets for t in self.tables if t.label == "rows")}
+        if self.track_distinct:
+            out["distinct"] = sum(t.distinct for t in self.tables)
+            out["distinct_by_table"] = {t.label or t.origin: t.distinct for t in self.tables if t.distinct}
+        return out
 
     def report(self) -> list[dict[str, Any]]:
         """Per table: where it was made, cache bytes used against its cap, faults so far (for the build trace)."""
@@ -370,6 +384,8 @@ class SpillDict(MutableMapping):
         self._pinned: dict[str, Any] = {}
         self.reads = 0           # lookups (get, [], in) answered, hit or miss: the build's store calls
         self.late_sets = 0       # writes after ``ScratchStore.freeze`` (the table was meant to be write-once by then)
+        self._seen: set[str] | None = set() if store.track_distinct else None     # keys read in the current unit
+        self.distinct = 0        # sum over units of the distinct keys each read: the partition working set
         self.label = ""
         frame = sys._getframe(2)
         self.origin = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
@@ -429,6 +445,8 @@ class SpillDict(MutableMapping):
         """``Mapping.get`` goes through ``__getitem__`` and an exception for every miss; a hit or a plain miss here costs neither."""
         key = key if key.__class__ is str else _enc(key)
         self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         if self._pinned and key in self._pinned:
             return self._pinned[key]
         hit = self._cache.get(key)
@@ -452,6 +470,8 @@ class SpillDict(MutableMapping):
     def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
         key = key if key.__class__ is str else _enc(key)
         self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         if self._pinned and key in self._pinned:
             return self._pinned[key]
         return self._read(key)
@@ -502,6 +522,8 @@ class SpillDict(MutableMapping):
     def __contains__(self, key: object) -> bool:
         key = key if key.__class__ is str else _enc(key)
         self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         if key in self._cache or (self._pinned and key in self._pinned):
             return True
         if not self._evicted or key in self._absent:
@@ -649,6 +671,9 @@ class SpillMulti(SpillDict):
 
     def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
         key = key if key.__class__ is str else _enc(key)
+        self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -662,6 +687,9 @@ class SpillMulti(SpillDict):
 
     def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
         key = key if key.__class__ is str else _enc(key)
+        self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -695,6 +723,9 @@ class SpillMulti(SpillDict):
 
     def __contains__(self, key: object) -> bool:
         key = key if key.__class__ is str else _enc(key)
+        self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
         if key in self._cache:
             return True
         if key in self._absent:

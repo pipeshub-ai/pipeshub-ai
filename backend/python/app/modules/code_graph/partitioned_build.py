@@ -561,6 +561,10 @@ async def build_partitioned_edges(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
     chosen -= unknown
     result.facts_missing = len(unknown)
+    if scratch is not None:
+        scratch.end_unit()
+        for table in scratch.tables:
+            table.distinct = 0       # the working set is measured over the partitions, not the scan and the pre-pass
     now = int(time.time() * 1000)
     start = 0
     while start < len(order):                                      # phase 4
@@ -603,6 +607,8 @@ async def build_partitioned_edges(
         result.edges_written += len(edges)
         restore(keep)
         release_memory()
+        if scratch is not None:
+            scratch.end_unit()
         phase('partition', done=min(start, len(order)), edges=result.edges_written)
         if unit:
             unit.close()

@@ -83,3 +83,24 @@ async def test_passes_over_the_file_table_do_not_grow_with_the_number_of_units(u
     await _bounded(files, str(tmp_path), unit)
     steps = _UnionSet.steps - before
     assert steps <= 2 * len(files), f"{steps} file-table steps for {len(files)} files in units of {unit}"
+
+
+def test_the_headroom_follows_the_products_rule_and_is_recorded() -> None:
+    from tests.perf.code_graph_build.ratio import headroom_mb
+    # reservation = half the headroom; the in-process estimate is blocks x 5,000 B x 1.2
+    assert headroom_mb(100_000, 0.8) == int(100_000 * 6_000 * 0.8 * 2 / (1 << 20)) + 1
+    assert headroom_mb(400_000, 0.4) < headroom_mb(400_000, 0.8) < headroom_mb(800_000, 0.8)
+
+
+@pytest.mark.asyncio
+async def test_the_distinct_key_count_is_per_unit_and_resets_between_units(tmp_path, monkeypatch) -> None:
+    """S2 item 5: the partition working set (distinct keys each unit asked for) is counted, not the reads."""
+    monkeypatch.setenv("CODE_GRAPH_TRACK_DISTINCT", "1")
+    files = _c_world(40)
+    one = await _bounded(files, str(tmp_path), 200)       # one unit
+    many = await _bounded(files, str(tmp_path), 1)        # a unit per file
+    assert one.store["distinct"] > 0
+    assert many.store["distinct"] > one.store["distinct"], "keys the units share are counted once per unit"
+    assert one.store["reads"] >= one.store["distinct"]
+    monkeypatch.delenv("CODE_GRAPH_TRACK_DISTINCT")
+    assert "distinct" not in (await _bounded(files, str(tmp_path), 200)).store

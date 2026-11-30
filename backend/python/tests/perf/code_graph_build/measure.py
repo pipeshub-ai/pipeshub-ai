@@ -76,6 +76,7 @@ async def main() -> None:
     ap.add_argument("--part", type=int, default=500)
     ap.add_argument("--scratch", default=None)
     ap.add_argument("--max-blocks", type=int, default=10**9)
+    ap.add_argument("--no-store", action="store_true", help="the partitioned build with every table a plain dict (pm mode): the cost of the units alone")
     ap.add_argument("--cache-fraction", type=float, default=None, help="--runner: share of the reservation the scratch cache may hold")
     ap.add_argument("--unit-fraction", type=float, default=None, help="--runner: share of the reservation one unit's state may hold")
     a = ap.parse_args()
@@ -124,6 +125,11 @@ async def main() -> None:
                 bounded_build._UNIT_FRACTION = a.unit_fraction
             res = await build_repo_edges(graph_provider=prov, org_id=ORG, record_group_id=GROUP, touched_record_ids=None,
                                          deleted_names=set(), facts_source=prov, directory=a.scratch)
+        elif a.no_store:
+            from app.modules.code_graph.partitioned_build import build_partitioned_edges
+            res = await build_partitioned_edges(
+                graph_provider=prov, org_id=ORG, record_group_id=GROUP, facts_source=prov,
+                batch_files=a.batch, partition_files=a.part)
         elif a.partitioned:
             from app.modules.code_graph.partitioned_build import build_partitioned_edges
             from app.modules.code_graph.symbol_store import ScratchStore, scratch_dir

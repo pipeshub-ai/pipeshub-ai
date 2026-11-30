@@ -1,11 +1,16 @@
-"""Bounded / in-process CPU in one window (G-43 S0, TC-10).
+"""Bounded / in-process CPU in one window (G-43 S0, TC-10), with the no-store and perfect-cache modes (S2 item 5).
 
 Runs the in-process build, then the bounded build of the same replayed repo, back to back in this unit (so both see the same
 host load), each in its own process through ``measure.py --runner``, and reports the ratios the gates name. A control run
 with a one-entry cache is the negative control: the harness fails the gate when the control does not breach it, because a
 gate that a crippled store also passes measures nothing.
 
-    python -m tests.perf.code_graph_build.ratio --db corpus.db --files 4316 --headroom-mb 1000 [--max-ratio 2.0] [--calls]
+    python -m tests.perf.code_graph_build.ratio --db corpus.db --files 4316 --blocks 100047 [--fit 0.8] [--modes ip,pm,bf,br,ctl,rec] [--calls]
+
+Modes: ip in-process; pm the same units with every table a plain dict (the cost of the units alone); bf bounded with a cache that
+never evicts (the accessor layer's cost without cold reads); br bounded as shipped; ctl bounded with a one-entry cache (the
+negative control); rec br with the per-unit distinct-key count (the partition working set). The headroom is derived from the
+block count and ``--fit`` and written in the output, so a ratio is always read at a stated headroom.
 
 ``--calls`` adds a cProfile run of the in-process build to count its ``dict.get`` calls per block (the store-calls gate).
 """
@@ -72,32 +77,78 @@ def dict_gets_per_block(db: str, files: int, env: dict[str, str], scratch: str) 
     return round(gets / max(blocks, 1), 1)
 
 
+MODES = ("ip", "pm", "bf", "br", "ctl", "rec")
+MiB = 1 << 20
+
+
+def headroom_mb(blocks: int, fit: float) -> int:
+    """The headroom whose reservation is ``fit`` of what the in-process build is estimated to need (the product's own rule:
+    reservation = half the headroom, estimate = blocks x 5,000 B x 1.2): 0.8 is the most generous bounded case (a repo that
+    just misses fitting), 0.4 a tight one."""
+    return int(blocks * 5_000 * 1.2 * fit * 2 / MiB) + 1
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", required=True)
     ap.add_argument("--files", type=int, required=True)
-    ap.add_argument("--headroom-mb", type=int, required=True, help="memory the bounded build may use (twice its reservation)")
+    ap.add_argument("--blocks", type=int, required=True, help="blocks of that many files (headroom is derived from it)")
+    ap.add_argument("--fit", type=float, default=0.8, help="reservation as a share of the in-process estimate (the recorded headroom)")
+    ap.add_argument("--unit-files", type=int, default=320, help="files per unit of the no-store (pm) run: the bounded run's average")
     ap.add_argument("--max-ratio", type=float, default=2.0)
     ap.add_argument("--scratch", default=tempfile.gettempdir())
+    ap.add_argument("--modes", default=",".join(MODES), help=f"of {','.join(MODES)}: in-process, no store, perfect cache, bounded, 1-entry control, bounded with the distinct-key count")
     ap.add_argument("--calls", action="store_true")
     a = ap.parse_args()
-    base = ["--db", a.db, "--files", str(a.files), "--runner", "--scratch", a.scratch]
+    head = headroom_mb(a.blocks, a.fit)
+    base = ["--db", a.db, "--files", str(a.files), "--scratch", a.scratch]
     big = {"PIPESHUB_MEMORY_BUDGET": str(64 << 30)}
-    small = {"PIPESHUB_MEMORY_BUDGET": str(a.headroom_mb << 20)}
-    inproc = run("measure", base, big)
-    bounded = run("measure", base, small)
-    control = run("measure", [*base, "--cache-fraction", "1e-9"], small)
-    real, ctl = ratios(inproc, bounded), ratios(inproc, control)
-    out = {"files": a.files, "blocks": bounded.get("blocks"), "inproc_cpu_s": inproc["cpu_s"], "bounded_cpu_s": bounded["cpu_s"],
-           "control_cpu_s": control["cpu_s"], "real": real, "control": ctl,
-           "digests_equal": inproc["edge_digest"] == bounded["edge_digest"] == control["edge_digest"]}
-    if a.calls:
+    small = {"PIPESHUB_MEMORY_BUDGET": str(head * MiB)}
+    want = a.modes.split(",")
+    runs: dict[str, dict] = {}
+    if "ip" in want:
+        runs["ip"] = run("measure", [*base, "--runner"], big)
+    if "pm" in want:
+        runs["pm"] = run("measure", [*base, "--no-store", "--batch", str(a.unit_files), "--part", str(a.unit_files)], big)
+    if "bf" in want:
+        runs["bf"] = run("measure", [*base, "--runner", "--cache-fraction", "50"], small)
+    if "br" in want:
+        runs["br"] = run("measure", [*base, "--runner"], small)
+    if "ctl" in want:
+        runs["ctl"] = run("measure", [*base, "--runner", "--cache-fraction", "1e-9"], small)
+    if "rec" in want:
+        runs["rec"] = run("measure", [*base, "--runner"], {**small, "CODE_GRAPH_TRACK_DISTINCT": "1"})
+    out: dict = {"files": a.files, "blocks": a.blocks, "fit": a.fit, "headroom_mb": head, "reservation_mb": head // 2,
+                 "cpu_s": {k: v["cpu_s"] for k, v in runs.items()}, "wall_s": {k: v["wall_s"] for k, v in runs.items()},
+                 "digests": {k: v["edge_digest"] for k, v in runs.items()}}
+    out["digests_equal"] = len(set(out["digests"].values())) == 1
+    ip = runs.get("ip")
+    if ip:
+        out["cpu_ratio"] = {k: round(v["cpu_s"] / max(ip["cpu_s"], 1e-9), 2) for k, v in runs.items() if k not in ("ip", "rec")}
+    if "pm" in runs and "bf" in runs and ip:
+        out["accessor_overhead_x"] = round((runs["bf"]["cpu_s"] - runs["pm"]["cpu_s"]) / max(ip["cpu_s"], 1e-9), 2)
+    if "br" in runs:
+        store = runs["br"].get("store") or {}
+        blocks = max(1, runs["br"].get("blocks") or a.blocks)
+        out["store_calls_per_block"] = round(store.get("reads", 0) / blocks, 1)
+        out["faults_per_block"] = round(store.get("faults", 0) / blocks, 2)
+        out["rows_writes_after_scan"] = store.get("rows_late_sets", -1)
+    if "rec" in runs:
+        store = runs["rec"].get("store") or {}
+        blocks = max(1, runs["rec"].get("blocks") or a.blocks)
+        out["distinct_keys_per_block_per_unit"] = round(store.get("distinct", 0) / blocks, 2)
+        out["distinct_by_table_per_block"] = {k: round(v / blocks, 2) for k, v in (store.get("distinct_by_table") or {}).items()}
+    if a.calls and ip:
         gets = dict_gets_per_block(a.db, a.files, big, a.scratch)
         out["inproc_dict_gets_per_block"] = gets
-        out["store_calls_vs_dict_gets"] = round(real["store_calls_per_block"] / max(gets, 1e-9), 2)
-    out["problems"] = verdict(real, ctl, a.max_ratio) + ([] if out["digests_equal"] else ["digests differ"])
+        out["store_calls_vs_dict_gets"] = round(out.get("store_calls_per_block", 0) / max(gets, 1e-9), 2)
+    problems = [] if out["digests_equal"] else ["digests differ"]
+    if "br" in runs and "ctl" in runs and ip:
+        problems += verdict({"cpu_ratio": out["cpu_ratio"]["br"], "rows_writes_after_scan": out["rows_writes_after_scan"]},
+                            {"cpu_ratio": out["cpu_ratio"]["ctl"]}, a.max_ratio)
+    out["problems"] = problems
     print("RATIO " + json.dumps(out))
-    raise SystemExit(1 if out["problems"] else 0)
+    raise SystemExit(1 if problems else 0)
 
 
 if __name__ == "__main__":
