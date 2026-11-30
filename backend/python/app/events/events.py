@@ -60,6 +60,8 @@ from app.modules.indexing.embed_resume import (
     chain_end_fields,
     cleared_fields,
     end_attempt,
+    is_first_index_vrid,
+    mark_fresh_vrid,
     marker_of,
     may_resume,
 )
@@ -988,7 +990,8 @@ class EventProcessor:
         """Hand the now-searchable record to the stage runtime."""
         if self.stage_ingress is None:
             raise RuntimeError("the pipeline stage runtime is not wired into this EventProcessor")
-        _ = await self.stage_ingress.on_indexed(record, trigger=event_type, defer_classify=defer_classify)
+        with stage("stages.handoff"):
+            _ = await self.stage_ingress.on_indexed(record, trigger=event_type, defer_classify=defer_classify)
 
     @staticmethod
     def _scans_for_secrets(record_type: str | None, *, reads_as_code_file: bool) -> bool:
@@ -1332,16 +1335,17 @@ class EventProcessor:
         success = False
         try:
             async with leaving_vrid(self.graph_provider, record_id, left_vrid, self.logger) if leaving else contextlib.nullcontext():
-                if attempt_start and "indexingStatus" in fields:
-                    success = await self.graph_provider.write_attempt_start(record_id, fields)
-                elif sets_revision:
-                    success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
-                else:
-                    success = await self.graph_provider.update_node(
-                        record_id,
-                        CollectionNames.RECORDS.value,
-                        fields,
-                    )
+                with stage("graph.attempt_start" if attempt_start else "graph.record_write"):
+                    if attempt_start and "indexingStatus" in fields:
+                        success = await self.graph_provider.write_attempt_start(record_id, fields)
+                    elif sets_revision:
+                        success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
+                    else:
+                        success = await self.graph_provider.update_node(
+                            record_id,
+                            CollectionNames.RECORDS.value,
+                            fields,
+                        )
         except Exception as e:
             if not success:
                 raise
@@ -2440,16 +2444,17 @@ class EventProcessor:
                     details={"event_type": event_type},
                 )
 
-            record = await self.graph_provider.get_document(
-                record_id,
-                CollectionNames.RECORDS.value,
-                # None below drains the message, so it has to mean "deleted" and
-                # nothing else. Without this a graph that is restarting answers
-                # None for every record in flight, each one is drained as though
-                # it had been deleted, and they sit at QUEUED until the stranded
-                # sweep notices an hour later.
-                raise_on_error=True,
-            )
+            with stage("graph.record_read"):
+                record = await self.graph_provider.get_document(
+                    record_id,
+                    CollectionNames.RECORDS.value,
+                    # None below drains the message, so it has to mean "deleted" and
+                    # nothing else. Without this a graph that is restarting answers
+                    # None for every record in flight, each one is drained as though
+                    # it had been deleted, and they sit at QUEUED until the stranded
+                    # sweep notices an hour later.
+                    raise_on_error=True,
+                )
 
             if record is None:
                 # Legitimately reachable: a record can be deleted between an
@@ -2626,14 +2631,15 @@ class EventProcessor:
             # Calculate MD5 hash and check for duplicates for ALL record types
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
-            dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
-                file_content, doc, before_reusing_status=before_reusing_status,
-                content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
-                skip_over_limit_twins=skip_over_limit_twins, spool=spool,
-                # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
-                # identity is never copied onto it before the decision is made.
-                force_index=refresh_requested(event_data),
-            )
+            with stage("graph.dedup"):
+                dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
+                    file_content, doc, before_reusing_status=before_reusing_status,
+                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
+                    skip_over_limit_twins=skip_over_limit_twins, spool=spool,
+                    # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
+                    # identity is never copied onto it before the decision is made.
+                    force_index=refresh_requested(event_data),
+                )
             if dedup_decision.skip_indexing:
                 self.logger.debug("Duplicate record detected, skipping processing")
                 if embed_marker:
@@ -2838,8 +2844,23 @@ class EventProcessor:
                     abandoned_virtual_record_id = virtual_record_id
                     virtual_record_id = str(uuid4())
 
+            vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
                 virtual_record_id = str(uuid4())
+            # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
+            # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
+            first_index_vrid = is_first_index_vrid(
+                minted_here=vrid_minted_here,
+                stored_vrid=doc.get("virtualRecordId"),
+                marker=embed_marker,
+                resumed=checkpoint is not None,
+                store_only=store_only,
+                rebuild_shared=rebuild_shared_vrid,
+                twin_vrid=dedup_decision.virtual_record_id,
+                swap_old_vrid=swap_old_vrid,
+                prev_vrid=prev_virtual_record_id,
+                abandoned_vrid=abandoned_virtual_record_id,
+            )
 
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
@@ -2926,6 +2947,7 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
+            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
             stored_vrid = record.get("virtualRecordId")
             if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
                 # Read only if a table asks.

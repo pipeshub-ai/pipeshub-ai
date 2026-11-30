@@ -665,6 +665,8 @@ class PipesHubEngineAssembler:
                     memory=run_memory(run, claim, log),
                     check_skills=False,
                     plan=False,
+                    # ADR-MEM-04 D4: a forget is asked for in chat, of the chat's own model.
+                    forget=False,
                     log=log,
                     lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=False),
                 )

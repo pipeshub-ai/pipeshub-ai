@@ -62,6 +62,7 @@ from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
+from app.core.org_context import spawn_detached
 from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
@@ -83,7 +84,6 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.models import (
-    CollectionConfig,
     FilterExpression,
     ScrollWindowExceededError,
     SearchResult,
@@ -99,11 +99,15 @@ from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
     redis_from_config_service,
 )
-from app.services.vector_db.search_retry import query_nearest_points_with_retry
+from app.services.vector_db.search_retry import (
+    query_nearest_points_with_retry,
+    store_unavailable,
+)
 from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
 )
+from app.services.vector_db.storage_layout import new_collection_config
 from app.telemetry.modules import entity_index_metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
@@ -350,6 +354,9 @@ class EntityVectorStore:
         self._init_failed_at: float | None = None
         self._init_failed_hash: str | None = None
         self._init_lock = asyncio.Lock()
+        # One payload-index ensure per collection at a time, keyed with the drops this store has made (see _ensure_payload_indexes).
+        self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
+        self._drops = 0
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
@@ -920,7 +927,10 @@ class EntityVectorStore:
         """Drop the collection's vectors between a new epoch and the confirmation of the drop (see ``CollectionEpochs``)."""
         epochs = CollectionPinStore(self.config_service, self.logger).epochs
         ticket = await epochs.begin_reset(name)
+        self._drops += 1
         await self.vector_db_service.delete_collection(name)
+        # Again once it is gone: an ensure that began during the deletion read the old schema, and the replacement must not join it.
+        self._drops += 1
         await epochs.confirm_reset(ticket)
 
     async def _create_collection(self, name: str) -> None:
@@ -929,9 +939,8 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(
                 collection_name=name,
-                config=CollectionConfig(
-                    embedding_size=self._embedding_size,
-                    enable_sparse=self._capabilities.supports_sparse_vectors,
+                config=new_collection_config(
+                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
                 ),
             )
         except Exception:
@@ -946,10 +955,33 @@ class EntityVectorStore:
         await self._ensure_payload_indexes(name)
 
     async def _ensure_payload_indexes(self, name: str) -> None:
-        """create_index is idempotent on every provider. connectorIds and
-        recordGroupIds are top-level payload siblings of metadata (not nested
-        in it) — see ``upsert_entities_batch``."""
-        for field, schema in [
+        """Create the payload indexes the collection lacks; one run per collection at a time.
+
+        Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
+        segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
+        create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
+        this store starts a new key, so nobody joins the run of a collection that is gone."""
+        key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
+        ensures = self._index_ensures
+        running = ensures.get(key)
+        if running is None:
+            # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
+            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            ensures[key] = running
+
+            def forget(done: "asyncio.Future[None]") -> None:
+                if ensures.get(key) is done:
+                    del ensures[key]
+                if not done.cancelled():
+                    done.exception()
+
+            running.add_done_callback(forget)
+        await asyncio.shield(running)
+
+    async def _create_missing_payload_indexes(self, name: str) -> None:
+        """connectorIds and recordGroupIds are top-level payload siblings of metadata (not nested in it), see
+        ``upsert_entities_batch``."""
+        wanted = [
             ("metadata.orgId", {"type": "keyword"}),
             ("metadata.entityType", {"type": "keyword"}),
             ("metadata.entityId", {"type": "keyword"}),
@@ -960,7 +992,20 @@ class EntityVectorStore:
             (EMBED_EPOCH_FIELD, {"type": "keyword"}),
             (CONNECTOR_IDS_FIELD, {"type": "keyword"}),
             (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
-        ]:
+        ]
+        present: frozenset[str] = frozenset()
+        try:
+            read = await self.vector_db_service.existing_payload_indexes(name, dict(wanted))
+            present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
+        except Exception as e:
+            if store_unavailable(self.vector_db_service, e) is not None:
+                # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
+                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
+                raise
+            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
+        for field, schema in wanted:
+            if field in present:
+                continue
             try:
                 await self.vector_db_service.create_index(
                     collection_name=name,
@@ -971,6 +1016,9 @@ class EntityVectorStore:
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
+                if store_unavailable(self.vector_db_service, e) is not None:
+                    # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
+                    raise
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.
