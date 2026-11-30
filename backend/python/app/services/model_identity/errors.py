@@ -31,6 +31,7 @@ MODEL_ACCESS_DENIED_CODE = "model_access_denied"
 
 _BUDGET_TYPES = frozenset({"budget_exceeded"})
 _INVALID_REQUEST_TYPES = frozenset({"invalid_request_error", "invalid_request"})
+_BUDGET_STATUSES = frozenset({402, 422})
 _BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget", "budget exceeded:")
 _MODEL_ACCESS_TYPE_SUFFIX = "model_access_denied"
 _MODEL_ACCESS_PHRASES = (
@@ -136,7 +137,10 @@ def classify_gateway_error(
 
     # A provider's own "invalid request" error may mention a budget (a token or thinking budget over a maximum). Its type
     # says it is the request that is wrong, so the wording alone must not turn it into a refusal that waits.
-    request_is_invalid = kind_hint in _INVALID_REQUEST_TYPES
+    # Google's errors carry no ``type``: the same verdict is their ``status`` word. The gateway answers its own in-call budget refusal with
+    # 402 or 422 and the generic ``invalid_request_error`` type, so at those statuses the budget text is read as it was before.
+    google_status = str(error.get("status") or "").lower()
+    request_is_invalid = (kind_hint in _INVALID_REQUEST_TYPES or google_status == "invalid_argument") and status not in _BUDGET_STATUSES
     if kind_hint in _BUDGET_TYPES or (not request_is_invalid and any(p in message for p in _BUDGET_PHRASES)):
         kind = GatewayPolicyKind.BUDGET
     elif kind_hint.endswith(_MODEL_ACCESS_TYPE_SUFFIX) or any(p in message for p in _MODEL_ACCESS_PHRASES):

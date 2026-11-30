@@ -106,6 +106,8 @@ class TestGuardFailsClosed:
             await check_collection_info(svc, MagicMock(), 1024, MagicMock())
 
         assert exc.value.status_code == 503
+        # The Node API relays a 5xx only when it carries ``details``: the sentence and its code reach the admin as error.reason.
+        assert exc.value.detail["details"] == {"error_code": "vector_store_unverified", "reason": exc.value.detail["error"]}
 
     @pytest.mark.asyncio
     async def test_populated_collection_still_rejects_with_400(self):
@@ -150,6 +152,8 @@ class TestGuardFailsClosed:
 
         assert exc.value.status_code == 503
         assert "could not be rebuilt" in exc.value.detail["error"]
+        assert exc.value.detail["details"]["error_code"] == "vector_store_rebuild_failed"
+        assert exc.value.detail["details"]["reason"] == exc.value.detail["error"]
 
 
 class TestEmptyManifestRebuild:

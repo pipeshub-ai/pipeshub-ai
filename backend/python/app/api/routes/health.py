@@ -341,7 +341,7 @@ def _names_internal_address(text: str) -> bool:
 
 
 def _answers_from_vendor(provider_key: str, configuration: object) -> bool:
-    """Whether a call with these settings is answered by the vendor's API, not a server the customer runs.
+    """Whether a call with these settings is answered by the vendor's API, not a server run by the deployment's own administrator.
 
     The native OpenAI and Azure providers take an endpoint; pointed at a gateway or a self-hosted
     server, the SDK error is that server's answer.
@@ -376,7 +376,7 @@ def _provider_reason(e: BaseException, model_config: dict, *, policy_refusal: bo
     """
     provider_key = _normalize_provider_key(model_config.get("provider"))
     # A gateway's budget or access refusal is policy wording written to be read ("budget exceeded: 100.0 >= 100.0
-    # dollars"), so it is quoted whatever endpoint sent it. Any other text from a server the customer runs stays in the log.
+    # dollars"), so it is quoted whatever endpoint sent it. Any other text from a self-hosted server stays in the log.
     if not policy_refusal:
         if provider_key not in _HOSTED_PROVIDER_KEYS:
             return None
@@ -413,7 +413,7 @@ def _failure_reason(e: BaseException, model_config: dict) -> tuple[str | None, s
 
     ``quoted`` is the provider's own words (``_provider_reason``), or a gateway's policy refusal in its own words from
     any endpoint. ``shown`` is that, else, for an endpoint that answered with a status, that status alone: the text of a
-    server the customer runs stays in the log. A failure of our own has neither."""
+    self-hosted server stays in the log. A failure of our own has neither."""
     policy = policy_error_from_exception(e)
     quoted = _provider_reason(e, model_config, policy_refusal=policy is not None and not policy.retryable)
     if quoted:
@@ -437,6 +437,20 @@ def _http_exception_response(he: HTTPException) -> JSONResponse:
     if not isinstance(detail, dict):
         detail = {"status": "error", "message": str(detail)}
     return JSONResponse(status_code=he.status_code, content=detail)
+
+
+def _embedding_change_refused(error: str, code: str, *, with_timestamp: bool = True) -> HTTPException:
+    """A 503 for an embedding-model change that could not be validated or applied. The body carries the sentence the admin
+    reads and the same sentence as ``details.reason`` with a machine ``details.error_code``, which is the shape the Node API
+    relays as ``error.reason`` and ``error.reasonCode``."""
+    detail: dict = {
+        "status": "not healthy",
+        "error": error,
+        "details": {"error_code": code, "reason": error[:_PROVIDER_REASON_MAX_CHARS]},
+    }
+    if with_timestamp:
+        detail["timestamp"] = get_epoch_timestamp_in_ms()
+    return HTTPException(status_code=503, detail=detail)
 
 
 def _model_setup_failed_message(kind: str, provider: str | None) -> str:
@@ -1227,19 +1241,13 @@ async def handle_model_change(
             # The rebuild drops each collection before creating it, so the empty
             # collection may be gone; the manifest keeps it, and the write path
             # creates it again at the dimension of the model then in use.
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "status": "not healthy",
-                    "error": (
-                        "The vector store could not be rebuilt for the new embedding "
-                        "model, so the model was not changed. The empty collection "
-                        "may already have been removed; it is created again on the "
-                        "next upload. Check that the vector store is reachable and "
-                        "try again."
-                    ),
-                    "timestamp": get_epoch_timestamp_in_ms(),
-                },
+            raise _embedding_change_refused(
+                "The vector store could not be rebuilt for the new embedding "
+                "model, so the model was not changed. The empty collection "
+                "may already have been removed; it is created again on the "
+                "next upload. Check that the vector store is reachable and "
+                "try again.",
+                "vector_store_rebuild_failed",
             ) from e
 
 async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
@@ -1348,15 +1356,11 @@ async def check_collection_info(
             org_context.current_org_id()
         except (org_context.MissingOrgContext, org_context.SystemContextNotAllowed):
             logger.error("Refusing to validate the embedding change: no organisation is bound to this request")
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "status": "not healthy",
-                    "error": (
-                        "Could not tell which organisation's vector space this embedding model change affects, "
-                        "so it cannot be validated. Retry the request."
-                    ),
-                },
+            raise _embedding_change_refused(
+                "Could not tell which organisation's vector space this embedding model change affects, "
+                "so it cannot be validated. Retry the request.",
+                "embedding_change_org_unknown",
+                with_timestamp=False,
             ) from None
     try:
         existing_vector_size, points_count = await survey_managed_collections(
@@ -1389,17 +1393,11 @@ async def check_collection_info(
         # accepted — and collections dropped — on the strength of a survey that
         # never ran, which is unrecoverable; refusing costs a retry.
         logger.error(f"Refusing to validate the embedding change: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": "not healthy",
-                "error": (
-                    "Could not verify what the vector store currently holds, so "
-                    "an embedding model change cannot be validated. Check vector "
-                    "store connectivity and retry."
-                ),
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
+        raise _embedding_change_refused(
+            "Could not verify what the vector store currently holds, so "
+            "an embedding model change cannot be validated. Check vector "
+            "store connectivity and retry.",
+            "vector_store_unverified",
         ) from e
     except Exception as e:
         # Connectivity / not-found errors during startup are non-fatal: log and
