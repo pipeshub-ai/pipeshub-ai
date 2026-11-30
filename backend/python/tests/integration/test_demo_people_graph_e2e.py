@@ -52,6 +52,9 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 ARANGO_DB = "demo_people_it"
+# One org for the whole suite, as a deployment has: the suite's own, so what it
+# deletes is only what it wrote.
+ORG_ID = "org-demo-people-it"
 logging.getLogger("neo4j").setLevel(logging.ERROR)
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 os.environ.setdefault("SECRET_KEY", "demo-people-it-secret-key-0123456789abcdef")
@@ -68,23 +71,20 @@ def _source(edge: dict) -> str:
 
 
 class DemoWorld:
-    """One org with the demo connector synced into a real graph."""
+    """The suite's org with the demo connector synced into a real graph."""
 
     def __init__(self, graph: Any) -> None:  # noqa: ANN401
         self.graph = graph
         suffix = uuid.uuid4().hex[:10]
-        self.org_id = f"org-demo-{suffix}"
+        self.org_id = ORG_ID
         self.connector_id = f"demo-{suffix}"
         self.logger = logging.getLogger(f"demo_people_it.{suffix}")
         self.store = GraphDataStore(self.logger, graph)
         self.processor = DataSourceEntitiesProcessor(self.logger, self.store, MagicMock())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = Producer()
-        self._fixture: dict[str, Any] = {"people": []}
 
     async def seed(self, fx: dict[str, Any]) -> None:
-        self._fixture = fx
-        await self._drop_stale_users(fx)
         now = get_epoch_timestamp_in_ms()
         await self.graph.batch_upsert_nodes(
             [{"id": self.org_id, "name": "Acme Corp", "accountType": Org(name="Acme Corp").to_arango_org()["accountType"], "isActive": True,
@@ -96,31 +96,11 @@ class DemoWorld:
               "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
         # The sign-in personas have accounts, as after the first-run script; the
         # sync waits for them otherwise. The other members get the inactive row
-        # the sync would write: the provider files a new user under the first
-        # org in the database, which in this shared database is another test's.
+        # the sync would write, in this org, so the test never depends on where
+        # the provider files a user it creates.
         for person in fx["people"]:
             if person.get("kind", "member") == "member":
                 await self._add_account(person["email"], now, active=bool(person.get("login")))
-
-    async def _drop_stale_users(self, fx: dict[str, Any]) -> None:
-        """Users with the demo's addresses outside this run's org.
-
-        The app-user upsert files a user it creates under the first org in the
-        database and looks users up by address in every org, so a stub an
-        earlier run left under another org would take this run's app link, and
-        every person named by user id would resolve to another org's member,
-        i.e. to nobody. The fixture's addresses are reserved for the demo
-        (``acme-demo.example``, checked by test_demo_fixture), so no other
-        suite owns such a user."""
-        stale: list[str] = []
-        for person in fx["people"]:
-            users = await self._nodes(CollectionNames.USERS.value, {"email": person["email"]})
-            stale.extend(
-                _key(u) for u in users
-                if u.get("orgId") != self.org_id
-            )
-        if stale:
-            await self.graph.delete_nodes_and_edges(stale, CollectionNames.USERS.value)
 
     async def _add_account(self, email: str, now: int, *, active: bool) -> None:
         key = f"ukey-{uuid.uuid4().hex[:12]}"
@@ -225,12 +205,12 @@ class DemoWorld:
         return {_key(o) for o in await self._nodes(CollectionNames.ORGS.value, {"parentOrgId": self.org_id})}
 
     async def destroy(self) -> None:
+        """Delete what this org holds: the users, records, groups and accounts this run wrote, and the org."""
         with contextlib.suppress(Exception):
             orgs = await self._nodes(CollectionNames.ORGS.value, {"parentOrgId": self.org_id})
             if orgs:
                 await self.graph.delete_nodes_and_edges([_key(o) for o in orgs], CollectionNames.ORGS.value)
         await remove_owned(self.graph, self.org_id, self.connector_id)
-        await self._drop_stale_users(self._fixture)
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -242,6 +222,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     except Exception as exc:  # reported as a skip or a failure by backend_unavailable
         backend_unavailable(backend, exc)
     w = DemoWorld(graph)
+    # A run stopped before its teardown left the suite's org behind; it is the suite's own.
+    await w.destroy()
     try:
         yield w
     finally:
