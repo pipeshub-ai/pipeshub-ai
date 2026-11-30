@@ -80,8 +80,8 @@ async def _in_thread(fn, *args):  # noqa: ANN001, ANN002, ANN202
 
 
 def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
-    """The unit's own facts, read through its records' blocks (not by walking every row of the repo)."""
-    return [(b, f) for r in sorted(records) for b in (index.blocks_by_record[r] or ()) for f in index.rows[b].pending_edges]
+    """The unit's own facts, read through its records' blocks (not by walking every row of the repo), in the whole build's order."""
+    return eb.record_work(index, records)
 
 
 # The least a unit may be sized to, as a share of the budget's own floor (64 MiB by default: 2 MiB of facts).
@@ -285,6 +285,9 @@ async def _build_partitioned_edges(
     phase('files scanned', files=len(files.paths))
     ts_configs = await eb._load_ts_configs(facts_source, org_id, files.paths)
     await eb._index_blocks(graph_provider, org_id, record_group_id, files, index)
+    # Edges written on behalf of a type by the files that impl it: the first file (in ``order``) to write one keeps it.
+    claimed: Any = scratch.set(.02) if scratch is not None else Table()
+    claimed.tracked = False       # the build's own bookkeeping, written while units run
     pairs = [(index.file_by_record[r] or "", r) for r in index.blocks_by_record]
     order: Any = list(scratch.ordered(pairs)) if scratch is not None else [r for _, r in sorted(pairs)]
     del pairs
@@ -459,6 +462,19 @@ async def _build_partitioned_edges(
                 if path == own:
                     bindings.put(path, {name: value})
 
+    def claim(b: eb._Builder, edges: list) -> list:
+        """Drop the owner-sourced edges an earlier file already wrote (the whole build keeps the first fact's data)."""
+        if not b.owner_sourced:
+            return edges
+        kept = []
+        for edge in edges:
+            if edge[0] in b.owner_sourced:
+                if claimed[edge[0]] is not None:
+                    continue
+                claimed[edge[0]] = True
+            kept.append(edge)
+        return kept
+
     async def resolve_giant(record_id: str, written_at: int) -> None:
         """A file whose facts do not fit a unit: its blocks are resolved a group at a time, so the facts are never held
         beyond one file's and the working state beyond one group's. The edges are the whole build's: imports and
@@ -489,7 +505,7 @@ async def _build_partitioned_edges(
                 edges = b.prune_dangling()
                 return b.tag_callback_calls(edges, b.called_field_records(edges))
 
-            edges = [e for e in await _in_thread(resolve) if hash(e[0]) not in written]
+            edges = claim(b, [e for e in await _in_thread(resolve) if hash(e[0]) not in written])
             heritage.update((key, meta) for key, meta in edges if key[2] in eb._TYPE_RELATIONS)
             written.update(hash(e[0]) for e in edges)
             for block, found in b.external_refs_by_block.items():
@@ -614,7 +630,7 @@ async def _build_partitioned_edges(
             edges = b.prune_dangling()
             return b.tag_callback_calls(edges, b.called_field_records(edges))
 
-        edges = await _in_thread(resolve)
+        edges = claim(b, await _in_thread(resolve))
         learn_state_factor(rss_before, part)
         if not dry_run:
             for chunk in eb._chunks(edges):

@@ -624,6 +624,8 @@ class _Builder:
         self.value_imports: dict[str, dict[str, tuple[str, str]]] = _BindingMap(self.bindings_missing, lambda: self.resolving)
         self._outside_imports: dict[str, dict[str, str]] = {}
         self._impl_names: _ImplNames | None = None
+        # Edges this builder wrote on behalf of a type (an impl in one file naming a type of another): see ``resolve_rest``.
+        self.owner_sourced: set[tuple[str, str, str]] = set()
         self._impl_owners: dict[str, str | None] = {}
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
@@ -1123,12 +1125,16 @@ class _Builder:
             if not target:
                 self._note_external(block_id, relation, resolution)
                 continue
+            heritage = self._heritage_relation(relation, block_id, target)
             self._add_edge(
-                source, self._block_key(target),
-                self._heritage_relation(relation, block_id, target),
+                source, self._block_key(target), heritage,
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
+            if source != self._source_key(block_id, fact):
+                # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
+                # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
+                self.owner_sourced.add((source, self._block_key(target), heritage))
         for source, target, line in wrapped:
             self._add_edge(source, target, RecordRelations.CALLS.value, confidence=CONFIDENCE_INFERRED, line=line,
                            resolution=RESOLUTION_WRAPPER)
@@ -3231,12 +3237,20 @@ async def _write_external_refs(graph_provider: IGraphDBProvider, builder: _Build
         await graph_provider.batch_update_nodes(chunk, CollectionNames.BLOCKS.value)
 
 
+def record_order(index: SymbolIndex, records: Iterable[str]) -> list[str]:
+    """The order a build resolves files in: by path, then record id. A bounded build resolves its units in it, so an edge that
+    several files' facts write (a Rust type's heritage, from each of its impls) keeps the same fact's data in both."""
+    return sorted(records, key=lambda r: (index.file_by_record[r] or "", r))
+
+
+def record_work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
+    """The facts of these records in the whole build's order: the files in ``record_order``, each file's blocks in block order."""
+    return [(b, f) for r in record_order(index, records) for b in (index.blocks_by_record[r] or ())
+            for f in index.rows[b].pending_edges]
+
+
 def _resolve(builder: _Builder, index: SymbolIndex, reresolve: set[str]) -> list[tuple]:
-    work = [
-        (block_id, fact)
-        for block_id, row in index.rows.items() if row.record_id in reresolve
-        for fact in row.pending_edges
-    ]
+    work = [(block_id, fact) for block_id, fact in record_work(index, reresolve)]
     builder.result.pending_edges_seen = len(work)
     builder.resolve_imports(work)
     builder.resolve_rest(work)
