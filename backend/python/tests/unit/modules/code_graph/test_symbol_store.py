@@ -174,3 +174,33 @@ def test_a_sweeper_holding_the_new_lock_does_not_fail_the_build(tmp_path, monkey
         assert len(calls) >= 2
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+async def test_a_candidate_carries_what_the_filters_read_about_its_row(family, tmp_path) -> None:
+    """S2 item 2: for every name, the spilled candidates are the in-memory ones in the same order, and each carries the family,
+    kind, constructor and declaration flags its row gives, so a filter never has to load a candidate it rejects."""
+    from app.modules.code_graph.guards import lang_family
+    from app.modules.code_graph.symbol_index import Cand, is_constructor_row
+    from app.modules.parsers.code_parser.models import DECLARATION
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS[family](random.Random(7702)))
+    files = await eb._scan_repo_files(graph, "org1", "repo1")
+    memory = await eb._index_blocks(graph, "org1", "repo1", files)
+    store = ScratchStore(str(tmp_path), cache_bytes=2_000)
+    try:
+        spilled = await eb._index_blocks(graph, "org1", "repo1", files, SymbolIndex.spilled(store))
+        assert memory.by_name
+        for name, keys in memory.by_name.items():
+            got = spilled.candidates(name)
+            assert [str(c) for c in got] == list(keys), name
+            for cand in got:
+                row = memory.rows[str(cand)]
+                assert cand.__class__ is Cand
+                assert cand.family == (memory.family_by_block.get(row.key) or lang_family(None, row.file_path))
+                assert cand.kind == (row.kind or None)
+                assert cand.ctor == is_constructor_row(row)
+                assert cand.decl == (DECLARATION in row.modifiers)
+    finally:
+        store.close()

@@ -33,7 +33,7 @@ from app.modules.code_graph.module_refs import (
     module_refs_of_path,
 )
 from app.modules.code_graph.repo_globals import take_repo_globals
-from app.modules.code_graph.symbol_index import BlockRow, SymbolIndex
+from app.modules.code_graph.symbol_index import BlockRow, Cand, SymbolIndex
 from app.modules.code_graph.ts_config import TsConfigs, is_ts_config
 from app.modules.parsers.code_parser.languages import c_family as c_family_parser
 from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUDE
@@ -929,6 +929,8 @@ class _Builder:
     # -- evidence -------------------------------------------------------
 
     def _family_of(self, block_id: str) -> str | None:
+        if block_id.__class__ is Cand:
+            return block_id.family
         return (self.index.family_by_block.get(block_id)
                 or lang_family(None, self.index.file_by_block.get(block_id)))
 
@@ -1462,8 +1464,8 @@ class _Builder:
             return typed or candidates
         if relation in _CALL_RELATIONS:
             if rules_for(family).bare_call_reaches_method == "never":
-                candidates = [cid for cid in candidates
-                              if (row := self.index.rows.get(cid)) is None or row.kind != "method"]
+                candidates = [cid for cid in candidates if (cid.kind if cid.__class__ is Cand else
+                              (r.kind if (r := self.index.rows.get(cid)) is not None else None)) != "method"]
             # Class exclusion: `select(Model)` is not a call to Model.
             callable_only = [cid for cid in candidates
                              if cid in self.index.callable_blocks and not self._is_constructor(cid)]
@@ -1488,6 +1490,8 @@ class _Builder:
 
     def _is_constructor(self, block_id: str) -> bool:
         """A method named for its type (Java, C#, C++, Kotlin): the call names the type."""
+        if block_id.__class__ is Cand:
+            return block_id.ctor
         row = self.index.rows.get(block_id)
         if row is None or row.kind not in ("method", "constructor") or not row.qualified_name:
             return False

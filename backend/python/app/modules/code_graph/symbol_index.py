@@ -25,6 +25,7 @@ __all__ = ["OVERRIDING_KINDS", "BlockRow", "SymbolIndex", "build_symbol_index"]
 # only ones whose override lookup the code-graph tools make.
 OVERRIDING_KINDS = frozenset({"method", "constructor"})
 
+_CAND_CACHE_ITEMS = 200_000     # decoded candidate lists kept at once (items)
 _REPEAT = re.compile(r"#\d+(?=\.|$)")
 
 
@@ -120,6 +121,47 @@ class BlockRow:
         )
 
 
+class Cand(str):
+    """A candidate block key that carries what the ladder's filters read about it (S2 item 2), so a candidate the filters
+    reject is never loaded: its family, its kind, whether it is a constructor, whether it is a forward declaration. It is the
+    key (a ``str``), so every site that takes a block key takes it unchanged."""
+
+    __slots__ = ("family", "kind", "ctor", "decl")
+    family: str | None
+    kind: str | None
+    ctor: bool
+    decl: bool
+
+    def __new__(cls, key: str, family: str | None, kind: str | None, ctor: bool, decl: bool) -> "Cand":
+        self = super().__new__(cls, key)
+        self.family, self.kind, self.ctor, self.decl = family, kind, ctor, decl
+        return self
+
+    def __reduce__(self) -> tuple:
+        return (str, (str(self),))       # stored or copied, it is the key and nothing more
+
+
+_SEP = "\x1f"
+
+
+def is_constructor_row(row: "BlockRow") -> bool:
+    """A method named for its type (Java, C#, C++, Kotlin): the call names the type."""
+    if row.kind not in ("method", "constructor") or not row.qualified_name:
+        return False
+    path = row.qualified_name.partition(":")[2].split(".")
+    return len(path) >= 2 and path[-2] == row.name
+
+
+def encode_candidate(row: "BlockRow", family: str | None) -> str:
+    return _SEP.join((row.key, family or "", row.kind or "", "1" if is_constructor_row(row) else "0",
+                      "1" if DECLARATION in row.modifiers else "0"))
+
+
+def decode_candidate(item: str) -> Cand:
+    key, family, kind, ctor, decl = item.split(_SEP)
+    return Cand(key, family or None, kind or None, ctor == "1", decl == "1")
+
+
 class KindFlag:
     """``block in view``: whether the block's row says it is callable (``callable_blocks``) or a type (``type_blocks``).
 
@@ -136,6 +178,14 @@ class KindFlag:
                 yield key
 
     def __contains__(self, block: object) -> bool:
+        if block.__class__ is Cand:                  # the candidate list carried the kind: no row is read
+            kind = block.kind
+            if self._callable:
+                return kind in CALLABLE_KINDS
+            if kind in CALLABLE_KINDS or kind not in TYPE_KINDS:
+                return False
+            if not block.decl:
+                return True
         row = self._index.rows.get(block)
         if row is None:
             return False
@@ -216,6 +266,10 @@ class SymbolIndex:
     # C/C++ per-file lookups memoized for one build (resolvers/c_family.py): same-stem sources, and the files seen.
     c_paired: dict[str, list[str]] = field(default_factory=dict)
     c_visible: dict[str, set[str]] = field(default_factory=dict)
+    # A spilled index keeps, in each ``by_name`` entry, what the filters read about the candidate (``Cand``).
+    denormalised: bool = False
+    _cands: dict[str, list] = field(default_factory=dict)
+    _cand_items: int = 0
 
     @classmethod
     def spilled(cls, store: Any) -> SymbolIndex:  # noqa: ANN401
@@ -229,6 +283,7 @@ class SymbolIndex:
             getattr(index, name).label = name
         index.blocks_by_record = store.multi(.1)
         index.by_name = store.multi(.12)
+        index.denormalised = True
         index.method_index = store.dict(.06)
         index.methods_by_owner = MethodsByOwner(store.multi(.04), index.method_index)
         index.explicit_impls = store.dict(.01)
@@ -243,7 +298,17 @@ class SymbolIndex:
             self.methods_by_owner._current = self.method_index
 
     def candidates(self, name: str) -> list[str]:
-        return self.by_name.get(name, [])
+        if not self.denormalised:
+            return self.by_name.get(name, [])
+        found = self._cands.get(name)
+        if found is None:
+            found = [decode_candidate(item) for item in self.by_name.get(name, ())]
+            if self._cand_items > _CAND_CACHE_ITEMS:
+                self._cands.clear()
+                self._cand_items = 0
+            self._cands[name] = found
+            self._cand_items += len(found)
+        return found
 
     def add_docs(self, docs: Iterable[dict[str, Any]], paths: dict[str, str],
                  referenced_names: dict[str, tuple[str, ...]]) -> None:
@@ -281,7 +346,10 @@ class SymbolIndex:
             ])
 
         if row.name:
-            _append(self.by_name, row.name, row.key)
+            if self.denormalised:
+                _append(self.by_name, row.name, encode_candidate(row, family or lang_family(None, row.file_path)))
+            else:
+                _append(self.by_name, row.name, row.key)
             _extend_set(self.names_by_record, row.record_id, [row.name])
             if row.parent_block_id and row.kind in OVERRIDING_KINDS:
                 explicit = next((m[len(EXPLICIT):] for m in row.modifiers if m.startswith(EXPLICIT)), None)

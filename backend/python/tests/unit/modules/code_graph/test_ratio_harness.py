@@ -43,14 +43,15 @@ class _Headroom:
         return 24_000
 
 
-async def _bounded(files: dict, directory: str, unit: int):  # noqa: ANN202
+async def _bounded(files: dict, directory: str, unit: int, *, budgeted: bool = True):  # noqa: ANN202
     graph = FakeGraphProvider()
     await project(graph, files)
     store = ScratchStore(directory, 2_000)
     try:
         result = await build_partitioned_edges(
             graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph, batch_files=unit,
-            partition_files=unit, scratch=store, budget=BuildBudget(source=_Headroom(), share=0.5, floor_bytes=1))
+            partition_files=unit, scratch=store,
+            budget=BuildBudget(source=_Headroom(), share=0.5, floor_bytes=1) if budgeted else None)
     finally:
         store.close()
     return result
@@ -97,10 +98,36 @@ async def test_the_distinct_key_count_is_per_unit_and_resets_between_units(tmp_p
     """S2 item 5: the partition working set (distinct keys each unit asked for) is counted, not the reads."""
     monkeypatch.setenv("CODE_GRAPH_TRACK_DISTINCT", "1")
     files = _c_world(40)
-    one = await _bounded(files, str(tmp_path), 200)       # one unit
-    many = await _bounded(files, str(tmp_path), 1)        # a unit per file
+    one = await _bounded(files, str(tmp_path), 200, budgeted=False)       # one unit
+    many = await _bounded(files, str(tmp_path), 1, budgeted=False)        # a unit per file
     assert one.store["distinct"] > 0
     assert many.store["distinct"] > one.store["distinct"], "keys the units share are counted once per unit"
     assert one.store["reads"] >= one.store["distinct"]
     monkeypatch.delenv("CODE_GRAPH_TRACK_DISTINCT")
-    assert "distinct" not in (await _bounded(files, str(tmp_path), 200)).store
+    assert "distinct" not in (await _bounded(files, str(tmp_path), 200, budgeted=False)).store
+
+
+@pytest.mark.asyncio
+async def test_a_unit_collects_the_young_generations_only_until_the_ceiling_is_near(tmp_path, monkeypatch) -> None:
+    """S2 item 4: a full collection per unit walked the whole repo-sized heap (18 % of a 400k build)."""
+    import gc
+
+    from app.modules.code_graph import partitioned_build
+    full: list[int] = []
+    young: list[int] = []
+    real = gc.collect
+    froze: list[int] = []
+
+    def spy(generation=2):  # noqa: ANN001, ANN202
+        (full if generation == 2 else young).append(generation)
+        return real(generation)
+
+    monkeypatch.setattr(partitioned_build.gc, "collect", spy)
+    monkeypatch.setattr(partitioned_build.gc, "freeze", lambda: froze.append(1))
+    monkeypatch.setattr(partitioned_build.time, "monotonic", iter(range(0, 10**6, 10)).__next__)   # every unit is past the interval
+    partitioned_build._last_release[0] = -1e9
+    result = await _bounded(_c_world(40), str(tmp_path), 4, budgeted=False)
+    assert result.edges_written and froze == [1]
+    assert len(full) == 1, "one full collection, before the freeze"
+    assert len(young) >= 5, "every unit collected the young generations"
+    assert gc.get_freeze_count() == 0, "the collector's view is restored when the build ends"

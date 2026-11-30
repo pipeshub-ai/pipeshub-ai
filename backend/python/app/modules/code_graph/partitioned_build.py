@@ -159,14 +159,19 @@ def _prefetch(table: Any, keys: Any) -> None:  # noqa: ANN401
         warm(keys)
 
 
-def release_memory(min_interval_s: float = 5.0) -> None:
+def release_memory(min_interval_s: float = 5.0, full: bool = True) -> None:  # noqa: FBT001, FBT002
     """Hand what a finished unit freed back to the OS: the allocator keeps freed arenas, and RSS would only ratchet up.
-    At most every few seconds, so small units do not pay a full collection each."""
+    At most every few seconds, so small units do not pay a pass each. A full collection walks the whole heap (18 % of a
+    400k build when the long-lived index objects are in it), so a unit's release collects the young generations only unless
+    ``full`` (the RSS ceiling is near, or a failed in-process build must be given back)."""
     now = time.monotonic()
     if min_interval_s and now - _last_release[0] < min_interval_s:
         return
     _last_release[0] = now
-    gc.collect()
+    if full:
+        gc.collect()
+    else:
+        gc.collect(1)
     try:
         import ctypes
         ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -190,7 +195,7 @@ def _forget_memos(index: SymbolIndex) -> None:
     index.c_visible.clear()
 
 
-async def build_partitioned_edges(
+async def _build_partitioned_edges(
     *,
     graph_provider: IGraphDBProvider,
     org_id: str,
@@ -344,6 +349,10 @@ async def build_partitioned_edges(
     result.files_touched = len(touched_record_ids or ())
     result.files_reresolved = len(chosen)
     phase('repo globals taken')
+    def near_ceiling() -> bool:
+        """Whether a full collection and a trim are worth their cost now: the process is at four fifths of its ceiling."""
+        return budget is not None and budget.reservation > 0 and process_rss() > base_rss + 0.8 * budget.reservation
+
     async def facts_allowance() -> int | None:
         """Bytes of facts one unit may hold (None without a budget): what the reservation still allows, over the factor
         a unit's whole state is of its facts."""
@@ -489,7 +498,7 @@ async def build_partitioned_edges(
             result.edges_written += len(edges)
             last = b
             _forget_memos(index)
-            release_memory()
+            release_memory(full=near_ceiling())
         if last is not None and not dry_run:
             last.external_refs_by_block = refs
             await eb._write_external_refs(graph_provider, last, index, {record_id}, fence)
@@ -508,7 +517,7 @@ async def build_partitioned_edges(
         # for every unit costs a repo-sized read per unit (quadratic in the repo).
         candidates: list[str] = []
         for n in names:
-            defined = index.by_name.get(n, ())
+            defined = index.candidates(n)
             if len(defined) <= _PREFETCH_NAME_MAX:
                 candidates.extend(defined)
             if len(candidates) >= _PREFETCH_ROWS_MAX:
@@ -549,7 +558,7 @@ async def build_partitioned_edges(
             if unit:
                 unit.close()
         restore(keep)
-        release_memory()
+        release_memory(full=near_ceiling())
         phase('bindings batch', done=min(start, len(order)))
 
     # Decided before the first write: a store that cannot serve a fifth of the files is presumed down.
@@ -561,6 +570,10 @@ async def build_partitioned_edges(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
     chosen -= unknown
     result.facts_missing = len(unknown)
+    # What the scan and the pre-pass built lives until the build ends: out of the collector's view, so a unit's collection
+    # costs the unit's own garbage, not the repo's.
+    gc.collect()
+    gc.freeze()
     if scratch is not None:
         scratch.end_unit()
         for table in scratch.tables:
@@ -606,7 +619,7 @@ async def build_partitioned_edges(
             await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
-        release_memory()
+        release_memory(full=near_ceiling())
         if scratch is not None:
             scratch.end_unit()
         phase('partition', done=min(start, len(order)), edges=result.edges_written)
@@ -621,6 +634,15 @@ async def build_partitioned_edges(
     if scratch is not None:
         result.store = scratch.totals()
     return result
+
+
+async def build_partitioned_edges(**kwargs: Any) -> EdgeBuildResult:
+    """Full build when ``selection`` is None, else the given records (see ``_build_partitioned_edges``). The collector's
+    view is restored when the build ends, however it ends: objects frozen out of it for the units would never be freed."""
+    try:
+        return await _build_partitioned_edges(**kwargs)
+    finally:
+        gc.unfreeze()
 
 
 async def _delete_stale(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str, index: SymbolIndex,
