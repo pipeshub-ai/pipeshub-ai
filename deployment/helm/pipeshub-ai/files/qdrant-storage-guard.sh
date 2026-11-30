@@ -119,14 +119,16 @@ image="$(qdrant_release)"
 is_release "$image" || refuse "./qdrant --version did not name a Qdrant release."
 
 # One start checks and records at a time: two starts on the same volume could otherwise both pass the checks below
-# against the same record. mkdir is atomic; a lock left by a start killed in between is taken over after a minute.
+# against the same record. The lock is flock on an open file of the volume, held by this process: the kernel releases it
+# when the holder exits, however it exits, so nothing is ever left to take over and no start can remove another's.
 mkdir -p "$storage"
-lock="$storage/.pipeshub-qdrant-guard.lock"
-if ! mkdir "$lock" 2>/dev/null; then
-  [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null \
-    || refuse "Another Qdrant start is checking this volume ($lock). Start this one again once it has started."
-fi
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+command -v flock >/dev/null 2>&1 || refuse "flock is missing from this image, so this start cannot lock the volume against another."
+lock="$storage/.pipeshub-qdrant-guard.flock"
+# Tried in a subshell first: a redirection that fails on exec ends dash at once, before refuse can say why.
+( : >>"$lock" ) 2>/dev/null || refuse "Could not open $lock."
+exec 9>>"$lock"
+flock -w "${PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS:-60}" 9 \
+  || refuse "Another Qdrant start is still checking this volume ($lock). Start this one again once it has started."
 
 recorded=""
 # Whether $recorded is known to have finished opening the volume: always for a release the operator names (it is
@@ -169,8 +171,8 @@ if [ -n "$recorded" ] && has_collections; then
 fi
 
 { printf '%s\n' "$image" >"$marker.tmp" && mv -f "$marker.tmp" "$marker"; } || refuse "Could not write $marker."
-rmdir "$lock" 2>/dev/null || true
-trap - EXIT
+# Released before Qdrant starts: the lock covers the check and the record, not the release's whole run.
+exec 9>&-
 say "volume last opened by ${recorded:-no recorded release}; starting Qdrant $image."
 [ "$#" -gt 0 ] || exit 0
 # The watcher outlives this shell's exec into Qdrant (it keeps its pid) and stops with it. It records the release

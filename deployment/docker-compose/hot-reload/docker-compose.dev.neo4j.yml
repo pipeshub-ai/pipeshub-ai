@@ -534,12 +534,12 @@ services:
         image="$$(qdrant_release)"
         is_release "$$image" || refuse "./qdrant --version did not name a Qdrant release."
         mkdir -p "$$storage"
-        lock="$$storage/.pipeshub-qdrant-guard.lock"
-        if ! mkdir "$$lock" 2>/dev/null; then
-          [ -n "$$(find "$$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$$lock" 2>/dev/null && mkdir "$$lock" 2>/dev/null \
-            || refuse "Another Qdrant start is checking this volume ($$lock). Start this one again once it has started."
-        fi
-        trap 'rmdir "$$lock" 2>/dev/null' EXIT
+        command -v flock >/dev/null 2>&1 || refuse "flock is missing from this image, so this start cannot lock the volume against another."
+        lock="$$storage/.pipeshub-qdrant-guard.flock"
+        ( : >>"$$lock" ) 2>/dev/null || refuse "Could not open $$lock."
+        exec 9>>"$$lock"
+        flock -w "$${PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS:-60}" 9 \
+          || refuse "Another Qdrant start is still checking this volume ($$lock). Start this one again once it has started."
         recorded=""
         finished=true
         if [ -f "$$marker" ]; then
@@ -574,8 +574,7 @@ services:
           fi
         fi
         { printf '%s\n' "$$image" >"$$marker.tmp" && mv -f "$$marker.tmp" "$$marker"; } || refuse "Could not write $$marker."
-        rmdir "$$lock" 2>/dev/null || true
-        trap - EXIT
+        exec 9>&-
         say "volume last opened by $${recorded:-no recorded release}; starting Qdrant $$image."
         [ "$$#" -gt 0 ] || exit 0
         qdrant_pid=$$$$

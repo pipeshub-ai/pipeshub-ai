@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -172,39 +173,97 @@ def test_a_collections_directory_that_cannot_be_read_refuses_before_any_record(t
     assert _recorded(storage) == marker
 
 
-def test_a_start_while_another_checks_the_volume_is_refused(tmp_path: Path) -> None:
+LOCK = ".pipeshub-qdrant-guard.flock"
+
+
+def _locked_volume(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     work = _qdrant_dir(tmp_path, "1.20.2")
     storage = tmp_path / "storage"
     (storage / "collections" / "records").mkdir(parents=True)
     (storage / MARKER).write_text("1.19.2\n")
     (storage / OPENED).write_text("1.19.2\n")
-    (storage / ".pipeshub-qdrant-guard.lock").mkdir()
     env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage)}
-    out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
-    assert out.returncode == 78 and "Another Qdrant start is checking this volume" in out.stderr
-    assert _recorded(storage) == "1.19.2"
-    assert (storage / ".pipeshub-qdrant-guard.lock").is_dir()  # the other start's lock is left to it
+    return work, storage, env
 
 
-def test_a_lock_left_by_a_killed_start_is_taken_over_and_released(tmp_path: Path) -> None:
-    work = _qdrant_dir(tmp_path, "1.20.2")
-    storage = tmp_path / "storage"
-    (storage / "collections" / "records").mkdir(parents=True)
-    (storage / MARKER).write_text("1.19.2\n")
-    (storage / OPENED).write_text("1.19.2\n")
-    lock = storage / ".pipeshub-qdrant-guard.lock"
-    lock.mkdir()
-    os.utime(lock, (0, 0))
-    env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage)}
+def _held_elsewhere(lock: Path) -> bool:
+    """Whether another process holds the guard's flock on ``lock`` (a non-blocking try fails)."""
+    import fcntl
+
+    with lock.open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
+def _holder(lock: Path, seconds: float) -> subprocess.Popen[str]:
+    """Another start: a process holding the flock on ``lock`` for ``seconds``, ready once it prints a line."""
+    code = (
+        "import fcntl, sys, time\n"
+        "f = open(sys.argv[1], 'a')\n"
+        "fcntl.flock(f, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(float(sys.argv[2]))\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code, str(lock), str(seconds)], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout is not None and proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_start_while_another_holds_the_lock_waits_then_refuses(tmp_path: Path) -> None:
+    work, storage, env = _locked_volume(tmp_path)
+    holder = _holder(storage / LOCK, 30)
+    try:
+        env["PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS"] = "1"
+        out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
+        assert out.returncode == 78 and "Another Qdrant start is still checking this volume" in out.stderr
+        assert _recorded(storage) == "1.19.2"
+        assert _held_elsewhere(storage / LOCK)  # the other start's lock is left to it
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_a_start_waits_for_a_holder_that_finishes(tmp_path: Path) -> None:
+    work, storage, env = _locked_volume(tmp_path)
+    holder = _holder(storage / LOCK, 0.5)
+    try:
+        out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
+        assert out.returncode == 0, out.stderr
+        assert _recorded(storage) == "1.20.2"
+    finally:
+        holder.wait()
+
+
+def test_a_start_that_was_killed_leaves_nothing_to_take_over(tmp_path: Path) -> None:
+    """The kernel released a killed holder's flock: the file it leaves blocks no one, and no age decides that."""
+    work, storage, env = _locked_volume(tmp_path)
+    holder = _holder(storage / LOCK, 30)
+    holder.kill()
+    holder.wait()
+    env["PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS"] = "1"
     out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
     assert out.returncode == 0, out.stderr
-    assert _recorded(storage) == "1.20.2" and not lock.exists()
+    assert _recorded(storage) == "1.20.2"
 
 
 @pytest.mark.parametrize("image", ["1.20.2", "1.14.0"])
 def test_the_lock_is_released_whether_the_start_passes_or_is_refused(tmp_path: Path, image: str) -> None:
     _, storage = _guard(tmp_path, image, marker="1.19.2", opened="1.19.2")
-    assert not (storage / ".pipeshub-qdrant-guard.lock").exists()
+    assert not _held_elsewhere(storage / LOCK)
+
+
+def test_qdrant_runs_without_the_lock(tmp_path: Path) -> None:
+    """The lock covers the check and the record: the release it starts, and its watcher, do not hold it."""
+    work, storage, env = _locked_volume(tmp_path)
+    probe = "flock -n 9 && echo free || echo held"
+    out = subprocess.run(["sh", str(GUARD), "sh", "-c", f'exec 9>>"{storage / LOCK}"; {probe}'], cwd=work, env=env,
+                         capture_output=True, text=True, check=False, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "free"
 
 
 def test_the_override_names_the_release_of_an_unmarked_volume(tmp_path: Path) -> None:
