@@ -49,8 +49,17 @@ import {
 } from './engine-eligibility';
 import {
   engineExecutorAbsent,
+  guardedFeatureState,
   type WorkerFeatureAvailability,
 } from './worker-feature-availability';
+import { ENGINE_FEATURE } from '../domain/worker-compat';
+import { orgHarnessLabsFlag } from '../config';
+import {
+  deriveSetup,
+  type CodingEngineSetup,
+  type SetupReadings,
+  type SetupState,
+} from './engine-setup';
 
 /** What a picker and an admission say when the broker reports no engine sandbox here (Helm today, recs2). */
 export const ENGINE_SANDBOX_MISSING_MESSAGE =
@@ -129,6 +138,23 @@ export interface CodingEngineServiceOptions {
    * worker is seen nothing is greyed (ADR-CAP-01 D2). Absent: not consulted.
    */
   engineWorkers?: Pick<WorkerFeatureAvailability, 'live'>;
+  /** ENGINE-SETUP: the org's Labs Agent harness switch; null when it cannot be read. Unset: the recorded reader. */
+  labs?: (orgId: string) => Promise<boolean | null>;
+}
+
+/** What `view` adds on request: `setup` for this viewer (ENGINE-SETUP), and whether to ask the broker anew first. */
+export interface CodingEngineViewOptions {
+  setup?: { admin: boolean };
+  /** Drop the broker's remembered answer first (`AVAILABILITY_TTL_MS`), so this view reads it now. */
+  fresh?: boolean;
+}
+
+/** The broker's health as the setup checks read it; null fields: it did not say. */
+interface BrokerReadings {
+  sandboxMissing: boolean | null;
+  unavailable: ReadonlySet<string> | null;
+  untrusted: ReadonlySet<string>;
+  modes: ReadonlySet<string> | null;
 }
 
 type Refusal = Error | null;
@@ -172,13 +198,7 @@ export class CodingEngineService {
       this.knownMissing(),
       this.untrustedProfiles(),
     ]);
-    const listed = allowed.filter(
-      (p) =>
-        !isAcpKind(p.engine.kind) ||
-        untrusted.has(engineRef(p.engine)) ||
-        (missing !== null && !missing.has(engineRef(p.engine))),
-    );
-    return listed.map((profile) => {
+    return listedOf(allowed, missing, untrusted).map((profile) => {
       const kind = profile.engine.kind;
       const refusal = refusals.get(kind) ?? null;
       const name = RELEASE_ENGINE_NAMES[kind];
@@ -195,8 +215,13 @@ export class CodingEngineService {
     });
   }
 
-  async view(orgId: string, userId: string): Promise<CodingEngineView> {
-    const [engines, stored, vendorSignIn, belowFloor, syscallFilter] =
+  async view(
+    orgId: string,
+    userId: string,
+    options: CodingEngineViewOptions = {},
+  ): Promise<CodingEngineView> {
+    if (options.fresh === true) this.forgetAvailability();
+    const [engines, stored, vendorSignIn, belowFloor, syscallFilter, setup] =
       await Promise.all([
         this.engines(orgId).then((listed) =>
           this.forPerson(orgId, userId, listed),
@@ -205,6 +230,7 @@ export class CodingEngineService {
         this.options.access.signInsCarried(),
         this.runsBelowGvisor(),
         this.gvisorSyscallFilter(),
+        options.setup === undefined ? null : this.setup(orgId, options.setup),
       ]);
     return {
       engines,
@@ -214,7 +240,122 @@ export class CodingEngineService {
       vendorSignIn,
       choice: stored.user ?? ORG_DEFAULT_CHOICE,
       autoRoute: stored.orgAutoRoute !== false,
+      ...(setup !== null ? { setup } : {}),
     };
+  }
+
+  /** Drops the broker's remembered answer, so the next read asks it again (an admin's re-check). */
+  forgetAvailability(): void {
+    this.options.availability?.forget?.();
+  }
+
+  /**
+   * ENGINE-SETUP: every check coding engines need for the org, from the sources the picker reads, each `ok`,
+   * `action_needed` or `unknown` where its source could not be read. The org's engines, not one person's: groups do
+   * not narrow them. Only an admin's answer names server commands.
+   */
+  async setup(
+    orgId: string,
+    viewer: { admin: boolean },
+  ): Promise<CodingEngineSetup> {
+    const allowed = this.allowed(await this.ceiling(orgId));
+    const [broker, engineRuns, labs] = await Promise.all([
+      this.brokerReadings(),
+      this.engineRunsState(),
+      (this.options.labs ?? orgHarnessLabsFlag)(orgId).catch(() => null),
+    ]);
+    // Every engine the ceiling allows, not the picker's list: an ACP engine the picker leaves out because it is not
+    // installed, or because the broker cannot be asked, is one whose images check is action_needed or unknown here.
+    // So an empty list means the ceiling allows none.
+    const models = await this.modelStates(orgId, allowed);
+    const engines: SetupReadings['engines'] = allowed.map((profile) => {
+      const ref = engineRef(profile.engine);
+      const modes = broker?.modes ?? null;
+      const unavailable = broker?.unavailable ?? null;
+      return {
+        kind: profile.engine.kind,
+        isolation:
+          modes === null
+            ? 'unknown'
+            : offersFloor(modes, profile.isolationMin)
+              ? 'ok'
+              : 'action_needed',
+        images:
+          unavailable === null
+            ? 'unknown'
+            : unavailable.has(ref) || broker?.untrusted.has(ref) === true
+              ? 'action_needed'
+              : 'ok',
+        models: models.get(profile.engine.kind) ?? 'unknown',
+      };
+    });
+    return deriveSetup(
+      {
+        sandboxMissing: broker?.sandboxMissing ?? null,
+        engineRuns,
+        labs,
+        engines,
+      },
+      viewer,
+    );
+  }
+
+  /** One read of the broker for the setup checks; null when it is not configured or could not be asked. */
+  private async brokerReadings(): Promise<BrokerReadings | null> {
+    const availability = this.options.availability;
+    if (availability === undefined) return null;
+    try {
+      const [sandboxMissing, unavailable, untrusted, modes] = await Promise.all(
+        [
+          availability.sandboxMissing?.() ?? Promise.resolve(null),
+          availability.unavailable(),
+          availability.untrusted?.() ?? Promise.resolve(null),
+          availability.modes?.() ?? Promise.resolve(null),
+        ],
+      );
+      // A broker that said nothing about engines (no endpoint configured) has not shown an engine sandbox either.
+      const said = unavailable !== null || modes !== null;
+      return {
+        sandboxMissing:
+          sandboxMissing === true ? true : said ? sandboxMissing : null,
+        unavailable,
+        untrusted: untrusted ?? new Set(),
+        modes,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether a live worker runs engines; unknown before any worker is seen or while the sightings cannot be read. */
+  private async engineRunsState(): Promise<SetupReadings['engineRuns']> {
+    const workers = this.options.engineWorkers;
+    if (workers === undefined) return 'unknown';
+    try {
+      return await guardedFeatureState(workers, ENGINE_FEATURE);
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /** Each engine's model-access state; every engine unknown when the models or vendor rules cannot be read. */
+  private async modelStates(
+    orgId: string,
+    profiles: readonly PinnedEngineProfile[],
+  ): Promise<Map<string, SetupState>> {
+    const kinds = profiles.map((p) => p.engine.kind);
+    if (kinds.length === 0) return new Map();
+    try {
+      const refusals = await this.options.access.engineRefusals(orgId, kinds);
+      return new Map(
+        kinds.map((kind) => [
+          kind,
+          (refusals.get(kind) ?? null) === null ? 'ok' : 'action_needed',
+        ]),
+      );
+    } catch {
+      return new Map(kinds.map((kind) => [kind, 'unknown']));
+    }
   }
 
   /** G-41: a person outside the groups the org lets use `kind` cannot choose it (`ENGINE_GROUP_REQUIRED`). */
@@ -760,6 +901,24 @@ export class CodingEngineService {
       this.options.availability?.sandboxMissing?.() ?? Promise.resolve(false)
     ).catch(() => false);
   }
+}
+
+/**
+ * The engines the picker lists: every native one the ceiling allows, and an ACP one only where the broker says it is
+ * installed, or that its profile is there but untrusted (greyed so an admin sees what to fix). Not installed, or
+ * while the broker cannot be asked, an ACP engine is no choice to grey out but absent.
+ */
+function listedOf(
+  allowed: readonly PinnedEngineProfile[],
+  missing: ReadonlySet<string> | null,
+  untrusted: ReadonlySet<string>,
+): PinnedEngineProfile[] {
+  return allowed.filter(
+    (p) =>
+      !isAcpKind(p.engine.kind) ||
+      untrusted.has(engineRef(p.engine)) ||
+      (missing !== null && !missing.has(engineRef(p.engine))),
+  );
 }
 
 /** A refusal as a picker shows it: its catalogue code, and its finer reason when it has one. */
