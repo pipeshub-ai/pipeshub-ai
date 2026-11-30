@@ -22,6 +22,7 @@ from app.services.artifact_registry.access import AccessPolicy
 from app.services.artifact_registry.gallery import ArtifactGalleryService
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.sharing import ArtifactSharingService
+from app.services.cache.interface import NoopAccessibleRecordsCache
 from app.utils.cache_helpers import get_cached_user_info
 from app.utils.chat_helpers import accessible_node_ids
 from app.utils.pattern_match import _viewer_email_for
@@ -44,7 +45,7 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
     run = uuid.uuid4().hex[:8]
     w = {"graph": provider, "org": f"org-here-{run}", "other": f"org-there-{run}", "person": f"p-{run}",
          "here": f"here-{run}", "there": f"there-{run}", "kb": f"kb-{run}", "sharer": f"s-{run}",
-         "app": f"app-{run}", "group": f"g-{run}", "record": f"r-{run}"}
+         "app": f"app-{run}", "group": f"g-{run}", "record": f"r-{run}", "kb_there": f"kbt-{run}"}
     nodes = [
         # Stored first: a lookup by userId alone returns this node.
         _node("User", w["there"], orgId=w["other"], userId=w["person"], email=f"there-{run}@example.com", fullName="There",
@@ -62,10 +63,18 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
         rg(w["group"], w["group"], group_type="PROJECT", connector="JIRA", connectorId=w["app"], orgId=w["org"]),
         rec(w["record"], w["record"], record_type="TICKET", connector_id=w["app"], orgId=w["org"],
             virtualRecordId=f"v-{run}", indexingStatus="COMPLETED"),
+        # An upload in each org's collection: this org's node owns the one here, the other org's node the one there.
+        rec(f"u-{run}", f"u-{run}", connector_id=w["kb"], orgId=w["org"], origin="UPLOAD", virtualRecordId=f"vu-{run}",
+            indexingStatus="COMPLETED"),
+        app(w["kb_there"], f"KB there {run}", connector="KB", app_group="Collections", orgId=w["other"],
+            vectorMembershipBackfilled=True),
+        rec(f"ut-{run}", f"ut-{run}", connector_id=w["kb_there"], orgId=w["other"], origin="UPLOAD",
+            virtualRecordId=f"vut-{run}", indexingStatus="COMPLETED"),
     ]
     edges = [
         bt(w["here"], w["org"], entity_type="ORGANIZATION"), bt(w["there"], w["other"], entity_type="ORGANIZATION"),
-        perm(w["here"], w["kb"], role="OWNER"),
+        perm(w["here"], w["kb"], role="OWNER"), bt(f"u-{run}", w["kb"]),
+        perm(w["there"], w["kb_there"], role="OWNER"), bt(f"ut-{run}", w["kb_there"]),
         user_app(w["here"], w["app"]),
         nr(w["app"], w["group"]), bt(w["group"], w["app"]), ip(w["group"], w["app"]),
         nr(w["group"], w["record"]), bt(w["record"], w["group"]), ip(w["record"], w["group"]),
@@ -95,6 +104,7 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
     folder = await graph._validate_folder_creation(w["kb"], person, org_id=org)
     upload = await graph._validate_upload_context(w["kb"], person, org)
     vrid = w["record"].replace("r-", "v-", 1)
+    upload_vrid = w["record"].replace("r-", "vu-", 1)
     containers = await _answer(graph.get_accessible_containers(person, org))
     record_check = await _answer(graph.check_record_access_with_details(person, org, w["record"]))
     sharer = Actor(org_id=org, user_id=w["sharer"])
@@ -120,7 +130,7 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "upload": ((upload.get("valid"), upload.get("user_key")), (True, here)),
         # search: the record ids, the containers it filters by, the filters on hits, and the single-record check
         "search record ids": (set(await _answer(graph.get_accessible_virtual_record_ids(person, org, raise_on_error=True))),
-                              {vrid}),
+                              {vrid, upload_vrid}),
         "search containers": ((w["app"] in getattr(containers, "app_ids", ()), getattr(containers, "fallback_reason", None)),
                               (True, None)),
         "filter record ids": (await _answer(graph.filter_accessible_record_ids([w["record"]], person, org)), {w["record"]}),
@@ -130,9 +140,26 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
     }
 
 
-async def test_every_lookup_takes_the_persons_node_in_the_request_org(provider, neo4j_settings, arango_settings) -> None:
+class _PassThroughCache(NoopAccessibleRecordsCache):
+    """An enabled accessible-records cache that always computes: search takes its cached paths (on Neo4j, the
+    collections a person reaches are read apart from their records), and every answer is fresh."""
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("cache", ["live", "cached"])
+async def test_every_lookup_takes_the_persons_node_in_the_request_org(
+    provider, neo4j_settings, arango_settings, cache: str,
+) -> None:
     world = await _world(provider, neo4j_settings, arango_settings)
-    with for_org(world["org"], job="it"):
-        resolved = await _resolved(world)
+    kept = getattr(provider, "accessible_records_cache", None)
+    provider.accessible_records_cache = _PassThroughCache() if cache == "cached" else None
+    try:
+        with for_org(world["org"], job="it"):
+            resolved = await _resolved(world)
+    finally:
+        provider.accessible_records_cache = kept
     wrong = {path: got for path, (got, want) in resolved.items() if got != want}
     assert wrong == {}

@@ -19833,6 +19833,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "upload_target": "folder" if parent_folder_id else "kb_root",
             }
         except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="_validate_upload_context")
             return self._validation_error(500, f"Validation failed: {str(e)}")
 
     async def validate_folder_for_upload(

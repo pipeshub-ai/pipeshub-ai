@@ -3,7 +3,7 @@ missing user ask the store to raise, on ArangoDB and Neo4j."""
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -48,3 +48,14 @@ async def test_a_local_fs_delete_does_not_fall_back_to_a_key_lookup_when_the_use
         result = await p.delete_local_fs_record("rec-1", USER, {"orgId": ORG})
     assert result["success"] is False and result["code"] == 500
     p.http_client.get_document.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_arango, _neo4j], ids=["arango", "neo4j"])
+async def test_a_failed_user_read_in_upload_validation_is_logged_once_as_a_provider_failure(make) -> None:
+    p = make()
+    with patch("app.utils.error_class.log_failure") as logged, for_org(ORG, job="t"):
+        await p._validate_upload_context(KB, USER, ORG)
+    failures = [c for c in logged.call_args_list if c.args[1] == "graph.provider.failed"]
+    assert [c.kwargs.get("op") for c in failures] == ["_validate_upload_context"]
+    assert failures[0].kwargs.get("include_error_text") is False
