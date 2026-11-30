@@ -1789,3 +1789,37 @@ async def test_an_old_release_copy_with_only_mentions_is_a_source_too(world) -> 
     with for_org(org, job="dup-test"):
         assert [row["name"] for row in await provider.get_named_entities_for_record(f"m-new-{run}")] == ["Acme"]
 
+
+
+async def test_a_skipped_sibling_that_is_classified_after_the_group_read_does_not_finalise_the_copies(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The group is read once per pass; a sibling that ends COMPLETED with edges after that read must not leave the copies SKIPPED."""
+    provider, run = world
+    org = f"org-moved-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="SKIPPED", reason="nothing_to_classify")
+    keys = [f"copy{i}-{run}" for i in range(3)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+    real = FollowerEnrichment.read_legacy_group
+
+    async def read_then_classify(self: FollowerEnrichment, vrid: str) -> Any:
+        group = await real(self, vrid)
+        await _give_topic(provider, org, run, f"twin-{run}")
+        with for_org(org, job="dup-legacy-rig"):
+            assert await provider.update_node(
+                f"twin-{run}", RECORDS, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 9, "reason": None}
+            )
+        return group
+
+    monkeypatch.setattr(FollowerEnrichment, "read_legacy_group", read_then_classify)
+    rig = _LegacyRig(provider, org)
+    await rig.sweep_pass()
+    for key in keys:
+        assert (await _get(provider, key)).get(CLASSIFY_OWED) is True, "a copy was finalised on the outcome the sibling had before it moved"
+    monkeypatch.undo()
+    await rig.sweep_pass()
+    for key in keys:
+        row = await _get(provider, key)
+        assert row.get("extractionStatus") == "COMPLETED" and not row.get(CLASSIFY_OWED)
+        assert await _topics_of(provider, key), "the next pass gives the copy the topic the sibling now holds"

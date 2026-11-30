@@ -97,3 +97,28 @@ async def test_the_enrichment_edges_of_an_unstamped_sibling_are_asked_for_once_f
     graph = _Graph(30, {"extractionStatus": "COMPLETED"})  # unstamped, COMPLETED: a source only if it holds edges
     await _sweep(graph).run_org(ORG)
     assert graph.edge_reads == 2 * 2, "the twin's taxonomy and mention edges are read once per stage, not once per copy"
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_that_moves_after_the_group_read_does_not_finalise_the_copies_on_its_old_outcome() -> None:
+    """A SKIPPED twin that is classified while a pass runs: the group snapshot still says SKIPPED, the copies must stay owed."""
+    graph = _Graph(5, {"extractionStatus": "SKIPPED", "reason": "nothing_to_classify"})
+    settled: list[str] = []
+
+    async def settle_owed_copy(record_id: str, rev: str, stage: str, fields: dict[str, Any], **_: object) -> bool:
+        settled.append(record_id)
+        return True
+
+    graph.settle_owed_copy = settle_owed_copy  # type: ignore[method-assign]
+    sweep = _sweep(graph)
+    real = sweep._enrichment.read_legacy_group
+
+    async def read_then_move(vrid: str):  # noqa: ANN202
+        group = await real(vrid)
+        graph.rows["twin"].update({"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 9, "reason": None})
+        return group
+
+    sweep._enrichment.read_legacy_group = read_then_move  # type: ignore[method-assign]
+    await sweep.run_org(ORG)
+    assert settled == [], "copies were finalised SKIPPED from a snapshot the twin had moved past"
+    assert all(r.get("classifyOwed") for k, r in graph.rows.items() if k != "twin")

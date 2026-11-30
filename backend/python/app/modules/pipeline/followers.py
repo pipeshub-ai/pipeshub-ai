@@ -362,6 +362,15 @@ class FollowerEnrichment:
             # A sibling of the same org and revision ended its classification without enrichment to copy (SKIPPED, FAILED): that is the
             # revision's outcome, and the copy takes it as the stage runtime would from a recorded state (``settle``): SKIPPED is final,
             # FAILED keeps the marker (a retry of the sibling that records the revision settles the copy then).
+            if group is not None and not await self._still_as_read(final):
+                # The outcome comes from a snapshot read earlier in the pass, and the sibling has moved since (it was classified again, or
+                # indexed onto other content): the copy is not finalised on it, it stays owed and is read again one grace period later.
+                self.counters["legacy_final_moved"] += 1
+                _ = await self._graph.set_owed_due_time(
+                    copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
+                    fence_due=True, expected_due_ms=_due_of(row, stage),
+                )
+                return SettleResult.IN_FLIGHT
             self.counters["legacy_final_outcome"] += 1
             status = ProgressStatus(str(final.get("extractionStatus")))
             fields = self._outcome_fields(stage, status, final.get("reason"))
@@ -388,6 +397,14 @@ class FollowerEnrichment:
             fields = {}
         self.counters["legacy_from_twin"] += 1
         return await self._finish(copy_id, rev, stage, fields)
+
+    async def _still_as_read(self, sibling: Mapping[str, Any]) -> bool:
+        """Whether a sibling still has the outcome, revision and indexing state a group snapshot read for it."""
+        key = str(sibling.get("id") or sibling.get("_key") or "")
+        now = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True) if key else None
+        return now is not None and all(
+            now.get(field) == sibling.get(field) for field in ("extractionStatus", "contentRev", "reason", "indexingStatus")
+        )
 
     async def _legacy_twin(
         self, row: Mapping[str, Any], copy_id: str, rev: str, group: LegacyGroup | None = None
