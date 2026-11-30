@@ -51,6 +51,22 @@ admins read the switch to set, everyone else to ask their admin. `ENGINE_SANDBOX
 reports no engine sandbox on the deployment (Helm today). Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
+To see every check at once, run the readiness check in the app container:
+
+```bash
+docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/engine-readiness.js'   # --org <orgId>, --json, --cached
+```
+
+It lists each check (`engine_sandbox`, `engine_runs`, `isolation`, `images`, `models`, `labs`) as `ok`, `action
+needed` with its fix, or `unknown` when its source could not be read (the broker down, the worker registry
+unreadable: never read as not installed), and exits 0 when engines are ready, 1 when not and 3 when the app could not
+be asked. Ready means every org-wide check (`engine_sandbox`, `engine_runs`, `labs`) is ok and at least one engine is
+ok on every per-engine check. It asks the sandbox broker anew; it reads the worker credential itself and prints no
+secret. The `GET /api/v1/agent-harness/model-accounts/coding-engine` answer carries the same checks as `setup`: an org
+admin's names the installer command, anyone else's the guide, and an admin's `?fresh=1` asks the broker again
+instead of reusing its answer of the last 30 seconds. Pinned by
+`backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts` and `engine-setup.http.test.ts`.
+
 ### Switches
 
 The security profile, `PIPESHUB_HARDENED` (ADR-OPS-07), is independent of these: unset or false keeps the previous

@@ -2009,6 +2009,52 @@ components:
         vendorSignIn: { type: boolean, description: "Whether this server can carry a person's own vendor sign-in in a coding engine (Claude in Claude Code): a live worker advertises `vendor_signin` (the sign-in add-on, EGRESS_CONNECT_TUNNELS, and the signed host list; SIGNGAP). False: personal accounts cannot be turned on and such a person's tasks run on the org's model access" }
         choice: { type: string, description: "`org_default`, `none` or an engine kind" }
         autoRoute: { type: boolean, description: "Whether a chat turn that may use a coding engine hands work bigger than a chat reply (research across many sources, planning, long reports, many tool calls) to it on its own (DEEPROUTE). The org's switch, on by default; absent from a Node older than DEEPROUTE" }
+        setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+    CodingEngineSetup:
+      type: object
+      additionalProperties: false
+      description: "Every check coding engines need on this server and org (ENGINE-SETUP), as the AI settings page and the operator's engine-readiness CLI show them. Answered by GET only; absent from a PUT"
+      required: [ready, readyEngines, checks]
+      properties:
+        ready: { type: boolean, description: "True only when engine_sandbox, engine_runs and labs are ok and at least one engine is ok on isolation, images and models (readyEngines is not empty)" }
+        readyEngines:
+          type: array
+          maxItems: 32
+          description: "The engines ok on every per-engine check, in release order; the org's, not narrowed by the caller's groups"
+          items: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+        checks:
+          type: array
+          maxItems: 16
+          description: "In this order: engine_sandbox, engine_runs, isolation, images, models, labs"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, state]
+            properties:
+              id:
+                type: string
+                enum: [engine_sandbox, engine_runs, isolation, images, models, labs]
+                description: "engine_sandbox: the broker reports an engine sandbox (engineSandbox). engine_runs: a live worker runs engines (executor_engine). isolation: the broker offers a runtime at each engine's floor (gVisor). images: each engine's image is there and its profile signed (enginesUnavailable, enginesUntrusted). models: the org's models may reach each engine. labs: the org's Labs Agent harness switch"
+              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet" }
+              engines:
+                type: array
+                maxItems: 32
+                description: "isolation, images and models only: each engine's own state; the check's is the worst of them"
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [kind, state]
+                  properties:
+                    kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+                    state: { type: string, enum: [ok, action_needed, unknown] }
+              fix:
+                type: object
+                additionalProperties: false
+                description: "Present only while the check is action_needed. server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
+                required: [kind, value]
+                properties:
+                  kind: { type: string, enum: [server_command, app_link, doc_link] }
+                  value: { type: string, minLength: 1, maxLength: 512 }
     EngineSignInView:
       type: object
       description: The caller's own Claude account in Claude Code (SIGNIN); never a token
@@ -3341,6 +3387,13 @@ components:
       additionalProperties: false
       properties:
         text: { type: string, minLength: 1, maxLength: 160, description: At most 160 characters (code points) }
+    AgentHarnessTurnMemories:
+      type: object
+      required: [saved, waiting, settling]
+      properties:
+        saved: { type: integer, minimum: 0, description: Kept as memories }
+        waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
+        settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -60113,8 +60166,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent, or the caller cannot read it }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent, or the caller cannot read it" }
         '409': { description: Another version was published at the same moment; try again }
   /agents/{agentKey}/versions/{version}:
     get:
@@ -60144,7 +60197,7 @@ paths:
                       definition: { type: object, additionalProperties: true, description: The agent's definition as published }
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:read }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
   /agents/{agentKey}/versions/{version}/rollback:
     post:
       tags:
@@ -60185,8 +60238,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published at the same moment; try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
   /agents/{agentKey}/export:
@@ -85909,6 +85962,33 @@ paths:
         '403': { description: OAuth token lacks conversation:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
+  /conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getChatHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:read]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks conversation:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
     get:
       tags: [Conversations]
@@ -87020,7 +87100,7 @@ paths:
       operationId: getAgentHarnessRunCost
       security:
         - bearerAuth: []
-        - oauth2: [conversation:read]
+        - oauth2: [agent:read]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -87038,7 +87118,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -87258,6 +87338,34 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks agent:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
+  /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Agent Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getAgentHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
@@ -87811,6 +87919,46 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or refused worker credential }
+
+  /agent-harness/internal/engine-readiness:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Read the coding-engine setup checks for the operator's engine-readiness CLI
+      operationId: internalAgentHarnessEngineReadiness
+      x-internal: true
+      description: |
+        ENGINE-SETUP: what `node dist/scripts/engine-readiness.js` prints, read inside the app
+        container with the deployment's worker credential, which the CLI reads from the
+        configuration store itself. `setup` is the one `GET …/model-accounts/coding-engine` answers
+        an org admin, with `server_command` fixes; `engines` gives each engine's own reason, and is
+        left out when the org's models cannot be read. `orgId` names the org; without it, the
+        install's oldest org. `fresh=1` asks the sandbox broker again. Served on the internal
+        listener only (`AGENT_HARNESS_INTERNAL_PORT`).
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: query, required: false, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+        - { name: fresh, in: query, required: false, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200':
+          description: The org's setup checks
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgId, setup]
+                properties:
+                  orgId: { type: string }
+                  setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+                  engines:
+                    type: array
+                    description: "The org's engines as CodingEngineView lists them, each with why it cannot be used now"
+                    items: { type: object }
+        '400': { description: A query parameter this route does not take }
+        '401': { description: Missing or refused worker credential }
+        '404': { description: This install has no organization yet }
+        '503': { description: "Coding engines are not configured here, or the org's engine profile cannot be read" }
 
   /agent-harness/internal/runs/claim:
     post:
@@ -89449,16 +89597,25 @@ paths:
         prefix: `ENGINE_UNAVAILABLE`, or the vendor rule's, such as `OFFERING_NOT_PERMITTED`, for
         the org's configured models), the org's default engine, and the caller's own choice
         (ENGPICK). A default-chat Agent-mode turn hands code and file work to the engine chosen.
+        It also answers `setup` (ENGINE-SETUP): every check coding engines need on this server and
+        org (`engine_sandbox`, `engine_runs`, `isolation`, `images`, `models`, `labs`), each `ok`,
+        `action_needed` or `unknown` (its source could not be read: never ok, never "not
+        installed"), and `ready`. Only an org admin's answer carries `server_command` fixes;
+        anyone else's has a guide in their place. The broker's answer is reused for 30 s; an
+        admin's `fresh=1` asks it again, and anyone else's `fresh=1` is read as without it.
       security:
         - bearerAuth: []
         - oauth2: [user:read]
+      parameters:
+        - { name: fresh, in: query, required: false, description: "`1`: an org admin's re-check, which asks the sandbox broker again instead of reusing its last answer. Ignored for anyone else", schema: { type: string, enum: ['1'] } }
       responses:
         '200':
-          description: The allowed engines, the org's default and the caller's choice
+          description: The allowed engines, the org's default, the caller's choice and the setup checks
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CodingEngineView'
+        '400': { description: "A query parameter other than `fresh`, or `fresh` other than `1`" }
         '401': { description: Not authenticated }
         '403': { description: The token lacks user:read }
         '503': { description: "Coding engines are not configured here, or the engine profile, models or vendor rules cannot be read" }
@@ -89664,6 +89821,53 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
         '503': { description: Memory is not configured on this deployment }
+  /agent-harness/internal/runs/{runId}/memories/search:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Search the run's person's memories (recall_memories)
+      operationId: internalAgentHarnessSearchMemories
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
+        first, the memories the run could be given that `q` matches (BM25 over each memory's words),
+        under the same gates as recall read now: the org's policy and the person's own switch, no
+        personal memory in a shared conversation, and each memory's label passing for the run's person
+        with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
+        deployment cannot act as a run's person.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: q, in: query, required: true, description: "What to look for, in words", schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        '200':
+          description: The memories found, possibly none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memories]
+                properties:
+                  memories:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [memoryId, scope, kind, content, label]
+                      properties:
+                        memoryId: { type: string }
+                        scope: { type: string, enum: [user, session, agent] }
+                        kind: { type: string, enum: [fact, preference] }
+                        content: { type: string }
+                        label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+        '400': { description: Invalid query }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: Run not found }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
   /agent-harness/internal/runs/{runId}/memories:
     get:
       tags: [Agent Harness Internal]

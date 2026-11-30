@@ -7842,7 +7842,7 @@
       },
       "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
       "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
-      "runsOffAdmin": "Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
+      "runsOffAdmin": "Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
       "runsOffMember": "Coding engines aren't set up on this server yet. Ask your admin.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
@@ -8280,6 +8280,7 @@
   },
   "memoryChip": {
     "saved": "Saved to your memories",
+    "waiting": "Waiting for your review",
     "review": "Review"
   },
   "activityPanel": {

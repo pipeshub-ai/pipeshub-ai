@@ -8038,7 +8038,7 @@
       },
       "notInstalledHow": "{{engine}} není na tomto serveru nainstalován, takže ho zatím nelze vybrat. Nejde o nastavení: kdo spravuje váš server PipesHub, ho nainstaluje příkazem {{command}} a pak ho tu půjde vybrat.",
       "notInstalledClaudeCode": "{{engine}} není na tomto serveru nainstalovaný, takže ho zatím nelze vybrat. Vyžaduje Claude Code {{version}} sestavený z vaší vlastní binárky claude – viz {{command}}.",
-      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. Nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
+      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. V Docker Compose spusťte ./install.sh --enable-engines. Jinak nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
       "runsOffMember": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "isolation": {
         "required": "Kódovací enginy vyžadují na tomto serveru běhové prostředí sandboxu gVisor —",
@@ -8478,6 +8478,7 @@
   },
   "memoryChip": {
     "saved": "Uloženo do vašich vzpomínek",
+    "waiting": "Čeká na tvou kontrolu",
     "review": "Zkontrolovat"
   },
   "activityPanel": {

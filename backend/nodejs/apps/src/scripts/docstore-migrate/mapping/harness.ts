@@ -133,6 +133,11 @@ export const HARNESS_HELD: HeldCollection[] = [
     tables: t('engine_signins'),
   },
   { collection: 'agentMemories', reason: PERSON, tables: t('memories') },
+  {
+    collection: 'agentMemoryTombstones',
+    reason: `${PERSON}: what they deleted from their memories, without its words (ADR-MEM-03 D4)`,
+    tables: t('memory_tombstones'),
+  },
   { collection: 'agentSchedules', reason: PERSON, tables: t('schedules') },
   {
     collection: 'agentScheduleFirings',
