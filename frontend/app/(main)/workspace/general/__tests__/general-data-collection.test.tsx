@@ -77,11 +77,14 @@ describe('General page: Data Collection', () => {
 
   // Each payload is exactly what GET /configurationManager/metricsCollection answers in that
   // state (getMetricsCollection in cm_controller.ts, pinned by cm_controller.test.ts): the
-  // server always adds telemetryEnabled, and answers the switch off while telemetry is off.
+  // server always adds telemetryEnabled, answers the switch off while telemetry is off, and
+  // answers the default when nothing is stored.
   const FLAG_OFF_SWITCH_STORED_ON = { enableMetricCollection: 'false', pushIntervalMs: '60000', telemetryEnabled: false };
   const FLAG_OFF_NOTHING_STORED = { enableMetricCollection: 'false', telemetryEnabled: false };
   const FLAG_ON_SWITCH_ON = { enableMetricCollection: 'true', pushIntervalMs: '60000', telemetryEnabled: true };
   const FLAG_ON_SWITCH_OFF = { enableMetricCollection: 'false', pushIntervalMs: '60000', telemetryEnabled: true };
+  // A fresh install, nothing stored: the server answers the default the telemetry service applies (on here).
+  const FLAG_ON_NOTHING_STORED = { enableMetricCollection: 'true', telemetryEnabled: true };
 
   it('is hidden, with no collecting notice, when telemetry is off on the deployment and the switch was left on', async () => {
     await renderWith(FLAG_OFF_SWITCH_STORED_ON);
@@ -98,6 +101,13 @@ describe('General page: Data Collection', () => {
     await renderWith(FLAG_ON_SWITCH_ON);
     expect(await screen.findByText('workspace.general.dataCollection')).toBeTruthy();
     expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
+  });
+
+  it('on a fresh install, shows the switch on and the collecting notice', async () => {
+    await renderWith(FLAG_ON_NOTHING_STORED);
+    expect(await screen.findByText('workspace.general.dataCollection')).toBeTruthy();
+    expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
   });
 
   it('is shown without the collecting notice while switched off', async () => {

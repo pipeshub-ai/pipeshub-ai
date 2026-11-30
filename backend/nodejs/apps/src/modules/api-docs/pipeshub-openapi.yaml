@@ -83171,10 +83171,11 @@ paths:
         store the switch and the interval in their string form), with `telemetryEnabled` added:
         whether telemetry can run on this deployment (`TELEMETRY_COLLECTION_FLAG`). When it is
         `false`, `enableMetricCollection` is answered `"false"` whatever is stored (also when
-        nothing is), since nothing is collected; the stored value is not changed. With nothing
-        stored, the answer is `{"telemetryEnabled": true}` while telemetry can run, and
-        `{"enableMetricCollection": "false", "telemetryEnabled": false}` when it cannot. The query
-        string is not read.
+        nothing is), since nothing is collected. While it is `true` and no switch is stored,
+        `enableMetricCollection` is answered as the default that takes effect (`"true"`), so the
+        answer with nothing stored is `{"enableMetricCollection": "true", "telemetryEnabled": true}`,
+        and `{"enableMetricCollection": "false", "telemetryEnabled": false}` when telemetry cannot
+        run. The stored value is never changed. The query string is not read.
 
         **Admin Access Required:** This endpoint requires administrator privileges.
       operationId: getMetricsCollection

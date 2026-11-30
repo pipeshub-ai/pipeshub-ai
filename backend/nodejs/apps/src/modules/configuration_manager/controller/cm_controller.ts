@@ -36,6 +36,7 @@ import {
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import {
   COLLECTION_NEEDS_CONSENT,
+  METRICS_CONSENT_DEFAULT,
   RENAMED_SIGN_IN_METHODS,
 } from '../../../edition';
 import {
@@ -2987,6 +2988,12 @@ export const getMetricsCollection =
       const telemetryEnabled = isTelemetryEnabled();
       if (!telemetryEnabled) {
         metricsCollection.enableMetricCollection = 'false';
+      } else if (
+        metricsCollection.enableMetricCollection == null ||
+        metricsCollection.enableMetricCollection === ''
+      ) {
+        // Never set: answer the default the telemetry service applies, so the page shows what takes effect.
+        metricsCollection.enableMetricCollection = String(METRICS_CONSENT_DEFAULT);
       }
       res
         .status(200)

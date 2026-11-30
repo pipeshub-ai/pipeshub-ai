@@ -96,7 +96,7 @@ import { TelemetryService } from '../../../../src/libs/services/telemetry/teleme
 import { metricsBackend } from '../../../../src/libs/services/telemetry/metrics-backend'
 import { eventBuffer, recordEvent } from '../../../../src/libs/services/telemetry/event-buffer'
 import * as telemetryFlag from '../../../../src/libs/services/telemetry/flag'
-import { COLLECTION_NEEDS_CONSENT } from '../../../../src/edition'
+import { COLLECTION_NEEDS_CONSENT, METRICS_CONSENT_DEFAULT } from '../../../../src/edition'
 import axios from 'axios'
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -1783,6 +1783,7 @@ describe('ConfigurationManager Controller', () => {
         })
         const res = createMockResponse()
         await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
+        expect((kvs.set as sinon.SinonStub).called, 'store written').to.be.false
         return res.json.firstCall.args[0]
       } finally {
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
@@ -1813,8 +1814,13 @@ describe('ConfigurationManager Controller', () => {
       }
     })
 
-    it('with nothing stored: the flag alone while telemetry can run, and the switch off too while it cannot', async () => {
-      expect(await read('true', null)).to.deep.equal({ telemetryEnabled: true })
+    it('with nothing stored: the switch as it takes effect (the default) while telemetry can run, off while it cannot, the store untouched', async () => {
+      expect(await read('true', null)).to.deep.equal(
+        { enableMetricCollection: String(METRICS_CONSENT_DEFAULT), telemetryEnabled: true })
+      expect(await read('true', {})).to.deep.equal(
+        { enableMetricCollection: String(METRICS_CONSENT_DEFAULT), telemetryEnabled: true })
+      expect(await read('true', { enableMetricCollection: '', pushIntervalMs: '60000' })).to.deep.equal(
+        { enableMetricCollection: String(METRICS_CONSENT_DEFAULT), pushIntervalMs: '60000', telemetryEnabled: true })
       expect(await read('false', null)).to.deep.equal({ enableMetricCollection: 'false', telemetryEnabled: false })
     })
 
