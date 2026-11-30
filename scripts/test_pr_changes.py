@@ -86,15 +86,23 @@ class TestDecisions(unittest.TestCase):
     def test_a_compose_file_the_graph_legs_start_runs_them(self) -> None:
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
-                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/docker-compose.integration.{name}.yml"))
+                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
-        for path in (
-            "backend/nodejs/apps/src/modules/storage/storage.service.ts",
-            "backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
-        ):
+        self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
+
+    def test_the_node_key_value_service_runs_the_storage_and_kv_legs(self) -> None:
+        # the kv suite reads and writes through the Node service too (tests/integration/kv/test_kv_cross_language.py)
+        for path in ("backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
+                     "backend/nodejs/apps/src/libs/keyValueStore/providers/RedisDistributedKeyValueStore.ts"):
             with self.subTest(path=path):
-                self.assertEqual(runs(path) & MATRIX, {"matrix_storage"})
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
+
+    def test_the_node_manifest_runs_the_kv_leg(self) -> None:
+        # the kv suite installs the Node packages and runs the Node driver, so a manifest-only change runs it as the lock does
+        for path in ("backend/nodejs/apps/package.json", "backend/nodejs/apps/package-lock.json"):
+            with self.subTest(path=path):
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
 
     def test_node_code_outside_storage_runs_no_matrix_leg(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/enterprise_search/controller/es_controller.ts") & MATRIX, set())
@@ -163,7 +171,19 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
     def test_unit_test_triggers(self) -> None:
         for glob in self._paths("unit-test.yml"):
             with self.subTest(glob=glob):
-                self.assertTrue(runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster"})
+                self.assertTrue(
+                    runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster", "sandbox_live"}
+                )
+
+    def test_sandbox_live_runs_on_sandbox_changes_only(self) -> None:
+        for path in (
+            "deployment/sandbox/Dockerfile",
+            "backend/python/app/sandbox/docker_proxy.py",
+            "backend/python/app/agent_loop_lib/sandbox/coding/docker.py",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("sandbox_live", runs(path))
+        self.assertNotIn("sandbox_live", runs("backend/python/app/connectors/core/base.py"))
 
     def test_backend_matrix_triggers(self) -> None:
         # Every old trigger still starts the storage job; every one outside Node
@@ -399,7 +419,7 @@ class TestIntegrationShards(unittest.TestCase):
             "integration-tests/conftest.py",
             "integration-tests/retrieval/test_x.py",
             "integration-tests/uv.lock",
-            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+            "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
             ".github/workflows/integration-tests.yml",
             "scripts/shard_balance.py",
         ):

@@ -210,11 +210,11 @@ export interface OAuthAppRepository {
    * Repair of the instance apps of `orgId` (dynamically registered clients and the first-party
    * device app, deleted or not) that an older release stored, with a borrowed user as their
    * creator: every such app without `ownerFormat`. Sets `createdBy` to `NO_APP_CREATOR` and
-   * `ownerFormat`, and stores each dynamic client under `dynamicClientOrgId` when that is another
-   * org. An app this code stored (a metadata client keeps the person who consented) has
-   * `ownerFormat` and is left alone, so it is safe to run at every start. Returns how many apps
-   * changed, each counted once. PostgreSQL keeps every row in its org, so there a different org
-   * is refused.
+   * `ownerFormat`, and stores each instance app (the device app too, marked or not) under
+   * `dynamicClientOrgId` when that is another org. Any other app this code stored (a metadata
+   * client keeps the person who consented) has `ownerFormat` and is left alone, so it is safe to run at every start. Returns how many apps
+   * changed, each counted once. PostgreSQL keeps every row in its org, so there an app that would
+   * move to a different org is refused (an error), and with none to move the answer is 0.
    */
   disownInstanceApps(
     orgId: string,
@@ -236,6 +236,17 @@ export interface OAuthAppRepository {
     userId: string,
     deletedBy: string,
   ): Promise<void>;
+  /** Every app of the org with its stored secret, deleted ones too (the `SECRET_KEY` rotation's walk, ADR-KEY-01). */
+  listClientSecrets(
+    orgId: string,
+  ): Promise<Array<{ id: string; clientSecretEncrypted: string }>>;
+  /** Replaces the stored secret only while it is still `expected`; false when it changed since or the app is gone. */
+  replaceClientSecret(
+    orgId: string,
+    id: string,
+    expected: string,
+    next: string,
+  ): Promise<boolean>;
   /** Makes `toUserId` the creator of every live app `fromUserId` created, internal ones included. */
   transferCreatedBy(
     orgId: string,

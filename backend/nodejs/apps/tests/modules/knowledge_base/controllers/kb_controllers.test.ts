@@ -9,13 +9,16 @@ const makePresence = (online: boolean | null, connected: boolean | null = null) 
   isDesktopConnected: sinon.stub().returns(connected),
 })
 import { ConflictError } from '../../../../src/libs/errors/http.errors'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import {
   BadRequestError,
   InternalServerError,
 } from '../../../../src/libs/errors/http.errors'
 import * as kbUtils from '../../../../src/modules/knowledge_base/utils/utils'
+import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import {
   getKnowledgeHubNodes,
+  KNOWLEDGE_HUB_NODES_TIMEOUT_MS,
   createKnowledgeBase,
   getKnowledgeBase,
   listKnowledgeBases,
@@ -42,7 +45,6 @@ import {
   reindexConnector,
   resyncConnectorRecords,
 } from '../../../../src/modules/tokens_manager/controllers/connector.controllers'
-import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -292,6 +294,19 @@ describe('Knowledge Base Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
+    })
+    it('gives up on a slow connector service rather than wait for the default five minutes', async () => {
+      const handler = getKnowledgeHubNodes(createMockAppConfig())
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { items: [] },
+      })
+
+      await handler(createMockRequest(), createMockResponse(), createMockNext())
+
+      expect(execStub.calledOnce).to.be.true
+      expect(execStub.firstCall.args[0]).to.include('/api/v1/knowledge-hub/nodes')
+      expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
     })
   })
 
@@ -1367,10 +1382,9 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        expect(res.json.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.calledOnce).to.be.true
     })
 
     it('should include parentType and parentId in url when present', async () => {
@@ -1389,9 +1403,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should forward flattened=true query parameter to connector backend', async () => {
@@ -1410,11 +1423,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(executeStub.calledOnce).to.be.true
-        const uri = executeStub.firstCall.thisValue.uri as string
-        expect(uri).to.include('flattened=true')
-      }
+      sinon.assert.notCalled(next)
+      expect(executeStub.calledOnce).to.be.true
+      const uri = executeStub.firstCall.thisValue.uri as string
+      expect(uri).to.include('flattened=true')
     })
 
     it('should forward flattened=false query parameter to connector backend', async () => {
@@ -1433,11 +1445,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(executeStub.calledOnce).to.be.true
-        const uri = executeStub.firstCall.thisValue.uri as string
-        expect(uri).to.include('flattened=false')
-      }
+      sinon.assert.notCalled(next)
+      expect(executeStub.calledOnce).to.be.true
+      const uri = executeStub.firstCall.thisValue.uri as string
+      expect(uri).to.include('flattened=false')
     })
 
     it('should not include flattened parameter when omitted from query', async () => {
@@ -1456,11 +1467,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(executeStub.calledOnce).to.be.true
-        const uri = executeStub.firstCall.thisValue.uri as string
-        expect(uri).to.not.include('flattened')
-      }
+      sinon.assert.notCalled(next)
+      expect(executeStub.calledOnce).to.be.true
+      const uri = executeStub.firstCall.thisValue.uri as string
+      expect(uri).to.not.include('flattened')
     })
 
     it('should call next with error when connector fails', async () => {
@@ -1493,10 +1503,9 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.called).to.be.true
-        expect(res.json.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.called).to.be.true
+      expect(res.json.calledOnce).to.be.true
     })
 
     it('should call next when connector returns non-200', async () => {
@@ -1534,10 +1543,9 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        expect(res.json.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.calledOnce).to.be.true
     })
   })
 
@@ -1557,9 +1565,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should list knowledge bases with search parameter', async () => {
@@ -1577,9 +1584,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should list knowledge bases with permissions filter', async () => {
@@ -1597,9 +1603,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1620,9 +1625,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should send "name" field (not "groupName") to connector backend', async () => {
@@ -1641,12 +1645,11 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(executeStub.calledOnce).to.be.true
-        const requestBody = JSON.parse(executeStub.firstCall.thisValue.body as string)
-        expect(requestBody).to.have.property('name', 'Updated KB')
-        expect(requestBody).to.not.have.property('groupName')
-      }
+      sinon.assert.notCalled(next)
+      expect(executeStub.calledOnce).to.be.true
+      const requestBody = JSON.parse(executeStub.firstCall.thisValue.body as string)
+      expect(requestBody).to.have.property('name', 'Updated KB')
+      expect(requestBody).to.not.have.property('groupName')
     })
   })
 
@@ -1666,9 +1669,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1689,9 +1691,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.json.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.json.calledOnce).to.be.true
     })
 
     it('should create a nested folder successfully', async () => {
@@ -1711,9 +1712,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.json.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.json.calledOnce).to.be.true
     })
   })
 
@@ -1734,9 +1734,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1756,9 +1755,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1778,9 +1776,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1801,9 +1798,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('forwards force: true to the connector service, and force: false when the request has none', async () => {
@@ -1839,9 +1835,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1862,9 +1857,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1884,9 +1878,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -1907,11 +1900,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(201)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('kbId', 'kb-1')
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(201)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('kbId', 'kb-1')
     })
 
     it('should create permission for teams without role', async () => {
@@ -1930,9 +1922,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(201)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(201)).to.be.true
     })
 
     it('should call next when connector returns error', async () => {
@@ -1972,11 +1963,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('kbId', 'kb-1')
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('kbId', 'kb-1')
     })
 
     it('should call next when connector returns non-200', async () => {
@@ -2016,9 +2006,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -2038,12 +2027,11 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('permissions')
-        expect(response).to.have.property('totalCount', 1)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('permissions')
+      expect(response).to.have.property('totalCount', 1)
     })
 
     it('should call next when connector returns non-200', async () => {
@@ -2081,11 +2069,10 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('totalRecords', 100)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('totalRecords', 100)
     })
 
     it('should call next when connector returns non-200', async () => {
@@ -2193,6 +2180,24 @@ describe('Knowledge Base Controller', () => {
       // Should return 500 since headersSent is false and no response on the error
       expect(res.status.calledWith(500)).to.be.true
     })
+
+    it('relays a converter_unavailable refusal with its status and reason code', async () => {
+      const { PassThrough } = await import('stream')
+      const body = new PassThrough()
+      const failure: any = new Error('Request failed with status code 503')
+      failure.response = { status: 503, headers: {}, data: body }
+      sinon.stub(axios, 'get').rejects(failure)
+      const detail = { reasonCode: 'converter_unavailable', message: "Preview isn't available on this server" }
+      body.end(JSON.stringify({ detail }))
+
+      const handler = getRecordBuffer('http://localhost:8088')
+      const req = createMockRequest({ params: { recordId: 'r1' }, query: { convertTo: 'application/pdf' } })
+      const res = createMockResponse()
+      await handler(req, res, createMockNext())
+
+      expect(res.status.calledWith(503)).to.be.true
+      expect(JSON.parse(res.end.firstCall.args[0])).to.deep.equal({ error: detail })
+    })
   })
 
   describe('reindexConnector (happy path)', () => {
@@ -2213,9 +2218,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
       expect(execStub.firstCall.args[2]).to.not.have.property('X-Is-Admin')
     })
 
@@ -2236,9 +2240,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
       expect(execStub.firstCall.args[2]).to.not.have.property('X-Is-Admin')
     })
   })
@@ -2266,10 +2269,9 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        expect(mockRecordRelation.resyncConnectorRecords.calledOnce).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      expect(mockRecordRelation.resyncConnectorRecords.calledOnce).to.be.true
     })
 
     it('should call next when connector is not active', async () => {
@@ -2310,9 +2312,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
   })
 
@@ -2321,6 +2322,7 @@ describe('Knowledge Base Controller', () => {
   // -----------------------------------------------------------------------
   describe('uploadRecords (deep happy paths)', () => {
     it('should upload records successfully with placeholder creation', async () => {
+      stubFolderUploadPreValidationSuccess()
       const createPlaceholderStub = sinon.stub(kbUtils, 'createPlaceholderDocument').resolves({
         documentId: 'doc-123',
         documentName: 'test-file',
@@ -2352,20 +2354,21 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('status', 'processing')
-        expect(response).to.have.property('records')
-        expect(response.records).to.be.an('array').with.lengthOf(1)
-        expect(response.records[0]).to.have.property('recordName', 'test-file')
-        expect(response.records[0]).to.have.property('recordType')
-        expect(response.records[0]).to.have.property('origin')
-        expect(processUploadsStub.calledOnce).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.writeHead.calledWith(200)).to.be.true
+      expect(createPlaceholderStub.calledOnce).to.be.true
+      expect(processUploadsStub.calledOnce).to.be.true
+      // The placeholder the upload created, and the file it stands for, go to the background upload.
+      const [batch] = processUploadsStub.firstCall.args
+      expect(batch).to.have.lengthOf(1)
+      expect(batch[0]!.placeholderResult).to.deep.equal({ documentId: 'doc-123', documentName: 'test-file' })
+      expect(batch[0]!.metadata).to.include({ fileName: 'test.pdf', extension: 'pdf', filePath: 'docs/test.pdf' })
+      const done = getStreamedEvents(res).find((e) => e.event === 'done')
+      expect(done?.data.summary).to.deep.equal({ total: 1, succeeded: 1, failed: 0 })
     })
 
     it('should handle partial failures - some files fail placeholder creation', async () => {
+      stubFolderUploadPreValidationSuccess()
       const createPlaceholderStub = sinon.stub(kbUtils, 'createPlaceholderDocument')
       createPlaceholderStub.onFirstCall().resolves({
         documentId: 'doc-1',
@@ -2407,17 +2410,19 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.successfulFiles).to.equal(1)
-        expect(response.failedFiles).to.equal(1)
-        expect(response.records).to.have.lengthOf(1)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      const [batch] = (kbUtils.processUploadsInBackground as sinon.SinonStub).firstCall.args
+      expect(batch.map((b: any) => b.placeholderResult.documentName)).to.deep.equal(['file1'])
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['file2.pdf', 'upload', ['Storage full']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 2, succeeded: 1, failed: 1 })
     })
 
     it('should handle all files failing placeholder creation', async () => {
+      stubFolderUploadPreValidationSuccess()
       sinon.stub(kbUtils, 'createPlaceholderDocument').rejects(new Error('Storage error'))
+      const processUploads = sinon.stub(kbUtils, 'processUploadsInBackground')
 
       const handler = uploadRecords(
         createMockKeyValueStore(),
@@ -2444,15 +2449,16 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.status).to.equal('failed')
-        expect(response.records).to.have.lengthOf(0)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      sinon.assert.notCalled(processUploads)
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['file1.pdf', 'upload', ['Storage error']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
     })
 
     it('should handle file without last modified timestamp', async () => {
+      stubFolderUploadPreValidationSuccess()
       sinon.stub(kbUtils, 'createPlaceholderDocument').resolves({
         documentId: 'doc-1',
         documentName: 'file-no-mod',
@@ -2483,16 +2489,16 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.records).to.have.lengthOf(1)
-        // sourceCreatedAtTimestamp should be set to currentTime (not 0)
-        expect(response.records[0].sourceCreatedAtTimestamp).to.be.above(0)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      const [batch] = (kbUtils.processUploadsInBackground as sinon.SinonStub).firstCall.args
+      // lastModified 0 is not a time: the upload stamps the file with the current time instead
+      expect(batch[0].metadata.validLastModified).to.be.above(0)
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 1, failed: 0 })
     })
 
     it('should handle file with path containing slashes', async () => {
+      stubFolderUploadPreValidationSuccess()
       sinon.stub(kbUtils, 'createPlaceholderDocument').resolves({
         documentId: 'doc-1',
         documentName: 'nested-file',
@@ -2523,14 +2529,15 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.records).to.have.lengthOf(1)
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      const [batch] = (kbUtils.processUploadsInBackground as sinon.SinonStub).firstCall.args
+      expect(batch[0].metadata).to.include({ fileName: 'report.pdf', filePath: 'documents/reports/report.pdf', extension: 'pdf' })
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 1, failed: 0 })
     })
 
     it('should handle file without extension', async () => {
+      stubFolderUploadPreValidationSuccess()
       sinon.stub(kbUtils, 'createPlaceholderDocument').resolves({
         documentId: 'doc-1',
         documentName: 'no-ext-file',
@@ -2561,12 +2568,15 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      const [batch] = (kbUtils.processUploadsInBackground as sinon.SinonStub).firstCall.args
+      expect(batch[0].metadata).to.include({ fileName: 'Dockerfile', extension: null })
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 1, failed: 0 })
     })
 
     it('should handle placeholder error with response.data.error.message structure', async () => {
+      stubFolderUploadPreValidationSuccess()
       const err: any = new Error('Placeholder failed')
       err.response = { data: { error: { message: 'Quota exceeded' } } }
       sinon.stub(kbUtils, 'createPlaceholderDocument').rejects(err)
@@ -2595,14 +2605,16 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.status).to.equal('failed')
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      // the storage service's own message, not the error's
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['file.pdf', 'upload', ['Quota exceeded']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
     })
 
     it('should handle placeholder error with response.data.message structure', async () => {
+      stubFolderUploadPreValidationSuccess()
       const err: any = new Error('Placeholder failed')
       err.response = { data: { message: 'File too large' } }
       sinon.stub(kbUtils, 'createPlaceholderDocument').rejects(err)
@@ -2631,11 +2643,50 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.status).to.equal('failed')
-      }
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      // the server's message when it gives no error object
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['big.pdf', 'upload', ['File too large']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
+    })
+
+    it("should report the error's own message when the placeholder error carries no server message", async () => {
+      stubFolderUploadPreValidationSuccess()
+      const err: any = new Error('Placeholder failed')
+      err.response = { data: '<html>proxy error</html>' }
+      sinon.stub(kbUtils, 'createPlaceholderDocument').rejects(err)
+
+      const handler = uploadRecords(
+        createMockKeyValueStore(),
+        createMockAppConfig(),
+      )
+      const req = createMockRequest({
+        params: { kbId: 'kb-1' },
+        body: {
+          fileBuffers: [
+            {
+              originalname: 'big.pdf',
+              mimetype: 'application/pdf',
+              size: 999999999,
+              filePath: 'big.pdf',
+              lastModified: Date.now(),
+              buffer: Buffer.from('data'),
+            },
+          ],
+        },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      // a body that is no message object (a proxy's page) is never passed on
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['big.pdf', 'upload', ['Placeholder failed']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
     })
 
     // Regression: files the processor rejected up front (oversize / unsupported
@@ -2707,7 +2758,7 @@ describe('Knowledge Base Controller', () => {
         documentId: 'doc-456',
         documentName: 'folder-file',
       })
-      sinon.stub(kbUtils, 'processUploadsInBackground').resolves({ succeeded: 1, failed: 0 } as any)
+      const processUploads = sinon.stub(kbUtils, 'processUploadsInBackground').resolves({ succeeded: 1, failed: 0 } as any)
 
       const handler = uploadRecords(
         createMockKeyValueStore(),
@@ -2739,6 +2790,9 @@ describe('Knowledge Base Controller', () => {
       expect(res.writeHead.calledWith(200)).to.be.true
       expect(getStreamedEvents(res).some((e) => e.event === 'done')).to.be.true
       expect(res.end.called).to.be.true
+      // What the upload grant is signed for travels with the batch.
+      const scope = processUploads.firstCall.args[8]
+      expect(scope).to.deep.equal({ secret: createMockAppConfig().scopedJwtSecret, userId: req.user.userId, folderId: 'folder-1' })
     })
 
     it('should handle partial failures in folder upload', async () => {
@@ -2809,7 +2863,7 @@ describe('Knowledge Base Controller', () => {
         documentId: 'doc-root',
         documentName: 'root-file',
       })
-      sinon.stub(kbUtils, 'processUploadsInBackground').resolves({ succeeded: 1, failed: 0 } as any)
+      const processUploads = sinon.stub(kbUtils, 'processUploadsInBackground').resolves({ succeeded: 1, failed: 0 } as any)
 
       const handler = uploadRecords(
         createMockKeyValueStore(),
@@ -2831,6 +2885,9 @@ describe('Knowledge Base Controller', () => {
       expect(next.called).to.be.false
       expect(res.writeHead.calledWith(200)).to.be.true
       expect(getStreamedEvents(res).some((e) => e.event === 'done')).to.be.true
+      // What the upload grant is signed for travels with the batch.
+      const scope = processUploads.firstCall.args[8]
+      expect(scope).to.deep.equal({ secret: createMockAppConfig().scopedJwtSecret, userId: req.user.userId, folderId: undefined })
     })
 
     it('should handle file with nested path in folder upload', async () => {
@@ -3031,13 +3088,12 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response.message).to.equal('Record updated successfully')
-        expect(response.record.recordName).to.equal('Renamed Record')
-        expect(response.fileUploaded).to.be.false
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response.message).to.equal('Record updated successfully')
+      expect(response.record.recordName).to.equal('Renamed Record')
+      expect(response.fileUploaded).to.be.false
     })
 
     it('should call next when connector returns null data', async () => {
@@ -3114,6 +3170,32 @@ describe('Knowledge Base Controller', () => {
       expect(response.fileUploaded).to.be.true
     })
 
+    it('writes no INFO line for an update (the access line has it), and never logs the file itself', async () => {
+      stubUpdateRecordFileUploadConnectorCalls()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const info = sinon.stub(Logger.prototype, 'info')
+      const debug = sinon.stub(Logger.prototype, 'debug')
+
+      const handler = updateRecord(
+        createMockKeyValueStore(),
+        createMockAppConfig(),
+      )
+      const req = createMockRequest({
+        params: { recordId: 'r1' },
+        body: UPDATE_RECORD_FILE_BUFFER,
+      })
+
+      await handler(req, createMockResponse(), createMockNext())
+
+      expect(info.called).to.equal(false)
+      expect(debug.called, 'the storage upload is a DEBUG line').to.equal(true)
+      for (const c of debug.getCalls()) {
+        for (const value of Object.values((c.args[1] ?? {}) as Record<string, unknown>)) {
+          expect(Buffer.isBuffer(value), `${c.args[0]} carries a Buffer`).to.be.false
+        }
+      }
+    })
+
     it('tells Python when the new version arrived, read before a slow storage upload', async () => {
       const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
@@ -3165,9 +3247,8 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      sinon.assert.notCalled(next)
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should call next when storage upload fails with 404', async () => {
@@ -3194,9 +3275,10 @@ describe('Knowledge Base Controller', () => {
       expect(connectorStub.callCount).to.equal(2)
     })
 
-    it('should call next when storage upload fails with non-404 error', async () => {
+    it('should call next when storage upload fails with non-404 error, carrying the storage failure as its cause', async () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
-      sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(new Error('Storage timeout'))
+      const storageFailure = new Error('Storage timeout')
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(storageFailure)
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3214,6 +3296,8 @@ describe('Knowledge Base Controller', () => {
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0]).to.be.instanceOf(InternalServerError)
       expect(next.firstCall.args[0].message).to.include('PipesHub tried to save this file')
+      // The handler does not log it: the error middleware's one line says why, from this cause.
+      expect(next.firstCall.args[0].cause).to.equal(storageFailure)
       expect(connectorStub.callCount).to.equal(2)
     })
 
@@ -3358,7 +3442,7 @@ describe('Knowledge Base Controller', () => {
       await handler(createMockRequest({ params: { recordId: 'r2' } }), createMockResponse(), second)
 
       expect(first.firstCall.args[0].message).to.equal(gone)
-      expect(second.firstCall.args[0].message).to.equal('Record r2 not found')
+      expect(second.firstCall.args[0].message).to.equal('Record not found')
     })
 
     it('should call next when reindexRecord connector returns non-200', async () => {
