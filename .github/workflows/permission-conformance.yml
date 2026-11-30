@@ -179,6 +179,9 @@ jobs:
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
           # split browse, docs/knowledge-hub-browse.md), Neo4j only: the other stores have no browse mode. A second pass, outside the once-each
           # split above; its two shards hold each test once.
+          # The legacy shards run the pull-request seed (7) only. Seed 80413 is not run here on purpose: the legacy browse does not list a stub only
+          # the check opens (docs/knowledge-hub-browse.md, "A stub that only the check opens"), so its adversarial-1of2 fails there; the split browse and
+          # ArangoDB pass it. test_conformance_kh.py pins that divergence in the legacy branch of its own test.
           - shard: 8
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
