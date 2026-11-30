@@ -70,11 +70,18 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
             vectorMembershipBackfilled=True),
         rec(f"ut-{run}", f"ut-{run}", connector_id=w["kb_there"], orgId=w["other"], origin="UPLOAD",
             virtualRecordId=f"vut-{run}", indexingStatus="COMPLETED"),
+        # A collection of the other org that this org's node holds a grant on: an edge across orgs no writer makes.
+        # Search in this org must still leave it out.
+        app(f"kbx-{run}", f"KB across {run}", connector="KB", app_group="Collections", orgId=w["other"],
+            vectorMembershipBackfilled=True),
+        rec(f"ux-{run}", f"ux-{run}", connector_id=f"kbx-{run}", orgId=w["other"], origin="UPLOAD",
+            virtualRecordId=f"vux-{run}", indexingStatus="COMPLETED"),
     ]
     edges = [
         bt(w["here"], w["org"], entity_type="ORGANIZATION"), bt(w["there"], w["other"], entity_type="ORGANIZATION"),
         perm(w["here"], w["kb"], role="OWNER"), bt(f"u-{run}", w["kb"]),
         perm(w["there"], w["kb_there"], role="OWNER"), bt(f"ut-{run}", w["kb_there"]),
+        perm(w["here"], f"kbx-{run}", role="OWNER"), bt(f"ux-{run}", f"kbx-{run}"),
         user_app(w["here"], w["app"]),
         nr(w["app"], w["group"]), bt(w["group"], w["app"]), ip(w["group"], w["app"]),
         nr(w["group"], w["record"]), bt(w["record"], w["group"]), ip(w["record"], w["group"]),
@@ -107,6 +114,7 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
     upload_vrid = w["record"].replace("r-", "vu-", 1)
     containers = await _answer(graph.get_accessible_containers(person, org))
     record_check = await _answer(graph.check_record_access_with_details(person, org, w["record"]))
+    context = await _answer(graph.get_entity_access_context(person, org))
     sharer = Actor(org_id=org, user_id=w["sharer"])
     return {
         # search and chat scopes, chat attachments
@@ -137,6 +145,10 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "filter virtual record ids": (set(await _answer(graph.filter_accessible_virtual_record_ids([vrid], person, org))),
                                       {vrid}),
         "record check": (isinstance(record_check, dict), True),
+        # entity search and unindexed name matches: whose grants the context is built from
+        "entity access context": ((context.get("user_key") if isinstance(context, dict) else context,
+                                   w["app"] in {a["id"] for a in (context or {}).get("apps", [])} if isinstance(context, dict) else False),
+                                  (here, True)),
     }
 
 
