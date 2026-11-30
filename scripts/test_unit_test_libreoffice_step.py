@@ -92,7 +92,9 @@ class LibreOfficeStepTest(unittest.TestCase):
 
     def test_a_stalled_refresh_leaves_the_retry_its_share_of_the_budget(self) -> None:
         """A stalled download then a stalled fallback refresh must still reach the second download."""
-        _, done, calls = self._run(lists=True, mirror_list=False, attempt=2, refresh=1, network=4)
+        # `bounded` reads whole seconds, so a deadline read late in a second loses up to one. Capped, the retry keeps
+        # at least one whole second (3 + 1 of 6); a refresh capped at the download's bound (3 + 3) leaves it none.
+        _, done, calls = self._run(lists=True, mirror_list=False, attempt=3, refresh=1, network=6)
         self.assertEqual(calls, ["download", "update", "download"], done.stdout)
 
     def test_the_mirror_fallback_refreshes_lists_the_runner_never_got(self) -> None:
