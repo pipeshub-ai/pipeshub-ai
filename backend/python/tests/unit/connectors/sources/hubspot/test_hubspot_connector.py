@@ -196,11 +196,13 @@ def _connector(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch, *, creator
     """``creator`` is the PipesHub email of whoever set the connector up; ``stored`` the records already synced."""
     processor = MagicMock()
     processor.org_id = "org-1"
-    for name in ("on_new_record_groups", "on_new_records", "delete_record_by_external_id", "reindex_existing_records"):
+    for name in ("on_new_record_groups", "on_new_records", "delete_record_by_external_id", "reindex_existing_records",
+                 "withdraw_app_user_access"):
         setattr(processor, name, AsyncMock(return_value=None))
     stored = stored if stored is not None else set()
     processor.get_record_by_external_id = AsyncMock(
         side_effect=lambda connector_id, external_id, raise_on_error=False: MagicMock() if external_id in stored else None)
+    processor.get_all_app_users = AsyncMock(return_value=[MagicMock(email=creator)])
     processor.get_records_by_record_type = AsyncMock(side_effect=lambda connector_id, record_type: [
         MagicMock(external_record_id=e) for e in sorted(stored) if e.startswith("file:")])
     connector = HubSpotConnector(MagicMock(), processor, MagicMock(), AsyncMock(), CONNECTOR_ID, "personal", "user-1")
@@ -673,6 +675,9 @@ async def test_a_hubspot_user_without_an_active_owner_is_refused(hubspot: FakeHu
     with pytest.raises(ConnectorInitError, match="deactivated or has no HubSpot owner record"):
         await connector.run_sync()
     connector.data_entities_processor.on_new_records.assert_not_awaited()
+    # Records an earlier sync stored stop being readable: the creator's access is withdrawn too.
+    [withdrawn] = connector.data_entities_processor.withdraw_app_user_access.await_args_list
+    assert [u.email for u in withdrawn.args[1]] == ["teammate@acme.com"]
 
 
 async def test_a_refused_pipeline_read_skips_only_that_type(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -710,3 +715,16 @@ async def test_a_failed_archive_sweep_keeps_the_checkpoint(hubspot: FakeHubSpot,
     with pytest.raises(connector_module.HubSpotApiError):
         await connector.run_sync()
     assert connector.records_sync_point.store["deals"]["lastModifiedMs"] == before
+
+
+async def test_one_failed_file_deletion_does_not_keep_the_other_files(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"file:7", "file:8", "file:9"})
+    delete = connector.data_entities_processor.delete_record_by_external_id
+    delete.side_effect = lambda connector_id, external_id: (_ for _ in ()).throw(RuntimeError("cascade failed")) \
+        if external_id == "file:8" else None
+
+    with pytest.raises(RuntimeError, match="1 HubSpot file records could not be deleted"):
+        await connector.run_sync()
+
+    assert sorted(c.args[1] for c in delete.await_args_list if c.args[1].startswith("file:")) == ["file:7", "file:8", "file:9"]
+    assert "identity" not in connector.records_sync_point.store
