@@ -321,7 +321,7 @@ class FollowerEnrichment:
         giver = next(
             (
                 document for document in group.documents.values()
-                if org_of(document) == org_id and str(document.get("contentRev") or "") == rev
+                if org_of(document) == org_id and str(document.get("contentRev") or "") == rev and not document.get("isDeleted")
                 and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
                 and document.get("extractionStatus") == ProgressStatus.COMPLETED.value
                 and not any(document.get(marker) for marker, _ in OWED_FIELDS.values())
@@ -342,6 +342,7 @@ class FollowerEnrichment:
             if (
                 org_of(document) != org_id
                 or str(document.get("contentRev") or "") != rev
+                or document.get("isDeleted")  # a deleted record is never given an enrichment
                 or document.get("indexingStatus") != ProgressStatus.COMPLETED.value
                 or document.get("extractionStatus") not in (ProgressStatus.SKIPPED.value, ProgressStatus.FAILED.value)
                 or any(document.get(marker) for marker, _ in OWED_FIELDS.values())

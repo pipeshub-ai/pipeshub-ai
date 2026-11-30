@@ -48,3 +48,28 @@ async def test_a_classification_that_did_not_complete_re_owes_nothing() -> None:
     await world.drain()
     assert world.enrichment.counters["finalised_reowed"] == 0
     assert world.graph.rows["skipped"]["extractionStatus"] == "SKIPPED"
+
+
+@pytest.mark.asyncio
+async def test_only_a_classification_heals_not_the_entities_stage() -> None:
+    world = World(copies=0, stage="entities")
+    _twin(world)
+    _finalised(world, "skipped", "SKIPPED")
+    world.seed_state(ProgressStatus.COMPLETED, stage="entities", followers_due=True)
+    await world.publisher.publish_terminal("org-1", VRID, REV, "entities", 1)
+    await world.drain()
+    assert world.enrichment.counters["finalised_reowed"] == 0
+    assert world.graph.rows["skipped"]["extractionStatus"] == "SKIPPED"
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_record_is_never_re_owed() -> None:
+    world = World(copies=0)
+    _twin(world)
+    _finalised(world, "deleted", "SKIPPED", isDeleted=True)
+    _finalised(world, "live", "SKIPPED")
+    world.seed_state(ProgressStatus.COMPLETED, followers_due=True)
+    await world.publisher.publish_terminal("org-1", VRID, REV, "classify", 1)
+    await world.drain()
+    assert world.enrichment.counters["finalised_reowed"] == 1
+    assert world.graph.rows["deleted"]["extractionStatus"] == "SKIPPED" and not world.graph.rows["deleted"].get("classifyOwed")

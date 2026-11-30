@@ -1921,3 +1921,98 @@ async def test_a_twin_classified_between_the_recheck_and_the_write_gives_the_fin
     await rig.sweep_pass()
     for key, (status, owed, topics) in zip(keys, await _states_of(provider, keys), strict=True):
         assert status == "COMPLETED" and not owed and topics, f"{key}: {(status, owed, topics)}"
+
+
+async def test_a_sibling_without_a_final_outcome_that_gains_a_topic_after_the_first_copy_settled_does_not_finalise_the_rest(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The no-source path: the only sibling is unstamped COMPLETED with no edges, and gains a topic after the first copy settled."""
+    provider, run = world
+    org = f"org-nosrc-{run}"
+    await _twin(provider, f"sib-{run}", org, lastExtractionTimestamp=None)
+    keys = [f"copy{i}-{run}" for i in range(3)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+
+    async def gains_a_topic() -> None:
+        await _give_topic(provider, org, run, f"sib-{run}")
+
+    fired = await _after(monkeypatch, "_finish", gains_a_topic)
+    await _LegacyRig(provider, org).sweep_pass()
+    states = await _states_of(provider, keys)
+    assert fired and all(not (status == "SKIPPED" and not owed) for status, owed, _t in states[1:]), states
+
+
+_FINAL = {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"}
+
+
+async def _heal_rig(provider: IGraphDBProvider, org: str, run: str) -> _LegacyRig:
+    await _twin(provider, f"twin-{run}", org)
+    await _give_topic(provider, org, run, f"twin-{run}")
+    return _LegacyRig(provider, org)
+
+
+async def _heal(rig: _LegacyRig, org: str) -> int:
+    with for_org(org, job="dup-legacy-rig"):
+        return await rig.enrichment.reowe_finalised_copies(org, f"vr-{org}", REV)
+
+
+async def test_the_heal_marks_finalised_copies_once_and_the_next_pass_gives_them_the_topic(world) -> None:
+    provider, run = world
+    org = f"org-heal0-{run}"
+    rig = await _heal_rig(provider, org, run)
+    await _twin(provider, f"skip-{run}", org, **_FINAL)
+    await _twin(provider, f"fail-{run}", org, extractionStatus="FAILED")
+    keys = [f"skip-{run}", f"fail-{run}"]
+    assert await _heal(rig, org) == 2 and await _heal(rig, org) == 0
+    await rig.sweep_pass()
+    for key, (status, owed, topics) in zip(keys, await _states_of(provider, keys), strict=True):
+        assert status == "COMPLETED" and not owed and topics, key
+        assert (await _get(provider, key)).get("reason") is None
+
+
+async def test_the_heal_does_not_reach_another_organisations_record_of_the_same_virtual_record(world) -> None:
+    provider, run = world
+    org, other = f"org-heal1-{run}", f"org-heal1b-{run}"
+    rig = await _heal_rig(provider, org, run)
+    await _twin(provider, f"foreign-{run}", other, virtualRecordId=f"vr-{org}", **_FINAL)
+    assert await _heal(rig, org) == 0
+    with for_org(other, job="dup-legacy-rig"):
+        row = await provider.get_document(f"foreign-{run}", RECORDS)
+    assert row.get("extractionStatus") == "SKIPPED" and not row.get(CLASSIFY_OWED)
+
+
+@pytest.mark.parametrize("variant", ["other_rev", "deleted", "mid_attach", "completed", "empty", "failed_kept_marker"])
+async def test_the_heal_leaves_these_records_as_they_are(world, variant: str) -> None:
+    provider, run = world
+    org = f"org-heal{variant.replace('_', '')}-{run}"
+    rig = await _heal_rig(provider, org, run)
+    fields: dict[str, Any] = {
+        "other_rev": {**_FINAL, "contentRev": "rev-other"},
+        "deleted": {**_FINAL, "isDeleted": True},
+        "mid_attach": {**_FINAL, "indexingStatus": "IN_PROGRESS"},
+        "completed": {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 7},
+        "empty": {"extractionStatus": "EMPTY"},
+        "failed_kept_marker": {"extractionStatus": "FAILED", CLASSIFY_OWED: True, "classifyOwedDueAt": 10**13},
+    }[variant]
+    await _twin(provider, f"c-{run}", org, **fields)
+    before = await _get(provider, f"c-{run}")
+    assert await _heal(rig, org) == 0
+    after = await _get(provider, f"c-{run}")
+    changed = {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k) and not k.startswith("_")}
+    assert not changed, f"{variant} was changed: {changed}"
+
+
+async def test_the_heal_does_not_overwrite_a_copy_that_changed_after_the_group_read(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, run = world
+    org = f"org-heal5-{run}"
+    rig = await _heal_rig(provider, org, run)
+    await _twin(provider, f"c-{run}", org, **_FINAL)
+
+    async def change() -> None:
+        assert await provider.update_node(f"c-{run}", RECORDS, {"reason": "changed_meanwhile"})
+
+    fired = await _after(monkeypatch, "read_legacy_group", change)
+    assert await _heal(rig, org) == 0 and fired
+    row = await _get(provider, f"c-{run}")
+    assert row.get("reason") == "changed_meanwhile" and not row.get(CLASSIFY_OWED)

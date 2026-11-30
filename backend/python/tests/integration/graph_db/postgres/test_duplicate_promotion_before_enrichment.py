@@ -1149,3 +1149,75 @@ async def test_an_old_release_copy_with_only_mentions_is_a_source_too(w: World) 
     assert new["extractionStatus"] != "SKIPPED" and new.get(MARKER["entities"]) is None
     assert [row["name"] for row in await w.p.get_named_entities_for_record("m-new")] == ["Acme"]
 
+
+
+# ---- the heal of copies a legacy settle finalised (reowe_finalised_copies) ----------------------------------------------------------------
+_HEAL_TWIN = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5, "virtualRecordId": VRID, "contentRev": REV}
+_HEAL_FINAL = {"indexingStatus": "COMPLETED", "extractionStatus": "SKIPPED", "reason": "no_enrichment_source", "virtualRecordId": VRID, "contentRev": REV}
+
+
+async def test_the_heal_marks_finalised_copies_once_and_the_next_pass_gives_them_the_topic(w: World) -> None:
+    await w.record("twin", **_HEAL_TWIN)
+    topic = await _give_topic(w, "twin")
+    await w.record("skip", **_HEAL_FINAL)
+    await w.record("fail", **{**_HEAL_FINAL, "extractionStatus": "FAILED", "reason": None})
+    rig = _Rig(w)
+    assert await rig.enrichment.reowe_finalised_copies(w.org, VRID, REV) == 2
+    assert await rig.enrichment.reowe_finalised_copies(w.org, VRID, REV) == 0
+    for key in ("skip", "fail"):
+        row = await w.get(key)
+        assert row.get("classifyOwed") is True and row.get("reason") is None
+    await rig.sweep_pass()
+    for key in ("skip", "fail"):
+        assert (await w.get(key))["extractionStatus"] == "COMPLETED" and await _topics_of(w, key) == [topic]
+
+
+async def test_the_heal_cannot_reach_another_organisations_record(w: World, pg_db) -> None:
+    """Row-level security: inside the bound organisation another one's record cannot even be written, and the group read filters the organisation."""
+    import json
+
+    import asyncpg
+
+    other = "heal-other-" + w.org[:10]
+    doc = {"_key": "foreign", "id": "foreign", "orgId": other, **_HEAL_FINAL}
+    with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
+        await pg_db.run(
+            lambda tx: tx.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'records', 'foreign', $2::jsonb)", other, json.dumps(doc)),
+            write=True,
+        )
+    await w.record("twin", **_HEAL_TWIN)
+    assert await _Rig(w).enrichment.reowe_finalised_copies(w.org, VRID, REV) == 0
+
+
+@pytest.mark.parametrize("variant", ["other_rev", "deleted", "mid_attach", "failed_kept_marker"])
+async def test_the_heal_leaves_these_records_as_they_are(w: World, variant: str) -> None:
+    await w.record("twin", **_HEAL_TWIN)
+    fields = {
+        "other_rev": {**_HEAL_FINAL, "contentRev": "rev-other"},
+        "deleted": {**_HEAL_FINAL, "isDeleted": True},
+        "mid_attach": {**_HEAL_FINAL, "indexingStatus": "IN_PROGRESS"},
+        "failed_kept_marker": {**_HEAL_FINAL, "extractionStatus": "FAILED", "classifyOwed": True, "classifyOwedDueAt": 10**13},
+    }[variant]
+    await w.record("c", **fields)
+    before = await w.get("c")
+    assert await _Rig(w).enrichment.reowe_finalised_copies(w.org, VRID, REV) == 0
+    after = await w.get("c")
+    assert {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)} == {}
+
+
+async def test_the_heal_does_not_overwrite_a_copy_that_changed_after_the_group_read(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.pipeline import followers as followers_mod
+
+    await w.record("twin", **_HEAL_TWIN)
+    await w.record("c", **_HEAL_FINAL)
+    real = followers_mod.FollowerEnrichment.read_legacy_group
+
+    async def changed_after_the_read(self: object, vrid: str) -> object:
+        group = await real(self, vrid)  # type: ignore[arg-type]
+        assert await w.p.update_node("c", "records", {"reason": "changed_meanwhile"})
+        return group
+
+    monkeypatch.setattr(followers_mod.FollowerEnrichment, "read_legacy_group", changed_after_the_read)
+    assert await _Rig(w).enrichment.reowe_finalised_copies(w.org, VRID, REV) == 0
+    row = await w.get("c")
+    assert row["reason"] == "changed_meanwhile" and not row.get("classifyOwed")
