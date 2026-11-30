@@ -252,20 +252,46 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
 
         with for_org(world.org, job="test"):
             assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
-        await postgres_buffers(world, c, None)                  # the first call of a session also reads the function's plan
-        buffers = min([await postgres_buffers(world, c, None) for _ in range(3)])
+        buffers = await postgres_buffers(world, c, None)
         assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
 
 
-async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
-    """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
-    with for_org(world.org, job="test"):
-        rows = await world.provider._q(lambda tx: tx.fetch(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or ""), None)
+async def explained_buffers(tx: Any, connector: str, after: str | None) -> int:  # noqa: ANN401
+    """Shared buffers (hit + read) of one call of the vetted function in ``tx``, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
+    rows = await tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)",
+                          connector, after or "")
     plan = rows[0][0]
     plan = json.loads(plan) if isinstance(plan, str) else plan
     root = plan[0]["Plan"]
     return int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0))
+
+
+async def postgres_buffers(world: World, connector: str, after: str | None, calls: int = 3) -> int:  # noqa: F811 - the parameter is the fixture's value
+    """The least of ``calls`` calls of the vetted function after one that warms the session, all made in the one connection. A session's first call
+    on the partitioned table also reads its catalog entries (about 2,400 buffers with two partitions, 3,700 with four hundred, whatever the
+    statement), so calls spread over the pool's connections would measure that load and not the page."""
+    async def measure(tx: Any) -> list[int]:  # noqa: ANN401
+        return [await explained_buffers(tx, connector, after) for _ in range(calls + 1)][1:]
+
+    with for_org(world.org, job="test"):
+        return min(await world.provider._q(measure, None))
+
+
+async def test_the_buffer_measure_excludes_a_fresh_sessions_catalog_load(world: World) -> None:  # noqa: F811
+    """The measure of the page's cost holds one session: a call on a fresh connection reads the partitioned table's catalog entries, which is
+    an order of magnitude more than the page and has nothing to do with it (the case that measured calls over the pool failed with 5,117
+    buffers for a page of 100 rows, while the plan was the partial index's)."""
+    if world.store != "postgres":
+        pytest.skip("PostgreSQL only")
+    c = world.connector("c1")
+    pool = world.provider._db._pool
+    await pool.expire_connections()          # the next call is on a new connection
+    with for_org(world.org, job="test"):
+        cold = await world.provider._q(lambda tx: explained_buffers(tx, c, None), None)
+    await pool.expire_connections()
+    warm = await postgres_buffers(world, c, None)
+    assert cold > 3 * PAGE_ROWS, f"a fresh session's first call read {cold} buffers: the premise of measuring in one session no longer holds"
+    assert warm <= 3 * PAGE_ROWS, f"a warm call of the page read {warm} buffers"
 
 
 @pytest.mark.pg_table_lock
@@ -296,8 +322,7 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
             return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
         with for_org(world.org, job="test"):
             await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
-        await postgres_buffers(world, c, world.key("w01000"))        # the first call of a session also reads the function's own plan and the catalogs
-        return float(min([await postgres_buffers(world, c, world.key("w01000")) for _ in range(3)]))      # warm, the least of three: a cold read cannot widen the bound
+        return float(await postgres_buffers(world, c, world.key("w01000")))      # warm, the least of three calls of one session: a cold read cannot widen the bound
 
     async def main_cost() -> float:
         """Negative control, Neo4j: main's page (the status and org filters, ORDER BY id, SKIP) in the plan it took on the live stack and at a million
