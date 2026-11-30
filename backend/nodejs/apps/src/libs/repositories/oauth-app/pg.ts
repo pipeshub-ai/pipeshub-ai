@@ -12,7 +12,15 @@ import {
 } from '../../../modules/oauth_provider/constants/constants';
 import { stripNul } from '../strip-nul';
 import { Params, likeEscape, newObjectId, oidOf, inUnit } from '../pg-util';
-import { clientOrg, goodKey, inKeyUnit, inOrgUnit } from './pg-org';
+import {
+  clientOrg,
+  goodKey,
+  inKeyUnit,
+  inOrgUnit,
+  instanceClientOrg,
+} from './pg-org';
+import { forEnumeratedOrg } from '../../context/orgContext';
+import { outsideUnit } from '../../db';
 import {
   APP_OWNER_FORMAT,
   NO_APP_CREATOR,
@@ -334,7 +342,8 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
   }
 
   /**
-   * The app of a client id: in the ambient org, else in the install's organisation.
+   * The app of a client id: in the ambient org, else in the install's organisation. Not found there, an instance client
+   * (`isInstanceApp`: every organisation's) is read where instance clients are stored, and only an instance client.
    */
   private async byClient(
     clientId: string,
@@ -342,20 +351,38 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     live: boolean,
     pick: (r: AppRow) => unknown,
   ): Promise<unknown> {
+    if (!goodKey(clientId)) return null;
+    const deleted = live ? ' AND NOT is_deleted' : '';
+    const searched: { org?: string } = {};
     const own = await inKeyUnit<unknown>(
       () => clientOrg(clientId),
       false,
       null,
       async (k) => {
-        if (!goodKey(clientId)) return null;
+        searched.org = k.orgId;
         const { rows } = await k.query<AppRow>(
-          `/* pipeshub:oauth.app_by_client */ SELECT ${cols} FROM oauth.apps WHERE org_id = $1 AND client_id = $2${live ? ' AND NOT is_deleted' : ''} LIMIT 1`,
+          `/* pipeshub:oauth.app_by_client */ SELECT ${cols} FROM oauth.apps WHERE org_id = $1 AND client_id = $2${deleted} LIMIT 1`,
           [k.orgId, clientId],
         );
         return rows[0] ? pick(rows[0]) : null;
       },
     );
-    return own;
+    if (own !== null) return own;
+    const home = await instanceClientOrg();
+    if (home === null || home === searched.org) return null;
+    // The server names this organisation, not the caller: bound from whatever context the caller has, in a unit of its own.
+    return outsideUnit(() =>
+      forEnumeratedOrg(home, 'oauth.instance_client', () =>
+        inOrgUnit(home, undefined, false, async (k) => {
+          const { rows } = await k.query<AppRow>(
+            `/* pipeshub:oauth.app_by_instance_client */ SELECT ${cols} FROM oauth.apps WHERE org_id = $1 AND client_id = $2${deleted}
+               AND (is_dynamic OR client_id = $3) LIMIT 1`,
+            [k.orgId, clientId, FIRST_PARTY_DEVICE_CLIENT_ID],
+          );
+          return rows[0] ? pick(rows[0]) : null;
+        }),
+      ),
+    );
   }
 
   findLiveByClientId(clientId: string): Promise<OAuthAppDto | null> {
@@ -447,10 +474,19 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     orgId: string,
     dynamicClientOrgId: string,
   ): Promise<number> {
-    // Every row stays in its org here (row-level security, primary key (org_id, id)).
+    // Every row stays in its org here (row-level security, primary key (org_id, id)): nothing moves, and an app that would is refused.
     if (dynamicClientOrgId !== orgId) {
+      const n = await inOrgUnit(orgId, undefined, false, async (k) => {
+        const { rows } = await k.query<{ n: string }>(
+          `/* pipeshub:oauth.app_instance_to_move */ SELECT count(*) AS n FROM oauth.apps
+             WHERE org_id = $1 AND ((is_dynamic AND owner_format IS NULL) OR client_id = $2)`,
+          [k.orgId, FIRST_PARTY_DEVICE_CLIENT_ID],
+        );
+        return Number(rows[0]?.n ?? 0);
+      });
+      if (n === 0) return 0;
       throw new Error(
-        'Moving OAuth apps to another organisation is not supported on PostgreSQL',
+        `Moving OAuth apps to another organisation is not supported on PostgreSQL (${String(n)} to move)`,
       );
     }
     return inOrgUnit(orgId, undefined, true, async (k) => {

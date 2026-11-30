@@ -64,9 +64,11 @@ export class AgentHarnessMemoryController {
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);
     await this.authority.authorizeAttempt(claims, query);
-    return {
-      memories: await this.memories.recallForRun(claims.orgId, claims.runId),
-    };
+    const [memories, proposed] = await Promise.all([
+      this.memories.recallForRun(claims.orgId, claims.runId),
+      this.memories.proposedInTurn(claims.orgId, claims.runId),
+    ]);
+    return { memories, proposed };
   });
 
   propose = this.handle(async (claims, req) => {

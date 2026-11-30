@@ -7,7 +7,7 @@ nested lists. The providers pin ``protocol=2``; these tests fail if a client
 reaches the server without that pin.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 
