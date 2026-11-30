@@ -9,7 +9,6 @@ count once a list is removed.
 from __future__ import annotations
 
 import ast
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -108,19 +107,10 @@ def hand_kept_lists(source: str) -> list[tuple[int, list[str]]]:
     return found
 
 
-def _could_hold_a_list(source: str, token: re.Pattern[str]) -> bool:
-    """A list is three or more known types written as string literals, so a file with fewer than three quoted known types (in any case) holds none and is not
-    parsed. A type written with an escape or split across literals is not seen here; that was never a way anyone wrote a list."""
-    return sum(1 for _ in zip(range(3), token.finditer(source), strict=False)) == 3
-
-
 def _scan() -> Counter[str]:
-    exts, mimes = _known()
-    words = sorted({*exts, *mimes}, key=len, reverse=True)
-    token = re.compile(r"[\"']\.?(?:" + "|".join(re.escape(w) for w in words) + r")[\"']", re.IGNORECASE)
     counts: Counter[str] = Counter()
     for path, source in app_sources(_APP):
-        if path == _REGISTRY or not _could_hold_a_list(source, token):
+        if path == _REGISTRY:
             continue
         hits = hand_kept_lists(source)
         if hits:
@@ -136,15 +126,6 @@ def test_no_new_hand_kept_list_of_file_types() -> None:
     stale = {p: n for p, n in allowed.items() if found.get(p, 0) < n}
     assert new == {}, f"derive these from app.config.file_types: {new}"
     assert stale == {}, f"lower these allowlist counts: {stale}"
-
-
-def test_the_prefilter_keeps_every_file_with_a_list_and_drops_one_without() -> None:
-    """The planted list is parsed and counted; a file naming fewer than three known types is not parsed."""
-    exts, mimes = _known()
-    token = re.compile(r"[\"']\.?(?:" + "|".join(re.escape(w) for w in sorted({*exts, *mimes}, key=len, reverse=True)) + r")[\"']", re.IGNORECASE)
-    assert _could_hold_a_list('SUFFIXES = {".pdf", ".docx", ".xlsx"}', token)
-    assert _could_hold_a_list('x = ("Application/PDF", "text/plain", "text/markdown")', token)
-    assert not _could_hold_a_list('ROLES = ("admin", "owner", "pdf")', token)
 
 
 def test_the_scan_finds_a_list_the_gate_used_to_keep() -> None:

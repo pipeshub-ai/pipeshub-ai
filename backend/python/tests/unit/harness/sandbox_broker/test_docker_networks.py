@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -15,6 +15,9 @@ from app.harness.sandbox.docker_egress import is_pool_overlap
 from tests.cohesion.support import PYTHON_ROOT
 from tests.support.app_tree import sources as app_sources
 from tests.support.docker_networks import create_on_free_subnet
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 OVERLAP = "Pool overlaps with other one on this address space"
 
@@ -140,19 +143,32 @@ def _creates_without_an_address(path: str, tree: ast.AST) -> list[str]:
     return found
 
 
+def _creates_without_an_address_under(root: Path, base: Path) -> list[str]:
+    found: list[str] = []
+    for file, source in app_sources(root):
+        if "network" not in source:      # every way a network is made names it (an identifier or a string)
+            continue
+        found += _creates_without_an_address(file.relative_to(base).as_posix(), ast.parse(source))
+    return found
+
+
 def test_dn4_no_network_takes_an_address_from_the_daemons_default_pools() -> None:
     """A network created without an address takes a /16 or /20 from the daemon's ~30 default pools, which a shared
     host has none of left ("all predefined address pools have been fully subnetted", round 7 Docker lane): every
     rig and every product path names its subnet (``tests/support/docker_networks``, the broker's pools)."""
     found: list[str] = []
     for top in ("app", "harness_core", "harness_engines", "tests"):
-        for file, source in app_sources(PYTHON_ROOT / top):
-            path = file.relative_to(PYTHON_ROOT).as_posix()
-            # Each way a network is made names one of: create_network, networks and create, or the quoted word "network" (a CLI call): parse only those files.
-            if not ("create_network" in source or ("networks" in source and "create" in source) or '"network"' in source or "'network'" in source):
-                continue
-            found += _creates_without_an_address(path, ast.parse(source))
+        found += _creates_without_an_address_under(PYTHON_ROOT / top, PYTHON_ROOT)
     assert found == []
+
+
+def test_dn4_the_guard_reads_a_planted_module(tmp_path: Path) -> None:
+    """The file prefilter keeps a module that makes a network without an address, in each spelling, and drops one that does not."""
+    (tmp_path / "sdk.py").write_text("client.networks.create(name='n')\n")
+    (tmp_path / "cli.py").write_text("_docker('network', 'create', 'n')\n")
+    (tmp_path / "addressed.py").write_text("_docker('network', 'create', '--subnet=10.215.0.0/28', 'n')\n")
+    (tmp_path / "unrelated.py").write_text("x = 1\n")
+    assert sorted(f.split(":", 1)[0] for f in _creates_without_an_address_under(tmp_path, tmp_path)) == ["cli.py", "sdk.py"]
 
 
 def test_dn4_the_guard_sees_each_way_a_network_is_made() -> None:
