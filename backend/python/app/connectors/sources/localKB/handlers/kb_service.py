@@ -151,6 +151,14 @@ FOLDER_DEPTH_LIMIT_REASON = (
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
+# A request with no organization bound reads no user at all: the same answer the routes give for a missing orgId.
+NO_ORG_REASON = "userId and orgId are required"
+
+
+def _no_org() -> dict:
+    return {"success": False, "code": 400, "reason": NO_ORG_REASON}
+
+
 OWNER_USER_ID_HIDDEN_ONLY_REASON = (
     "ownerUserId is only valid when creating a hidden knowledge base"
 )
@@ -496,6 +504,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        org_id: str | None = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
         Resolve user + KB access in one place, minimising DB round-trips.
@@ -518,8 +527,12 @@ class KnowledgeBaseService:
                 insufficient (overrides the generic message).
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
+            org_id: the request's org when the caller has it; else the bound one. With neither, no user is read.
         """
-        user = await get_caller_user(self.graph_provider, user_id, org_id=bound_org_id())
+        org_id = org_id or bound_org_id()
+        if not org_id:
+            return None, None, _no_org()
+        user = await get_caller_user(self.graph_provider, user_id, org_id=org_id)
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -583,6 +596,8 @@ class KnowledgeBaseService:
         """Resolve Mongo userIds to graph user _keys for KB permission graph ops."""
         if not user_ids:
             return [], None
+        if not bound_org_id():
+            return None, _no_org()
         requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         try:
@@ -611,6 +626,8 @@ class KnowledgeBaseService:
         """Error dict unless every team exists in the requester's org."""
         if not team_ids:
             return None
+        if not bound_org_id():
+            return _no_org()
         requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
@@ -1197,7 +1214,7 @@ class KnowledgeBaseService:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
             user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
-                permission_denied_reason="Only KB owners can delete knowledge bases",
+                permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
             if err:
                 # _resolve_user_and_kb_access already logged the denial at warning level;
@@ -1858,6 +1875,8 @@ class KnowledgeBaseService:
                 "code": 404,
                 "reason": "Knowledge base context not found for record",
             }
+        if not bound_org_id():
+            return None, _no_org()
         user = await get_caller_user(self.graph_provider, user_id, org_id=bound_org_id())
         if not user:
             return None, {
@@ -2187,7 +2206,7 @@ class KnowledgeBaseService:
                     ),
                 }
             kb_id = record.get("connectorId")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True)
+            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True, org_id=org_id)
             if err:
                 return err
             if is_live_record(record):
@@ -2589,7 +2608,7 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 404, "reason": "Knowledge base not found"}
             _user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=list(RESTORE_FILE_ROLES),
-                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON,
+                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON, org_id=org_id,
             )
             if err:
                 return err
@@ -2879,6 +2898,8 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
+                if not bound_org_id():
+                    return _no_org()
                 requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
@@ -3102,6 +3123,8 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
+                if not bound_org_id():
+                    return _no_org()
                 requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:

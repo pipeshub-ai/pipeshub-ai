@@ -127,6 +127,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.messaging.kafka.handlers import entity as entity_handler_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -1054,7 +1055,7 @@ async def _kb_tree(w: _World) -> _KbTree:
     async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
         return w.processor
 
-    service = KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb)
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb), w.org_id)
     created = await service.create_knowledge_base(user_id=owner, org_id=w.org_id, name="Handbook")
     assert created.get("success") is True, created
     kb_id = created["id"]
@@ -1504,7 +1505,7 @@ async def test_a_failed_knowledge_base_create_leaves_no_knowledge_base(world: _W
     w = world
     await _add_org(w)
     owner, _ = await _add_user(w, "owner")
-    service = KnowledgeBaseService(logger, w.graph, MagicMock())
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock()), w.org_id)
 
     hold, _expected = _holding_org_app_link(w)
     async with hold:
@@ -1534,7 +1535,7 @@ async def test_with_create_transactions_off_a_failed_knowledge_base_create_leave
         await _add_org(w)
         owner, _ = await _add_user(w, "owner")
         async with _holding_org(w):
-            result = await KnowledgeBaseService(logger, graph, MagicMock()).create_knowledge_base(
+            result = await bound_to_org(KnowledgeBaseService(logger, graph, MagicMock()), w.org_id).create_knowledge_base(
                 user_id=owner, org_id=w.org_id, name="Handbook",
             )
         assert result.get("success") is False, result

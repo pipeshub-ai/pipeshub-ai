@@ -1455,7 +1455,8 @@ async def update_record(
 
             # Get user permission
             user_key = user_id
-            user = await graph_provider.get_user_by_user_id(user_id)
+            # The person's record in this org (a person in two orgs has one in each); no org reads no record.
+            user = await graph_provider.get_user_by_user_id(user_id, org_id=request.state.user.get("orgId") or "")
             if user:
                 user_key = user.get("_key") or user.get("id") or user_id
 
