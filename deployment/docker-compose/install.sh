@@ -3947,6 +3947,15 @@ qdrant_probe_request_secs() {
   printf '%s' "$left"
 }
 
+# What is left of the step for work that may rightly take most of it (a scan of the whole volume), with no per-request
+# cap: QDRANT_STEP_READY_SECS outside a step. Fails when nothing is left.
+qdrant_step_secs_left() {
+  local left="$QDRANT_STEP_READY_SECS"
+  [[ -z "$QDRANT_STEP_DEADLINE" ]] || left=$(( QDRANT_STEP_DEADLINE - SECONDS ))
+  (( left > 0 )) || return 1
+  printf '%s' "$left"
+}
+
 # HTTP on the probe's own loopback: the image has bash but no curl, and the probe has no network.
 qdrant_probe_http() {
   local secs
@@ -4092,11 +4101,12 @@ ROCKSDB
 # Runs it in the probe: returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the storage could not be
 # inspected (the exec, or any scan in it, failed), which is not "none": 1.17 cannot open storage 1.16 has not moved off
 # RocksDB.
-# The scan gets what is left of the step, like the HTTP probes: a slow or stalled find cannot hold the step past its
-# deadline, and one that runs out of time fails (2), which the step treats as not yet inspected.
+# The scan gets everything left of the step (not the HTTP probes' per-request cap: a large volume can take longer than
+# that to walk, and would then time out on every try), so a slow or stalled find cannot hold the step past its deadline,
+# and one that runs out of time fails (2), which the step treats as not yet inspected.
 qdrant_probe_rocksdb_state() {
   local state secs
-  secs="$(qdrant_probe_request_secs)" || return 2
+  secs="$(qdrant_step_secs_left)" || return 2
   state="$(docker exec "$(qdrant_probe_name)" timeout "$secs" sh -c "${QDRANT_ROCKSDB_STATE}"'
 storage=/qdrant/storage
 rocksdb_state' 2>/dev/null)" || return 2

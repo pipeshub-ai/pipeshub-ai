@@ -1783,6 +1783,7 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   eval "$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1} g{print} g&&/^\)"$/{exit}' "$INNER_INSTALLER")"
   eval "$(extract_fn qdrant_probe_rocksdb_state "$INNER_INSTALLER")"
   eval "$(extract_fn qdrant_probe_request_secs "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_step_secs_left "$INNER_INSTALLER")"
   eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
   QDRANT_STEP_DEADLINE=""; QDRANT_PROBE_REQUEST_SECS=30
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
@@ -1838,6 +1839,13 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   : >"$TMP_ROOT/rocks.timeouts"
   spent="$(QDRANT_STEP_DEADLINE=$(( SECONDS - 1 )); qdrant_probe_rocksdb_state; echo "rc=$?")"
   check_exact "with no time left it reports not inspected, without scanning" "$spent $(wc -l <"$TMP_ROOT/rocks.timeouts" | tr -d ' ')" "rc=2 0"
+  # A whole-volume scan is not held to the HTTP probes' per-request cap: with 1000 s left it gets them, not 30.
+  : >"$TMP_ROOT/rocks.timeouts"
+  (QDRANT_STEP_DEADLINE=$(( SECONDS + 1000 )); QDRANT_PROBE_REQUEST_SECS=30; qdrant_probe_rocksdb_state) >/dev/null 2>&1 || true
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given > 30 && given <= 1000 )) \
+    && pass "a whole-volume scan gets the step's time left, not the per-request cap" \
+    || fail "a whole-volume scan gets the step's time left, not the per-request cap (got '${given}')"
 )
 
 echo "== The installer and the storage guard finish 1.16 by the same rule (one rocksdb_state) =="
