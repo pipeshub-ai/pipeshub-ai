@@ -51,7 +51,7 @@ def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_
 ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
     "update_node_fields_if", "update_nodes_fields_if_match", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
-    "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes",
+    "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
 }
 
 
@@ -109,3 +109,29 @@ def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_d
     assert "FOREACH" in _cypher_waiting_state("n") and "FOREACH" in _cypher_waiting_state("n", None)             # rows of several statuses: derived from the node
     assert _cypher_kh_state_for("n", "Record", {"indexingStatus": "IN_PROGRESS"}) == "REMOVE n:RecordWaiting"       # fields given: the status they carry
     assert "FOREACH" in _cypher_kh_state_for("n", "Record", {"indexingStatus"})                                        # only the names of the keys: derived
+
+
+def test_every_arango_writer_that_takes_a_collection_and_a_document_marks_or_delegates() -> None:
+    """A generic writer can be handed a record: any function with a ``collection`` parameter that inserts, updates, replaces or upserts the documents it is given
+    must mark them (``waiting_marked``), or hand them to one that does, or be listed with its reason. Writers of fixed non-record collections do not take one."""
+    writes = re.compile(r"\b(INSERT|UPDATE|REPLACE|UPSERT)\b|batch_insert_documents|update_document|patch_document|batch_update|insert_document")
+    found = {}
+    for name, body in _functions(ARANGO).items():
+        head = body.split(")", 1)[0]
+        if "collection" in head and writes.search(body) and "waiting_marked(" not in body:
+            found[name] = body
+    delegating_or_unrelated = {
+        # name: why it needs no marking
+        "batch_create_edges": "edges, not records",
+        "create_edge": "edges",
+        "batch_insert_documents": "the client call itself; its callers mark",
+        "delete_nodes": "removal",
+        # Fixed non-record collections or edges: a record never reaches them (checked by reading each).
+        "_created_ends": "edges", "add_taxonomy_aliases": "taxonomy nodes", "batch_update_connector_status": "apps",
+        "create_edges_if_absent": "edges", "create_taxonomy_node_if_absent": "taxonomy nodes", "ensure_app_membership": "edges",
+        "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
+        "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
+        "update_sync_point_if": "sync points", "upsert_sync_point": "sync points",
+    }
+    unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
+    assert not unexplained, f"generic writers that can receive a record and neither mark nor delegate: {unexplained}"

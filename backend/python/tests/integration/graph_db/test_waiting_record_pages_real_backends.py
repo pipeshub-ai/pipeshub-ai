@@ -274,6 +274,14 @@ async def test_a_queued_duplicate_promoted_with_its_twin_leaves_the_waiting_mark
         assert await world.waiting_marked(dup) in (False, None), "the promoted copy kept the waiting marker"
 
 
+async def test_a_record_created_if_absent_in_a_waiting_status_carries_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("cina")
+    key = world.key("created")
+    with for_org(world.org, job="test"):
+        assert await world.provider.create_node_if_absent(key, RECORDS, {**record_doc(key, world.org, c, QUEUED), "_key": key})
+        assert await world.waiting_marked(key) in (True, None)
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

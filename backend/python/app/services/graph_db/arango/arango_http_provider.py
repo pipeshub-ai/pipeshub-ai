@@ -7688,7 +7688,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 """,
                 # The generic `id` becomes the `_key`, as in `batch_upsert_nodes`: a collection with a
                 # strict schema refuses a document that carries both.
-                bind_vars={"@collection": collection, "node": {**self._translate_node_to_arango(node), "_key": key}},
+                bind_vars={"@collection": collection, "node": {**waiting_marked(collection, self._translate_node_to_arango(node)), "_key": key}},
                 txn_id=transaction,
             ),
             transaction,
