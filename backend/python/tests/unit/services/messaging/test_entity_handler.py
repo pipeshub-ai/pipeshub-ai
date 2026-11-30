@@ -459,6 +459,24 @@ class TestUserUpdated:
         graph_provider.update_node_fields_if_match.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("disabled", [True, False])
+    async def test_a_persons_deactivation_and_reactivation_reach_the_node(self, disabled: bool) -> None:
+        """User management sends `isDisabled` when it deactivates or reactivates a person, and the agent checks
+        read it from the node, so it is written for a person as it is for a service account."""
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": True, "kind": "human"},
+        )
+        graph_provider.batch_upsert_nodes = AsyncMock()
+        svc = _make_entity_service(graph_provider=graph_provider)
+
+        payload = {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com", "isDisabled": disabled}
+        assert await svc.process_event("userUpdated", payload) is True
+
+        (user_data,) = graph_provider.batch_upsert_nodes.call_args[0][0]
+        assert user_data["isDisabled"] is disabled
+
+    @pytest.mark.asyncio
     async def test_a_deleted_user_is_not_put_back(self) -> None:
         """Soft delete is `isActive: False`, and these upserts merge. An update
         event still in flight, or one from a request that raced the delete,

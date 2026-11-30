@@ -12,7 +12,7 @@ import pytest
 from app.containers.utils.utils import ContainerUtils
 
 SIGNATURES = {
-    "get_vector_db_service": ("self", "config_service"),
+    "get_vector_db_service": ("self", "config_service", "lane"),
     "create_graph_provider": ("self", "logger", "config_service", "accessible_records_cache"),
     "create_accessible_records_cache": ("self", "logger", "config_service"),
     "create_accessible_records_invalidator": ("self", "logger", "accessible_records_cache", "graph_provider"),

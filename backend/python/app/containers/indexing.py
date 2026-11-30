@@ -14,6 +14,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.const.const import (
     VECTOR_DB_ENTITIES_COLLECTION_NAME,
 )
+from app.services.vector_db.traffic import VectorLane
 from app.utils.logger import create_logger
 
 load_dotenv(find_dotenv(usecwd=True), override=True)
@@ -47,6 +48,7 @@ class IndexingAppContainer(BaseAppContainer):
     vector_db_service = providers.Resource(
         container_utils.get_vector_db_service,
         config_service=config_service,
+        lane=VectorLane.INDEXING,
     )
 
     collection_registry = providers.Resource(
