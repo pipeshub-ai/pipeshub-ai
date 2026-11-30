@@ -19,8 +19,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections import OrderedDict
-from collections.abc import ItemsView, Iterator, MutableMapping, MutableSet
+from collections.abc import ItemsView, Iterator, KeysView
+from itertools import islice
 from typing import Any
 
 __all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "reserve_disk",
@@ -170,6 +170,7 @@ class ScratchStore:
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
         self.frozen = False
+        self.units = False          # the partitions are running: tables are read, not written (counted when they are)
         # Count, per unit, the distinct keys each table is asked for (the partition working set); off unless a harness asks.
         self.track_distinct = bool(os.environ.get("CODE_GRAPH_TRACK_DISTINCT"))
         self.epoch = 0
@@ -208,17 +209,26 @@ class ScratchStore:
         """The scan is done: writes to a table from here on are counted (``late_sets``), the rows table's should be none."""
         self.frozen = True
 
+    def begin_units(self) -> None:
+        """The partitions start: from here a write to a table, or a read of one whole, is counted (``unit_writes``, ``bypassed``)."""
+        self.units = True
+
+    def end_units(self) -> None:
+        self.units = False
+
     def end_unit(self) -> None:
-        """A unit is done: what it asked for is its working set; the next unit starts empty."""
+        """A unit is done: what it asked for is its working set (when measured); the next unit starts empty."""
         for table in self.tables:
-            if table._seen is not None:
-                table.distinct += len(table._seen)
-                table._seen = set()
+            table.end_unit()
 
     def totals(self) -> dict[str, Any]:
         """Store calls and faults of every table, the writes the rows table took after ``freeze``, and (when tracked) the
         distinct keys the units asked for, in all and for the two tables that grow."""
         out: dict[str, Any] = {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
+                               "fallbacks": sum(t.fallbacks for t in self.tables),
+                               "cold_reads": sum(t.cold_reads for t in self.tables),
+                               "bypassed": sum(t.bypassed for t in self.tables),
+                               "unit_writes": sum(t.unit_writes for t in self.tables),
                                "rows_late_sets": sum(t.late_sets for t in self.tables if t.label == "rows")}
         if self.track_distinct:
             out["distinct"] = sum(t.distinct for t in self.tables)
@@ -227,7 +237,7 @@ class ScratchStore:
 
     def report(self) -> list[dict[str, Any]]:
         """Per table: where it was made, cache bytes used against its cap, faults so far (for the build trace)."""
-        return [{"t": t._t, "at": t.origin, "used": t._used, "cap": t._cap, "faults": t.faults, "cached": len(t._cache)}
+        return [{"t": t._t, "at": t.origin, "used": t._used, "cap": t._cap, "faults": t.faults, "cached": dict.__len__(t)}
                 for t in self.tables]
 
     def _register(self, share: float) -> float:
@@ -374,34 +384,52 @@ def _enc(key: Any) -> str:  # noqa: ANN401
     return "\x01" + repr(key)
 
 
-class SpillDict(MutableMapping):
+class SpillDict(dict):
+    """A mapping whose own storage is the hot tier (G-43 S2 item 1).
+
+    ``t[k]`` is a C-speed lookup on a hit. On a miss CPython calls ``__missing__``, which reads the cold table (sqlite) once
+    and caches the answer: the value, or ``None`` for a key that is absent. So the ladder reads ``t[k]`` and treats ``None``
+    as absent; ``get`` and ``in`` still work (they go through the same path) but are a Python call each, counted in
+    ``fallbacks``, and a test keeps the ladder modules from using them.
+
+    Soundness of the cached ``None``: every write replaces the key's entry in the hot tier (and appends to the cold one),
+    so no write can leave a stale answer. Nothing real is ever ``None`` (``__setitem__`` refuses it). Until the first
+    eviction the hot tier holds every entry, so a miss in it is a miss for good and no cold read is made.
+
+    Writes are held back (``_dirty``) and go to the cold table when entries are evicted (oldest first, no work on a hit)
+    or the table is read whole. The tier is bounded by the table's share of the cache; ``ScratchStore.end_unit`` clears it
+    when a harness asks for the working set of each unit.
+    """
+
     def __init__(self, store: ScratchStore, share: float) -> None:
+        super().__init__()
         self._s = store
         self._t = store.table()
         self._share = share
         self._cap_epoch, self._cap_value = -1, 0
-        # Values held beside the table for the length of one unit (never written, never evicted): see ``pin``.
-        self._pinned: dict[str, Any] = {}
-        self.reads = 0           # lookups (get, [], in) answered, hit or miss: the build's store calls
+        # Values held in the hot tier for the length of one unit (never written, never evicted): see ``pin``.
+        self._pinned: dict[Any, Any] = {}
+        self.reads = 0           # first touches of a key (``__missing__``): the Python calls the hot tier did not absorb
+        self.fallbacks = 0       # ``get`` / ``in`` calls: Python calls the ladder is meant not to make
+        self.cold_reads = 0      # keys asked of the cold table, by ``__missing__`` or ``prefetch``
+        self.bypassed = 0        # whole-table reads of the cold table while units run (should be none)
+        self.unit_writes = 0     # writes while units run (should be none on a table the units only read)
         self.late_sets = 0       # writes after ``ScratchStore.freeze`` (the table was meant to be write-once by then)
-        self._seen: set[str] | None = set() if store.track_distinct else None     # keys read in the current unit
-        self.distinct = 0        # sum over units of the distinct keys each read: the partition working set
+        self._seen: set[Any] | None = set() if store.track_distinct else None     # keys first touched in the current unit
+        self.distinct = 0        # sum over units of the distinct keys each touched: the partition working set
         self.label = ""
         frame = sys._getframe(2)
         self.origin = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
         store.tables.append(self)
         self._overhead = _Overhead()
-        self._cache: OrderedDict[str, tuple[Any, int]] = OrderedDict()
         self._used = 0
-        self._n = 0
-        self.faults = 0
-        # Until the first eviction the cache holds every entry, so a miss in it is a miss for good: no disk read.
-        self._evicted = False
-        self._dirty: dict[str, Any] = {}   # key -> original key; value is in the cache until flushed
-        # After that, keys recently found absent (ladders probe the same missing names again and again).
-        self._absent: OrderedDict[str, None] = OrderedDict()
+        self.faults = 0          # keys found in the cold table
+        self._spilled = False    # something left the hot tier: a key missing from it may be in the cold table
+        self._dirty: dict[Any, None] = {}    # keys whose value is not yet in the cold table
+        self._sz: dict[Any, int] = {}        # charged size of the entries written since they were last evicted
 
     def disk_bytes(self) -> int:
+        self.flush()
         with self._s.lock:
             return int(self._s.db.execute(f"SELECT coalesce(sum(length(v)), 0) FROM {self._t}").fetchone()[0])
 
@@ -411,151 +439,197 @@ class SpillDict(MutableMapping):
             self._cap_epoch, self._cap_value = self._s.epoch, self._s.cap_of(self._share)
         return self._cap_value
 
-    # -- cache
-    def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded  # noqa: ANN401
-        old = self._cache.pop(key, None)
-        if old:
-            self._used -= old[1]
-        self._cache[key] = (value, size)
+    # -- hot tier
+    def _charge(self, size: int) -> None:
         self._used += size
-        self._absent.pop(key, None)
         if self._used > self._cap:
-            self.trim()
+            self._evict()
+
+    def _evict(self) -> None:
+        """Drop the oldest entries down to a tenth below the cap, so the writes go out in one batch, not one per entry. The
+        proportion dropped is taken of the count, not entry by entry (the tier keeps no size per entry it did not write)."""
+        self.flush()        # an entry leaves the hot tier only once it is in the cold one
+        n = dict.__len__(self)
+        target = self._cap * 0.9
+        if n <= 1 or self._used <= target:
+            return
+        drop = min(n - 1, int(n * (1 - target / self._used)) + 1)
+        pinned = self._pinned
+        removed = 0
+        for key in list(islice(dict.__iter__(self), drop + len(pinned))):
+            if key in pinned:
+                continue
+            dict.__delitem__(self, key)
+            self._sz.pop(key, None)
+            removed += 1
+            if removed >= drop:
+                break
+        self._used = int(self._used * (n - removed) / n)
+        self._spilled = True
 
     def trim(self) -> None:
-        """Evict down to the cap (a tenth below it, so the writes of the evicted entries go out in one batch, not one per
-        entry). Also run when the cap itself shrinks (``ScratchStore.rebalance``): eviction otherwise happens only when an
-        entry is added, and a table that is read from then on would keep what it held under its old, larger share."""
-        if self._used <= self._cap:
-            return
-        self.flush()        # an entry leaves the cache only once it is on disk
-        target = self._cap * 0.9
-        while self._used > target and len(self._cache) > 1:
-            _, (_, s) = self._cache.popitem(last=False)
-            self._used -= s
-            self._evicted = True
+        """Run when the cap itself shrinks (``ScratchStore.rebalance``): eviction otherwise happens only on an insert."""
+        if self._used > self._cap:
+            self._evict()
 
-    def _disk(self, key: str) -> Any:  # noqa: ANN401
+    def drop(self) -> None:
+        """Empty the hot tier (what it held is in the cold table); the unit's pinned values stay."""
+        self.flush()
+        dict.clear(self)
+        self._sz.clear()
+        self._used = 0
+        self._spilled = True
+        for key, value in self._pinned.items():
+            dict.__setitem__(self, key, value)
+
+    def end_unit(self) -> None:
+        if self._seen is not None:      # measuring: each unit starts empty, so its first touches are its distinct keys
+            self.distinct += len(self._seen)
+            self._seen = set()
+            self.drop()
+
+    # -- cold tier
+    def _cold_one(self, key: Any) -> Any:  # noqa: ANN401
+        self.cold_reads += 1
         with self._s.lock:
-            row = self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=?", (key,)).fetchone()
-        return _MISSING if row is None else pickle.loads(row[0])[1]
+            row = self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=?", (_enc(key),)).fetchone()
+        if row is None:
+            return None
+        self.faults += 1
+        value = pickle.loads(row[0])[1]
+        self._charge(self._overhead.size(value, len(row[0]) if self._overhead.wants(value) else 0))
+        return value
+
+    def __missing__(self, key: Any) -> Any:  # noqa: ANN401
+        """First touch of ``key``: answer from the cold table once, and keep the answer (``None`` when absent)."""
+        self.reads += 1
+        if self._seen is not None:
+            self._seen.add(key)
+        value = self._cold_one(key) if self._spilled else None
+        if value is None:
+            self._charge(100)
+        dict.__setitem__(self, key, value)
+        return value
+
+    def pin(self, key: Any, value: Any) -> None:  # noqa: ANN401
+        """Answer ``key`` with ``value`` until ``unpin_all``, without writing it to the cold table: a unit's loaded facts."""
+        self.flush()         # nothing the pin replaces is waiting to be written, and the cold table has what it replaces
+        self._spilled = True
+        self._pinned[key] = value
+        dict.__setitem__(self, key, value)
+
+    def unpin_all(self) -> None:
+        for key in self._pinned:
+            dict.pop(self, key, None)
+        self._pinned.clear()
 
     # -- mapping
     def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
-        """``Mapping.get`` goes through ``__getitem__`` and an exception for every miss; a hit or a plain miss here costs neither."""
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        if self._pinned and key in self._pinned:
-            return self._pinned[key]
-        hit = self._cache.get(key)
-        if hit is not None:
-            self._cache.move_to_end(key)
-            return hit[0]
-        if not self._evicted or key in self._absent:
-            return default
-        try:
-            return self._read(key)
-        except KeyError:
-            return default
+        """A Python call per lookup; the ladder reads ``t[key]`` instead (``None`` for absent)."""
+        self.fallbacks += 1
+        value = self[key]
+        return default if value is None else value
 
-    def pin(self, key: Any, value: Any) -> None:  # noqa: ANN401
-        """Answer ``key`` with ``value`` until ``unpin_all``, without writing it to the table: a unit's loaded facts."""
-        self._pinned[key if key.__class__ is str else _enc(key)] = value
-
-    def unpin_all(self) -> None:
-        self._pinned.clear()
-
-    def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        if self._pinned and key in self._pinned:
-            return self._pinned[key]
-        return self._read(key)
-
-    def _read(self, key: str) -> Any:  # noqa: ANN401
-        hit = self._cache.get(key)
-        if hit is not None:
-            self._cache.move_to_end(key)
-            return hit[0]
-        if not self._evicted or key in self._absent:
-            raise KeyError(key)
-        value = self._disk(key)
-        if value is _MISSING:
-            self._note_absent(key)
-            raise KeyError(key)
-        self.faults += 1
-        pickled = len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0
-        self._remember(key, value, self._overhead.size(value, pickled))
-        return value
+    def __contains__(self, key: object) -> bool:
+        self.fallbacks += 1
+        return self[key] is not None
 
     def flush(self) -> None:
         if not self._dirty:
             return
-        rows = [(k, pickle.dumps((orig, self._cache[k][0]), 5)) for k, orig in self._dirty.items() if k in self._cache]
+        rows = [(_enc(k), pickle.dumps((k, v), 5)) for k in self._dirty if (v := dict.get(self, k)) is not None]
         self._dirty.clear()
         with self._s.lock:
             self._s.db.executemany(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", rows)
             self._s.wrote(len(rows))
 
     def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
-        original, key = key, _enc(key)
+        if value is None:
+            raise ValueError("a table cannot hold None: it is how an absent key is answered")
         if self._s.frozen:
             self.late_sets += 1
-        self._remember(key, value, self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0))
-        self._dirty[key] = original      # written out when the entry is evicted (or the table is read whole), not before
-        self._n = -1
+        if self._s.units:
+            self.unit_writes += 1
+        size = self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0)
+        old = self._sz.get(key, 0)
+        dict.__setitem__(self, key, value)
+        self._sz[key] = size
+        self._dirty[key] = None      # written out when the entry is evicted (or the table is read whole), not before
+        self._used += size - old
+        if self._used > self._cap:
+            self._evict()
 
     def __delitem__(self, key: Any) -> None:  # noqa: ANN401
-        key = _enc(key)
         self._dirty.pop(key, None)
+        self._sz.pop(key, None)
         with self._s.lock:
-            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
-        old = self._cache.pop(key, None)
-        if old:
-            self._used -= old[1]
-        self._n = -1
+            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
+        dict.pop(self, key, None)
 
-    def __contains__(self, key: object) -> bool:
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        if key in self._cache or (self._pinned and key in self._pinned):
-            return True
-        if not self._evicted or key in self._absent:
-            return False
-        with self._s.lock:
-            found = self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=?", (key,)).fetchone() is not None
-        if not found:
-            self._note_absent(key)
-        return found
+    def setdefault(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
+        current = self[key]
+        if current is None:
+            self[key] = default
+            return default
+        return current
 
-    def _note_absent(self, key: str) -> None:
-        self._absent[key] = None
-        while len(self._absent) > max(1_000, self._cap // 200):
-            self._absent.popitem(last=False)
+    def pop(self, key: Any, *default: Any) -> Any:  # noqa: ANN401
+        current = self[key]
+        if current is None:
+            if default:
+                return default[0]
+            raise KeyError(key)
+        del self[key]
+        return current
+
+    def popitem(self) -> tuple[Any, Any]:
+        raise NotImplementedError("a spilled table has no last item")
+
+    def clear(self) -> None:
+        for key in list(self):
+            del self[key]
+
+    def update(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def copy(self) -> dict:
+        return {key: self[key] for key in self}
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.origin} hot={dict.__len__(self)}>"
+
+    # -- the whole table: read from the cold table (everything is in it once flushed), never from the hot tier
+    def _whole(self) -> None:
+        if self._s.units:
+            self.bypassed += 1
+        self.flush()
 
     def __len__(self) -> int:
-        self.flush()
+        self._whole()
         with self._s.lock:
             return self._s.db.execute(f"SELECT count(*) FROM {self._t}").fetchone()[0]
 
     def __bool__(self) -> bool:
-        return bool(self._dirty) or bool(self._cache) or self._len_disk_nonzero()
+        return bool(self._dirty) or self._len_disk_nonzero()
 
     def _len_disk_nonzero(self) -> bool:
         with self._s.lock:
             return self._s.db.execute(f"SELECT 1 FROM {self._t} LIMIT 1").fetchone() is not None
 
-    def __iter__(self) -> Iterator[str]:
-        self.flush()
+    def __iter__(self) -> Iterator[Any]:
+        self._whole()
         with self._s.lock:
             keys = [pickle.loads(v)[0] for (v,) in self._s.db.execute(f"SELECT v FROM {self._t}")]
         return iter(keys)
+
+    def keys(self) -> KeysView:
+        return KeysView(self)
 
     def items(self) -> ItemsView:
         return _Items(self)
@@ -565,40 +639,41 @@ class SpillDict(MutableMapping):
             yield self[key]
 
     def prefetch(self, keys) -> None:  # noqa: ANN001
-        """Read these keys from disk in a few queries instead of one by one when the ladder asks for them."""
-        if not self._evicted:
+        """Read these keys from the cold table in a few queries instead of one by one when the ladder first asks for them.
+        An optimisation only: a key left out costs a ``__missing__`` call, a key put in changes no answer."""
+        if not self._spilled:
             return
-        want = []
-        for key in keys:
-            enc = _enc(key)
-            if enc not in self._cache and enc not in self._absent:
-                want.append(enc)
-        for start in range(0, len(want), 500):
-            chunk = want[start:start + 500]
+        want = {_enc(key): key for key in keys if not dict.__contains__(self, key)}
+        names = list(want)
+        for start in range(0, len(names), 500):
+            chunk = names[start:start + 500]
+            self.cold_reads += len(chunk)
             with self._s.lock:
                 rows = self._s.db.execute(
                     f"SELECT k, v FROM {self._t} WHERE k IN ({','.join('?' * len(chunk))})", chunk).fetchall()
             found = set()
             for k, v in rows:
-                value = pickle.loads(v)[1]
                 found.add(k)
                 self.faults += 1
-                self._remember(k, value, self._overhead.size(value, 0))
+                value = pickle.loads(v)[1]
+                dict.__setitem__(self, want[k], value)
+                self._charge(self._overhead.size(value, 0))
             for k in chunk:
                 if k not in found:
-                    self._note_absent(k)
+                    dict.__setitem__(self, want[k], None)
+                    self._charge(100)
 
-    def append(self, key: str, item: Any) -> None:  # noqa: ANN401
+    def append(self, key: Any, item: Any) -> None:  # noqa: ANN401
         """``d[key]`` is a list; add ``item`` to it (creating it)."""
-        current = self.get(key)
+        current = self[key]
         if current is None:
             current = []
         current.append(item)
         self[key] = current
 
-    def add_to(self, key: str, item: Any) -> None:  # noqa: ANN401
+    def add_to(self, key: Any, item: Any) -> None:  # noqa: ANN401
         """``d[key]`` is a set; add ``item`` to it (creating it)."""
-        current = self.get(key)
+        current = self[key]
         if current is None:
             current = set()
         current.add(item)
@@ -608,8 +683,8 @@ class SpillDict(MutableMapping):
 class SpillMulti(SpillDict):
     """A key -> list mapping stored one row per item, so adding to a long list does not rewrite it.
 
-    ``append`` is a single insert; ``[]`` reads the key's rows once and caches the list. Lists are not changed in
-    place through ``[]`` (the copy is not written back): use ``append``.
+    ``append`` is a single insert; ``t[k]`` reads the key's rows once and keeps the list in the hot tier. Lists are not
+    changed in place through ``[]`` (the copy is not written back): use ``append``.
     """
 
     def __init__(self, store: ScratchStore, share: float) -> None:
@@ -620,11 +695,6 @@ class SpillMulti(SpillDict):
             store.db.execute(f"CREATE TABLE {self._t}(k TEXT, v TEXT)")
             store.db.execute(f"CREATE INDEX {self._t}_k ON {self._t}(k)")
 
-    def _rows(self, key: str) -> list:
-        self.flush()
-        with self._s.lock:
-            return [v for (v,) in self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=? ORDER BY rowid", (key,))]
-
     def flush(self) -> None:
         if not self._pending_rows:
             return
@@ -633,17 +703,35 @@ class SpillMulti(SpillDict):
             self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", rows)
             self._s.wrote(len(rows))
 
+    def disk_bytes(self) -> int:
+        self.flush()
+        with self._s.lock:
+            return int(self._s.db.execute(f"SELECT coalesce(sum(length(v) + length(k)), 0) FROM {self._t}").fetchone()[0])
+
+    @staticmethod
+    def _size(rows: list) -> int:
+        return sum(len(v) + 56 for v in rows) + 200
+
+    def _cold_one(self, key: Any) -> Any:  # noqa: ANN401
+        self.cold_reads += 1
+        self.flush()
+        with self._s.lock:
+            rows = [v for (v,) in self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=? ORDER BY rowid", (_enc(key),))]
+        if not rows:
+            return None
+        self.faults += 1
+        self._charge(self._size(rows))
+        return rows
+
     def prefetch(self, keys) -> None:  # noqa: ANN001
-        want = []
-        for key in keys:
-            enc = _enc(key)
-            if enc not in self._cache and enc not in self._absent:
-                want.append(enc)
+        want = {_enc(key): key for key in keys if not dict.__contains__(self, key)}
         if not want:
             return
         self.flush()
-        for start in range(0, len(want), 500):
-            chunk = want[start:start + 500]
+        names = list(want)
+        for start in range(0, len(names), 500):
+            chunk = names[start:start + 500]
+            self.cold_reads += len(chunk)
             with self._s.lock:
                 rows = self._s.db.execute(
                     f"SELECT k, v FROM {self._t} WHERE k IN ({','.join('?' * len(chunk))}) ORDER BY rowid", chunk).fetchall()
@@ -653,92 +741,48 @@ class SpillMulti(SpillDict):
             for k in chunk:
                 if k in grouped:
                     self.faults += 1
-                    self._remember(k, grouped[k], sum(len(v) + 56 for v in grouped[k]) + 200)
+                    dict.__setitem__(self, want[k], grouped[k])
+                    self._charge(self._size(grouped[k]))
                 else:
-                    self._note_absent(k)
+                    dict.__setitem__(self, want[k], None)
+                    self._charge(100)
 
     def append(self, key: Any, item: Any) -> None:  # noqa: ANN401
-        key = _enc(key)
-        self._pending_rows.append((key, item))
+        if self._s.frozen:
+            self.late_sets += 1
+        if self._s.units:
+            self.unit_writes += 1
+        self._pending_rows.append((_enc(key), item))
         if len(self._pending_rows) >= 4000:
             self.flush()
-        hit = self._cache.get(key)
-        if hit is not None:                      # keep a cached list current; an uncached one is read on demand
-            hit[0].append(item)
-            self._cache[key] = (hit[0], hit[1] + len(item) + 56)
-            self._used += len(item) + 56
-        self._absent.pop(key, None)
-
-    def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        hit = self._cache.get(key)
-        if hit is not None:
-            self._cache.move_to_end(key)
-            return hit[0]
-        if key in self._absent:
-            return default
-        try:
-            return self[key]
-        except KeyError:
-            return default
-
-    def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        hit = self._cache.get(key)
-        if hit is not None:
-            self._cache.move_to_end(key)
-            return hit[0]
-        if key in self._absent:
-            raise KeyError(key)
-        rows = self._rows(key)
-        if not rows:
-            self._note_absent(key)
-            raise KeyError(key)
-        self.faults += 1
-        self._remember(key, rows, sum(len(v) + 56 for v in rows) + 200)
-        return rows
+        current = dict.get(self, key)
+        if current is not None:                  # a held list stays current
+            current.append(item)
+            self._charge(len(item) + 56)
+        elif not self._spilled:                  # the hot tier holds every key: this is the whole list
+            dict.__setitem__(self, key, [item])
+            self._charge(self._size([item]))
+        else:                                    # the rest of the list is in the cold table: read on demand
+            dict.pop(self, key, None)
 
     def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
-        key = _enc(key)
+        if self._s.units:
+            self.unit_writes += 1
         self.flush()
         with self._s.lock:
-            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
-            self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(key, v) for v in value])
+            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
+            self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(_enc(key), v) for v in value])
             self._s.wrote()
-        self._cache.pop(key, None)
-        self._absent.pop(key, None)
+        dict.__setitem__(self, key, list(value) or None)
 
     def __delitem__(self, key: Any) -> None:  # noqa: ANN401
-        key = _enc(key)
         self.flush()
         with self._s.lock:
-            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
-        self._cache.pop(key, None)
-
-    def __contains__(self, key: object) -> bool:
-        key = key if key.__class__ is str else _enc(key)
-        self.reads += 1
-        if self._seen is not None:
-            self._seen.add(key)
-        if key in self._cache:
-            return True
-        if key in self._absent:
-            return False
-        self.flush()
-        with self._s.lock:
-            found = self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=? LIMIT 1", (key,)).fetchone() is not None
-        if not found:
-            self._note_absent(key)
-        return found
+            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
+        dict.pop(self, key, None)
 
     def __len__(self) -> int:
-        self.flush()
+        self._whole()
         with self._s.lock:
             return self._s.db.execute(f"SELECT count(DISTINCT k) FROM {self._t}").fetchone()[0]
 
@@ -747,7 +791,7 @@ class SpillMulti(SpillDict):
         return self._len_disk_nonzero()
 
     def __iter__(self) -> Iterator[str]:
-        self.flush()
+        self._whole()
         with self._s.lock:
             keys = [k for (k,) in self._s.db.execute(f"SELECT DISTINCT k FROM {self._t}")]
         return iter(keys)
@@ -759,36 +803,20 @@ class _Items(ItemsView):
             yield key, self._mapping[key]
 
 
-class SpillSet(MutableSet):
-    def __init__(self, store: ScratchStore, share: float) -> None:
-        self._d = SpillDict(store, share)
+class SpillSet(SpillDict):
+    """A set of keys: a table whose value is ``True``. ``t[k]`` is ``True`` or ``None``."""
 
-    def __contains__(self, key: object) -> bool:
-        return key in self._d
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._d)
-
-    def __len__(self) -> int:
-        return len(self._d)
-
-    def __bool__(self) -> bool:
-        return bool(self._d)
-
-    def add(self, key: str) -> None:
-        self._d[key] = True
+    def add(self, key: Any) -> None:  # noqa: ANN401
+        self[key] = True
 
     def update(self, keys) -> None:  # noqa: ANN001
         for key in keys:
             self.add(key)
 
-    def prefetch(self, keys) -> None:  # noqa: ANN001
-        self._d.prefetch(keys)
-
     def difference_update(self, keys) -> None:  # noqa: ANN001
         for key in list(keys):
             self.discard(key)
 
-    def discard(self, key: str) -> None:
-        if key in self._d:
-            del self._d[key]
+    def discard(self, key: Any) -> None:  # noqa: ANN401
+        if self[key] is not None:
+            del self[key]

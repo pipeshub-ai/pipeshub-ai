@@ -15,13 +15,13 @@ from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 from .partition_worlds import edge_rows, project, whole_build
 
 MIB = 1 << 20
-HEADROOM_MIB = 192      # the build reserves half of it
+HEADROOM_MIB = 256      # the build reserves half of it
 # What a build holds outside the reservation however small it is (the scan's page buffers, the record order, the import
 # tables, the interpreter's own bookkeeping): measured at 25-30 MiB on this world, independent of the reservation.
 FIXED_MIB = 32
 
 
-def _world(modules: int = 2500, functions: int = 12) -> dict[str, str]:
+def _world(modules: int = 3400, functions: int = 12) -> dict[str, str]:
     files = {}
     for m in range(modules):
         body = []
@@ -76,9 +76,11 @@ async def test_a_build_with_a_small_reservation_grows_the_process_by_no_more_tha
 @pytest.mark.asyncio
 @pytest.mark.timeout(600)
 async def test_without_the_ceiling_the_same_build_overruns_it(tmp_path, monkeypatch) -> None:
-    """Negative control: units sized from the facts alone (no room check, whole reservation per unit) overrun."""
+    """Negative control: units sized from the facts alone (no room check, whole reservation per unit) and tables that may
+    hold the whole reservation each (a hot tier that is not bounded by its share) overrun."""
     from app.modules.code_graph import bounded_build, partitioned_build
     monkeypatch.setattr(bounded_build, "_UNIT_FRACTION", 50.0)
+    monkeypatch.setattr(bounded_build, "_CACHE_FRACTION", 50.0)
     monkeypatch.setattr(partitioned_build, "process_rss", lambda: 0)
     grew, reservation, _, _ = await _grown(tmp_path)
     assert grew > reservation + FIXED_MIB * MIB, "the build stayed inside the reservation without the ceiling: the test cannot see it"

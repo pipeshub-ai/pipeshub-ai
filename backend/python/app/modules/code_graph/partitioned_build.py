@@ -581,6 +581,7 @@ async def _build_partitioned_edges(
         scratch.end_unit()
         for table in scratch.tables:
             table.distinct = 0       # the working set is measured over the partitions, not the scan and the pre-pass
+        scratch.begin_units()
     now = int(time.time() * 1000)
     start = 0
     while start < len(order):                                      # phase 4
@@ -629,6 +630,8 @@ async def _build_partitioned_edges(
         if unit:
             unit.close()
 
+    if scratch is not None:
+        scratch.end_units()
     if build_id is not None and not dry_run:                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(

@@ -204,3 +204,129 @@ async def test_a_candidate_carries_what_the_filters_read_about_its_row(family, t
                 assert cand.decl == (DECLARATION in row.modifiers)
     finally:
         store.close()
+
+
+# -- S2 item 1: the table is its own hot tier ------------------------------------------------------------------------
+
+
+def _spilled_dict(scratch, n=300):  # noqa: ANN202
+    """A table with most of its entries evicted to the cold table (so a miss in the hot tier is not yet an absence)."""
+    scratch.cache_bytes = 4_000
+    d = scratch.dict()
+    for i in range(n):
+        d[f"k{i}"] = "x" * 100
+    assert d._spilled and dict.__len__(d) < n
+    return d
+
+
+def test_an_absent_key_answers_none_and_is_remembered(scratch) -> None:
+    d = _spilled_dict(scratch)
+    before = d.cold_reads
+    assert d["nobody"] is None
+    assert d.cold_reads == before + 1 and d.reads >= 1
+    for _ in range(5):
+        assert d["nobody"] is None
+    assert d.cold_reads == before + 1, "a remembered absence is answered by the hot tier without another cold read"
+
+
+def test_a_present_key_is_read_cold_once_then_answered_at_dict_speed(scratch) -> None:
+    d = _spilled_dict(scratch)
+    key = next(k for k in (f"k{i}" for i in range(300)) if not dict.__contains__(d, k))
+    reads = d.reads
+    assert d[key] == "x" * 100
+    assert d.reads == reads + 1
+    for _ in range(10):
+        assert d[key] == "x" * 100
+    assert d.reads == reads + 1, "a hit never enters Python: no counter moves"
+
+
+def test_a_write_replaces_a_remembered_absence(scratch) -> None:
+    d = _spilled_dict(scratch)
+    assert d["later"] is None
+    d["later"] = "now here"
+    assert d["later"] == "now here"
+    d.flush()
+    dict.clear(d)                       # the answer is the cold table's, not an artefact of the hot tier
+    assert d["later"] == "now here"
+
+
+def test_a_multi_append_after_an_absence_is_seen_whole(scratch) -> None:
+    scratch.cache_bytes = 3_000
+    m = scratch.multi()
+    for i in range(200):
+        m.append(f"k{i}", "a")
+    assert m._spilled
+    assert m["fresh"] is None
+    m.append("fresh", "one")
+    m.append("fresh", "two")
+    assert m["fresh"] == ["one", "two"]
+    cold = next(f"k{i}" for i in range(200) if not dict.__contains__(m, f"k{i}"))
+    m.append(cold, "b")                  # the list is in the cold table: it is read whole, with the new item last
+    assert m[cold] == ["a", "b"]
+
+
+def test_a_table_refuses_none_because_none_is_how_absence_is_answered(scratch) -> None:
+    with pytest.raises(ValueError):
+        scratch.dict()["k"] = None
+
+
+def test_get_and_in_still_answer_and_are_counted(scratch) -> None:
+    d = _spilled_dict(scratch)
+    assert d.get("nobody") is None and d.get("nobody", "d") == "d" and "nobody" not in d and "k5" in d
+    assert d.fallbacks == 4
+
+
+def test_whole_table_reads_go_to_the_cold_table(scratch) -> None:
+    d = _spilled_dict(scratch, 120)
+    assert len(d) == 120 and len(list(d)) == 120 and len(dict(d)) == 120 and len(list(d.values())) == 120
+    assert dict(d.items()) == {f"k{i}": "x" * 100 for i in range(120)}
+    assert d.copy() == {f"k{i}": "x" * 100 for i in range(120)}
+
+
+def test_whole_table_reads_and_writes_while_units_run_are_counted(scratch) -> None:
+    d = _spilled_dict(scratch, 60)
+    scratch.begin_units()
+    assert d["k1"] == "x" * 100 and d["nobody"] is None
+    assert (d.bypassed, d.unit_writes) == (0, 0)
+    len(d)
+    d["more"] = "y"
+    assert (d.bypassed, d.unit_writes) == (1, 1)
+    totals = scratch.totals()
+    assert (totals["bypassed"], totals["unit_writes"]) == (1, 1)
+
+
+def test_a_pinned_value_survives_eviction_and_leaves_with_the_unit(scratch) -> None:
+    d = _spilled_dict(scratch)
+    d.pin("k0", "pinned")
+    for i in range(400):
+        d[f"more{i}"] = "z" * 100          # enough to evict everything oldest-first, the pinned key's slot included
+    assert d["k0"] == "pinned"
+    d.unpin_all()
+    assert d["k0"] == "x" * 100, "the cold table never saw the pin"
+
+
+def test_a_set_is_a_table_of_true(scratch) -> None:
+    s = scratch.set()
+    s.update(["a", "b"])
+    s.add("c")
+    s.discard("b")
+    s.difference_update(["zz"])
+    assert (s["a"], s["b"], s["c"]) == (True, None, True)
+    assert sorted(s) == ["a", "c"] and len(s) == 2 and "a" in s and "b" not in s
+
+
+def test_measuring_a_unit_starts_each_one_empty_and_counts_its_first_touches(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CODE_GRAPH_TRACK_DISTINCT", "1")
+    store = ScratchStore(str(tmp_path), cache_bytes=10_000_000)
+    try:
+        d = store.dict()
+        for i in range(10):
+            d[f"k{i}"] = i + 1
+        assert d["k1"] == 2 and d["nobody"] is None      # hot entries are not first touches; an absent key is
+        store.end_unit()
+        assert d.distinct == 1
+        assert d["k1"] == 2 and d["k1"] == 2 and d["k3"] == 4
+        store.end_unit()
+        assert d.distinct == 3, "two keys were touched in the second unit, each counted once however often it was read"
+    finally:
+        store.close()
