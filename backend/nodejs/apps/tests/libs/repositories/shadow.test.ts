@@ -73,6 +73,22 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     expect(counts['document:diff']).to.equal(undefined);
   });
 
+  it('the org a grant runs in is not compared: MongoDB answers null, PostgreSQL names the org', async () => {
+    for (const method of ['resolveCodeOrg', 'resolveRefreshOrg', 'resolveDeviceOrg'] as const) {
+      for (const k of Object.keys(counts)) delete counts[k];
+      const repo = shadowWrap(
+        'identity-lookup',
+        { [method]: async () => null },
+        () => ({ [method]: async () => 'org-1' }),
+        runPg,
+      ) as Record<typeof method, () => Promise<string | null>>;
+      await repo[method]();
+      await wait(100);
+      expect(counts['identity-lookup:diff'], method).to.equal(undefined);
+      expect(counts['identity-lookup:equal'], method).to.equal(1);
+    }
+  });
+
   it('a different ROW in getWithFingerprintState is still a difference', async () => {
     const repo = shadowWrap(
       'document',

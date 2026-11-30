@@ -4,6 +4,7 @@
  */
 import { expect } from 'chai';
 import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory';
+import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEraser,
   MemoryStore,
@@ -150,6 +151,39 @@ export function describeMemoryStoreContract(
       expect(await store.delete(entry.orgId, entry.memoryId)).to.equal(true);
       expect(await store.get(entry.orgId, entry.memoryId)).to.equal(null);
       expect(await store.delete(entry.orgId, entry.memoryId)).to.equal(false);
+    });
+
+    it('ADR-MEM-03 D4: a tombstone is kept once, read by id within its org, lifted, and never listed', async () => {
+      const deleted = memoryFixture({ scope: 'user', content: 'Is the CTO of PipesHub.' });
+      const tombstone = tombstoneFor(deleted, 5_000)!;
+      await store.bury(tombstone);
+      await store.bury({ ...tombstone, buriedAt: 9_000 });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId, 'not-buried'])).to.deep.equal(
+        new Set([tombstone.tombstoneId]),
+      );
+      expect(await store.buried(MEMORY_OTHER_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+      expect(await store.buried(MEMORY_ORG, [])).to.deep.equal(new Set());
+      expect(await store.list(MEMORY_ORG, { limit: 10 })).to.deep.equal([]);
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId);
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+    });
+
+    it('ADR-MEM-03 D4: a tombstone goes with its person, its conversation and its org', async () => {
+      const bury = async (overrides: Partial<MemoryEntry>, orgId = MEMORY_ORG): Promise<string> => {
+        const tombstone = tombstoneFor(memoryFixture({ orgId, content: `fact ${Math.random()}`, ...overrides }), 1)!;
+        await store.bury(tombstone);
+        return tombstone.tombstoneId;
+      };
+      const bobs = await bury({ ownerId: 'bob', scope: 'user' });
+      const inSession = await bury({ ownerId: 'alice', scope: 'session', sessionId: 'ses-erased' });
+      const alices = await bury({ ownerId: 'alice', scope: 'user' });
+      const elsewhere = await bury({ ownerId: 'bob', scope: 'user' }, MEMORY_OTHER_ORG);
+      await store.eraseUser(MEMORY_ORG, 'bob');
+      await store.eraseSession(MEMORY_ORG, 'ses-erased');
+      expect(await store.buried(MEMORY_ORG, [bobs, inSession, alices])).to.deep.equal(new Set([alices]));
+      await store.eraseOrg(MEMORY_ORG);
+      expect(await store.buried(MEMORY_ORG, [alices])).to.deep.equal(new Set());
+      expect(await store.buried(MEMORY_OTHER_ORG, [elsewhere])).to.deep.equal(new Set([elsewhere]));
     });
 
     it('MS-6: session, user and org erasure remove exactly theirs', async () => {

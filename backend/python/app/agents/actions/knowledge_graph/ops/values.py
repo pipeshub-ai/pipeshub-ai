@@ -64,6 +64,7 @@ from app.utils.chat_helpers import (
     resolve_frontend_url,
 )
 from app.utils.error_class import innermost_type
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -203,7 +204,7 @@ async def execute_find_records_by_value(
     except ValueError as exc:
         return False, str(exc)
     org_id = state.get("org_id") or ""
-    user_id = state.get("user_id") or ""
+    user_id = knowledge_user_id_of(state)
     graph = state["graph_provider"]
     shortener = get_record_id_shortener_if_enabled(state)
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]

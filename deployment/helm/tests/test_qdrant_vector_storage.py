@@ -1,10 +1,11 @@
 """Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'
 
-The chart keeps a Helm release's Qdrant storage in line with Compose.
+The chart keeps a Helm release's Qdrant storage and the app's vector settings in line with Compose.
 
 - An upgrade that would open Qdrant storage with an older minor, or skip a minor, fails the render and names
   the next step (qdrantStatefulSetCheck, fed the running StatefulSet by lookup on `helm upgrade`).
 - The step images the check names are the README loop's, and the last one is the chart's default.
+- Every vector variable Compose passes to the app is a chart value; empty leaves it unset.
 - io_uring's Localhost seccomp profile is opt-in and reaches only the Qdrant container.
 
 Skipped when helm is not on PATH.
@@ -22,6 +23,7 @@ import yaml
 
 from test_node_logging import CHART
 
+COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose" / "docker-compose.yml"
 BASE = [
     "-f", "values-local.yaml",
     "--set", "secretKey=ci", "--set", "mongodb.auth.rootPassword=ci", "--set", "redis.auth.password=ci",
@@ -32,6 +34,29 @@ STEP_CHECK = """\
 {{- include "pipeshub-ai.qdrantStatefulSetCheck" (dict "statefulSet" (.Values.sts | default "" | fromYaml) "target" .Values.target) }}
 rendered: true
 """
+# Each Compose app variable and the chart value that sets it.
+VALUES = {
+    "VECTOR_STORAGE_PRESET": "vectorDb.storagePreset",
+    "VECTOR_QUANTIZATION": "vectorDb.quantization",
+    "VECTOR_BINARY_ENCODING": "vectorDb.binaryEncoding",
+    "VECTOR_BINARY_QUERY_ENCODING": "vectorDb.binaryQueryEncoding",
+    "VECTOR_TURBO_BITS": "vectorDb.turboBits",
+    "VECTOR_MEMORY_ORIGINALS": "vectorDb.memory.originals",
+    "VECTOR_MEMORY_QUANTIZED": "vectorDb.memory.quantized",
+    "VECTOR_MEMORY_HNSW": "vectorDb.memory.hnsw",
+    "VECTOR_MEMORY_PAYLOAD": "vectorDb.memory.payload",
+    "VECTOR_MEMORY_PAYLOAD_INDEXES": "vectorDb.memory.payloadIndexes",
+    "VECTOR_MEMORY_SPARSE_INDEX": "vectorDb.memory.sparseIndex",
+    "VECTOR_STORAGE_AUTOTUNE": "vectorDb.autotune.mode",
+    "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY": "vectorDb.autotune.allowLossy",
+    "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S": "vectorDb.autotune.minIntervalSeconds",
+    "VECTOR_STORAGE_RECONCILE_ENABLED": "vectorDb.reconcileEnabled",
+    "VECTOR_DB_MEMORY_CHECK_INTERVAL_S": "vectorDb.memoryCheckIntervalSeconds",
+    "VECTOR_INDEXING_CONCURRENCY": "vectorDb.indexingConcurrency",
+    "VECTOR_SEARCH_CONCURRENCY": "vectorDb.searchConcurrency",
+    "VECTOR_SLOW_CALL_SECONDS": "vectorDb.slowCallSeconds",
+    "QDRANT_OVERSAMPLING": "vectorDb.qdrantOversampling",
+}
 
 
 def helm(*args: str) -> str:
@@ -143,6 +168,34 @@ class StepImagesTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class VectorEnvTest(unittest.TestCase):
+    def test_every_compose_vector_variable_has_a_value(self) -> None:
+        compose = COMPOSE.read_text(encoding="utf-8")
+        passed = set(re.findall(r"- ((?:VECTOR_|QDRANT_OVERSAMPLING)[A-Z_]*)=\$\{\1:-\}", compose))
+        self.assertTrue(passed)
+        self.assertEqual(passed, set(VALUES))
+
+    def test_empty_values_leave_the_variables_unset(self) -> None:
+        env = {e["name"] for e in container(workload(helm(), "ci-pipeshub-ai"), "pipeshub-ai").get("env", [])}
+        self.assertFalse(env & set(VALUES))
+        self.assertIn("VECTOR_COLLECTION_STRATEGY", env)
+
+    def test_each_value_reaches_the_app(self) -> None:
+        # A false or a 0 from a values file is a setting, not an empty value.
+        typed = {"vectorDb.autotune.allowLossy": "false", "vectorDb.indexingConcurrency": "0"}
+        args: list[str] = []
+        for i, path in enumerate(VALUES.values()):
+            args += ["--set", f"{path}={typed[path]}"] if path in typed else ["--set-string", f"{path}=v{i}"]
+        env = {e["name"]: e.get("value") for e in
+               container(workload(helm(*args), "ci-pipeshub-ai"), "pipeshub-ai")["env"]}
+        for i, name in enumerate(VALUES):
+            with self.subTest(name=name):
+                expected = {"VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY": "false",
+                            "VECTOR_INDEXING_CONCURRENCY": "0"}.get(name, f"v{i}")
+                self.assertEqual(env.get(name), expected)
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
 class QdrantPodTest(unittest.TestCase):
     def test_io_uring_profile_is_off_by_default(self) -> None:
         for profile in ([], ["--set", "hardened=true"]):
@@ -194,6 +247,11 @@ class QdrantPodTest(unittest.TestCase):
         self.assertEqual(command[:2], ["/bin/sh", "-c"])
         self.assertEqual(command[2].strip(), script.strip())
         self.assertEqual(command[3:], ["qdrant-storage-guard", "--record-opened"])
+        # The drain scan on 1.16 must fit the probe: a probe its timeout kills never becomes ready.
+        self.assertEqual(probe["timeoutSeconds"], 30)
+        tuned = container(workload(helm("--set", "qdrant.readinessProbe.timeoutSeconds=90"), "ci-pipeshub-ai-qdrant"),
+                          "qdrant")["readinessProbe"]
+        self.assertEqual(tuned["timeoutSeconds"], 90)
 
 
 if __name__ == "__main__":

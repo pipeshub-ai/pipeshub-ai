@@ -2972,7 +2972,8 @@
         "aiAccounts": "Cuentas de IA",
         "schedules": "Programaciones",
         "memories": "Recuerdos",
-        "aiSettings": "Ajustes de IA"
+        "aiSettings": "Ajustes de IA",
+        "agentActivity": "Actividad de agentes"
       }
     },
     "actions": {
@@ -6114,6 +6115,29 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
+    },
+    "agentActivity": {
+      "title": "Actividad de agentes",
+      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
+      "filterKind": "Tipo de token",
+      "filterStatus": "Estado",
+      "allKinds": "Todos los tipos de token",
+      "allStatuses": "Todos los estados",
+      "kindPat": "Token de acceso personal",
+      "kindOauth": "Aplicación OAuth",
+      "kindDelegated": "Token de servicio",
+      "columnUser": "Usuario",
+      "columnToken": "Token",
+      "columnRequest": "Solicitud",
+      "columnStatus": "Estado",
+      "columnTime": "Hora",
+      "scopeDenied": "Falta un ámbito",
+      "rolledUp": "{{calls}} llamadas",
+      "loadMore": "Cargar más",
+      "retry": "Reintentar",
+      "loadError": "No se pudo cargar la actividad de agentes.",
+      "emptyTitle": "Aún no hay llamadas",
+      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
@@ -6145,7 +6169,7 @@
     "createdBy": "Creado por",
     "agentNamePlaceholder": "p. ej. Bot de soporte, Asistente de investigación",
     "serviceAgentBadge": "Agente de servicio",
-    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de quien lo creó, por lo que todos los que lo usan ven resultados de lo que esa persona puede leer.",
+    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de la cuenta de servicio a la que está vinculado, o con el de quien lo creó si no está vinculado, por lo que todos los que lo usan ven los mismos resultados.",
     "convertToServiceAgentTooltip": "Permanente: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con el acceso de quien lo creó. No se puede deshacer.",
     "convertToServiceAgentTooltipNewAgent": "Crea este agente como agente de servicio: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con tu acceso.",
     "convertToServiceAgentTooltipNoOrg": "Permanente: conjuntos de herramientas a nivel de agente y búsqueda de conocimiento con el acceso de quien lo creó. Use el botón Compartir para controlar quién puede acceder. No se puede deshacer.",
@@ -6298,6 +6322,8 @@
     "notAuthenticatedReason": "no autenticado",
     "manageAgentCredentialsTooltip": "Administrar credenciales del agente para este conjunto de herramientas",
     "setAgentCredentialsTooltip": "Establecer credenciales del agente para este conjunto de herramientas",
+    "setAgentMcpCredentialsTooltip": "Establecer credenciales del agente para este servidor MCP",
+    "manageAgentMcpCredentialsTooltip": "Administrar credenciales del agente para este servidor MCP",
     "notConfiguredTooltip": "No configurado (solo listado del registro)",
     "configureToolsetTooltip": "Configurar conjunto de herramientas",
     "authenticateToolsetTooltip": "Autenticar este conjunto de herramientas",
@@ -7940,7 +7966,7 @@
       },
       "notInstalledHow": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. No es un ajuste: quien administra tu servidor de PipesHub lo instala con {{command}} y después se puede elegir aquí.",
       "notInstalledClaudeCode": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. Necesita Claude Code {{version}}, compilado a partir de tu propio binario de claude: consulta {{command}}.",
-      "runsOffAdmin": "Los motores de código están desactivados en este servidor. Define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
+      "runsOffAdmin": "Los motores de código están desactivados en este servidor. En Docker Compose, ejecuta ./install.sh --enable-engines. Si no, define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
       "runsOffMember": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "isolation": {
         "required": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor —",
@@ -8379,6 +8405,7 @@
   },
   "memoryChip": {
     "saved": "Guardado en tus recuerdos",
+    "waiting": "Pendiente de tu revisión",
     "review": "Revisar"
   },
   "activityPanel": {

@@ -3085,7 +3085,8 @@
         "aiAccounts": "AI 계정",
         "schedules": "스케줄",
         "memories": "메모리",
-        "aiSettings": "AI 설정"
+        "aiSettings": "AI 설정",
+        "agentActivity": "에이전트 활동"
       }
     },
     "actions": {
@@ -6089,6 +6090,29 @@
         "write": "먼저 사용자에게 확인",
         "destructive": "에이전트의 액션 규칙에서 허용하지 않으면 차단"
       }
+    },
+    "agentActivity": {
+      "title": "에이전트 활동",
+      "subtitle": "이 워크스페이스에서 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행된 호출이며 최신 순으로 표시됩니다. 성공한 읽기 호출은 분 단위로 묶입니다. 로그인한 대시보드에서 수행된 호출은 기록되지 않으며, 항목은 30일 동안 보관됩니다.",
+      "filterKind": "토큰 유형",
+      "filterStatus": "상태",
+      "allKinds": "모든 토큰 유형",
+      "allStatuses": "모든 상태",
+      "kindPat": "개인 액세스 토큰",
+      "kindOauth": "OAuth 앱",
+      "kindDelegated": "서비스 토큰",
+      "columnUser": "사용자",
+      "columnToken": "토큰",
+      "columnRequest": "요청",
+      "columnStatus": "상태",
+      "columnTime": "시간",
+      "scopeDenied": "범위 없음",
+      "rolledUp": "호출 {{calls}}회",
+      "loadMore": "더 불러오기",
+      "retry": "다시 시도",
+      "loadError": "에이전트 활동을 불러올 수 없습니다.",
+      "emptyTitle": "아직 호출이 없습니다",
+      "emptyDescription": "액세스 토큰으로 수행된 호출이 여기에 표시됩니다."
     }
   },
   "filePreview": {
@@ -6120,7 +6144,7 @@
     "createdBy": "작성자",
     "agentNamePlaceholder": "예: 지원 봇",
     "serviceAgentBadge": "서비스 에이전트",
-    "serviceAgentBadgeTooltip": "이 서비스 에이전트는 자체 툴셋 자격 증명을 사용합니다. 지식 검색은 만든 사람의 접근 권한으로 이루어지므로, 사용하는 모든 사람이 만든 사람이 읽을 수 있는 범위의 결과를 보게 됩니다.",
+    "serviceAgentBadgeTooltip": "이 서비스 에이전트는 자체 툴셋 자격 증명을 사용합니다. 지식 검색은 연결된 서비스 계정의 접근 권한으로, 연결된 계정이 없으면 만든 사람의 접근 권한으로 이루어지므로, 사용하는 모든 사람이 같은 결과를 보게 됩니다.",
     "convertToServiceAgentTooltip": "영구적: 에이전트 수준 툴셋, 조직 전체에 공유, 지식 검색은 만든 사람의 접근 권한으로 수행됩니다. 되돌릴 수 없습니다.",
     "convertToServiceAgentTooltipNewAgent": "이 에이전트를 서비스 에이전트로 만듭니다: 에이전트 수준 툴셋, 조직 전체에 공유, 지식 검색은 본인의 접근 권한으로 수행됩니다.",
     "convertToServiceAgentTooltipNoOrg": "영구적: 에이전트 수준 툴셋, 지식 검색은 만든 사람의 접근 권한으로 수행됩니다. 접근 권한은 공유 버튼으로 관리하세요. 되돌릴 수 없습니다.",
@@ -6320,6 +6344,8 @@
     "notAuthenticatedReason": "미인증",
     "manageAgentCredentialsTooltip": "이 툴셋의 에이전트 자격 증명 관리",
     "setAgentCredentialsTooltip": "이 툴셋의 에이전트 자격 증명 설정",
+    "setAgentMcpCredentialsTooltip": "이 MCP 서버의 에이전트 자격 증명 설정",
+    "manageAgentMcpCredentialsTooltip": "이 MCP 서버의 에이전트 자격 증명 관리",
     "notConfiguredTooltip": "구성되지 않음(레지스트리 목록만 표시)",
     "configureToolsetTooltip": "툴셋 구성",
     "authenticateToolsetTooltip": "이 툴셋 인증",
@@ -7791,7 +7817,7 @@
       },
       "notInstalledHow": "이 서버에 {{engine}}이(가) 설치되어 있지 않아 아직 선택할 수 없습니다. 설정 항목이 아닙니다. PipesHub 서버를 운영하는 담당자가 {{command}}(으)로 설치하면 여기에서 선택할 수 있습니다.",
       "notInstalledClaudeCode": "{{engine}}이(가) 이 서버에 설치되어 있지 않아 아직 선택할 수 없습니다. 직접 보유한 claude 바이너리로 빌드한 Claude Code {{version}}이(가) 필요합니다. {{command}}를 참고하세요.",
-      "runsOffAdmin": "이 서버에서 코딩 엔진이 꺼져 있습니다. HARNESS_ENGINE_RUNS=true로 설정하고 (.env) 다시 시작하세요.",
+      "runsOffAdmin": "이 서버에서 코딩 엔진이 꺼져 있습니다. Docker Compose에서는 ./install.sh --enable-engines를 실행하세요. 또는 HARNESS_ENGINE_RUNS=true로 설정하고 (.env) 다시 시작하세요.",
       "runsOffMember": "이 서버에는 아직 코딩 엔진이 설정되지 않았습니다. 관리자에게 문의하세요.",
       "isolation": {
         "required": "코딩 엔진을 사용하려면 이 서버에 gVisor 샌드박스 런타임이 필요합니다 —",
@@ -8228,6 +8254,7 @@
   },
   "memoryChip": {
     "saved": "기억에 저장됨",
+    "waiting": "검토 대기 중",
     "review": "검토"
   },
   "activityPanel": {
