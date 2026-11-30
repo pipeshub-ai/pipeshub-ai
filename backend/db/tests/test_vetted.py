@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -38,6 +40,9 @@ FNS = vetted.load_all([CORE, RETRIEVAL, PLATFORM, IDENTITY, FIXTURE])
 FNS.update(vetted.load_all([GRAPH, KG]))
 ALL = [f for f in FNS.values() if f.schema not in ("graph", "kg")]
 IDS = [f.qualified for f in ALL]
+# the catalog agreement check also reads the manifests of the build's own extra locations, which a database it migrated holds
+# (none in a core build); the generated suite above stays on the core and fixture functions
+FNS.update(vetted.load_all(vetted.manifest_files()))
 DB_NAME = "t_vetted"
 
 SCHEMA_SQL = f"""
@@ -816,6 +821,23 @@ def test_an_extending_entry_must_keep_the_frozen_shape(tmp_path):
         write(**kw)
         with pytest.raises(vetted.ManifestError, match=why):
             vetted.load_all([CORE, ext])
+
+
+def test_the_catalog_checks_read_the_manifests_of_the_builds_extra_locations(tmp_path):
+    """FNS, what the catalog checks compare a migrated database with, takes the manifest of every extra location the edition file
+    lists (a build's database holds those functions too); FNS is built at import, so a fresh interpreter reads it."""
+    loc = tmp_path / "loc"
+    (loc / "vetted").mkdir(parents=True)
+    (loc / "vetted" / "manifest.yaml").write_text(yaml.safe_dump({"functions": [{
+        "name": "kernel.org_parent_ids", "class": "read", "scope": "helper", "extends": True, "returns": "text[]", "body": "RETURN '{}';",
+        "args": [{"name": "p_org", "type": "text"}]}]}))
+    edition = tmp_path / "edition.py"
+    edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(loc)]!r}\n")
+    probe = "from db.tests import test_vetted as t; print(t.FNS['kernel.org_parent_ids(text)'].source)"
+    r = subprocess.run([sys.executable, "-c", probe], cwd=BACKEND, capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(BACKEND), "PIPESHUB_EDITION_FILE": str(edition)})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == str(loc / "vetted" / "manifest.yaml")
 
 
 def test_the_lint_reads_generated_function_files():

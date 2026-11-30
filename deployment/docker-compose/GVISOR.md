@@ -21,7 +21,12 @@ reloads Docker, so `--yes` alone never does it:
 
 ```bash
 ./install.sh --install-gvisor        # or PIPESHUB_GVISOR=install ./install.sh
+./install.sh --enable-engines        # gVisor and everything else coding engines need
 ```
+
+`--enable-engines` also installs `bzip2` and `tar`, which unpack gVisor's download, with the system package manager
+when they are missing, or stops and names them. On Docker Desktop, WSL, rootless Docker or a remote daemon it says in
+one line why gVisor was not installed.
 
 The installer downloads a pinned gVisor release, checks its SHA-512, installs `runsc` and its containerd shim,
 registers the runtime with its own syscall filter (`--oci-seccomp`, see [Syscall filter](#syscall-filter)) and reloads

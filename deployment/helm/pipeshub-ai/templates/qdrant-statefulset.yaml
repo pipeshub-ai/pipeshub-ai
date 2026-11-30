@@ -1,3 +1,5 @@
+{{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
+{{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -108,6 +110,38 @@ spec:
       topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      initContainers:
+        # Refuses a Qdrant release this pod's volume cannot be opened with and records the one about to open it
+        # (files/qdrant-storage-guard.sh; README "Upgrading Qdrant").
+        - name: qdrant-storage-guard
+          image: {{ include "pipeshub-ai.image" (dict "image" .Values.qdrant.image "global" .Values.global) | quote }}
+          imagePullPolicy: {{ .Values.qdrant.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              {{- .Files.Get "files/qdrant-storage-guard.sh" | nindent 14 }}
+          {{- $unmarked := ((.Values.qdrant).storageGuard).unmarkedVersion }}
+          {{- $storagePath := index (.Values.qdrant.env | default dict) "QDRANT__STORAGE__STORAGE_PATH" }}
+          {{- if or $unmarked $storagePath }}
+          env:
+            {{- with $unmarked }}
+            - name: PIPESHUB_QDRANT_STORAGE_VERSION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $storagePath }}
+            # The directory Qdrant opens (qdrant.env), so the guard checks the storage Qdrant will read.
+            - name: QDRANT__STORAGE__STORAGE_PATH
+              value: {{ . | quote }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - name: storage
+              mountPath: /qdrant/storage
+          resources:
+            {{- toYaml .Values.qdrant.resources | nindent 12 }}
+          securityContext:
+            {{- include "pipeshub-ai.qdrantSecurityContext" . | nindent 12 }}
       containers:
         - name: qdrant
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.qdrant.image "global" .Values.global) | quote }}
@@ -171,10 +205,17 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 5
+          # Ready while /readyz answers 200, as an httpGet would; the guard's --record-opened also records that the
+          # release finished opening the volume, which the next minor's guard requires (README "Upgrading Qdrant").
           readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  {{- .Files.Get "files/qdrant-storage-guard.sh" | nindent 18 }}
+                - qdrant-storage-guard
+                - --record-opened
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 5
@@ -182,7 +223,7 @@ spec:
           resources:
             {{- toYaml .Values.qdrant.resources | nindent 12 }}
           securityContext:
-            {{- include "pipeshub-ai.qdrantSecurityContext" . | nindent 12 }}
+            {{- include "pipeshub-ai.qdrantContainerSecurityContext" . | nindent 12 }}
       {{- with .Values.qdrant.nodeSelector }}
       {{- $selector := include "pipeshub-ai.compactMap" . }}
       {{- if $selector }}
