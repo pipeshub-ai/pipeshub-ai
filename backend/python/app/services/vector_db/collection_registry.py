@@ -250,7 +250,7 @@ class CollectionRegistry:
         self._index_retry = _IndexRetryBackoff()
         self._index_retries: dict[str, asyncio.Task[None]] = {}
         # One payload-index ensure per collection at a time: callers that arrive while it runs wait for its outcome.
-        self._index_ensures: dict[str, _IndexEnsureRun] = {}
+        self._index_ensures: dict[tuple[str, asyncio.AbstractEventLoop], _IndexEnsureRun] = {}
 
     @property
     def strategy(self) -> CollectionStrategy:
@@ -573,22 +573,26 @@ class CollectionRegistry:
         # A run joins only callers that see the collection as the run did: after a drop or recreate (the observation
         # generation moved) a caller starts its own, so it never adopts the outcome of a collection that is gone.
         generation = self._indexed.generation(name)
-        run = self._index_ensures.get(name)
+        # Keyed with the loop too: a task is awaited only on its own loop, so each loop has its own run to join.
         loop = asyncio.get_running_loop()
-        if run is None or run.generation != generation or run.loop is not loop:  # a task is awaited only on its own loop
+        key = (name, loop)
+        run = self._index_ensures.get(key)
+        if run is None or run.generation != generation:
             run = _IndexEnsureRun(generation=generation, memory=memory, loop=loop)
             run.task = spawn_in_request(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
-            self._index_ensures[name] = run
-            run.task.add_done_callback(lambda done: self._forget_index_ensure(name, run, done))
+            self._index_ensures[key] = run
+            run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
         elif run.memory is None:
             # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it.
             run.memory = memory
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
 
-    def _forget_index_ensure(self, name: str, run: "_IndexEnsureRun", task: "asyncio.Task[None]") -> None:
-        if self._index_ensures.get(name) is run:
-            del self._index_ensures[name]
+    def _forget_index_ensure(
+        self, key: tuple[str, asyncio.AbstractEventLoop], run: "_IndexEnsureRun", task: "asyncio.Task[None]"
+    ) -> None:
+        if self._index_ensures.get(key) is run:
+            del self._index_ensures[key]
         if not task.cancelled():
             task.exception()  # read, so a run nobody awaits any more does not log "never retrieved"
 

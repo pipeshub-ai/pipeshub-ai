@@ -210,3 +210,28 @@ async def test_a_caller_on_another_event_loop_does_not_await_this_loops_run() ->
     await asyncio.get_running_loop().run_in_executor(None, thread.join)
     await first
     assert errors == []
+
+
+async def test_callers_on_each_loop_join_that_loops_run_however_the_loops_interleave() -> None:
+    """Two loops make two runs (one schema read each); a later caller on the first loop joins its run, not a third."""
+    import threading
+
+    store = _network(_Store(indexed=ALL), delay=0.1)
+    registry, _ = _registry(store)
+    first = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    await asyncio.sleep(0.02)
+    started = threading.Event()
+
+    async def other() -> None:
+        run = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+        started.set()
+        await run
+
+    thread = threading.Thread(target=lambda: asyncio.run(other()))
+    thread.start()
+    await asyncio.get_running_loop().run_in_executor(None, started.wait)
+    await asyncio.sleep(0.02)
+    again = asyncio.ensure_future(registry._ensure_payload_indexes("records"))  # first loop, run still pending
+    await asyncio.gather(first, again)
+    await asyncio.get_running_loop().run_in_executor(None, thread.join)
+    assert store.vdb.existing_payload_indexes.await_count == 2
