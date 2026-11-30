@@ -22,6 +22,8 @@ import {
   componentCipherKey,
   ComponentDocument,
   componentKey,
+  componentPreviousKey,
+  openComponentDocument,
 } from '../../domain/component-keys';
 import {
   HARNESS_CREDENTIAL_ROLES,
@@ -174,6 +176,62 @@ export const componentDocumentPath = (
     ? configPaths.agentHarness.componentEgressProxy
     : configPaths.agentHarness.componentSandboxBroker;
 
+/**
+ * A component's document, sealed under that component's key, with the key ring of ADR-KEY-01 for its rotation
+ * (ADR-KEY-02, "Rotating a component key"): the current key writes, a previous key only reads. A value only the
+ * previous key opens is Node's own output under the old key, so it reads as absent (`openedWith: 'previous'`) and the
+ * next write re-seals it whole under the current key. A value neither key opens is refused
+ * (`ComponentDocumentForeignKey`), never overwritten: in a roll, a replica still on the old key must not take the
+ * document back from one already on the new key. A store that cannot be read throws as it is.
+ */
+export class ComponentDocumentStore implements ConfigDocumentStore<ComponentDocument> {
+  private readonly cipher: EncryptionService;
+  private readonly path: string;
+
+  constructor(
+    private readonly store: ConfigKeyValueStore,
+    private readonly component: SandboxPlaneComponent,
+    key: string,
+    previousKey: string | null,
+  ) {
+    this.cipher = EncryptionService.withRing('aes-256-gcm', [
+      componentCipherKey(component, key),
+      ...(previousKey !== null
+        ? [componentCipherKey(component, previousKey)]
+        : []),
+    ]);
+    this.path = componentDocumentPath(component);
+  }
+
+  async read(): Promise<ConfigDocument<ComponentDocument>> {
+    const stored = await this.store.get<string>(this.path);
+    if (typeof stored !== 'string' || stored.length === 0) {
+      return { value: null, revision: null };
+    }
+    const opened = openComponentDocument(
+      this.cipher,
+      storedCiphertext(stored),
+      this.component,
+      this.path,
+    );
+    if (!opened.current) {
+      return { value: null, revision: stored, openedWith: 'previous' };
+    }
+    return {
+      value: componentDocumentSchema.parse(JSON.parse(opened.plaintext)),
+      revision: stored,
+    };
+  }
+
+  replace(expected: string | null, value: ComponentDocument): Promise<boolean> {
+    return this.store.compareAndSet<string>(
+      this.path,
+      expected,
+      this.cipher.encrypt(JSON.stringify(componentDocumentSchema.parse(value))),
+    );
+  }
+}
+
 export function createComponentDocumentStores(
   store: ConfigKeyValueStore,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -185,15 +243,14 @@ export function createComponentDocumentStores(
     SANDBOX_PLANE_COMPONENTS,
   ) as SandboxPlaneComponent[]) {
     const key = componentKey(component, env);
+    // Read before the skip: a previous key set without a current one is a mistake to refuse, not a component to drop.
+    const previous = componentPreviousKey(component, env);
     if (key === null) continue;
-    stores[component] = new EncryptedConfigDocumentStore(
+    stores[component] = new ComponentDocumentStore(
       store,
-      EncryptionService.withKey(
-        'aes-256-gcm',
-        componentCipherKey(component, key),
-      ),
-      componentDocumentPath(component),
-      componentDocumentSchema,
+      component,
+      key,
+      previous,
     );
   }
   return stores;

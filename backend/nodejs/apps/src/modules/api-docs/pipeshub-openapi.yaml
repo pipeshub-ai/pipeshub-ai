@@ -21452,7 +21452,10 @@ components:
           additionalProperties: true
           description: >-
             What the last run did, in the connector's own terms. Any connector: stopReason start_not_recorded when the run
-            did not start because its start could not be saved. For a Web connector: pagesSaved (written this run),
+            did not start because its start could not be saved, and graph_busy when it failed because a write timed
+            out, or kept colliding with other writers, past its retries. The write is the graph store's, except on
+            PostgreSQL, where a timeout of another store on the same database (the key-value store) counts too. The
+            next sync tries again. For a Web connector: pagesSaved (written this run),
             pagesStored (kept after it, which Maximum pages caps), pagesVisited, failed, failedByStatus, robotsSkipped, noindexSkipped, skippedMaxPages,
             deferred, pruned, sitemapUrls, stopReason (max_pages, time_limit, stalled, rate_limited or null) and resumed.
         actionItems:
@@ -89653,7 +89656,8 @@ paths:
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
         memory deleted since admission is left out; a run in a shared conversation is never
-        served personal memory.
+        served personal memory. `proposed` lists what the run's turn has proposed so far, from
+        any of its runs, which a later pass is shown as known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -89681,6 +89685,17 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                  proposed:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [memoryId, scope, kind, content]
+                      properties:
+                        memoryId: { type: string }
+                        scope: { type: string, enum: [user, session, agent] }
+                        kind: { type: string, enum: [fact, preference] }
+                        content: { type: string }
         '400': { description: Invalid request }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '404': { description: Run not found in the token tenant }

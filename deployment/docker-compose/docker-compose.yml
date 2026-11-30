@@ -234,6 +234,9 @@ services:
       # ADR-KEY-02: the sandbox-plane components' own keys; Node seals each one's document under its key.
       - EGRESS_PROXY_COMPONENT_KEY=${EGRESS_PROXY_COMPONENT_KEY:-}
       - SANDBOX_BROKER_COMPONENT_KEY=${SANDBOX_BROKER_COMPONENT_KEY:-}
+      # Only while a component key is rotated (runbooks.md, "Rotating a component key"): the key it replaced.
+      - EGRESS_PROXY_COMPONENT_KEY_PREVIOUS=${EGRESS_PROXY_COMPONENT_KEY_PREVIOUS:-}
+      - SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS=${SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS:-}
       - JWT_SECRET=${JWT_SECRET:-}
       - SCOPED_JWT_SECRET=${SCOPED_JWT_SECRET:-}
       - COOKIE_SECRET=${COOKIE_SECRET:-}
@@ -565,6 +568,11 @@ services:
       # indexing event loop. Empty derives it from the CPU limit (1 on a
       # 4-CPU host, at most 4); 0 parses in threads instead.
       - PARSE_POOL_WORKERS=${PARSE_POOL_WORKERS:-}
+      # Where a large download is written while it arrives (empty: /data/pipeshub/indexing-spool), the size
+      # from which it is, and the most spool bytes held at once (empty: derived from the free space).
+      - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
+      - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
+      - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
@@ -1160,14 +1168,120 @@ services:
 
   qdrant:
     <<: *hardened
-    image: qdrant/qdrant:v1.15.5
+    # Docker's default seccomp profile refuses the io_uring syscalls (EPERM), and Qdrant's
+    # io_uring: auto then falls back to mmap reads without a log line. This profile is Docker's
+    # default (moby/profiles a0fa708) plus io_uring_setup/enter/register, for Qdrant only:
+    # docs/deployment/vector-db-sizing.md#disk-and-io_uring.
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp/qdrant-io-uring.json
+    image: qdrant/qdrant:v1.20.2
     stop_grace_period: 120s
     # The image's entrypoint.sh, as PID 1, exits as soon as it has passed SIGTERM on, and its exit kills qdrant
     # mid-shutdown (exit 143). Under the init, qdrant finishes its own shutdown and exits 0 (R44-STOP).
     init: true
-    command: ["./qdrant"]
     restart: always
+    # Refuses a Qdrant release this volume cannot be opened with, and records the one that opens it
+    # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh).
+    command:
+      - bash
+      - -c
+      - |
+        set -eu
+        storage="$${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
+        marker="$$storage/.pipeshub-qdrant-version"
+        opened="$$storage/.pipeshub-qdrant-opened"
+        say() { echo "qdrant-storage-guard: $$*" >&2; }
+        refuse() {
+          say "$$1"
+          say "Nothing was started and the volume is unchanged."
+          exit 78
+        }
+        step_hint() {
+          refuse "$$1 Upgrade the storage one minor release at a time: ./install.sh --upgrade on Docker Compose (a hot-reload stack: \"Qdrant storage upgrades\" in deployment/docker-compose/ADVANCED_DEPLOYMENT.md), or the steps in \"Upgrading Qdrant\" in the Helm chart README."
+        }
+        is_release() {
+          case "$$1" in
+            "" | *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+            *.*) return 0 ;;
+          esac
+          return 1
+        }
+        major() { echo "$${1%%.*}"; }
+        minor() {
+          rest="$${1#*.}"
+          echo "$${rest%%.*}"
+        }
+        patch() {
+          rest="$${1#*.}"
+          case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
+        }
+        first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
+        record_opened() {
+          command -v bash >/dev/null 2>&1 || return 1
+          bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+          [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
+          started="$$(first_line "$$marker")"
+          [ -n "$$started" ] && [ "$$(first_line "$$opened")" != "$$started" ] || return 0
+          printf '%s\n' "$$started" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
+        }
+        if [ "$${1:-}" = "--record-opened" ]; then
+          record_opened
+          exit
+        fi
+        has_collections() {
+          [ -d "$$storage/collections" ] && [ -n "$$(ls -A "$$storage/collections" 2>/dev/null)" ]
+        }
+        image="$$(./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+        is_release "$$image" || refuse "./qdrant --version did not name a Qdrant release."
+        recorded=""
+        finished=true
+        if [ -f "$$marker" ]; then
+          recorded="$$(first_line "$$marker")"
+          [ "$$(first_line "$$opened")" = "$$recorded" ] || finished=false
+          is_release "$$recorded" || refuse "$$marker holds '$$recorded', which is not a Qdrant release. Write the release that last opened this volume into it (for example 1.20.2)."
+        elif has_collections; then
+          if [ -n "$${PIPESHUB_QDRANT_STORAGE_VERSION:-}" ]; then
+            recorded="$$PIPESHUB_QDRANT_STORAGE_VERSION"
+            is_release "$$recorded" || refuse "PIPESHUB_QDRANT_STORAGE_VERSION='$$recorded' is not a Qdrant release (for example 1.19.2)."
+          elif [ "$$(major "$$image")" -ne 1 ] || [ "$$(minor "$$image")" -gt 16 ]; then
+            step_hint "This volume has collections but no $$marker, so it was last opened by a release before the marker: Qdrant 1.15 as PipesHub shipped it, which Qdrant $$image cannot open. If you know a later release opened it, set PIPESHUB_QDRANT_STORAGE_VERSION to that release."
+          fi
+        fi
+        if [ -n "$$recorded" ] && has_collections; then
+          if [ "$$(major "$$recorded")" -ne "$$(major "$$image")" ]; then
+            refuse "Qdrant $$recorded last opened this volume and this image is Qdrant $$image: a different major release. Follow Qdrant's upgrade notes for it."
+          fi
+          if [ "$$(minor "$$recorded")" -gt "$$(minor "$$image")" ] || {
+            [ "$$(minor "$$recorded")" -eq "$$(minor "$$image")" ] && [ -n "$$(patch "$$recorded")" ] && [ -n "$$(patch "$$image")" ] &&
+              [ "$$(patch "$$recorded")" -gt "$$(patch "$$image")" ]
+          }; then
+            refuse "Qdrant $$recorded last opened this volume; this image is Qdrant $$image, an older release, and Qdrant cannot downgrade its storage. Start Qdrant $$recorded or newer: the Compose file or chart values in use are older than the storage."
+          fi
+          if [ "$$(( $$(minor "$$image") - $$(minor "$$recorded") ))" -gt 1 ]; then
+            step_hint "Qdrant $$recorded last opened this volume; Qdrant $$image is more than one minor release newer, and Qdrant migrates storage one minor release at a time."
+          fi
+          if [ "$$(minor "$$image")" -gt "$$(minor "$$recorded")" ] && ! "$$finished"; then
+            refuse "Qdrant $$recorded started on this volume but never finished opening it (the last release that did: $$(first_line "$$opened" | grep . || echo none recorded)), so its migration may be incomplete and Qdrant $$image must not open it yet. Start Qdrant $$recorded again until it is ready, then upgrade."
+          fi
+        fi
+        mkdir -p "$$storage"
+        { printf '%s\n' "$$image" >"$$marker.tmp" && mv -f "$$marker.tmp" "$$marker"; } || refuse "Could not write $$marker."
+        say "volume last opened by $${recorded:-no recorded release}; starting Qdrant $$image."
+        [ "$$#" -gt 0 ] || exit 0
+        qdrant_pid=$$$$
+        (
+          while kill -0 "$$qdrant_pid" 2>/dev/null; do
+            record_opened && exit 0
+            sleep "$${PIPESHUB_QDRANT_OPENED_POLL_SECS:-5}"
+          done
+        ) </dev/null >/dev/null 2>&1 &
+        exec "$$@"
+      - qdrant-storage-guard
+      - ./qdrant
     environment:
+      - PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}
       - QDRANT__STORAGE__ON_DISK_PAYLOAD=true
       # Empty (an .env from before SEC-D-06): no API key, as before (compatibility); a hardened app refuses it.
       - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:-}
@@ -1175,6 +1289,9 @@ services:
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__SERVICE__HTTP_PORT=6333
       - QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS=4
+      # Qdrant 1.19+ reads cold (on-disk) structures with io_uring; older images ignore the key.
+      # auto (also when QDRANT_IO_URING is unset or blank: the :- default) or disabled; any other value stops Qdrant 1.20.
+      - QDRANT__STORAGE__PERFORMANCE__IO_URING=${QDRANT_IO_URING:-auto}
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
       - QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=20000
