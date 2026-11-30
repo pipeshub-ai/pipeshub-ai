@@ -51,15 +51,10 @@ async def test_the_partitions_read_the_cold_tables_only_through_the_tier_and_wri
 
 
 # A table read whole while a unit runs costs the repo, once per unit: quadratic. Memos built once per build (namespaces, the
-# C# usings, the C include graph) read whole tables too, but once, so what is held to account is that the count does not
-# grow with the number of units. Known to grow: the Rust impl-name index, built from every row by each unit's builder
-# (edge_builder.py `_ImplNames.of`); strict, so fixing it turns this into a failure that says to remove the mark.
-KNOWN_PER_UNIT = {"rust": "_ImplNames.of walks every row once per unit"}
-
-
+# C# usings, the C include graph, the Rust impl-name index) read whole tables too, but once, so what is held to account is
+# that the count does not grow with the number of units.
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", [pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=KNOWN_PER_UNIT[f]))
-                                    if f in KNOWN_PER_UNIT else f for f in FAMILIES])
+@pytest.mark.parametrize("family", FAMILIES)
 async def test_no_table_is_read_whole_once_per_unit(family, tmp_path) -> None:
     files = GENERATORS[family](random.Random(7710))
     (tmp_path / "many").mkdir()

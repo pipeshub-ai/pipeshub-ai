@@ -378,24 +378,61 @@ class _ImplNames:
 
     @classmethod
     def of(cls, index: SymbolIndex) -> _ImplNames:
-        out, wanted = cls({}, {}, {}), {}
-        for block_id in sorted(index.rows):
-            row = index.rows[block_id]
-            family = index.family_by_block[block_id] or lang_family(None, row.file_path)
-            if family not in wanted:
-                wanted[family] = rules_for(family).impl_blocks_name_their_type
-            if not wanted[family]:
-                continue
-            if row.name and row.kind == "impl":
-                out.impls.setdefault(row.name, []).append(block_id)
-            elif row.name and block_id in index.type_blocks:
-                out.types.setdefault(row.name, []).append(block_id)
-            for fact in row.pending_edges:
-                local, name = fact.get("localName"), fact.get("toName")
-                if fact.get("relation") == RecordRelations.IMPORTS.value and local and name and local != name:
-                    out.links.setdefault(name, set()).add(local)
-                    out.links.setdefault(local, set()).add(name)
+        """Read from every row (an in-memory index holds every fact), or, for a spilled index, from what a unit holds: the repo's
+        impls and types by name are read from the rows once per build, and each unit adds the links its own facts (pinned beside
+        its rows) and any resident ones (a node projected before facts moved out of the rows) hold."""
+        pinned = getattr(index.rows, "_pinned", None)
+        if pinned is None:
+            out, wanted = cls({}, {}, {}), {}
+            for block_id in sorted(index.rows):
+                row = index.rows[block_id]
+                if out._wanted(index, block_id, row, wanted):
+                    out._add(index, block_id, row)
+                    out._link(cls._links_of(row))
+            return out
+        built = index.__dict__.get("_impl_names_static")
+        if built is None:
+            static, wanted, resident = cls({}, {}, {}), {}, {}
+            for block_id in sorted(index.rows):
+                row = index.rows[block_id]
+                if static._wanted(index, block_id, row, wanted):
+                    static._add(index, block_id, row)
+                    if pairs := cls._links_of(row):
+                        resident[block_id] = pairs
+            built = index.__dict__["_impl_names_static"] = (static, wanted, resident)
+        static, wanted, resident = built
+        out = cls(static.impls, static.types, {})
+        for block_id, pairs in resident.items():
+            if block_id not in pinned:
+                out._link(pairs)
+        for block_id, row in pinned.items():
+            if out._wanted(index, block_id, row, wanted):
+                out._link(cls._links_of(row))
         return out
+
+    @staticmethod
+    def _links_of(row: BlockRow) -> list[tuple[str, str]]:
+        return [(name, local) for fact in row.pending_edges
+                if fact.get("relation") == RecordRelations.IMPORTS.value
+                and (local := fact.get("localName")) and (name := fact.get("toName")) and local != name]
+
+    @staticmethod
+    def _wanted(index: SymbolIndex, block_id: str, row: BlockRow, wanted: dict) -> bool:
+        family = index.family_by_block[block_id] or lang_family(None, row.file_path)
+        if family not in wanted:
+            wanted[family] = rules_for(family).impl_blocks_name_their_type
+        return wanted[family]
+
+    def _add(self, index: SymbolIndex, block_id: str, row: BlockRow) -> None:
+        if row.name and row.kind == "impl":
+            self.impls.setdefault(row.name, []).append(block_id)
+        elif row.name and block_id in index.type_blocks:
+            self.types.setdefault(row.name, []).append(block_id)
+
+    def _link(self, pairs: list[tuple[str, str]]) -> None:
+        for name, local in pairs:
+            self.links.setdefault(name, set()).add(local)
+            self.links.setdefault(local, set()).add(name)
 
     def group(self, name: str) -> set[str]:
         """*name* and every name a chain of `use ... as` links to it."""
