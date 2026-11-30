@@ -95,7 +95,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.chat_attachments import presentations
+from app.services.chat_attachments import documents, presentations
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
     AttachmentEraser,
@@ -367,21 +367,6 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     from app.modules.parsers.text_decoding import decode_text
     parser = MarkdownItParser()
     return await parser.parse_to_blocks(decode_text(file_content).strip())
-
-
-async def _build_docx_blocks(
-    file_content: bytes,
-    file_name: str,
-    config_service: ConfigurationService,
-) -> BlocksContainer:
-    """Parse a DOCX file into blocks via in-process Docling (same path as FileContentParser)."""
-    from app.modules.parsers.pdf.docling_processor import DoclingProcessor
-
-    processor = DoclingProcessor(logger=logger, config=config_service)
-    stem = Path(file_name).stem if file_name else "document"
-    doc_name = file_name if file_name.lower().endswith(".docx") else f"{stem}.docx"
-    doc = await processor.parse_document(doc_name, file_content)
-    return await processor.create_blocks(doc)
 
 
 async def _build_excel_blocks(
@@ -912,11 +897,16 @@ async def _upload_chat_attachments(
                     status_code=413,
                     detail="These attachments are too large to upload together. Attach fewer or smaller files.",
                 )
+            # Before the bytes are stored: a file that will never be read costs no write and no purge.
             if is_presentation:
-                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
                 try:
                     presentations.preflight(file_binary, item.fileName, record_id=record_id)
                 except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+            elif is_docx:
+                try:
+                    documents.preflight(file_binary, item.fileName, record_id=record_id)
+                except documents.DocumentAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
             saving = spawn_in_request(blob_storage.save_binary_to_storage(
@@ -975,12 +965,13 @@ async def _upload_chat_attachments(
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
-                    block_containers = await _build_docx_blocks(file_binary, item.fileName, config_service)
-                    parsed_blocks_by_record[record_id] = block_containers
-                    parse_mode = "docling"
-                except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
-                    raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "docx"))
+                    block_containers = await documents.read_document(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except documents.DocumentAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "docling"
             elif is_spreadsheet:
                 try:
                     block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)

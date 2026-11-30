@@ -420,8 +420,11 @@ async def test_an_xlsx_parse_worker_that_overran_or_died_is_too_heavy_not_unread
 @pytest.mark.asyncio
 async def test_upload_docx_dispatches_to_docling():
     from app.api.routes.chatbot import upload_chat_attachments
+    from app.modules.parsers.chat_docling import docx_to_blocks
+    from app.services.chat_attachments import documents
+    from tests.unit.modules.parsers.real_files.samples import make_docx
 
-    docx_bytes = b"PK\x03\x04fake"
+    docx_bytes = make_docx("Brief", ["A paragraph"])
     payload = {
         "attachments": [
             {
@@ -455,7 +458,7 @@ async def test_upload_docx_dispatches_to_docling():
         "app.api.routes.chatbot.TransformContext",
         MagicMock(side_effect=lambda **_: MagicMock()),
     ), patch(
-        "app.api.routes.chatbot._build_docx_blocks",
+        "app.services.chat_attachments.documents.parse_pool.submit_dedicated",
         new_callable=AsyncMock,
         return_value=fake_blocks,
     ) as mock_docx:
@@ -468,6 +471,9 @@ async def test_upload_docx_dispatches_to_docling():
         out = await upload_chat_attachments(req, gp, AsyncMock())
 
     mock_docx.assert_awaited_once()
+    spec, fn, content, caps = mock_docx.await_args.args
+    assert (spec, fn, content, caps) == (documents._POOL, docx_to_blocks, docx_bytes, documents.CAPS)
+    assert 0 < mock_docx.await_args.kwargs["timeout"] <= 50
     assert out["attachments"][0]["extension"] == "docx"
     assert out["attachments"][0]["parseMode"] == "docling"
     assert out["attachments"][0]["ocrMode"] == "docling"

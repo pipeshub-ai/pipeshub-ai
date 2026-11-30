@@ -1,0 +1,156 @@
+"""A Word document attached to a chat message is read by Docling in a worker of its own pool, under the upload's
+deadline, never in the query service. Before, it ran in a thread of the service with no deadline, and every table in
+it was summarised by an LLM while the upload waited."""
+from __future__ import annotations
+
+import asyncio
+import base64
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.modules.parsers.chat_docling import DocumentRefused
+from app.modules.parsers.parse_pool import ParseWorkerError
+from app.services.chat_attachments import documents
+from tests.support.presentation_decks import text_deck
+from tests.unit.modules.parsers.real_files.samples import make_docx
+
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_ENCRYPTED_DOCX = Path(__file__).resolve().parents[3] / "support" / "encrypted_office" / "encrypted.docx"
+
+
+def _request(content: bytes, name: str = "brief.docx") -> MagicMock:
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [{
+        "fileName": name, "mimeType": DOCX, "size": len(content),
+        "contentBase64": base64.b64encode(content).decode("ascii"),
+    }]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    return req
+
+
+async def _upload(content: bytes, submit: Any, **patches: Any) -> tuple[Any, AsyncMock]:  # noqa: ANN401
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    started = [patch(target, value) for target, value in patches.items()]
+    for each in started:
+        each.start()
+    try:
+        with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+            "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+        ), patch("app.api.routes.chatbot.SinkOrchestrator", return_value=AsyncMock()), patch(
+            "app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock(),
+        ), patch("app.api.routes.chatbot.TransformContext", MagicMock()), patch(
+            "app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock,
+        ), patch("app.services.chat_attachments.documents.parse_pool.submit_dedicated", submit):
+            try:
+                return await upload_chat_attachments(_request(content), graph, AsyncMock()), blob
+            except HTTPException as exc:
+                return exc, blob
+    finally:
+        for each in started:
+            each.stop()
+
+
+def _blocks() -> BlocksContainer:
+    return BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="text")])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (_ENCRYPTED_DOCX.read_bytes(), "is password-protected"),
+        (b"not a zip at all", "isn't a Word (.docx) file"),
+        (text_deck(1), "isn't a Word (.docx) file"),
+    ],
+    ids=["encrypted", "not-a-zip", "a-deck"],
+)
+async def test_a_document_that_will_never_be_read_is_refused_before_anything_is_stored(
+    content: bytes, message: str,
+) -> None:
+    submit = AsyncMock()
+
+    error, blob = await _upload(content, submit)
+
+    assert isinstance(error, HTTPException) and error.status_code == 400
+    assert message in error.detail
+    blob.save_binary_to_storage.assert_not_called()
+    submit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_document_still_being_read_at_the_deadline_is_stopped_and_explained() -> None:
+    stopped = asyncio.Event()
+
+    async def never_finishes(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    error, blob = await _upload(
+        make_docx("H", ["p"]), never_finishes,
+        **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 0.3,
+           "app.services.chat_attachments.documents._PARSE_RESERVE_S": 0.0},
+    )
+
+    assert stopped.is_set()
+    assert error.status_code == 422 and "took too long to read" in error.detail
+    blob.purge_document.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "status", "message"),
+    [
+        (ParseWorkerError("internal", "crashed"), 422, "too large or complex"),
+        (ParseWorkerError("internal", "no_worker"), 503, "documents can't be read on this server right now"),
+        (MemoryError(), 422, "too large or complex"),
+        (DocumentRefused("malformed", cause="ConversionError"), 400, "It may be damaged or password-protected"),
+    ],
+)
+async def test_a_document_the_worker_could_not_read_says_why(raised: BaseException, status: int, message: str) -> None:
+    error, blob = await _upload(make_docx("H", ["p"]), AsyncMock(side_effect=raised))
+
+    assert error.status_code == status and message in error.detail
+    blob.purge_document.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_cannot_get_the_worker_in_time_is_told_the_service_is_busy() -> None:
+    gate = documents._gate()
+    await gate.acquire()
+    submit = AsyncMock()
+    try:
+        error, _ = await _upload(
+            make_docx("H", ["p"]), submit, **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 10.3},
+        )
+    finally:
+        gate.release()
+
+    assert error.status_code == 503 and "other documents are being read" in error.detail
+    submit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_document_is_read_in_the_docling_pool_at_docling_s_charge() -> None:
+    from app.services.resource_governor.kinds import ParseKind
+
+    submit = AsyncMock(return_value=_blocks())
+
+    out, _ = await _upload(make_docx("H", ["p"]), submit)
+
+    assert out["attachments"][0]["parseMode"] == "docling"
+    assert submit.await_args.args[0] == documents._POOL
+    assert documents._POOL.workers == 1
+    assert submit.await_args.kwargs["kind"] is ParseKind.DOCLING_DOCX
