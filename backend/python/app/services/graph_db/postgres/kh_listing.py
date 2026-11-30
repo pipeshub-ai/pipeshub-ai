@@ -50,6 +50,9 @@ HIDDEN_MAX = 100_000        # rows hidden by groups that hide their children tha
 # shortcut: a flatten below a start, or with a depth bound, carries the rows it may list to its statements: past this many it is refused as a view too wide. Upgrade to a
 # statement over the hierarchy if a folder that large must be searched whole.
 SCOPE_MAX = 100_000
+# The rows a depth bound from the connector carries to its statements: past this many each row's own hops are asked instead (``kgl.within_sql``), so a bound over a large
+# connector lists its page rather than reading every row within it first (at 10M records a drive's second level is millions of rows).
+WITHIN_MAX = 10_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
@@ -342,6 +345,7 @@ class KhListingMixin(PgBase):
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
         scope: list[int] | None = None
+        deep: tuple[list[int], list[int], int] | None = None      # a depth bound too wide to carry as rows: each row's way up is part of the conditions
         crumbs: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
@@ -353,12 +357,15 @@ class KhListingMixin(PgBase):
                 opened = await admit([r["id"] for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
                 crumbs = self._kh_browse_scope(app_id, app_doc, start["sk"], trail, opened, set(gated_app_ids))
         elif max_depth < 50:
-            scope = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
+            within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
+            scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
             scope = await self._kh_name_hits(org, app_id, filters, transaction)
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         base, where = where_of(org, app_sk, app_doc, filters, hidden)
+        if deep is not None:
+            where += kgl.within_sql(base, app_id, *deep)
         keys = None
         if scope is not None:
             keys = base.add(scope)
@@ -456,35 +463,40 @@ class KhListingMixin(PgBase):
             out += frontier
         return out
 
-    async def _kh_flat_within(self, org: str, app_id: str, app_sk: int, depth: int, transaction: str | None) -> list[int]:
+    async def _kh_flat_within(self, org: str, app_id: str, app_sk: int, depth: int, transaction: str | None) -> list[int] | tuple[list[int], list[int], int]:
         """The rows within ``depth`` hierarchy hops of the connector, and the records the hierarchy does not place that belong to it or to a group less than ``depth`` hops down
         (Neo4j's and ArangoDB's bound on the flatten of a connector: a placed record counts by its hops, an unplaced one as one below its group). The hops pass through any node,
-        a deleted one too, as Neo4j's walk does (ArangoDB's stops at a deleted one)."""
+        a deleted one too, as Neo4j's walk does (ArangoDB's stops at a deleted one). When they are more than WITHIN_MAX, the levels that fit instead: the rows of the first ``k``
+        levels, those of level ``k`` and the hops left (``kgl.within_sql`` asks each row of the page its way up to level ``k``)."""
         levels: list[list[int]] = [[app_sk]]
         seen = {app_sk}
         groups: list[int] = []
+
+        def wide(k: int) -> tuple[list[int], list[int], int]:
+            # levels[:k + 1] are read whole: the first k levels fit, the rest is too many to carry
+            return sorted({sk for lv in levels[1:k + 1] for sk in lv}), levels[k], depth - k
         for k in range(depth):
             # Read only as many rows as could still fit: a level that fills them is too wide already, unless rows met before took some (then it is read again whole).
-            room = SCOPE_MAX + 1 - len(seen)
+            room = WITHIN_MAX + 1 - len(seen)
             rows = await self._kq(lambda tx, f=levels[-1], n=room: tx.fetch(kgl.HIER_CHILDREN, org, f, n), transaction)
             if len(rows) == room:
-                if len(seen | {r["sk"] for r in rows}) > SCOPE_MAX:
-                    raise KnowledgeHubListingTooLarge
-                rows = await self._kq(lambda tx, f=levels[-1]: tx.fetch(kgl.HIER_CHILDREN, org, f, SCOPE_MAX + 1), transaction)
+                if len(seen | {r["sk"] for r in rows}) > WITHIN_MAX:
+                    return wide(k)
+                rows = await self._kq(lambda tx, f=levels[-1]: tx.fetch(kgl.HIER_CHILDREN, org, f, WITHIN_MAX + 1), transaction)
             fresh = [r for r in rows if r["sk"] not in seen]
+            if len(rows) > WITHIN_MAX or len(seen | {r["sk"] for r in fresh}) > WITHIN_MAX:
+                return wide(k)
             seen |= {r["sk"] for r in fresh}
-            if len(rows) > SCOPE_MAX or len(seen) > SCOPE_MAX:
-                raise KnowledgeHubListingTooLarge
             if k < depth - 1:
                 groups += [r["sk"] for r in fresh if r["kind"] == 2]
             levels.append(list(dict.fromkeys(r["sk"] for r in fresh)))
             if not levels[-1]:
                 break
         async def read_unplaced(tx: Tx) -> list[Any]:
-            return await tx.fetch(kgl.UNPLACED, org, groups, app_id, SCOPE_MAX + 1)
+            return await tx.fetch(kgl.UNPLACED, org, groups, app_id, WITHIN_MAX + 1)
         unplaced = await self._kq(lambda tx: kg_read.in_savepoint(tx, read_unplaced), transaction)
-        if len(seen) + len(unplaced) > SCOPE_MAX:
-            raise KnowledgeHubListingTooLarge
+        if len(seen) + len(unplaced) > WITHIN_MAX:
+            return wide(min(depth, len(levels)) - 1)      # the groups that place them are of the first depth - 1 levels
         return sorted((seen - {app_sk}) | {r["sk"] for r in unplaced})
 
     async def _kh_name_hits(self, org: str, app_id: str, filters: dict[str, Any], transaction: str | None) -> list[int] | None:

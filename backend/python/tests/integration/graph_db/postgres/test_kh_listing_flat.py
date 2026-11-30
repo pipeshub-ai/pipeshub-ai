@@ -141,9 +141,14 @@ async def _tree(p, db, org: str) -> None:
     await flip(db, org)
 
 
+@pytest.mark.parametrize("carry", [None, 0, 1, 4], ids=["rows", "from-app", "from-level-1", "from-level-2"])
 @pytest.mark.parametrize("served", [True, False], ids=["kg", "walk"])
-async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_reaches(pg_db, served: bool) -> None:
+async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_reaches(pg_db, monkeypatch, served: bool, carry: int | None) -> None:
+    """``carry``: a depth bound with more rows than it carries (level 1 is g1; level 2 adds f1, r1 and dx) asks each row its way up to the last level it could carry
+    (``kgl.within_sql``) and lists the same rows."""
     p, org = prov(pg_db), new_org()
+    if carry is not None:
+        monkeypatch.setattr(kh_listing, "WITHIN_MAX", carry)
     await _tree(p, pg_db, org)
     if not served:
         await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
@@ -164,7 +169,8 @@ async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_
 
 
 async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_db, monkeypatch) -> None:
-    """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole), not of four."""
+    """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole); with a
+    bound of four the rows are too many to carry, and each row's own hops list the same page instead of refusing it."""
     p, org = prov(pg_db), new_org()
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
@@ -180,13 +186,44 @@ async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_
                                                                                                         ("c", "records"))], "permission")
     await flip(pg_db, org)
     every = ["g1", "a", "b", "c"]
-    monkeypatch.setattr(kh_listing, "SCOPE_MAX", 5)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 5)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3)
     assert [r["id"] for r in page["rows"]] == ["a", "b", "c", "g1"]
-    monkeypatch.setattr(kh_listing, "SCOPE_MAX", 4)
-    with ctx(org), pytest.raises(KnowledgeHubListingTooLarge):
-        await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 4)
+    with ctx(org):
+        assert [r["id"] for r in (await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3))["rows"]] == ["a", "b", "c", "g1"]
+        assert [r["id"] for r in (await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=2))["rows"]] == ["a", "b", "g1"]
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+async def test_a_depth_bound_over_more_rows_than_it_carries_pages_through_the_same_rows_and_total(pg_db, monkeypatch, depth: int) -> None:
+    """app1 > g0..g2 > 20 records each > one child each; r9 belongs to g0 with no hierarchy parent. With WITHIN_MAX below the rows within the bound, every page is
+    answered (none refused as too wide) and the pages list the rows, and the total counts them, as when the rows are carried."""
+    p, org = prov(pg_db), new_org()
+    kids = [(f"g{g}", f"a{g}_{i:02d}") for g in range(3) for i in range(20)]
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": f"g{g}", "groupName": f"G{g}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for g in range(3)], "recordGroups")
+        recs = [k for _, k in kids] + [f"b{k[1:]}" for _, k in kids] + ["r9"]
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR",
+                                     "sourceLastModifiedTimestamp": 1000 + n} for n, k in enumerate(recs)], "records")
+        await p.batch_create_edges([edge("app1", "apps", f"g{g}", "recordGroups", relationshipType="PARENT_CHILD") for g in range(3)]
+                                   + [edge(g, "recordGroups", k, "records", relationshipType="PARENT_CHILD") for g, k in kids]
+                                   + [edge(k, "records", f"b{k[1:]}", "records", relationshipType="PARENT_CHILD") for _, k in kids], "nodeRelations")
+        await p.batch_create_edges([edge("r9", "records", "g0", "recordGroups")] + [edge(f"g{g}", "recordGroups", "app1", "apps") for g in range(3)], "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([edge("u1", "users", g, "recordGroups", type="USER", role="READER") for g in ("g0", "g1", "g2")]
+                                   + [edge("u1", "users", k, "records", type="USER", role="READER") for k in recs], "permission")
+    await flip(pg_db, org)
+    every = ["g0", "g1", "g2", *recs]
+    carried, _, first = await walk(p, org, 7, granted_ids=every, max_depth=depth)
+    assert len(carried) == {1: 3, 2: 64, 3: 124}[depth] and first["total"] == len(carried)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 10)
+    asked, _, first = await walk(p, org, 7, granted_ids=every, max_depth=depth)
+    assert asked == carried and first["total"] == len(carried)
 
 
 async def test_another_organisations_connector_is_never_read(pg_db) -> None:

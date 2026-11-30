@@ -496,3 +496,37 @@ HIER_CHILDREN = """/* pipeshub:kg.listing_hier_children */ SELECT c.sk, c.kind F
   UNION ALL SELECT c.sk, c.kind FROM unnest($2::bigint[]) AS p(sk) CROSS JOIN LATERAL (SELECT l.child_sk FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = p.sk AND l.kind = 1 OFFSET 0) l
     JOIN kg.records c ON c.org_id = $1 AND c.sk = l.child_sk AND c.kind IN (2, 3)
   LIMIT $3"""
+
+
+
+def _reaches(a: str, frontier: str, hops: int) -> str:
+    """The row ``a`` (a group or a record) lies 1 to ``hops`` hierarchy hops below a node of ``frontier`` (a parameter of sks): an upward walk over what :data:`HIER_CHILDREN` reads
+    downward (the primary parent, and the parents by a hierarchy link), through any node, a deleted one too. One hop is a test of the row's own columns and a seek of links_child;
+    each further hop a seek of the node's key and of links_child."""
+    if hops < 1:
+        return "false"
+    if hops == 1:
+        return (f"({a}.parent_sk = ANY({frontier}::bigint[]) OR EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = {a}.sk AND l.kind = 1 "
+                f"AND l.parent_sk = ANY({frontier}::bigint[])))")
+    return (f"EXISTS (WITH RECURSIVE up(sk, h) AS (SELECT {a}.parent_sk, 1 WHERE {a}.parent_sk IS NOT NULL "
+            f"UNION SELECT l.parent_sk, 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = {a}.sk AND l.kind = 1 "
+            "UNION SELECT n.p, u.h + 1 FROM up u CROSS JOIN LATERAL ("
+            "SELECT x.parent_sk AS p FROM kg.records x WHERE x.org_id = $1 AND x.sk = u.sk AND x.kind IN (2, 3) AND x.parent_sk IS NOT NULL "
+            "UNION ALL SELECT l.parent_sk FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = u.sk AND l.kind = 1 "
+            "AND EXISTS (SELECT 1 FROM kg.records x WHERE x.org_id = $1 AND x.sk = u.sk AND x.kind IN (2, 3))) n "
+            f"WHERE u.h < {int(hops)}) SELECT 1 FROM up WHERE up.sk = ANY({frontier}::bigint[]))")
+
+
+def within_sql(p: Params, app_id: str, shallow: list[int], frontier: list[int], hops: int) -> str:
+    """Row ``r`` is one of the rows ``_kh_flat_within`` lists for a depth bound whose rows are too many to carry, from the levels it could carry: ``shallow`` the rows of the
+    first ``k`` levels, ``frontier`` the rows of level ``k`` (the connector itself when ``k`` is 0) and ``hops`` the bound less ``k``. A row within the bound is one of the
+    first levels or reaches level ``k`` in at most ``hops`` hops (its way up to the connector passes there); a record the hierarchy does not place (as :data:`UNPLACED`)
+    belongs to the connector, or to a group that is one of the first levels or reaches level ``k`` in at most ``hops - 1`` hops."""
+    s, f = p.add(list(shallow)), p.add(list(frontier))
+    groups = (f"EXISTS (SELECT 1 FROM (SELECT r.group_sk AS sk UNION SELECT l.parent_sk FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 2) gs "
+              f"JOIN kg.records g ON g.org_id = $1 AND g.sk = gs.sk AND g.kind = 2 WHERE g.sk = ANY({s}::bigint[]) OR {_reaches('g', f, hops - 1)})")
+    unplaced = ("r.kind = 3 AND r.parent_sk IS NULL AND NOT EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 1) AND ("
+                "(r.coll = 3 AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_id = r.id AND e.from_coll = 'records' "
+                f"AND e.to_id = {p.add(app_id)} AND e.to_coll = 'apps')) OR {groups})")
+    return f" AND (r.sk = ANY({s}::bigint[]) OR {_reaches('r', f, hops)} OR ({unplaced}))"
+
