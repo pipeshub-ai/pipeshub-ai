@@ -7,7 +7,9 @@ Needs a migrated database: PG_CORE_URL, PG_POOLER=none.
 from __future__ import annotations
 
 import logging
+import os
 
+import asyncpg
 import pytest
 
 from tests.support import plan_gate
@@ -91,9 +93,35 @@ async def test_an_offset_is_refused(world) -> None:
         await p.get_records_by_status(p.org, "c1", None, limit=PAGE, offset=PAGE)
 
 
+def examined(plan: object, relation: str) -> int:
+    """Rows the scans of ``relation`` examined: the rows they returned and the rows their filters removed, over every execution of the scan
+    node (a scan run once that read the whole connector's edges counts its rows, where ``Actual Loops`` would count 1)."""
+    return sum(
+        n.get("Actual Loops", 1) * (n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) + n.get("Rows Removed by Index Recheck", 0))
+        for n in plan_gate.scans(plan, relation)
+    )
+
+
+async def _analyse_as_owner() -> None:
+    """The statistics autovacuum keeps in a running store. A table freshly loaded has none (the partitions read ``reltuples = -1``), and the planner
+    then probes the type edges by (org, collection) and filters on the record: a rescan of the org's type edges for each record. The login the test
+    runs as does not own the tables, so its ANALYZE skips them: the owner's does it."""
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute("ANALYZE graph.nodes; ANALYZE graph.edges")
+    finally:
+        await admin.close()
+
+
+# ANALYZE changes the statistics every concurrent statement plans by: the case runs alone, as the folder's other plan gates do.
+@pytest.mark.pg_table_lock
 async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plan gate: the isOfType edges are read once per record of the page (plus the existence probe), never per record of the connector."""
+    """Plan gate: a page reads the isOfType edges of its own records (by the record's key), never the org's type edges for each record."""
     p, mine = world
+    # The org's other type edges: the gate is for a store of any size, so they are many enough that a rescan per record would show.
+    await p.batch_create_edges(
+        [{"from_id": f"x{i:05d}", "from_collection": "records", "to_id": f"x{i:05d}", "to_collection": "files"} for i in range(8000)], "isOfType")
+    await _analyse_as_owner()
     sent: list[tuple[str, tuple]] = []
     inner = p._p
     original = inner._lrows
@@ -109,11 +137,29 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkey
     async def explain(tx) -> str:
         return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
     plan = plan_gate.root(await p._q(explain, None))
-    edge_loops = sum(n.get("Actual Loops", 1) for n in plan_gate.scans(plan, "edges"))
-    # the probe stops at the first edge of a record, and the type read takes one: a few reads per record of the page. This counts executions of
-    # the scans, not the rows they examine: on this fixture's few hundred edges the planner may rescan the connector's type edges per record,
-    # a cost that grows with the org's edges and is not measured here.
-    assert edge_loops <= 3 * PAGE, f"{edge_loops} edge reads for a page of {PAGE} (the connector holds {MINE})"
+    # the probe stops at the first edge of a record, and the type read takes one: a few rows per record of the page (349 for 50 records), and not
+    # the org's type edges for each record (476,300 for the same page on a store without statistics)
+    assert examined(plan, "edges") <= 8 * PAGE, f"{examined(plan, 'edges')} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
+    # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
+    unbounded = [
+        f"{n['Node Type']} on {n.get('Relation Name')}: {plan_gate.bounds(n)}" for n in plan_gate.scans(plan, "edges")
+        if n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) > 0 and not plan_gate.keyed(n, r"from_id")
+    ]
+    assert not unbounded, f"an edge read that is not bounded by the record it starts from: {unbounded}"
+
+
+@pytest.mark.pg_table_lock
+async def test_the_gate_refuses_a_plan_that_reads_every_type_edge_of_the_org(world) -> None:
+    """Negative control: the rows-examined measure rejects a read that scans every type edge once, which a count of scan executions would pass."""
+    p, _mine = world
+    await _analyse_as_owner()
+
+    async def explain(tx) -> str:
+        return await tx._con.fetchval(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.to_id <> 'x'", p.org)
+    plan = plan_gate.root(await p._q(explain, None))
+    assert len(plan_gate.scans(plan, "edges")) == 1       # one execution of one scan: a count of executions sees nothing wrong
+    assert examined(plan, "edges") > 3 * PAGE, "the bad plan was not seen as one"
 
 
 async def test_a_run_of_records_with_no_type_is_skipped_and_every_page_is_full(world) -> None:
