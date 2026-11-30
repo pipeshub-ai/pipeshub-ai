@@ -927,3 +927,68 @@ def test_the_recorder_writes_the_finished_open_only_under_the_start_lock(tmp_pat
         ready.close()
     assert free.returncode == 0, free.stderr
     assert _recorded(storage, OPENED) == "1.19.2"
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("timeout"), reason="the probe's scan is bounded by timeout")
+def test_a_hung_drain_scan_is_ended_records_nothing_and_a_later_probe_scans_again(tmp_path: Path) -> None:
+    """A scan whose find hangs would hold the drain lock for ever, leaving the pod not ready: the background scan is
+    bounded, so it is ended, records no drain and gives the lock back, and the next probe's scan records it."""
+    storage = tmp_path / "storage"
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    (storage / MARKER).write_text("1.16.3\n")
+    hung = tmp_path / "hung-find"
+    hung.mkdir()
+    (hung / "find").write_text("#!/bin/sh\nexec sleep 120\n")
+    (hung / "find").chmod(0o755)
+    ready = _Readyz(200)
+    try:
+        first = _record_opened(storage, ready.port, PATH=f"{hung}:{os.environ['PATH']}",
+                               PIPESHUB_QDRANT_DRAIN_SCAN_SECS="1")
+        assert first.returncode != 0
+        assert _scan_running(storage)  # the hung scan holds the drain lock
+        assert _settled(storage)  # until it is ended, and gives the lock back
+        assert _recorded(storage, DRAINED) is None  # an ended scan is no proof of the drain
+        assert _record_opened(storage, ready.port).returncode != 0  # this probe starts a fresh scan
+        assert _drain_recorded(storage)
+        out = _record_opened(storage, ready.port)
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+
+
+def _run_readme_loop(tmp_path: Path, replicas: str, *, drained: bool = True) -> list[str]:
+    """The chart README's upgrade loop, run from Qdrant 1.16 with stub kubectl and helm: the image tags helm was asked
+    to apply, in order. ``replicas`` is the shell the stub runs for the replica-count lookup."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    applied = tmp_path / "applied"
+    (bin_dir / "helm").write_text(
+        '#!/bin/sh\nfor a do case "$a" in qdrant.image.tag=*) echo "${a#*=}" >>"$APPLIED" ;; esac; done\n')
+    (bin_dir / "kubectl").write_text(
+        "#!/bin/sh\ncase \"$*\" in\n"
+        f"  *.spec.replicas*) {replicas} ;;\n"
+        "  *'.image}'*) echo qdrant/qdrant:v1.16.3-unprivileged ;;\n"
+        "  *'rollout status'*) exit 0 ;;\n"
+        f"  *' exec '*) {'exit 0' if drained else 'exit 1'} ;;\n"
+        "esac\n")
+    for stub in ("helm", "kubectl"):
+        (bin_dir / stub).chmod(0o755)
+    loop = _readme_loop().removeprefix("```bash")
+    subprocess.run(["bash", "-c", loop], capture_output=True, text=True, timeout=60, check=False,
+                   env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "APPLIED": str(applied)})
+    return applied.read_text().split() if applied.exists() else []
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("seq"), reason="the loop is bash with seq")
+@pytest.mark.parametrize("replicas", ["exit 1", "exit 0", "echo 0", "echo two"])
+def test_the_readme_loop_never_submits_1_17_when_the_replica_count_cannot_be_read(tmp_path: Path, replicas: str) -> None:
+    """A failed or empty lookup would check no pod and let 1.17 through while a replica may still hold RocksDB data."""
+    applied = _run_readme_loop(tmp_path, replicas)
+    assert applied and applied[0].startswith("v1.16.")  # the running release is applied again first
+    assert not any(tag.startswith("v1.17.") for tag in applied), applied
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("seq"), reason="the loop is bash with seq")
+def test_the_readme_loop_goes_on_to_1_17_once_every_pod_is_drained(tmp_path: Path) -> None:
+    assert any(tag.startswith("v1.17.") for tag in _run_readme_loop(tmp_path, "echo 2"))
+    assert not any(tag.startswith("v1.17.") for tag in _run_readme_loop(tmp_path / "x", "echo 2", drained=False))

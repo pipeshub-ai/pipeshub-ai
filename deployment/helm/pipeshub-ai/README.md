@@ -407,7 +407,12 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
     # 1.17 opens only storage 1.16 has moved off RocksDB: every pod's volume must record that move before 1.17 is
     # submitted, or one replica could reach 1.17 while another is refused.
     release="${step#v}"; release="${release%%-*}"
-    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')"
+    # A failed or empty lookup would check no pod at all and let 1.17 through: stop unless it names a pod count.
+    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')" \
+      || { echo "could not read the Qdrant replica count; run this again" >&2; break; }
+    case "$replicas" in
+      ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
+    esac
     undrained=""
     for i in $(seq 0 $(( replicas - 1 ))); do
       kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
