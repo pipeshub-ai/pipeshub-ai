@@ -9,6 +9,7 @@ import pytest
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
     classify_file_role,
+    has_bundle_header,
     has_generator_header,
     is_generated_content,
     is_generated_file_name,
@@ -228,6 +229,8 @@ _HANDWRITTEN = {
     "webpack's own source": b"'use strict';\nexports.require = \"__webpack_require__\";\nexports.moduleCache = '__webpack_module_cache__';\n",
     "c comment box": b"/******/\n/* hand-written */\nint main(void) { return 0; }\n",
     "string literal naming the marker": b'assert detect(b"// webpackBootstrap")\n',
+    "comment naming the webpack marker": b"// the runtime opens with `(() => { // webpackBootstrap` in a bundle\nint x;\n",
+    "comment naming parcel": b"# a bundle starts with var $parcel$global = globalThis;\nx = 1\n",
     "c banner": b"/*******/\nint x;\n",
     "c comment box with trailing blank": b"/******/ \nint main(void) { return 0; }\n",
     "c comment box with trailing tab": b"/******/\t\nint main(void) { return 0; }\n",
@@ -240,13 +243,20 @@ _HANDWRITTEN = {
 
 
 @pytest.mark.parametrize("kind", sorted(_BUNDLES))
-def test_a_committed_bundle_or_compiler_output_is_generated_by_its_content(kind) -> None:
-    assert is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
-    assert has_generator_header(_BUNDLES[kind])
+def test_a_committed_bundle_or_compiler_output_is_recognised_by_its_content(kind) -> None:
+    assert has_bundle_header(_BUNDLES[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(_BUNDLES))
+def test_the_other_connectors_do_not_treat_a_bundle_as_generated(kind) -> None:
+    # The bundle markers are the Local Repository connector's: GitHub, GitLab and Folder (routing) keep what they indexed before.
+    assert not has_generator_header(_BUNDLES[kind])
+    assert not is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
 
 
 @pytest.mark.parametrize("kind", sorted(_HANDWRITTEN))
 def test_hand_written_source_is_not_taken_for_a_bundle(kind) -> None:
+    assert not has_bundle_header(_HANDWRITTEN[kind])
     assert not has_generator_header(_HANDWRITTEN[kind])
     assert not is_generated_content(_HANDWRITTEN[kind] + b"x = 1\n" * 10)
 
@@ -259,3 +269,34 @@ def test_tracked_obj_and_env_folders_stay_out_and_bin_is_kept(path) -> None:
 def test_a_tracked_bin_folder_holds_source() -> None:
     assert not is_ignored_path("bin/run.py", tracked=True)
     assert is_ignored_path("bin/run.py")  # not tracked: unchanged
+
+
+def _ddljson_like(png_bytes: int = 30_000) -> bytes:
+    """A doodle reply: one line of JSON, a base64 logo among fields that are long on their own."""
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes((i * 7 + 3) % 256 for i in range(png_bytes))).decode()
+    fields = ",".join(f'"field_{i}":"{"value " * 40}"' for i in range(8))
+    return ('{"ddljson":{"alt_text":"Doodle for the day","data_uri":"data:image/png;base64,' + png + '",' + fields + "}}").encode()
+
+
+def test_a_data_file_of_long_lines_is_skipped_as_generated_with_a_reason() -> None:
+    """A reply with a logo and long fields is one long line: the repository rule for minified files skips it, and says
+    why (the line length is judged on the bytes, with the payload; stripping the payload first did not change the
+    verdict for these files and cost event-loop time)."""
+    from app.modules.parsers.code_parser.routing import (
+        CodeFileRoute,
+        SkipCause,
+        plan_code_file,
+    )
+
+    content = _ddljson_like()
+    plan = plan_code_file("ddljson_android1.json", "components/test/data/ddljson_android1.json", None, content, repository_file=True)
+    assert plan.route is CodeFileRoute.SKIP
+    assert plan.skip_cause is SkipCause.GENERATED
+    assert plan.skip_reason and "generated" in plan.skip_reason.lower()
+
+
+def test_a_minified_bundle_is_generated() -> None:
+    bundle = b"(function(){" + b"var a=1;if(a){console.log(a)}" * 4000 + b"})();"
+    assert is_generated_content(bundle) is True
