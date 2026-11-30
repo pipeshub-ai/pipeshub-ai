@@ -3518,6 +3518,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 key = (edge["from_label"], edge["to_label"], edge["edge_type"])
                 grouped_edges[key].append(edge)
 
+            probes = role_carrier_probes(written)
+            if probes and transaction is None:
+                # Committed on their own, the edges must never outlive a missing pair: an extra pair only widens recall.
+                await self.client.execute_query(self._NOTE_ROLE_CARRIERS, parameters={"probes": probes}, txn_id=None)
+
             # Process each group separately
             for (from_label, to_label, _edge_type), group_edges in grouped_edges.items():
                 query = f"""
@@ -3535,8 +3540,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     txn_id=transaction
                 )
 
-            probes = role_carrier_probes(written)
-            if probes:
+            if probes and transaction is not None:
                 # In the edges' transaction, so a record it created is visible and a rollback takes the note too.
                 await self.client.execute_query(
                     self._NOTE_ROLE_CARRIERS, parameters={"probes": probes}, txn_id=transaction,

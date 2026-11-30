@@ -1824,6 +1824,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CollectionNames.RECORDS.value,
             ["orgId", "extractionStatus"],
             name=_RECORDS_ORG_EXTRACTION_INDEX,
+            # An upgraded install builds it over every record; ingestion keeps writing meanwhile.
+            in_background=True,
         )
 
         # COMPOUND: records parked while their connector was off, read per
@@ -4985,10 +4987,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._translate_edges_to_arango(edges)
 
+            probes = role_carrier_probes(arango_edges)
+            if probes and transaction is None:
+                # Committed on their own, the edges must never outlive a missing pair: an extra pair only widens recall.
+                await self._note_role_carriers(probes, None)
+
             results = await self._upsert_entity_relations(arango_edges, "UPDATE edge", transaction)
 
-            probes = role_carrier_probes(arango_edges)
-            if probes:
+            if probes and transaction is not None:
                 await self._note_role_carriers(probes, transaction)
 
             self.logger.debug(
