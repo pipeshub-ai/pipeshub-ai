@@ -552,10 +552,12 @@ config:
   # with a shell in this pod; with sandbox.dind.enabled=true that extends to
   # root on the node. Catalog and remote (HTTP) MCP servers work either way.
   mcpAllowCustomStdio: false
-  # Remote MCP servers and API toolsets an org admin adds may use private (RFC1918,
+  # Remote MCP servers (mcpAllowPrivateNetworkUrls) and API toolsets
+  # (apiToolsetsAllowPrivateNetworkUrls) an org admin adds may use private (RFC1918,
   # ULA, CGNAT) addresses. Set false where org admins must not reach this cluster's
   # network. Loopback, link-local and cloud metadata are always blocked.
   mcpAllowPrivateNetworkUrls: true
+  apiToolsetsAllowPrivateNetworkUrls: true
   # Which coding sandbox `run_code` executes in. Unset, the service turns
   # code execution off; it is pinned here so a chart install is isolated.
   #

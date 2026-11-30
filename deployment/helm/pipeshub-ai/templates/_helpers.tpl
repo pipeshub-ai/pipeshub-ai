@@ -1508,6 +1508,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
             - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
               value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
