@@ -165,6 +165,8 @@ async def main() -> None:
     }
     if res is not None:
         out["result"] = res.as_log_fields()
+        out["store"] = res.store
+        out["union_steps"] = eb._UnionSet.steps
         out["blocks"] = res.blocks
         out["bytes_per_block_peak"] = round((peak_kb / 1024 - base_rss) * 1e6 / max(1, res.blocks))
         out["blocks"] = res.blocks or out.get("blocks")

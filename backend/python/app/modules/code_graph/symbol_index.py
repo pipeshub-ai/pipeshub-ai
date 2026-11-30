@@ -120,6 +120,31 @@ class BlockRow:
         )
 
 
+class KindFlag:
+    """``block in view``: whether the block's row says it is callable (``callable_blocks``) or a type (``type_blocks``).
+
+    A spilled index keeps no table for either: both are functions of the row (its kind and, for a C++ forward declaration,
+    whether a definition of the same qualified name exists), so the answer comes with the row the ladder reads anyway.
+    """
+
+    def __init__(self, index: "SymbolIndex", callable_flag: bool) -> None:
+        self._index, self._callable = index, callable_flag
+
+    def __contains__(self, block: object) -> bool:
+        row = self._index.rows.get(block)
+        if row is None:
+            return False
+        kind = row.kind
+        if self._callable:
+            return kind in CALLABLE_KINDS
+        if kind in CALLABLE_KINDS or kind not in TYPE_KINDS:
+            return False
+        if DECLARATION not in row.modifiers:
+            return True
+        # A forward declaration is a type only while no definition of the same qualified name is indexed.
+        return _REPEAT.sub("", (row.qualified_name or "").partition(":")[2]) not in self._index.defined_types
+
+
 class MethodsByOwner:
     """owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
 
@@ -196,6 +221,7 @@ class SymbolIndex:
                             ("type_table_by_record", .04), ("macro_table_by_record", .02), ("names_by_record", .05),
                             ("referenced_names_by_record", .05)):
             setattr(index, name, store.dict(share))
+            getattr(index, name).label = name
         index.blocks_by_record = store.multi(.1)
         index.by_name = store.multi(.12)
         index.method_index = store.dict(.06)
@@ -203,8 +229,8 @@ class SymbolIndex:
         index.explicit_impls = store.dict(.01)
         index.declared_types = store.multi(.01)
         index.defined_types = store.set(.04)
-        index.callable_blocks = store.set(.06)
-        index.type_blocks = store.set(.06)
+        index.callable_blocks = KindFlag(index, True)
+        index.type_blocks = KindFlag(index, False)
         return index
 
     def __post_init__(self) -> None:
@@ -261,7 +287,8 @@ class SymbolIndex:
                     self.method_index[(row.parent_block_id, row.name)] = row.key
                     self.methods_by_owner.add(row.parent_block_id, row.name, row.key)
         if row.kind in CALLABLE_KINDS:
-            self.callable_blocks.add(row.key)
+            if not isinstance(self.callable_blocks, KindFlag):
+                self.callable_blocks.add(row.key)
         elif row.kind in TYPE_KINDS:
             self._add_type(row)
 
@@ -270,6 +297,10 @@ class SymbolIndex:
         indexed: a definition is never second to it, and one tree-sitter misparsed (abseil's attribute macros on
         `class Mutex`) leaves the declaration to stand for it. Order-independent, as the scan is paged."""
         path = _REPEAT.sub("", (row.qualified_name or "").partition(":")[2])
+        if isinstance(self.type_blocks, KindFlag):
+            if DECLARATION not in row.modifiers:
+                self.defined_types.add(path)
+            return
         if DECLARATION not in row.modifiers:
             self.type_blocks.add(row.key)
             self.defined_types.add(path)

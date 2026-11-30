@@ -172,10 +172,18 @@ def release_memory(min_interval_s: float = 5.0) -> None:
         pass
 
 
+# Memos the resolvers keep on the index that depend on the facts a unit has loaded (a file's includes are read from its
+# facts): forgotten when the unit ends. Every other memo (``_c_files``, ``_c_basenames``, ``_namespaces``,
+# ``_rust_crates``, ``_py_top_level``) is a function of the scan (paths, names, kinds) and lives for the build: rebuilding
+# them per unit made the passes over the file table grow with units x files.
+_UNIT_MEMOS = ("_c_includes", "_c_scope", "_c_scope_sets", "_c_units")
+
+
 def _forget_memos(index: SymbolIndex) -> None:
-    """Per-unit memo tables the resolvers keep on the index (include scopes, namespaces, ...) depend on the facts loaded."""
-    for key in [k for k in vars(index) if k.startswith("_")]:
-        del index.__dict__[key]
+    for key in _UNIT_MEMOS:
+        index.__dict__.pop(key, None)
+    for namespaces in index.__dict__.get("_namespaces", {}).values():
+        namespaces.scope.clear()        # a hook's per-file scope, which reads the file's facts
     index.c_paired.clear()
     index.c_visible.clear()
 
@@ -292,7 +300,7 @@ async def build_partitioned_edges(
         """Load the records' full facts into the index; returns the rows to put back afterwards."""
         _prefetch(index.blocks_by_record, records)
         _prefetch(index.rows, [b for r in records for b in index.blocks_by_record.get(r, ())])
-        keep = {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
+        keep = {} if hasattr(index.rows, "pin") else {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
         unreadable.update(await eb._load_facts(
             facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
         return keep
@@ -500,16 +508,19 @@ async def build_partitioned_edges(
                 candidates.extend(defined)
             if len(candidates) >= _PREFETCH_ROWS_MAX:
                 break
-        for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block,
-                      index.callable_blocks, index.type_blocks):
+        for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block):
             _prefetch(table, own + candidates)
         by_record = {index.record_by_block.get(b) for b in candidates} - {None}
         _prefetch(index.blocks_by_record, by_record)
         _prefetch(index.file_by_record, by_record)
 
     def restore(keep: dict[str, object]) -> None:
-        for block_id, row in keep.items():
-            index.rows[block_id] = row
+        unpin = getattr(index.rows, "unpin_all", None)
+        if unpin is not None:
+            unpin()              # the unit's facts were never written to the rows table: nothing to put back
+        else:
+            for block_id, row in keep.items():
+                index.rows[block_id] = row
         _forget_memos(index)
 
     start = 0
@@ -596,6 +607,8 @@ async def build_partitioned_edges(
         result.edges_removed = await _delete_stale(
             graph_provider, org_id, record_group_id, index, chosen, build_id, generation + 1, fence)
     result.skipped_files = sorted(unknown)
+    if scratch is not None:
+        result.store = scratch.totals()
     return result
 
 

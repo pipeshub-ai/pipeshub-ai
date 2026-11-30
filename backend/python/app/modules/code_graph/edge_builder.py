@@ -218,6 +218,8 @@ class EdgeBuildResult:
     duration_s: float = 0.0
     # Files a bounded build left alone (unreadable facts): they keep their edges and join the next selection.
     skipped_files: list[str] = field(default_factory=list)
+    # Scratch store counters of a bounded build (store calls, faults, rows-table writes after the scan); empty in process.
+    store: dict[str, int] = field(default_factory=dict)
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
@@ -491,6 +493,8 @@ class _BackedDict(dict[str, Any]):
 class _UnionSet:
     """Membership and iteration over two collections without copying them (the repo's files, repo-sized)."""
 
+    steps = 0       # items yielded by any union since the process began: a build's file-table passes, counted by the tests
+
     def __init__(self, *parts: Any) -> None:
         self._parts = [p for p in parts if p is not None]
         self._len: int | None = None
@@ -499,10 +503,14 @@ class _UnionSet:
         return any(item in p for p in self._parts)
 
     def __iter__(self):  # noqa: ANN204
+        seen = 0
         for n, part in enumerate(self._parts):
             for item in part:
                 if not any(item in earlier for earlier in self._parts[:n]):
+                    _UnionSet.steps += 1
+                    seen += 1
                     yield item
+        self._len = seen       # a whole pass counted them: ``len`` costs no pass of its own
 
     def __bool__(self) -> bool:
         return any(bool(p) for p in self._parts)
@@ -3205,10 +3213,15 @@ async def _load_facts(
                 )
                 continue
             result.facts_loaded += 1
+            # A spilled index holds the unit's facts beside its rows (``pin``, dropped by ``unpin_all`` when the unit ends),
+            # so the rows table is not written after the scan; an in-memory one swaps the row, as it always did.
+            pin = getattr(index.rows, "pin", None)
             for block_id in index.blocks_by_record.get(record_id, ()):
-                index.rows[block_id] = replace(
-                    index.rows[block_id], pending_edges=facts.pending_edges.get(block_id, [])
-                )
+                loaded_row = replace(index.rows[block_id], pending_edges=facts.pending_edges.get(block_id, []))
+                if pin is not None:
+                    pin(block_id, loaded_row)
+                else:
+                    index.rows[block_id] = loaded_row
             if facts.type_table:
                 index.type_table_by_record[record_id] = facts.type_table
         del loaded

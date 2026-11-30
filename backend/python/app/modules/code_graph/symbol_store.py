@@ -163,6 +163,7 @@ class ScratchStore:
         self.lock = threading.RLock()
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
+        self.frozen = False
         self.epoch = 0
         self.shares = 0.0
         self.tables: list[SpillDict] = []
@@ -194,6 +195,15 @@ class ScratchStore:
 
     def set(self, share: float = 1.0) -> SpillSet:
         return SpillSet(self, self._register(share))
+
+    def freeze(self) -> None:
+        """The scan is done: writes to a table from here on are counted (``late_sets``), the rows table's should be none."""
+        self.frozen = True
+
+    def totals(self) -> dict[str, int]:
+        """Store calls and faults of every table, and the writes the rows table took after ``freeze``."""
+        return {"reads": sum(t.reads for t in self.tables), "faults": sum(t.faults for t in self.tables),
+                "rows_late_sets": sum(t.late_sets for t in self.tables if t.label == "rows")}
 
     def report(self) -> list[dict[str, Any]]:
         """Per table: where it was made, cache bytes used against its cap, faults so far (for the build trace)."""
@@ -230,6 +240,7 @@ class ScratchStore:
         self.bump()
         for table in self.tables:
             table.trim()
+        self.freeze()
 
     def ordered(self, pairs) -> Iterator[str]:  # noqa: ANN001
         """Record ids in the order of their sort keys (``(key, record_id)`` pairs, taken once), read back in pages."""
@@ -349,6 +360,11 @@ class SpillDict(MutableMapping):
         self._t = store.table()
         self._share = share
         self._cap_epoch, self._cap_value = -1, 0
+        # Values held beside the table for the length of one unit (never written, never evicted): see ``pin``.
+        self._pinned: dict[str, Any] = {}
+        self.reads = 0           # lookups (get, [], in) answered, hit or miss: the build's store calls
+        self.late_sets = 0       # writes after ``ScratchStore.freeze`` (the table was meant to be write-once by then)
+        self.label = ""
         frame = sys._getframe(2)
         self.origin = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
         store.tables.append(self)
@@ -406,6 +422,9 @@ class SpillDict(MutableMapping):
     def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
         """``Mapping.get`` goes through ``__getitem__`` and an exception for every miss; a hit or a plain miss here costs neither."""
         key = key if key.__class__ is str else _enc(key)
+        self.reads += 1
+        if self._pinned and key in self._pinned:
+            return self._pinned[key]
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -413,12 +432,25 @@ class SpillDict(MutableMapping):
         if not self._evicted or key in self._absent:
             return default
         try:
-            return self[key]
+            return self._read(key)
         except KeyError:
             return default
 
+    def pin(self, key: Any, value: Any) -> None:  # noqa: ANN401
+        """Answer ``key`` with ``value`` until ``unpin_all``, without writing it to the table: a unit's loaded facts."""
+        self._pinned[key if key.__class__ is str else _enc(key)] = value
+
+    def unpin_all(self) -> None:
+        self._pinned.clear()
+
     def __getitem__(self, key: Any) -> Any:
         key = key if key.__class__ is str else _enc(key)
+        self.reads += 1
+        if self._pinned and key in self._pinned:
+            return self._pinned[key]
+        return self._read(key)
+
+    def _read(self, key: str) -> Any:  # noqa: ANN401
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -445,6 +477,8 @@ class SpillDict(MutableMapping):
 
     def __setitem__(self, key: Any, value: Any) -> None:
         original, key = key, _enc(key)
+        if self._s.frozen:
+            self.late_sets += 1
         self._remember(key, value, self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0))
         self._dirty[key] = original      # written out when the entry is evicted (or the table is read whole), not before
         self._n = -1
@@ -461,7 +495,8 @@ class SpillDict(MutableMapping):
 
     def __contains__(self, key: object) -> bool:
         key = key if key.__class__ is str else _enc(key)
-        if key in self._cache:
+        self.reads += 1
+        if key in self._cache or (self._pinned and key in self._pinned):
             return True
         if not self._evicted or key in self._absent:
             return False
