@@ -137,7 +137,7 @@ export function checkStartup(): void {
 }
 
 /**
- * The edition this build writes on data it is the first to start on (`enforceDataEdition`, libs/config/data-edition.ts).
+ * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
  * Editions keep their configuration in different layouts, so a build reading another edition's data finds it empty.
  */
 export const DATA_EDITION = 'community';

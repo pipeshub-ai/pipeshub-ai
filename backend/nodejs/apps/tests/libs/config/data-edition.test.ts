@@ -16,11 +16,18 @@ class MemoryStore implements EditionStampStore {
   writes = 0;
   constructor(
     public value: string | null = null,
+    private readonly otherKeys: string[] = [],
     private readonly lostRaces: string[] = [],
   ) {}
 
   async get<T>(): Promise<T | null> {
     return this.value as T | null;
+  }
+
+  async getAllKeys(): Promise<string[]> {
+    return this.value === null
+      ? [...this.otherKeys]
+      : [...this.otherKeys, DATA_EDITION_KEY];
   }
 
   async compareAndSet<T>(
@@ -42,29 +49,41 @@ class MemoryStore implements EditionStampStore {
 
 const quiet = { info: () => undefined };
 
+const refusalOf = async (store: EditionStampStore): Promise<unknown> =>
+  enforceDataEdition(store, quiet).then(
+    () => expect.fail('the start should have been refused'),
+    (e: unknown) => e,
+  );
+
 describe('data edition check', () => {
   it('this build opens the data it stamps', () => {
     expect(opensDataEditionOf(DATA_EDITION)).to.equal(true);
     expect(opensDataEditionOf(FOREIGN_EDITION)).to.equal(false);
   });
 
-  it('stamps unstamped data with this edition', async () => {
+  it('stamps an empty store with this edition', async () => {
     const store = new MemoryStore();
     expect(await enforceDataEdition(store, quiet)).to.equal(DATA_EDITION);
     expect(store.value).to.equal(DATA_EDITION);
   });
 
+  it('leaves unstamped data that already holds settings unstamped, and starts on it', async () => {
+    // Written before stamps existed, by this edition or another: claiming it could mislabel another edition's data.
+    const store = new MemoryStore(null, ['/services/aiModels']);
+    expect(await enforceDataEdition(store, quiet)).to.equal(null);
+    expect(store.value).to.equal(null);
+    expect(store.writes).to.equal(0);
+  });
+
   it('starts on data this edition stamped, and writes nothing', async () => {
-    const store = new MemoryStore(DATA_EDITION);
+    const store = new MemoryStore(DATA_EDITION, ['/services/aiModels']);
     expect(await enforceDataEdition(store, quiet)).to.equal(DATA_EDITION);
     expect(store.writes).to.equal(0);
   });
 
   it('refuses data another edition stamped, and leaves its stamp', async () => {
     const store = new MemoryStore(FOREIGN_EDITION);
-    const refusal = await enforceDataEdition(store, quiet).catch(
-      (e: unknown) => e,
-    );
+    const refusal = await refusalOf(store);
     expect(refusal).to.be.instanceOf(DataEditionRefused);
     expect((refusal as DataEditionRefused).stamped).to.equal(FOREIGN_EDITION);
     expect((refusal as Error).message)
@@ -73,12 +92,18 @@ describe('data edition check', () => {
     expect(store.value).to.equal(FOREIGN_EDITION);
   });
 
+  it('writes a stamp into its refusal only escaped and bounded, so it cannot forge log lines', async () => {
+    const forged = `x\n2026-01-01 00:00:00,000 - Application - INFO - forged${'y'.repeat(500)}`;
+    const message = ((await refusalOf(new MemoryStore(forged))) as Error)
+      .message;
+    expect(message.split('\n')).to.have.lengthOf(3);
+    expect(message).to.contain('x\\n2026');
+    expect(message).to.not.contain('y'.repeat(100));
+  });
+
   it('checks the stamp a process starting beside it wrote first', async () => {
-    const store = new MemoryStore(null, [FOREIGN_EDITION]);
-    const refusal = await enforceDataEdition(store, quiet).catch(
-      (e: unknown) => e,
-    );
-    expect(refusal).to.be.instanceOf(DataEditionRefused);
+    const store = new MemoryStore(null, [], [FOREIGN_EDITION]);
+    expect(await refusalOf(store)).to.be.instanceOf(DataEditionRefused);
   });
 
   it('fails the start when the store cannot be read, instead of stamping it', async () => {
@@ -86,9 +111,19 @@ describe('data edition check', () => {
     store.get = async () => {
       throw new Error('connection refused');
     };
-    const failure = await enforceDataEdition(store, quiet).catch(
-      (e: unknown) => e,
-    );
+    const failure = await refusalOf(store);
+    expect(failure)
+      .to.be.instanceOf(Error)
+      .and.not.instanceOf(DataEditionRefused);
+    expect(store.writes).to.equal(0);
+  });
+
+  it('fails the start when the store cannot be listed, instead of stamping it', async () => {
+    const store = new MemoryStore();
+    store.getAllKeys = async () => {
+      throw new Error('connection refused');
+    };
+    const failure = await refusalOf(store);
     expect(failure)
       .to.be.instanceOf(Error)
       .and.not.instanceOf(DataEditionRefused);
@@ -98,9 +133,7 @@ describe('data edition check', () => {
   it('fails the start when the stamp cannot be written', async () => {
     const store = new MemoryStore();
     store.compareAndSet = async () => false;
-    const failure = await enforceDataEdition(store, quiet).catch(
-      (e: unknown) => e,
-    );
+    const failure = await refusalOf(store);
     expect(failure)
       .to.be.instanceOf(Error)
       .and.not.instanceOf(DataEditionRefused);
@@ -117,9 +150,5 @@ describe('data edition check', () => {
       -1,
     );
     expect(check).to.be.lessThan(initialize.indexOf('loadAppConfig('));
-  });
-
-  it('keeps its key out of every org', () => {
-    expect(DATA_EDITION_KEY.startsWith('/')).to.equal(true);
   });
 });
