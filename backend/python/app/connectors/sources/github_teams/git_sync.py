@@ -61,6 +61,8 @@ from app.connectors.core.base.content_cache.size_budget import (
 from app.connectors.core.base.content_cache.source_choice import (
     BOOTSTRAP_GIT,
     PER_UNIT_QUANTILE,
+    PRIOR_FIRST_BYTE_S,
+    PRIOR_LOW_THROUGHPUT_BPS,
     SLACK,
     AccountWindow,
     AmortisedOutstanding,
@@ -255,7 +257,6 @@ class GitSync:
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
-        self._given_first_byte: dict[RepoKey, float] = {}  # the first-byte wait the last listing fetch of a repository was given
         self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
@@ -443,7 +444,11 @@ class GitSync:
             kill_bps=self._retry_bps.get("listing"), size_kb=self._size_kb.get(key) if first_listing else None,
             first_listing=first_listing,
         )
-        self._given_first_byte[key] = limits.first_byte_s
+        if first_listing:
+            # the repository's own growth never goes above the slowest honest first listing the priors measure for its size
+            worst = SLACK * (expected / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
+            cap = max(SLACK * PRIOR_FIRST_BYTE_S, worst)
+            limits = limits._replace(first_byte_s=min(limits.first_byte_s, cap))
         return limits
 
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
@@ -484,11 +489,7 @@ class GitSync:
         if failure.detail != "first_byte" or key in self._last_paths:
             return False
         kills = (self._dead.get(key) or [0, 0])[1] + 1
-        size, waited = self._size_kb.get(key), self._given_first_byte.get(key)
-        if size and waited:
-            # the first byte took longer than the wait it was given: a lower bound of the server's seconds per KB for this size
-            typical = self.rates.estimate("connect_s", 0.0, PER_UNIT_QUANTILE)
-            self.rates.observe("first_byte_per_kb_s", max(0.0, waited - typical) / size)
+        # nothing is learned into the shared history from the kill: the repository's own mark grows its next wait (bounded)
         self._dead[key] = [2**kills - 1, kills]
         return True
 

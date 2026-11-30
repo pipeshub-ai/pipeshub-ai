@@ -660,15 +660,31 @@ async def test_a_slow_honest_host_for_a_huge_never_listed_repository_gets_git_by
     assert out[-1].startswith("ok") and len([o for o in out if o.startswith("killed")]) <= 2, out
 
 
-async def test_a_kill_teaches_a_lower_bound_of_the_servers_seconds_per_kb(rig: SyncRig) -> None:
+async def test_a_kill_teaches_the_shared_history_nothing_and_a_dead_host_stays_bounded_beside_a_healthy_repository(rig: SyncRig) -> None:
+    """R9-1: a first-byte kill grows only that repository's own wait, up to the slowest honest first listing the priors measure
+    for its size. It adds nothing to the history every other never-listed repository is priced from, so a dead host on a
+    69 GB repository neither grows without bound over 200 syncs nor raises a healthy repository's limit."""
+    from harness_core.repos import git_cli
+
     repos, _ = rig.repos()
     g = repos.git
-    key = _first_listing_account(g, per_kb_history=False)
-    before = g._listing_limits(key).first_byte_s
-    g._learn_listing_stall()
-    g._dead_on_first_listing(key, __import__("harness_core.repos.git_cli", fromlist=["GitFailure"]).GitFailure("stalled", "first_byte"))
-    taught = g.rates.to_dict()["first_byte_per_kb_s"]
-    assert taught[-1] == pytest.approx((before - 0.28) / _CHROMIUM_KB, rel=0.2) and taught[-1] > 0
+    dead = _first_listing_account(g, per_kb_history=False)
+    healthy = RepoKey("org1", "conn1", "healthy")
+    g._size_kb[healthy] = 100_000.0
+    healthy_before = g._listing_limits(healthy).first_byte_s
+    history_before = {k: list(v) for k, v in g.rates.to_dict().items()}
+    waits: list[float] = []
+    for _ in range(200):
+        if g._skipped_as_dead(dead):
+            continue
+        waits.append(g._listing_limits(dead).first_byte_s)
+        g._learn_listing_stall()
+        g._dead_on_first_listing(dead, git_cli.GitFailure("stalled", "first_byte"))
+    assert {k: list(v) for k, v in g.rates.to_dict().items()} == history_before, "a kill taught the shared history"
+    assert g._listing_limits(healthy).first_byte_s == pytest.approx(healthy_before), "a dead host raised another repository's limit"
+    expected = g._listing_limits(dead).expected_bytes
+    worst = 2 * (expected / 1e6 + 12.5)
+    assert max(waits) <= max(25.0, worst) + 1e-6 and waits[-1] == waits[-2], f"the dead host's wait is unbounded: {waits}"
 
 
 @pytest.mark.parametrize("per_kb_history", [False, True])

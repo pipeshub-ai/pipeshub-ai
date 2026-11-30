@@ -177,6 +177,9 @@ def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(t
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
     monkeypatch.setattr(rss_ledger, "group_rss_anon", lambda _pid: 0)  # nothing of the commitment is resident yet
+    # the memory reading is the host's, and moves between two calls on a busy host: the test fixes it (R9-2)
+    monkeypatch.setattr(sb, "memory_limit", lambda: 8 * GIB)
+    monkeypatch.setattr(sb, "_anonymous_in_use", lambda _limit: GIB)
     ledger = RssLedger(tmp_path / "ledger")
     held = ledger.admit(256 * MIB, available=10**15)
     assert held is not None
