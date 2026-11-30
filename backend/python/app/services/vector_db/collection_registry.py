@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org, spawn_detached, spawn_in_request
+from app.core.org_context import for_org, spawn_detached
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -579,7 +579,8 @@ class CollectionRegistry:
         run = self._index_ensures.get(key)
         if run is None or run.generation != generation:
             run = _IndexEnsureRun(generation=generation, memory=memory, loop=loop)
-            run.task = spawn_in_request(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
+            # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
+            run.task = spawn_detached(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[key] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
         elif run.memory is None:

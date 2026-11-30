@@ -235,3 +235,22 @@ async def test_callers_on_each_loop_join_that_loops_run_however_the_loops_interl
     await asyncio.gather(first, again)
     await asyncio.get_running_loop().run_in_executor(None, thread.join)
     assert store.vdb.existing_payload_indexes.await_count == 2
+
+
+async def test_the_shared_run_carries_no_requests_context() -> None:
+    import contextvars
+
+    seen: list[str | None] = []
+    marker: contextvars.ContextVar[str | None] = contextvars.ContextVar("marker", default=None)
+    store = _Store(indexed=ALL)
+    real = store.vdb.existing_payload_indexes.side_effect
+
+    async def read(name: str, fields: dict) -> object:
+        seen.append(marker.get())
+        return await real(name, fields)
+
+    store.vdb.existing_payload_indexes.side_effect = read
+    registry, _ = _registry(store)
+    marker.set("first-callers-request")
+    await registry._ensure_payload_indexes("records")
+    assert seen == [None]

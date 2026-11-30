@@ -62,7 +62,7 @@ from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
-from app.core.org_context import spawn_in_request
+from app.core.org_context import spawn_detached
 from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
@@ -99,7 +99,7 @@ from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
     redis_from_config_service,
 )
-from app.services.vector_db.search_retry import query_nearest_points_with_retry
+from app.services.vector_db.search_retry import query_nearest_points_with_retry, store_unavailable
 from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
@@ -319,8 +319,6 @@ class EntityVectorStore:
     embedding model and sparse embedder are reused across calls. The model is
     rebuilt when the embedding config changes (``_ensure_initialized``).
     """
-
-    _drops = 0  # drops this store has made (see _ensure_payload_indexes); a class default so a store built without __init__ has it
 
     def __init__(
         self,
@@ -961,10 +959,11 @@ class EntityVectorStore:
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
         this store starts a new key, so nobody joins the run of a collection that is gone."""
         key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
-        ensures = self.__dict__.setdefault("_index_ensures", {})  # a store built without __init__ (a test double) has none yet
+        ensures = self._index_ensures
         running = ensures.get(key)
         if running is None:
-            running = spawn_in_request(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
+            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
             ensures[key] = running
 
             def forget(done: "asyncio.Future[None]") -> None:
@@ -996,6 +995,10 @@ class EntityVectorStore:
             read = await self.vector_db_service.existing_payload_indexes(name, dict(wanted))
             present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
         except Exception as e:
+            if store_unavailable(self.vector_db_service, e) is not None:
+                # Out of reach: every create after it would wait out the same timeout. The next start ensures them.
+                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
+                return
             self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
         for field, schema in wanted:
             if field in present:
@@ -1010,6 +1013,8 @@ class EntityVectorStore:
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
+                if store_unavailable(self.vector_db_service, e) is not None:
+                    return
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.

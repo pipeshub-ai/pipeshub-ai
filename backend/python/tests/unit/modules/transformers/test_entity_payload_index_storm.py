@@ -60,15 +60,6 @@ async def test_a_store_that_cannot_tell_gets_every_entity_index_created() -> Non
     assert store.vector_db_service.create_index.await_count == FIELDS
 
 
-async def test_a_store_built_without_init_still_ensures_its_indexes() -> None:
-    """Test doubles are made with ``object.__new__``; the ensure must not depend on state only ``__init__`` sets."""
-    store = _store(frozenset())
-    del store.__dict__["_index_ensures"]
-    store.__dict__.pop("_drops", None)
-    await store._ensure_payload_indexes("entities")
-    assert store.vector_db_service.create_index.await_count == FIELDS
-
-
 async def test_a_caller_after_a_drop_does_not_adopt_a_read_taken_before_it() -> None:
     """The run's schema read answered for the dropped collection ('all present'); the new one has none."""
     every = await _all_fields()
@@ -135,3 +126,51 @@ async def test_a_caller_on_another_event_loop_does_not_await_this_loops_run() ->
     await asyncio.get_running_loop().run_in_executor(None, thread.join)
     await first
     assert errors == [] and store._state["present"] == set(every)
+
+
+async def test_the_shared_run_carries_no_requests_context() -> None:
+    """Collection-level work shared by every caller must not run under the first caller's org or unit of work."""
+    import contextvars
+
+    seen: list[str | None] = []
+    marker: contextvars.ContextVar[str | None] = contextvars.ContextVar("marker", default=None)
+    store = _store(frozenset())
+
+    async def existing(name: str, fields: dict) -> frozenset[str]:
+        seen.append(marker.get())
+        return frozenset()
+
+    store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=existing)
+    marker.set("first-callers-request")
+    await store._ensure_payload_indexes("entities")
+    assert seen == [None]
+
+
+async def test_an_unreachable_store_is_not_asked_for_every_create() -> None:
+    from unittest.mock import MagicMock
+
+    store = _store(frozenset())
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=TimeoutError("deadline exceeded"))
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == 0
+
+
+async def test_a_create_that_times_out_stops_the_rest() -> None:
+    from unittest.mock import MagicMock
+
+    store = _store(frozenset())
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    store.vector_db_service.create_index = AsyncMock(side_effect=TimeoutError("deadline exceeded"))
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == 1
+
+
+async def test_a_read_that_fails_for_another_reason_still_creates_everything() -> None:
+    from unittest.mock import MagicMock
+
+    store = _store(frozenset())
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=ValueError("not a store outage"))
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == FIELDS

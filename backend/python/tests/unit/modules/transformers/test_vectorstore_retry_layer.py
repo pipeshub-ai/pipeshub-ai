@@ -130,6 +130,7 @@ async def test_a_local_embedding_server_is_not_repeated_by_the_entity_store() ->
     local = AsyncMock(spec=EmbeddingServerEmbeddings)
     local.embed_documents = lambda texts: (_ for _ in ()).throw(_error(503))
     store = EntityVectorStore.__new__(EntityVectorStore)
+    store._index_ensures, store._drops = {}, 0
     store._dense_embeddings = local
     calls = 0
 
@@ -246,6 +247,8 @@ async def test_an_entity_query_embedding_is_repeated_by_the_gateway_on_a_transie
             return [0.5, 0.5]
 
     store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops = {}, 0
     store._dense_embeddings = Remote()
     store._query_vector_cache = OrderedDict()
     store._generation = 0
