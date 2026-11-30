@@ -339,3 +339,38 @@ def test_a_stored_file_below_a_file_replaces_that_file(repo):
     with repo._db().read() as conn:
         assert store.ManifestDB.row(conn, "a") is None
         assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (1, 6)
+
+
+def test_a_build_that_publishes_after_the_request_returned_calls_back_from_its_thread(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    repo.save_meta(name="r")
+    repo.store([e("a.py", "1\n")])
+    inside, release, called = threading.Event(), threading.Event(), threading.Event()
+    real = store.Repo._build_generation
+
+    def slow(self, db, progress=None):
+        inside.set()
+        assert release.wait(30)
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", slow)
+    status = repo.request_commit(called.set)
+    assert status["committedEpoch"] == 0 and inside.wait(10) and not called.is_set()  # the caller has its answer; the build is still running
+    release.set()
+    assert called.wait(30) and repo.commit_status()["committedEpoch"] >= 1  # told when the build has published, not before
+
+
+def test_a_failed_build_does_not_call_back(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org1", "user1", "repo-key-0002", base=tmp_path)
+    repo.save_meta(name="r")
+    repo.store([e("a.py", "1\n")])
+    calls = []
+    monkeypatch.setattr(store.Repo, "_build_generation", lambda self, db, progress=None: (_ for _ in ()).throw(store.StoreError("boom")))
+    repo.request_commit(lambda: calls.append(1))
+    with pytest.raises(store.StoreError):
+        repo.wait_commit(1, 30)
+    assert calls == []

@@ -14,8 +14,10 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 import unicodedata
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -253,12 +255,41 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
 
 
 async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
-    org_id, _ = _caller(request)
+    await _kick_org(_caller(request)[0], repo, connector_id)
+
+
+async def _kick_org(org_id: str, repo: store.Repo, connector_id: str) -> None:
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
     await asyncio.to_thread(repo.save_meta, kickedAt=get_epoch_timestamp_in_ms())
+
+
+class _Kick:
+    """One sync start for one commit request: whichever of the request (the build was done in time) and the build's thread (it was not) gets there
+    first starts it, so the connector is not asked twice."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._claimed = False
+
+    def claim(self) -> bool:
+        with self._lock:
+            taken, self._claimed = self._claimed, True
+            return not taken
+
+
+def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick) -> Callable[[], None]:
+    """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
+    repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
+    def kick() -> None:
+        connector_id = repo.meta().get("connectorId")
+        if not connector_id or loop.is_closed() or not once.claim():
+            return
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id), loop).result(timeout=60)
+
+    return kick
 
 
 async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
@@ -448,7 +479,9 @@ async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str,
 @router.post("/{repo_key}/commit", dependencies=[WRITE])
 async def commit(request: Request, repo_key: str, body: CommitBody | None = None) -> JSONResponse:
     repo = _existing(request, repo_key)
-    status = await _guarded(repo.request_commit)
+    org_id, _ = _caller(request)
+    once = _Kick()
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once))
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
     try:
@@ -458,7 +491,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
     meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)
-    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["epoch"]:
+    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["epoch"] and once.claim():
         await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
     return JSONResponse(status_code=202, content=await _status(request, repo))
 

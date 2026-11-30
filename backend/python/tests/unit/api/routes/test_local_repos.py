@@ -637,3 +637,35 @@ def test_a_busy_repository_is_a_503_and_a_full_disk_a_507_each_with_its_code(wor
     monkeypatch.setattr(store.Repo, "store", full)
     reply = world.c.put(f"/api/v1/local-repos/{KEY}/files", json=body)
     assert reply.status_code == 507 and reply.json()["detail"]["reasonCode"] == "disk_full"
+
+
+def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_starts_the_sync(world, monkeypatch):
+    import asyncio
+    import threading
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    seen = []
+    real = store.Repo.request_commit
+
+    def spy(self, on_published=None):
+        seen.append(on_published)
+        return real(self, on_published)
+
+    monkeypatch.setattr(store.Repo, "request_commit", spy)
+    world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert len(seen) == 1 and callable(seen[0])  # without the callback, a build longer than the wait starts no sync until a status poll
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        before = len(world.submitted)
+        repo = store.Repo("org1", "u1", KEY)
+        once = local_repos._Kick()
+        local_repos._kick_when_published("org1", repo, loop, once)()  # what the build's thread runs once it has published
+        assert len(world.submitted) == before + 1 and world.submitted[-1].connector_id == repo.meta()["connectorId"]
+        assert repo.meta()["kickedAt"] > 0
+        local_repos._kick_when_published("org1", repo, loop, once)()  # the same request: not asked twice
+        assert len(world.submitted) == before + 1
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)

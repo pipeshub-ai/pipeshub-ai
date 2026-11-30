@@ -33,10 +33,11 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import budget, code_rule
+from app.utils.error_class import log_failure
 from app.connectors.sources.local_repo.manifest_db import COMMITTED, MISSING, STAGED, ManifestDB
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +61,11 @@ DEFAULT_LIMITS = {
     "maxBatchBytes": 4 * 1024 * 1024,
     "maxManifestEntries": MAX_BODY_BYTES // ENTRY_BYTES,  # what a body can hold at the least an entry; the body limit is what binds
     "maxReposPerUser": 20,
-    "maxUserBytes": UNLIMITED,  # all of one user's repositories together: the quota an operator sets; the budget is what the volume can take
-    "maxTotalBytes": UNLIMITED,  # what one repository may hold in all
+    "maxUserBytes": UNLIMITED,  # placeholders: the byte quotas default to a share of the volume's capacity (``limits``), so one token cannot fill it
+    "maxTotalBytes": UNLIMITED,
 }
+USER_SHARE = 4  # one user's repositories together may take a quarter of the volume's capacity unless an operator sets a quota
+REPO_SHARE = 10  # and one repository a tenth of it
 
 # What an older release reads as ``state_unreadable`` (valid JSON, not an object): it refuses to commit instead of publishing an empty tree.
 _FICLONE = 0x40049409  # linux/fs.h
@@ -207,8 +210,29 @@ def read_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
+_derived: dict[str, tuple[int, int]] = {}
+
+
+def _derived_quotas() -> tuple[int, int]:
+    """The default per-user and per-repository byte quotas: a share of the capacity of the volume the store sits on, taken once per process for a
+    store (at its first use), so a figure does not move while a push runs. Where the capacity cannot be read there is no derived cap."""
+    base = store_base()
+    key = str(base)
+    if key not in _derived:
+        probe = base
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        try:
+            total = budget.statvfs(probe)[2]
+        except OSError:
+            total = 0
+        _derived[key] = (total // USER_SHARE, total // REPO_SHARE) if total > 0 else (UNLIMITED, UNLIMITED)
+    return _derived[key]
+
+
 def limits() -> dict[str, int]:
     out = dict(DEFAULT_LIMITS)
+    out["maxUserBytes"], out["maxTotalBytes"] = _derived_quotas()
     for name, env in (("maxFiles", "PIPESHUB_LOCAL_REPO_MAX_FILES"), ("maxFileBytes", "PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES"),
                       ("maxTotalBytes", "PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES"), ("maxReposPerUser", "PIPESHUB_LOCAL_REPO_MAX_REPOS_PER_USER"),
                       ("maxUserBytes", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES")):
@@ -389,6 +413,9 @@ class _Build:
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.thread: threading.Thread | None = None
+        self.guard = threading.Lock()
+        self.finished = False  # the build has published (or failed): a callback added now would never be called
+        self.on_published: list[Callable[[], None]] = []
 
 
 _builds: dict[str, _Build] = {}
@@ -750,12 +777,13 @@ class Repo:
             run.thread.start()
             return run
 
-    def request_commit(self) -> dict[str, Any]:
+    def request_commit(self, on_published: Callable[[], None] | None = None) -> dict[str, Any]:
         """Ask for what is staged to be published, and return at once with the epoch to wait for.
 
         A commit gets the next epoch when rows changed since the build that is running took its snapshot (``change_seq`` beyond the snapshot's),
         else it joins the build that is running; on an idle repository it always asks for a new generation. The build runs in the background
-        (``_run_builds``) and is resumable: its state is in the database."""
+        (``_run_builds``) and is resumable: its state is in the database. ``on_published`` is called, from the build's thread, when that build has
+        published what it was asked for (a caller that waited and saw it published has nothing to wait for; one that did not is told then)."""
         with self._lock:
             db = self._db(create=True)
             self._ensure_generation()
@@ -767,7 +795,11 @@ class Repo:
                 if ManifestDB.get_meta(conn, "commit_state") in (None, "idle", "failed"):
                     ManifestDB.set_meta(conn, "commit_state", "queued")
                     ManifestDB.set_meta(conn, "commit_reason", "")
-        self._start_build()
+        run = self._start_build()
+        if on_published is not None:
+            with run.guard:
+                if not run.finished:
+                    run.on_published.append(on_published)
         return self.commit_status()
 
     def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
@@ -845,13 +877,22 @@ class Repo:
                         raise
         except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
-            logger.error("local repo: commit of %s failed: %s", self.dir, exc, exc_info=True)
+            log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
             with db.tx() as conn:
                 ManifestDB.set_meta(conn, "commit_state", "failed")
                 ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
         finally:
             os.close(lock_fd)
+            with run.guard:
+                run.finished = True
+                callbacks, run.on_published = run.on_published, []
             run.done.set()
+            if run.error is None:
+                for callback in callbacks:
+                    try:
+                        callback()
+                    except Exception:  # noqa: BLE001 - a callback must not end the build thread
+                        logger.warning("local repo: a commit callback failed", exc_info=True)
 
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
         with db.tx() as conn:

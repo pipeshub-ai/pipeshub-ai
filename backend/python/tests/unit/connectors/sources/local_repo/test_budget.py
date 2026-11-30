@@ -114,11 +114,26 @@ def test_a_removed_repository_leaves_the_summary(repo, monkeypatch):
     assert name not in budget.read_summary(base, store._physical_of)
 
 
-def test_the_stock_limits_have_no_fixed_cap_on_files_or_bytes(monkeypatch):
+def test_the_stock_byte_quotas_are_a_share_of_the_volumes_capacity_and_an_operator_can_raise_them(monkeypatch, tmp_path):
     for env in ("PIPESHUB_LOCAL_REPO_MAX_FILES", "PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES"):
         monkeypatch.delenv(env, raising=False)
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path / "one"))
+    monkeypatch.setattr(budget, "statvfs", lambda path: (10 * 1024**4, 0, 1024 * GIB))  # a volume of 1 TiB
     lim = store.limits()
-    assert lim["maxFiles"] == lim["maxTotalBytes"] == lim["maxUserBytes"] == store.UNLIMITED
+    assert lim["maxUserBytes"] == 256 * GIB and lim["maxTotalBytes"] == 1024 * GIB // 10 and lim["maxFiles"] == store.UNLIMITED
+    assert lim["maxUserBytes"] < 1024 * GIB  # one token cannot take the volume
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_MAX_USER_BYTES", str(900 * GIB))
+    assert store.limits()["maxUserBytes"] == 900 * GIB
+
+
+def test_the_derived_quotas_are_taken_once_at_startup_for_a_store(monkeypatch, tmp_path):
+    for env in ("PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path / "two"))
+    monkeypatch.setattr(budget, "statvfs", lambda path: (0, 0, 100 * GIB))
+    first = store.limits()["maxUserBytes"]
+    monkeypatch.setattr(budget, "statvfs", lambda path: (0, 0, 200 * GIB))  # the volume grows: the figure does not change under a running process
+    assert store.limits()["maxUserBytes"] == first == 25 * GIB
 
 
 def test_pending_bytes_come_from_the_diff_and_are_cleared_at_the_commit(repo, monkeypatch):
