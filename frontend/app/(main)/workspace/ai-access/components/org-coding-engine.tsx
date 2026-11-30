@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Switch, Text } from '@radix-ui/themes';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -40,16 +40,31 @@ export function OrgCodingEngine() {
   const [error, setError] = useState<string | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
 
+  // Every change to the shown view takes the next generation. A read applies its settings only if nothing replaced
+  // the view since it started: a save that finished first is newer, so the read brings only its setup checks, which
+  // a save does not answer and does not change.
+  const generation = useRef(0);
+  const applyRead = useCallback((view: CodingEngineView, started: number) => {
+    if (started === generation.current) {
+      generation.current += 1;
+      setLoad({ status: 'ready', data: view });
+    } else {
+      setLoad((prev) => (prev.status === 'ready' ? { status: 'ready', data: { ...prev.data, setup: view.setup } } : prev));
+    }
+    announce(view);
+  }, []);
+
   const read = useCallback(async () => {
+    const started = generation.current;
     setLoad({ status: 'loading' });
     try {
-      const view = await ModelAccountsApi.codingEngine();
-      setLoad({ status: 'ready', data: view });
-      announce(view);
+      applyRead(await ModelAccountsApi.codingEngine(), started);
     } catch (caught) {
-      setLoad({ status: 'error', error: isAccountsError(caught) ? caught : toAccountsError(caught) });
+      if (started === generation.current) {
+        setLoad({ status: 'error', error: isAccountsError(caught) ? caught : toAccountsError(caught) });
+      }
     }
-  }, []);
+  }, [applyRead]);
 
   useEffect(() => {
     void read();
@@ -60,17 +75,18 @@ export function OrgCodingEngine() {
 
   /** Re-check: the server asks its sources anew, and the rows update in place (no loading state). */
   const recheck = async () => {
-    const view = await ModelAccountsApi.codingEngine({ fresh: true });
-    setLoad({ status: 'ready', data: view });
-    announce(view);
+    const started = generation.current;
+    applyRead(await ModelAccountsApi.codingEngine({ fresh: true }), started);
   };
 
   // A save answers no setup (only `GET` does): the checklist keeps the one it read.
-  const saved = (view: CodingEngineView) =>
+  const saved = (view: CodingEngineView) => {
+    generation.current += 1;
     setLoad((prev) => ({
       status: 'ready',
       data: view.setup == null && prev.status === 'ready' ? { ...view, setup: prev.data.setup } : view,
     }));
+  };
 
   const choose = async (value: string) => {
     setSaving(true);

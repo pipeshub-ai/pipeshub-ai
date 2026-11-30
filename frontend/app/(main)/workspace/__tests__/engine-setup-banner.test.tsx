@@ -102,6 +102,22 @@ describe('ES-BANNER: the admin banner', () => {
     expect(screen.queryByTestId('engine-setup-banner')).toBeNull();
   });
 
+  it('ES-BANNER-7: a first read that answers after a re-check on the page does not bring the line back', async () => {
+    let answer: (value: { data: Json }) => void = () => undefined;
+    vi.mocked(apiClient.get).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    banner();
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(ENGINE_SETUP_READ, { detail: toCodingEngineView({ ...view, setup: setupFailing() }) }),
+      );
+    });
+    await act(async () => {
+      answer({ data: { ...view, setup: setupFailing('engine_runs') } });
+    });
+    expect(screen.queryByTestId('engine-setup-banner')).toBeNull();
+  });
+
   it('ES-BANNER-4: the weaker-isolation warning stays, and has nothing to dismiss', async () => {
     view = { ...view, withoutGvisor: true, setup: setupFailing() };
     banner();

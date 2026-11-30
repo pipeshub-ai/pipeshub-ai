@@ -45,16 +45,20 @@ export function EngineSetupBanner() {
   useEffect(() => {
     if (!shown) return;
     let live = true;
+    // A view AI settings announced is newer than this read, which may still be in flight: it is not overwritten.
+    let superseded = false;
     setDismissed(readDismissed(orgId));
     ModelAccountsApi.codingEngine()
       .then((read) => {
-        if (live) setView(read);
+        if (live && !superseded) setView(read);
       })
       // Unknown: no banner; AI settings says why when it is opened.
       .catch(() => undefined);
     const follow = (event: Event) => {
       const read = (event as CustomEvent<CodingEngineView>).detail;
-      if (read) setView(read);
+      if (!read) return;
+      superseded = true;
+      setView(read);
     };
     window.addEventListener(ENGINE_SETUP_READ, follow);
     return () => {

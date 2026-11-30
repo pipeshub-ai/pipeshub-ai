@@ -207,6 +207,26 @@ describe('ES-UI: the setup checklist (admins)', () => {
     expect(screen.getByTestId('engine-setup-checklist')).toBeTruthy();
   });
 
+  it('ES-UI-12: a Re-check that answers after a save keeps the saved setting and still brings its checks', async () => {
+    view = { ...view, engines: ENGINES.map((kind) => ({ kind, available: true })) };
+    renderPage();
+    const select = await screen.findByRole('combobox', { name: 'Default coding engine for the org' });
+    // The re-check is answered only after the save: with the setting as it was when it was asked (no default).
+    let answer: (value: { data: Json }) => void = () => undefined;
+    const asked = { ...view, setup: setupOf({ isolation: { state: 'unknown', engines: each('unknown') } }) };
+    vi.mocked(apiClient.get).mockImplementationOnce(async (url: string, config?: unknown) => {
+      gets.push({ url, config });
+      return new Promise((resolve) => (answer = resolve));
+    });
+    fireEvent.click(screen.getByTestId('engine-setup-recheck'));
+    await waitFor(() => expect(gets.at(-1)?.config).toMatchObject({ params: { fresh: '1' } }));
+    fireEvent.change(select, { target: { value: 'codex' } });
+    await waitFor(() => expect((select as HTMLSelectElement).value).toBe('codex'));
+    answer({ data: asked });
+    await waitFor(() => expect(row('engine_runs').getAttribute('data-state')).toBe('ok'));
+    expect((screen.getByRole('combobox', { name: 'Default coding engine for the org' }) as HTMLSelectElement).value).toBe('codex');
+  });
+
   it('ES-UI-11: with the checklist there, the picker drops its own install lines', async () => {
     renderPage();
     await screen.findByTestId('engine-setup-checklist');
