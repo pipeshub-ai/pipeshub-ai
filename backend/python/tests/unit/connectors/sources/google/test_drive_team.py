@@ -1365,6 +1365,13 @@ class TestForeignSharedDrive:
         connector.drive_data_source.drives_list = AsyncMock(side_effect=RuntimeError("listing failed"))
         assert await connector._admin_sees_drive("0APG") is None
 
+        # An answer without the drive's name cannot be looked up: not known, rather than taken for this domain's.
+        connector._foreign_drive_confirmed.clear()
+        connector.drive_data_source.drives_get = AsyncMock(return_value={"id": "0APG"})
+        connector.drive_data_source.drives_list = AsyncMock()
+        assert await connector._admin_sees_drive("0APG") is None
+        connector.drive_data_source.drives_list.assert_not_awaited()
+
     async def test_a_drive_the_admin_cannot_open_is_not_the_domains(self, connector) -> None:
         from googleapiclient.errors import HttpError
 
@@ -1443,6 +1450,7 @@ class TestForeignSharedDrive:
         """A short admin listing leaves one of this Workspace's drives out; its own grants must stay."""
         state = self._store(connector)
         connector._shared_drive_exists = AsyncMock(return_value=True)
+        connector._domain_lists_drive = AsyncMock(return_value=True)
 
         await connector._note_foreign_drives_reached(self._user("v@example.com"), [self.FOREIGN])
 
@@ -1682,6 +1690,7 @@ class TestForeignSharedDrive:
         await connector._note_foreign_drives_reached(self._user("a@example.com"), [self.FOREIGN])
         self._next_run(connector)
         connector._shared_drive_exists = AsyncMock(return_value=True)
+        connector._domain_lists_drive = AsyncMock(return_value=True)
         connector.data_entities_processor.on_new_record_groups.reset_mock()
 
         await connector._note_foreign_drives_reached(self._user("b@example.com"), [])

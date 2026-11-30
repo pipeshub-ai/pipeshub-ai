@@ -3179,14 +3179,16 @@ class GoogleDriveTeamConnector(BaseConnector):
                 return False
             self.logger.warning(f"Could not confirm shared drive {drive_id} was deleted; keeping it: {e}")
             return None
-        self._admin_drive_names[drive_id] = (drive or {}).get("name") or ""
+        name = drive.get("name") if isinstance(drive, dict) else None
+        self._admin_drive_names[drive_id] = name if isinstance(name, str) else ""
         self.logger.warning(f"Shared drive {drive_id} is missing from the listing but still exists; keeping it")
         return True
 
     async def _domain_lists_drive(self, drive_id: str, name: str) -> bool | None:
-        """Whether the domain's own listing, narrowed to the drive's name, holds it; None when it could not be read."""
+        """Whether the domain's own listing, narrowed to the drive's name, holds it; None when either could not be
+        read."""
         if not name:
-            return True
+            return None
         escaped = name.replace("\\", "\\\\").replace("'", "\\'")
         page_token: str | None = None
         try:
