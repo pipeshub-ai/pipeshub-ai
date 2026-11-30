@@ -546,12 +546,12 @@ async function globalChecks(
   if (full)
     await check(
       'catalog rls_violations is empty',
-      'SELECT count(*)::int AS n FROM kernel.rls_violations',
+      '/* pipeshub:verify.rls_violations */ SELECT count(*)::int AS n FROM kernel.rls_violations',
       (r) => Number(r[0]?.n) !== 0,
     );
   await check(
     'org slug sequence is above every generated slug',
-    `SELECT COALESCE(max(substring(slug from '^org-([0-9]+)$')::bigint), 0) AS top, (SELECT last_value FROM identity.org_slug_seq) AS seq FROM identity.orgs`,
+    `/* pipeshub:verify.org_slug_seq */ SELECT COALESCE(max(substring(slug from '^org-([0-9]+)$')::bigint), 0) AS top, (SELECT last_value FROM identity.org_slug_seq) AS seq FROM identity.orgs`,
     (r) => Number(r[0]?.seq) < Number(r[0]?.top),
   );
   return out;
@@ -584,7 +584,7 @@ async function isolationProbe(
   const readable = new Set(
     (
       await rt.migratePool.query<{ t: string }>(
-        "SELECT t FROM unnest($1::text[]) AS t WHERE has_table_privilege('pipeshub_node', t, 'SELECT')",
+        "/* pipeshub:verify.probe_tables */ SELECT t FROM unnest($1::text[]) AS t WHERE has_table_privilege('pipeshub_node', t, 'SELECT')",
         [MAPPINGS.map((m) => m.table)],
       )
     ).rows.map((r) => r.t),
