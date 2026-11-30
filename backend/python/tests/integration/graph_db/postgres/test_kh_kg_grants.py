@@ -344,6 +344,7 @@ async def test_the_grant_blocks_a_browse_reads_grow_by_a_fraction_of_a_block_per
 
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg_db, monkeypatch) -> None:
     """u1 holds 1,000 grants in app3, a connector u1 is not gated into. The kg grant read seeks each principal's grants in the gated connectors only (an index condition on
     principal_sk and app_sk): by the primary key it read every grant of the principal and each one's heap row for its connector, by connector every grant of the connector.
