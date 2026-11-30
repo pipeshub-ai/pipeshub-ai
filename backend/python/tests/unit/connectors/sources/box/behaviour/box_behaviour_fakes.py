@@ -1007,18 +1007,6 @@ class FakeBoxRecordsDb:
             return None
         return FileRecord.from_arango_record(stored.to_arango_record(), stored.to_arango_base_record())
 
-    async def get_records_by_status(
-        self, connector_id: str, status_filters: list[str] | None, limit: int | None = None,
-        after_key: str | None = None, **_: object,
-    ) -> list[Record]:
-        """The live records a page at a time, keyset on the record id, rebuilt as the providers return them."""
-        from app.models.entities import Record
-
-        self._check("get_records_by_status")
-        live = sorted((r for r in self.records.values() if is_live_record(r)), key=lambda r: r.id)
-        page = [r for r in live if after_key is None or r.id > after_key][:limit]
-        return [Record.from_arango_base_record(r.to_arango_base_record()) for r in page]
-
     async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str) -> list[Any]:
         self._check("get_records_by_parent")
         return [r for r in self.records.values()

@@ -34,6 +34,7 @@ from box_behaviour_fakes import (
 from app.connectors.sources.box import governor
 from app.sources.client.box.box import BoxCCGConfig, BoxClient
 from app.sources.external.box.box import BoxDataSource
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from box_behaviour_fakes import SeenRequest
@@ -286,10 +287,8 @@ class TestOnePoolPerConnector:
         with pytest.raises(RuntimeError):
             pool.submit(time.sleep, 0)
         assert box_api.closed == 1
-        # A caller still holding a view fails at once rather than waiting on a pool that is gone.
-        started = time.monotonic()
-        assert not (await view.files_get_file_by_id("f1")).success
-        assert time.monotonic() - started < 2
+        # A caller still holding a view fails rather than waiting on a pool that is gone (settle ends a hang).
+        assert not (await settle(view.files_get_file_by_id("f1"))).success
 
     async def test_no_thread_left_after_connectors_come_and_go(self, box_api, db, checkpoints) -> None:
         box_api.add_user("u-alice", "alice@acme.test")
@@ -788,6 +787,7 @@ class TestRetryAfter:
         assert waited == [pytest.approx(0.1, abs=0.01)]
         assert len(box_api.calls("GET", "/2.0/files/f1")) == 2
         # Another task's 20 ms timer ran on time all along.
+        # wall-clock-ok: a pause or backoff slept on the loop thread holds it for 0.1-1.6 s; 1 s is fifty timer periods
         assert late and max(late) < 1.0
 
     async def test_an_exhausted_429_keeps_status_and_retry_after(self, box_api, sdk_sleeps) -> None:
