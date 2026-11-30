@@ -1176,15 +1176,23 @@ def test_compare_is_asked_for_renames_only_when_a_delete_and_an_add_look_like_on
     assert not could({}, {"a.py": "1"}) and not could({"a.py": "1"}, {})
 
 
-def test_the_rename_gate_costs_the_paths_not_deletes_times_adds() -> None:
-    """4,000 unrelated deletes and 4,000 unrelated adds (all in one directory, different extensions) are decided at once."""
-    import time
+def test_the_rename_gate_compares_only_names_that_could_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unrelated deletes and adds (one directory, different extensions) are decided with no name comparison at all."""
+    import difflib
 
-    from app.connectors.sources.github_teams.repos import _could_be_edited_renames as could
+    from app.connectors.sources.github_teams import repos as repos_module
 
+    compared = 0
+    real = difflib.SequenceMatcher
+
+    def counting(*args: object, **kwargs: object) -> difflib.SequenceMatcher:
+        nonlocal compared
+        compared += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(repos_module.difflib, "SequenceMatcher", counting)
     deletes = {f"src/old_{i}.txt": "a" for i in range(4000)}
     adds = {f"src/new_{i}.md": "b" for i in range(4000)}
-    started = time.perf_counter()
-    assert could(deletes, adds) is False
-    assert time.perf_counter() - started < 0.5
-    assert could({**deletes, "lib/readme.md": "c"}, {**adds, "doc/readme.md": "d"}) is True
+    assert repos_module._could_be_edited_renames(deletes, adds) is False
+    assert compared == 0
+    assert repos_module._could_be_edited_renames({**deletes, "lib/readme.md": "c"}, {**adds, "doc/readme.md": "d"}) is True
