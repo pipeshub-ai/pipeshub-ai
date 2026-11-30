@@ -9157,10 +9157,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # reaches its own hidden KB — is honoured as-is.
             kb_filter_clause = ""
             if kb_ids:
-                kb_filter_clause = " WHERE kb.id IN $kb_ids"
+                kb_filter_clause = " WHERE kb.id IN $kb_ids AND kb.orgId = $orgId"
             else:
-                kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false"
-            kb_filter_clause += " AND kb.orgId = $orgId"  # the asking user's node may be another org's, holding that org's shares
+                kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false AND kb.orgId = $orgId"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
@@ -9242,9 +9241,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return {}
 
     async def _get_accessible_kb_ids(
-        self, user_id: str, *, include_hidden: bool = False, org_id: str | None = None
+        self, user_id: str, org_id: str, *, include_hidden: bool = False
     ) -> list[str]:
-        """KB App ids this user can reach, directly or through a team.
+        """KB App ids this user (their node in ``org_id``: a person in two orgs has one in each) can reach, directly
+        or through a team.
 
         Mirrors the access paths `_get_kb_virtual_ids` resolves inline, so that
         the per-KB record maps can be cached org-wide while *which* KBs a user
@@ -9257,18 +9257,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         ``_get_kb_virtual_ids_cached`` must not discard a hidden KB that the
         caller explicitly requested.
 
-        With ``org_id``, only that org's KBs, reached from the person's node in that org (``_user_anchor``): the node may
-        be another org's, holding that org's shares.
+        Only that org's KBs, reached from the person's node in that org (``_user_anchor``): the node may be another
+        org's, holding that org's shares.
         """
-        anchor = self._user_anchor("userDoc") if org_id is not None else "MATCH (userDoc:User {userId: $userId})"
+        anchor = self._user_anchor("userDoc")
         query = """
         __ANCHOR__
 
         CALL {
             WITH userDoc
             OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {type: "KB"})
-            WHERE __KB_EDGE_OK__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
-              AND ($orgId IS NULL OR kb.orgId = $orgId)
+            WHERE __KB_EDGE_OK__ AND kb.orgId = $orgId AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS directIds
         }
 
@@ -9277,8 +9276,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
             WHERE ute.type = "USER"
             OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {type: "KB"})
-            WHERE tke.type = "TEAM" AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
-              AND ($orgId IS NULL OR kb.orgId = $orgId)
+            WHERE tke.type = "TEAM" AND kb.orgId = $orgId AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS teamIds
         }
 
@@ -9288,7 +9286,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         RETURN DISTINCT kbId AS kbId
         """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__ANCHOR__", anchor)
         results = await self.client.execute_query(
-            query, parameters={"userId": user_id, "includeHidden": include_hidden, "orgId": org_id}
+            query, parameters={"userId": user_id, "orgId": org_id, "includeHidden": include_hidden}
         )
         return [r.get("kbId") for r in results if r.get("kbId")]
 
@@ -9586,7 +9584,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         try:
             accessible = await self._get_accessible_kb_ids(
-                user_id, include_hidden=bool(kb_ids), org_id=org_id
+                user_id, org_id, include_hidden=bool(kb_ids)
             )
             accessible_set = set(accessible)
             targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible

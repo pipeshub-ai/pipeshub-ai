@@ -26667,11 +26667,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # excluded so they never surface in unscoped search. An explicit
             # kb_ids list — how a project chat reaches its own hidden KB —
             # is honoured as-is.
+            # Only collections of the request org, whichever edge reaches them.
             kb_filter_clause = (
-                "FILTER kb._key IN @kb_ids"
+                "FILTER kb.orgId == @kbOrgId FILTER kb._key IN @kb_ids"
                 if kb_ids
-                else "FILTER kb.isHidden != true"
-            ) + " FILTER kb.orgId == @orgId"  # the asking user's node may be another org's, holding that org's shares
+                else "FILTER kb.orgId == @kbOrgId FILTER kb.isHidden != true"
+            )
             metadata_filter_lines = []
             if metadata_filters:
                 if metadata_filters.get("departments"):
@@ -26735,7 +26736,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             bind_vars: dict = {
                 "userId": user_id,
-                "orgId": org_id,
+                "kbOrgId": org_id,
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "@users": CollectionNames.USERS.value,
