@@ -166,11 +166,13 @@ from app.services.graph_db.common.full_sync_unlink import (
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
+    cypher_agent_in_org,
     cypher_app_in_org,
     cypher_app_org,
     cypher_group_or_role_of_org,
     cypher_principal_of_org,
     cypher_team_of_org,
+    cypher_user_in_org,
     request_org,
 )
 from app.services.graph_db.common.record_visibility import (
@@ -29094,11 +29096,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(a:{agent_label} {{id: $agent_id}})
             WHERE p.type = 'USER'
             AND (a.isDeleted IS NULL OR a.isDeleted = false)
+            AND {cypher_user_in_org('u', '$org_key')}
+            AND {cypher_agent_in_org('a', '$org_key')}
             RETURN p.role AS role, 'INDIVIDUAL' AS access_type
             LIMIT 1
             """
             ind_result = await self.client.execute_query(
-                individual_query, parameters={"user_key": user_key, "agent_id": agent_id}, txn_id=transaction
+                individual_query, parameters={"user_key": user_key, "agent_id": agent_id, "org_key": org_key}, txn_id=transaction
             )
             if ind_result:
                 role = ind_result[0]["role"]
@@ -29116,11 +29120,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             MATCH (o:{org_label} {{id: $org_key}})-[p:{permission_rel}]->(a:{agent_label} {{id: $agent_id}})
             WHERE p.type = 'ORG'
             AND (a.isDeleted IS NULL OR a.isDeleted = false)
+            AND {cypher_agent_in_org('a', '$org_key')}
+            AND EXISTS {{ MATCH (ou:{user_label} {{id: $user_key}}) WHERE {cypher_user_in_org('ou', '$org_key')} }}
             RETURN p.role AS role, 'ORG' AS access_type
             LIMIT 1
             """
             org_result = await self.client.execute_query(
-                org_query, parameters={"org_key": org_key, "agent_id": agent_id}, txn_id=transaction
+                org_query, parameters={"org_key": org_key, "agent_id": agent_id, "user_key": user_key}, txn_id=transaction
             )
             if org_result:
                 role = org_result[0]["role"]

@@ -50,6 +50,17 @@ def cypher_team_of_org(var: str, org: str) -> str:
     return f"({cypher_has_org(org)} AND {var}.orgId = {org})"
 
 
+def cypher_agent_in_org(agent: str, org: str) -> str:
+    """The agent ``agent`` is of ``org``. An agent stores no organisation: it is of the organisation of the user that created it
+    (``createdBy``, a user id). False when ``org`` is null or empty, or when the agent has no creator or its creator is gone."""
+    return (f"({cypher_has_org(org)} AND EXISTS {{ MATCH (kh_ac:User {{id: {agent}.createdBy}}) WHERE kh_ac.orgId = {org} }})")
+
+
+def cypher_user_in_org(user: str, org: str) -> str:
+    """The user node ``user`` is of ``org``; false when ``org`` is null or empty."""
+    return f"({cypher_has_org(org)} AND {user}.orgId = {org})"
+
+
 def cypher_group_or_role_of_org(var: str, org: str) -> str:
     """The group or role ``var`` is of ``org``: stamped with it, or unstamped and of a connector (an app) of ``org``."""
     return (f"({cypher_has_org(org)} AND ({var}.orgId = {org} OR (coalesce({var}.orgId, '') = '' AND "

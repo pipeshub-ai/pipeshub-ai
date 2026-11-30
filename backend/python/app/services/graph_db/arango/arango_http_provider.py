@@ -213,6 +213,7 @@ from app.services.graph_db.common.org_scope import (
     aql_app_in_org,
     aql_app_org,
     aql_group_or_role_of_org,
+    aql_has_org,
     aql_principal_of_org,
     aql_team_of_org,
     request_org,
@@ -29344,6 +29345,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             FILTER agent != null
             FILTER agent.isDeleted != true
+
+            // The caller and the agent (through the user who created it) must both be of the request's organisation
+            LET kh_udoc = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key))
+            LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+            FILTER {aql_has_org("org_key")} AND kh_udoc != null AND kh_udoc.orgId == org_key
+            FILTER kh_cdoc != null AND kh_cdoc.orgId == org_key
 
             // Individual access
             LET individual_access = FIRST(
