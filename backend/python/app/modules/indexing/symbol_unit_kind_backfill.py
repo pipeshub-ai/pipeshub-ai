@@ -71,14 +71,14 @@ NON_CODE_BLOCK_TYPES: tuple[str, ...] = tuple(sorted(
 
 def reads_as_code(record: Any) -> bool:  # noqa: ANN401
     """Whether the indexer reads ``record`` as source, so it has symbol points: the writer's own decision (``EventProcessor._read_plan``),
-    from the labels the record's event carries (a file record's ``extension`` and ``path``, a code file's ``extension`` and ``file_path``)."""
+    from the labels the record's event carries (``extension``, and a code file record's ``file_path``)."""
     from app.events.events import EventProcessor
 
     def text(value: Any) -> str | None:  # noqa: ANN401
         value = getattr(value, "value", value)
         return value if isinstance(value, str) and value else None
 
-    path = text(getattr(record, "path", None)) or text(getattr(record, "file_path", None))
+    path = text(getattr(record, "file_path", None))      # a code file record's; a file record's event carries none
     _, _, reads = EventProcessor._read_plan(
         text(getattr(record, "record_type", None)), text(getattr(record, "mime_type", None)) or "",
         text(getattr(record, "extension", None)), path, text(getattr(record, "record_name", None)) or "", None,

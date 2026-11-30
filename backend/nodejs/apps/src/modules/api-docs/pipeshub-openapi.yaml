@@ -13363,7 +13363,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -13815,7 +13816,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14222,7 +14224,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14493,7 +14496,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -16343,7 +16347,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -16550,7 +16555,8 @@ components:
             Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
             `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
             a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
-            meanwhile.
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search until that record is indexed again.
         timeline:
           type: string
           enum: [created, modified, 'off']

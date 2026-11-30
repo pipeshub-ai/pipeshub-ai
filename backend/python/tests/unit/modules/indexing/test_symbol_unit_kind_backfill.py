@@ -179,7 +179,7 @@ async def test_a_run_resumed_after_an_org_skips_the_orgs_before_it_though_the_gr
     ({"mime_type": "text/x-python", "record_name": "blob"}, True),                                  # only the mime says it is source
     ({"mime_type": "application/octet-stream", "record_name": "blob", "extension": "py"}, True),    # a code file record's extension
     ({"mime_type": "application/octet-stream", "record_name": "blob", "file_path": "src/a.ts"}, True),   # and its repository path
-    ({"mime_type": "application/octet-stream", "record_name": "blob", "path": "src/a.ts"}, True),        # a file record's path
+    ({"mime_type": "application/octet-stream", "record_name": "blob", "path": "src/a.ts"}, False),       # a file record's event carries no path
     ({"mime_type": "application/pdf", "record_name": "a.pdf"}, False),
     ({"mime_type": "application/octet-stream", "record_name": "blob"}, False),
 ])
