@@ -40,7 +40,7 @@ env:
   # overlay, filter_sdk_spec.py and the Speakeasy CLI version in generate-sdks.yml), so the SDK
   # under test equals the published one. Move it when open-api changes them.
   OPEN_API_REF: 40687261224e971465c52fa9c3529eebbd6f88b2
-  COMPOSE_FILE: docker-compose.integration.neo4j.yml
+  COMPOSE_FILE: integration/docker-compose.integration.neo4j.yml
   SDK_WORK_DIR: ${{ github.workspace }}/sdk-work
   SDK_RELEASED_DIR: ${{ github.workspace }}/sdk-released
   SDK_REPORTS_DIR: ${{ github.workspace }}/sdk-reports

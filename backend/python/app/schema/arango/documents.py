@@ -930,6 +930,9 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # The record's connector and record group, copied from it, so a path is looked up within one repo.
+            "connectorId": {"type": ["string", "null"]},
+            "recordGroupId": {"type": ["string", "null"]},
             # Symbol names referenced by this file (calls, imports, type refs).
             # Used by the edge builder to find files that need re-resolution
             # when a touched file adds or removes a symbol definition.
@@ -1130,6 +1133,8 @@ record_group_schema = {
         "properties": {
             "orgId": {"type": "string"},
             "groupName": {"type": "string", "minLength": 1},
+            # entities.repo_key(groupName): how a repo name finds the group
+            "repoKey": {"type": ["string", "null"]},
             "shortName": {"type": ["string", "null"]},
             "description": {"type": ["string", "null"]},
             # should be a uuid
@@ -1192,6 +1197,11 @@ record_group_schema = {
     "level": "strict",
     "message": "Document does not match the record group schema.",
 }
+
+# Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
+# narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
+RECORD_GROUP_SCHEMA_GENERATION = 1
+record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
     "rule": {
@@ -1951,6 +1961,9 @@ agent_skills_schema = {
             "changeNote": {"type": ["string", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
+            # Random id drawn when the skill is created; its revisions carry it, so a
+            # name created again never inherits the previous skill's history.
+            "generation": {"type": "string"},
             "createdAtTimestamp": {"type": "number"},
             "updatedAtTimestamp": {"type": "number"},
             # Usage tracking (GraphUsageTracker / MUSE-Autoskill pattern) —
@@ -2006,6 +2019,13 @@ agent_skill_versions_schema = {
             "resources": {"type": "object"},
             "summary": {"type": "string", "default": ""},
             "updatedBy": {"type": ["string", "null"]},
+            "generation": {"type": "string"},  # the generation of the skill this revises
+            # The revised skill's author and scope as archived, so an erased author's revisions are found after a delete.
+            "createdBy": {"type": ["string", "null"]},
+            "scope": {"type": "string"},
+            # The archived state's own updatedAtTimestamp: a version superseded in more than one state (a resource
+            # write keeps the version) has a row per state, and readers take the latest.
+            "stateUpdatedAtTimestamp": {"type": "number"},
             "createdAtTimestamp": {"type": "number"},
         },
         "required": ["orgId", "skillKey", "name", "version", "content", "createdAtTimestamp"],
@@ -2014,6 +2034,14 @@ agent_skill_versions_schema = {
     "level": "strict",
     "message": "Document does not match the agent skill versions schema.",
 }
+
+# Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
+# ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
+AGENT_SKILLS_SCHEMA_GENERATION = 1
+agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
+agent_skill_versions_schema["rule"]["$comment"] = (
+    f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
+)
 
 # Agent Skill Candidates Node Schema — learning-loop candidates pending
 # governance review (`SkillCandidateStore`, `manager.py`). Rows are deleted

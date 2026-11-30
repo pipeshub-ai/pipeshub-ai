@@ -324,16 +324,18 @@ class KnowledgeHubService:
 
     async def _walk_pages(
         self,
-        fetch_page: Callable[[str | None, int], Awaitable[SearchPage]],
+        fetch_page: Callable[..., Awaitable[SearchPage]],
         cursor_token: str | None,
         page: int,
         limit: int,
         *,
         browse: bool = False,
+        placing: bool = False,
     ) -> SearchPage:
         """One page, by cursor if given, otherwise by reading the rows before `page` and then the page from where they end.
 
-        ``fetch_page(token, rows)`` reads ``rows`` rows past the cursor ``token`` (None: from the start); ``browse``: one level below a start."""
+        ``fetch_page(token, rows)`` reads ``rows`` rows past the cursor ``token`` (None: from the start); ``browse``: one level below a start. ``placing``:
+        ``fetch_page`` also takes ``skip``, the rows to pass over before its page in the same read (``kh_search.search_page``)."""
         async def fetch(token: str | None, rows: int = limit) -> SearchPage:
             # A provider that stopped looking at a bound before it had a page leaves a page with no rows and a cursor to go on with: go on, within a time budget,
             # so that in practice a caller sees rows or the end. Only if the budget runs out is the empty page returned (with its cursor).
@@ -356,10 +358,13 @@ class KnowledgeHubService:
         # (no rows, its cursor), never a page from too early.
         step = getattr(self.graph_provider, "kh_browse_skip_rows" if browse else "kh_skip_rows", 0)
         step = step if type(step) is int and step > limit else limit      # exactly an int: a spec'd test double passes isinstance
+        # A backend that takes large reads and a fetch that can pass over rows: the last up to ``step`` rows before the page are read with the page, in one read
+        # (the page then pays the listing's fixed cost once, not once for the rows before it and again for itself).
+        place = placing and step > limit
         token, left = None, (page - 1) * limit
         skipping = KH_SKIP_READS.set({"page_rows": limit})
         try:
-            while left > 0:
+            while left > (step if place else 0):
                 got = await fetch(token, min(left, step))
                 if not got.next_cursor:
                     return replace(got, rows=[], start_index=0, end_index=0, next_cursor=None, prev_cursor=None)
@@ -369,6 +374,21 @@ class KnowledgeHubService:
                 token = got.next_cursor
         finally:
             KH_SKIP_READS.reset(skipping)
+        started = time.monotonic()
+        while left:
+            got = await fetch_page(token, limit, skip=left)
+            if got.skipped == left and (got.scan_cursor or 0 < len(got.rows) < limit and got.next_cursor):
+                # placed, and the scan stopped at a bound inside the page: the page is read alone from where it starts, with a scan of its own, as after a read of the rows before it
+                return await fetch(got.placed_cursor)
+            if got.rows:
+                return got
+            if not got.next_cursor:
+                return replace(got, rows=[], start_index=0, end_index=0, next_cursor=None, prev_cursor=None)
+            if got.skipped == left or (not got.skipped and time.monotonic() - started >= SCAN_BUDGET_S):
+                return got
+            # the scan stopped at a bound before every row before the page was passed: the rest are passed from where it got to
+            left -= got.skipped
+            token = got.next_cursor
         return await fetch(token)
 
     def _page_from_partition(
@@ -522,16 +542,20 @@ class KnowledgeHubService:
 
         if parent_id is None and flatten:
             # The search partitions by connector, so it needs the grants too; a
-            # provider that reads them per connector does so inside each page.
-            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True:
-                access = _without_apps(
-                    await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id),
-                    excluded,
-                )
+            # provider that reads them per connector does so inside each page,
+            # when it can read them there for this listing now.
+            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True \
+                    or not await self.graph_provider.kh_pages_read_grants(user_key, org_id, sorted(access["gated_app_ids"])):
+                fresh = await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+                # An App the viewer was gated into after the first read was never asked whether it is hidden (a project's own
+                # file collection): ask it now, as the first read's were, rather than list it
+                gained = sorted(set(fresh.get("gated_app_ids") or ()) - set(access.get("gated_app_ids") or ()) - excluded)
+                hidden_now = frozenset(await self.graph_provider.get_hidden_app_ids(gained)) if gained else frozenset()
+                access = _without_apps(fresh, excluded | hidden_now)
                 if within is not None:
                     access = _only_apps(access, within)
 
-            async def fetch_global(token: str | None, rows: int) -> SearchPage:
+            async def fetch_global(token: str | None, rows: int, skip: int = 0) -> SearchPage:
                 self._decode_cursor(token, secret, user_id, org_id, mode=mode)
                 return await search_page(
                     self.graph_provider,
@@ -541,9 +565,10 @@ class KnowledgeHubService:
                     access=access, limit_apps=limit_apps,
                     # Depth counts from the root, and each App is one hop below it.
                     max_depth=max_depth - 1 if max_depth < 50 else 50,
+                    skip=skip,
                 )
             try:
-                global_page = await self._walk_pages(fetch_global, cursor, page, limit)
+                global_page = await self._walk_pages(fetch_global, cursor, page, limit, placing=True)
             except CursorError as exc:
                 raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
             return global_page, None

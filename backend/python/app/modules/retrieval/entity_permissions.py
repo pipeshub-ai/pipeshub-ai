@@ -185,11 +185,19 @@ class EntitySearchHits(list[EntityHit]):
     listed passed the access check either way; an unchecked match is left
     out, never guessed. Never set by what the check refused, which would
     reveal that an entity the user cannot read matched.
+
+    ``cut``: confirmed hits that ranked past the limit, best first. Only
+    confirmed hits, so they say nothing of an entity the user cannot reach;
+    but the vector search has no score floor, so most are nearest neighbours,
+    not matches, until a caller compares their names with the query.
     """
 
-    def __init__(self, hits: Iterable[EntityHit] = (), *, incomplete: bool = False) -> None:
+    def __init__(
+        self, hits: Iterable[EntityHit] = (), *, incomplete: bool = False, cut: Iterable[EntityHit] = (),
+    ) -> None:
         super().__init__(hits)
         self.incomplete = incomplete
+        self.cut: list[EntityHit] = list(cut)
 
 
 @dataclass(frozen=True)
@@ -718,7 +726,7 @@ async def search_entities_for_user(
     )
     if not kept and (unchecked or (naming_timed_out and kept_probes)):
         raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
-    return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out)
+    return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, cut=kept[top_k:])
 
 
 async def readable_spellings(

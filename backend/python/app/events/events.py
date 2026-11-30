@@ -96,6 +96,7 @@ from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
+from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.fingerprint import content_revision
@@ -134,6 +135,7 @@ from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, is_text_fallback_note
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -156,6 +158,7 @@ from app.utils.table_row_memory import (
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
     PDF_PAGE_LIMIT_NOTE,
     RETRY_SCHEDULED,
@@ -275,6 +278,8 @@ class EventProcessor:
         self.logger = logger
         self.logger.info("Initializing EventProcessor")
         self.processor = processor
+        # Records whose in-process run began with a plain-text note, until the run ends.
+        self.stale_fallback_notes: dict[str, dict[str, Any]] = {}
         self.graph_provider = graph_provider
         self.config_service = config_service
         # Optional HTTP service clients (used when USE_PARSING_SERVICE=true)
@@ -695,25 +700,50 @@ class EventProcessor:
         except Exception as error:  # diagnostic only
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
-    async def _persist_parsing_completed(self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None) -> None:
+    async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
+        """End of an in-process run that began with a plain-text note on the record.
+
+        The note goes once the run completed and did not fall back to text again (a fallback writes its own fresh note,
+        which stays); a run that failed or timed out keeps the explanation of the copy that is still indexed."""
+        doc = self.stale_fallback_notes.pop(record_id, None)
+        noted = getattr(self.processor, "fallback_noted", None)
+        fell_back = isinstance(noted, set) and record_id in noted
+        if isinstance(noted, set):
+            noted.discard(record_id)
+        if doc is not None and completed and not fell_back and is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+            await self.update_record_fields(doc, {INDEXING_NOTE_FIELD: None})
+
+    async def _persist_parsing_completed(
+        self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None, note: str | None = None,
+    ) -> None:
         """``parsingStatus=COMPLETED``, with the page count the parsing service reported in the same conditional write
         while the record is still on this revision and attempt. When nothing matches, the plain status write runs, as
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
-        fields = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        # A file read as plain text says so; a later revision the typed parser reads drops the note it left.
+        if note is not None:
+            fields[INDEXING_NOTE_FIELD] = note
+        elif is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
-        if count is not None and record_id and content_rev is not None:
+        # The note, written or cleared, and the page count belong to the revision that was parsed: they are written
+        # only while the record is still on it. Where that cannot be checked or does not hold, the note field is left
+        # as it is (a newer revision's own fallback may have written it).
+        if (count is not None or INDEXING_NOTE_FIELD in fields) and record_id and content_rev is not None:
             match: dict[str, Any] = {"contentRev": content_rev}
             if not store_only_active():
                 match["indexingStatus"] = ProgressStatus.IN_PROGRESS.value
-            shaped = shape_status_write({**fields, PAGE_COUNT: count})
+            conditional = {**fields, PAGE_COUNT: count} if count is not None else dict(fields)
+            shaped = shape_status_write(conditional)
             try:
                 if await self.graph_provider.update_node_if_unchanged(record_id, CollectionNames.RECORDS.value, shaped, record_doc, match):
                     record_doc.update(shaped)
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+            fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
     async def _dispatch_pdf_binary(
@@ -1064,7 +1094,9 @@ class EventProcessor:
             raise RecordDeletedError(record_id)
 
         # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
-        await self._persist_parsing_completed(record_doc, parsed_pages, content_rev)
+        await self._persist_parsing_completed(
+            record_doc, parsed_pages, content_rev, (parse_result.metadata or {}).get(INDEXING_NOTE_KEY),
+        )
 
         yield PipelineEvent(
             event=IndexingEvent.PARSING_COMPLETE,
@@ -2220,9 +2252,11 @@ class EventProcessor:
         """
         before = current_paid_run()
         inner = self._dispatch_event(event_data)
+        completed = False
         try:
             async for event in inner:
                 if event.event == IndexingEvent.INDEXING_COMPLETE:
+                    completed = True
                     scope = current_paid_run()
                     if scope is not None and scope is not before and scope.in_process and self.config_service is not None:
                         await complete_run(scope, self.config_service, self.logger, sweep=not store_only_active())
@@ -2235,6 +2269,9 @@ class EventProcessor:
             raise
         finally:
             await inner.aclose()
+            record_key = (event_data.get("payload") or {}).get("recordId")
+            if isinstance(record_key, str):
+                await self._finish_stale_fallback_note(record_key, completed=completed)
             # The run's parser identity belongs to this event: a context built later in the task for another record must not read it.
             parser_identity.end_run_identity()
 
@@ -2586,7 +2623,7 @@ class EventProcessor:
             )
             delivery_id = event_data.get(DELIVERY_ID_KEY)
             # Kinds whose stored blocks are not the whole content (code is read from the bytes, SQL
-            # tables keep a few rows), and runs that do not index, never resume or leave a marker.
+            # tables keep a few rows), runs that do not index, and pushed records never resume or leave a marker.
             resumable_kind = (
                 not store_only
                 and not is_code
@@ -2596,6 +2633,9 @@ class EventProcessor:
                 and bool(delivery_id)
                 and not rebuild_shared_vrid
                 and not dedup_decision.virtual_record_id
+                # A pushed record's values ride with the downloaded bytes and are not part of the stored blocks, so a
+                # resume could not hand them on and would publish an artifact set without them: parse it again.
+                and not record_is_push_origin(doc)
             )
             keep_old_copy.end_swap()
             # A run that replaces an indexed copy writes the new set under a fresh vrid and keeps the record on the old one until
@@ -2932,6 +2972,9 @@ class EventProcessor:
                 return
 
             # ── Legacy per-format dispatch (existing behaviour) ──────────────
+            # In process only: a service run writes its own note, with the status, in ``_persist_parsing_completed``.
+            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+                self.stale_fallback_notes[record_id] = doc
             # The same manifest the service pipeline writes: retention is by reference on this path too.
             in_process_run = start_run(content_rev, "index")
             if in_process_run is not None:

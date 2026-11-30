@@ -472,6 +472,7 @@ contains "and to docker under the compatibility profile" "$inner" '         else
 contains "an absent key reads as __unset__" "$inner" 'sandbox_plan "${DEPLOY_TYPE:-}" "${SANDBOX_MODE-__unset__}" "${PIPESHUB_HARDENED:-false}"'
 contains "--skip-gvisor is parsed" "$inner" "--skip-gvisor)       FLAG_SKIP_GVISOR=true ;;"
 contains "the sandbox plane is prepared before the prebuilt start" "$inner" '  prepare_sandbox_plane
+  if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."'
 eq "isolation label on runc says reduced" "$(sandbox_isolation_label broker skip:docker_desktop)" "hardened Docker (runc) via the sandbox broker: reduced isolation, shared host kernel"
 eq "isolation label with gVisor" "$(sandbox_isolation_label migrate present)" "gVisor (runsc) via the sandbox broker"

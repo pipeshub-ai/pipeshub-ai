@@ -30,6 +30,14 @@ export const recallMemoriesSchema = z.object({
   query: z.object(attempt).strict(),
 });
 
+/** ADR-MEM-03 D3: a run's model looking a memory up in its own words. */
+export const searchMemoriesSchema = z.object({
+  params: runParams,
+  query: z
+    .object({ ...attempt, q: z.string().trim().min(1).max(500) })
+    .strict(),
+});
+
 export const proposeMemorySchema = z.object({
   params: runParams,
   body: z
@@ -64,8 +72,19 @@ export class AgentHarnessMemoryController {
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);
     await this.authority.authorizeAttempt(claims, query);
+    const [memories, proposed] = await Promise.all([
+      this.memories.recallForRun(claims.orgId, claims.runId),
+      this.memories.proposedInTurn(claims.orgId, claims.runId),
+    ]);
+    return { memories, proposed };
+  });
+
+  search = this.handle(async (claims, req) => {
+    const { query } = searchMemoriesSchema.parse(req);
+    const { q, ...fenced } = query;
+    await this.authority.authorizeAttempt(claims, fenced);
     return {
-      memories: await this.memories.recallForRun(claims.orgId, claims.runId),
+      memories: await this.memories.searchForRun(claims.orgId, claims.runId, q),
     };
   });
 

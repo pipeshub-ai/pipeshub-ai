@@ -44,6 +44,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'countActiveAdmins',
   'countByProject',
   'countFor',
+  'countForOrg',
   'countLiveAccessForUser',
   'countMessages',
   'countSince',
@@ -52,11 +53,13 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'exists',
   'existsLiveEmail',
   'find',
+  'findAccessByHash',
   'findActiveByEmail',
   'findAgentRegistrationByAttemptHash',
   'findAgentRegistrationByClaimHash',
   'findAgentRegistrationById',
   'findAgentWithAccess',
+  'findAnswers',
   'findArchivable',
   'findAttachmentCarriers',
   'findByClientId',
@@ -73,6 +76,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findForUnshare',
   'findHarnessSession',
   'findInOrg',
+  'findLatestQuestionBefore',
   'findIdsByContent',
   'findLiveAllowedScopes',
   'findLiveByClientId',
@@ -180,6 +184,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'pageFlatEnvelopes',
   'resolveClient',
   'resolveCodeOrg',
+  'resolveDeviceOrg',
   'resolveRefresh',
   'resolveRefreshOrg',
   'resolveToken',
@@ -197,6 +202,10 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
+  // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
+  'identity-lookup.resolveCodeOrg': () => null,
+  'identity-lookup.resolveRefreshOrg': () => null,
+  'identity-lookup.resolveDeviceOrg': () => null,
   'identity.find': (v) => {
     if (v === null || typeof v !== 'object') return v;
     const {

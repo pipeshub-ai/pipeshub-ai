@@ -219,7 +219,7 @@ class TestGraphDBProviderFactoryCreateProvider:
         import app.edition_services as edition
         from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-        assert edition.PostgresGraphProvider is PostgresGraphProvider
+        assert issubclass(edition.PostgresGraphProvider, PostgresGraphProvider)
 
     @pytest.mark.asyncio
     async def test_postgres_provider_class_comes_from_the_edition_services(self) -> None:
@@ -227,6 +227,7 @@ class TestGraphDBProviderFactoryCreateProvider:
         mock_logger, config, db, provider = MagicMock(), MagicMock(), MagicMock(), MagicMock()
 
         with patch.dict(os.environ, {"DATA_STORE": "postgres"}), \
+             patch("app.edition.check_runtime_settings"), \
              patch("app.edition_services.PostgresGraphProvider", return_value=provider) as cls, \
              patch("app.core.db.shared.acquire_db", new_callable=AsyncMock, return_value=db), \
              patch("app.core.db.DbConfig.from_env", return_value=MagicMock()):
@@ -234,6 +235,21 @@ class TestGraphDBProviderFactoryCreateProvider:
 
         assert result is provider
         cls.assert_called_once_with(mock_logger, db, config_service=config)
+
+    @pytest.mark.asyncio
+    async def test_postgres_settings_are_checked_before_a_pool_opens(self) -> None:
+        """A refusal from check_runtime_settings stops the factory before acquire_db opens a pool."""
+        acquire = AsyncMock()
+
+        with patch.dict(os.environ, {"DATA_STORE": "postgres"}), \
+             patch("app.edition.check_runtime_settings", side_effect=RuntimeError("refused")) as check, \
+             patch("app.core.db.shared.acquire_db", acquire), \
+             patch("app.core.db.DbConfig.from_env", return_value=MagicMock()), \
+             pytest.raises(RuntimeError, match="refused"):
+            await GraphDBProviderFactory.create_provider(MagicMock(), MagicMock())
+
+        check.assert_called_once_with()
+        acquire.assert_not_awaited()
 
 
 class TestGraphDBProviderFactoryCreateArangoHttpProvider:

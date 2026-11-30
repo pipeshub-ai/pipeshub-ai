@@ -18,6 +18,8 @@ _NAMED = "entityRelations edges (a record and the people and organizations it na
 
 WRITERS: dict[str, tuple[str, str]] = {
     "backfill_block_name_folded": (NO_PROJECTION, _CODE),
+    # code files are not access data; a record group's repoKey is not a projected field (kg.proj_doc), so its capture logs no change
+    "backfill_code_path_scope": (PROJECTED, ""),
     "batch_create_edges": (PROJECTED, ""),
     "batch_delete_edges": (PROJECTED, ""),
     "batch_update_connector_status": (NO_PROJECTION, "isActive and isAgentActive of an app are not projected"),
@@ -53,8 +55,10 @@ WRITERS: dict[str, tuple[str, str]] = {
     "ensure_team_app_edge": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
+    "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
+    "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_for_virtual_records": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_unheld_revisions": (NO_PROJECTION, "stage states of the indexing pipeline"),

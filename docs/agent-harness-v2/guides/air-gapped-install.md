@@ -70,7 +70,7 @@ a connected host):
 |---|---|
 | `mongodb` | `mongo:8.0.17` (`MONGO_IMAGE_TAG` sets the tag) |
 | `redis` | `redis:7.4.12-bookworm` |
-| `qdrant` | `qdrant/qdrant:v1.15.5` |
+| `qdrant` | `qdrant/qdrant:v1.20.2`; upgrading a volume last opened by 1.15 also needs `qdrant/qdrant:v1.15.5`, `v1.16.3`, `v1.17.1`, `v1.18.3` and `v1.19.2`, which `install.sh` runs one after another (Qdrant migrates one minor release at a time; the `qdrant` service's storage guard refuses a volume more than one minor behind its image, see [ADVANCED_DEPLOYMENT.md](../../../deployment/docker-compose/ADVANCED_DEPLOYMENT.md#qdrant-storage-upgrades)) |
 | `neo4j` | `neo4j:5.26.0` |
 | `arango` | `arangodb:3.12.4` |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` |
@@ -80,8 +80,8 @@ a connected host):
 | `web-readers-gateway` | `nginx:1.27.5-alpine` |
 | `searxng` | `searxng/searxng:2026.9.30-a9d990033` |
 | `crawl4ai` | `unclecode/crawl4ai:0.9.4` |
-| `postgres` | `pipeshubai/postgres:18-1` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
-| `pgbouncer` | `pipeshubai/postgres:18-1` (the same image) |
+| `postgres` | `pipeshubai/postgres:18-2` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
+| `pgbouncer` | `pipeshubai/postgres:18-2` (the same image) |
 | `pipeshub-migrate` | `pipeshubai/pipeshub-migrate:latest` (`PIPESHUB_MIGRATE_IMAGE` and `IMAGE_TAG` set it; built from `backend/db/Dockerfile`) |
 | `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile) |
 | `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile) |
@@ -143,13 +143,23 @@ docker load -i pxh-engines.tar.gz
 ```
 
 Or push them to your mirror under the same names and set `HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000`.
-Coding engines are off until `.env` sets `HARNESS_ENGINE_RUNS=true` (and, in production, gVisor:
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 Without that setting a copy in your registry under another name is not used: pull it and `docker tag` it to the
 name above. An image
 the broker can neither find nor pull makes its engine unavailable (`broker.engine_image_unavailable`), and admins
 see it refused before any run starts; the other engines keep working. The chart ships no egress proxy, which
 engine sandboxes need, so coding engines run on Compose until the deferred Helm agent-sandbox work (P5.3).
+
+Coding engines are off until `./install.sh --enable-engines` turns them on. With the images loaded it needs no
+network and nothing on the host but Docker: it reads which images the app image's own allowlist names with the app
+image's own Python (`docker run --pull=never --network none`, so the app image must be loaded first), looks for them
+under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from that
+registry when they are missing here) and builds nothing. Only building a missing image needs more on the host:
+`engine-build.sh` runs there with `curl`, `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
+registry.npmjs.org, and the installer names the first one missing before it changes anything. A clone of the
+repository is used for the build only when its allowlist pins exactly the images the app image names.
+gVisor's download needs a route out, so on an air-gapped host install it by hand first
+([GVISOR.md](../../../deployment/docker-compose/GVISOR.md), "By hand", with the files carried in); without it the
+installer says so and engine runs are refused.
 
 ## Models
 

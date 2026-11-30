@@ -160,6 +160,7 @@
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Ask your admin.",
       "engineProfileUntrusted": "This agent's coding engine isn't signed for this deployment, so it can't run here. Ask your admin.",
       "engineSandboxMissing": "Coding engines need the sandbox add-on, which isn't installed on this deployment. Ask your admin.",
+      "engineRunsOff": "Coding engines aren't set up on this server yet. Ask your admin.",
       "configUnavailable": "Your organization's settings couldn't be loaded just now, so nothing was started. Send your message again in a moment.",
       "placement": "This agent can't run on this server for your organization. Ask your admin.",
       "accountMissing": "This agent's model account isn't set up here. Ask your admin to set up a model for this engine under AI Models, then send again.",
@@ -1781,6 +1782,45 @@
         "declined": "You declined {{tool}}",
         "expired": "{{tool}} didn't run: the request expired",
         "allowedNotRun": "You allowed {{tool}}, but it didn't run"
+      },
+      "schedule": {
+        "notice": {
+          "create": {
+            "expired": "The schedule wasn't set up: the request expired. Ask again if you still want it.",
+            "passed": "The schedule wasn't approved, so it wasn't set up.",
+            "waiting": "This schedule is waiting for the conversation owner's approval."
+          },
+          "update": {
+            "expired": "The schedule wasn't changed: the request expired. Ask again if you still want it.",
+            "passed": "The change wasn't approved, so the schedule wasn't changed.",
+            "waiting": "This change to a schedule is waiting for the conversation owner's approval."
+          },
+          "delete": {
+            "expired": "The schedule wasn't deleted: the request expired. Ask again if you still want it.",
+            "passed": "Deleting the schedule wasn't approved, so it was kept.",
+            "waiting": "Deleting this schedule is waiting for the conversation owner's approval."
+          }
+        },
+        "receipt": {
+          "create": {
+            "allowed": "You allowed the schedule",
+            "declined": "You declined the schedule",
+            "expired": "The schedule wasn't set up: the request expired",
+            "allowedNotRun": "You allowed the schedule, but it wasn't set up"
+          },
+          "update": {
+            "allowed": "You allowed the change to the schedule",
+            "declined": "You declined the change to the schedule",
+            "expired": "The schedule wasn't changed: the request expired",
+            "allowedNotRun": "You allowed the change, but the schedule wasn't changed"
+          },
+          "delete": {
+            "allowed": "You allowed deleting the schedule",
+            "declined": "You declined deleting the schedule",
+            "expired": "The schedule wasn't deleted: the request expired",
+            "allowedNotRun": "You allowed deleting the schedule, but it wasn't deleted"
+          }
+        }
       }
     },
     "selectedAlone": "{{name}} (this item only)",
@@ -1963,11 +2003,17 @@
       "unnamedFile_one": "one of the attached files",
       "unnamedFile_other": "{{count}} of the attached files"
     },
-    "archiveChatTitle": "Archive this chat?"
+    "archiveChatTitle": "Archive this chat?",
+    "scheduleOrigin": {
+      "startedBy": "Started by the schedule",
+      "startedByUnnamed": "Started by a schedule",
+      "manage": "Manage schedules"
+    }
   },
   "workspaceMenu": {
     "appearance": "Appearance",
     "language": "Language",
+    "personalSettings": "Personal settings",
     "workspaceSettings": "Workspace settings",
     "logOut": "Log out",
     "system": "System",
@@ -3017,6 +3063,9 @@
       "sections": {
         "overview": "Overview",
         "workspace": "Workspace",
+        "ai": "AI",
+        "integrations": "Integrations",
+        "system": "System",
         "usageAndCredits": "Usage & billing",
         "security": "Security",
         "personal": "Personal",
@@ -3062,7 +3111,8 @@
         "aiAccounts": "AI accounts",
         "schedules": "Schedules",
         "memories": "Memories",
-        "aiSettings": "AI settings"
+        "aiSettings": "AI settings",
+        "agentActivity": "Agent activity"
       }
     },
     "actions": {
@@ -3516,6 +3566,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Consistent answers with semantic caching",
+        "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person is allowed to see."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3942,7 +3996,8 @@
             "time_limit": "Reached its time limit; the next sync carries on",
             "stalled": "The site stopped answering; the next sync carries on",
             "rate_limited": "The site kept asking for fewer requests; the next sync carries on",
-            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again"
+            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again",
+            "graph_busy": "The database was too busy to save every item; the next sync tries again"
           },
           "pagesSaved": "{{count}} pages saved",
           "failed": "{{count}} pages failed",
@@ -5087,6 +5142,7 @@
         "deleteTitle": "Delete \"{{name}}\"?",
         "deleteBody": "Are you sure you want to delete this skill? This action cannot be undone.",
         "cannotDeleteTitle": "Cannot delete this skill",
+        "notVisibleCount": "{{count}} you can't see",
         "requiredBy": "This skill is required by other skill(s): {{names}}. Deprecate it instead so dependents still resolve.",
         "usedByAgents": "This skill is assigned to: {{names}}. Deleting will unassign it from them."
       },
@@ -6075,6 +6131,29 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
+    },
+    "agentActivity": {
+      "title": "Agent activity",
+      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
+      "filterKind": "Token type",
+      "filterStatus": "Status",
+      "allKinds": "All token types",
+      "allStatuses": "All statuses",
+      "kindPat": "Personal access token",
+      "kindOauth": "OAuth app",
+      "kindDelegated": "Service token",
+      "columnUser": "User",
+      "columnToken": "Token",
+      "columnRequest": "Request",
+      "columnStatus": "Status",
+      "columnTime": "Time",
+      "scopeDenied": "Missing scope",
+      "rolledUp": "{{calls}} calls",
+      "loadMore": "Load more",
+      "retry": "Retry",
+      "loadError": "Agent activity could not be loaded.",
+      "emptyTitle": "No calls yet",
+      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {
@@ -7197,7 +7276,29 @@
       "when": "When",
       "ask": "Each run is asked",
       "notify": "Tell you on",
-      "where": "Each run starts its own conversation. Pause or delete it any time in Workspace > Schedules."
+      "where": "Each run starts its own conversation. Pause or delete it any time in Workspace > Schedules.",
+      "manage": "Manage it any time in Workspace > Schedules.",
+      "change": {
+        "ask": "What it asks",
+        "notifyNone": "Nowhere",
+        "title": {
+          "change": "Change {{name}}",
+          "move": "Move {{name}}",
+          "pause": "Pause {{name}}",
+          "resume": "Resume {{name}}",
+          "skip_next": "Skip the next run of {{name}}",
+          "run_now": "Run {{name}} now",
+          "delete": "Delete {{name}}"
+        },
+        "note": {
+          "edit": "Changes apply from its next run; a run already going isn't changed.",
+          "pause": "It won't run until you resume it.",
+          "resume": "It runs again from its next time; the times it missed while paused are skipped.",
+          "skip_next": "Only its next run is skipped; after that it runs as usual.",
+          "run_now": "It runs once now; its schedule stays the same.",
+          "delete": "It stops running and its history is deleted. Conversations its runs started are kept."
+        }
+      }
     }
   },
   "connectCard": {
@@ -7779,9 +7880,10 @@
       "route_unavailable": "This way of reaching the model is not available.",
       "route_not_configured": "This model is not set up.",
       "unknown": "Not available.",
-      "engine_unavailable": "This coding engine is not installed on this deployment.",
+      "engine_unavailable": "This coding engine is not installed on this server.",
       "engine_profile_untrusted": "This engine's profile isn't signed for this deployment.",
       "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment.",
+      "engine_runs_off": "Coding engines are turned off on this server.",
       "engine_profile_widening": "Your organization does not allow this."
     },
     "agent": {
@@ -7817,14 +7919,19 @@
       "unavailable": "The coding engines can't be loaded right now.",
       "reasons": {
         "route_not_configured": "Needs an AI model set up for the organization",
-        "engine_unavailable": "Not installed on this deployment",
+        "engine_unavailable": "Not installed on this server",
         "engine_profile_untrusted": "Profile not signed for this deployment",
         "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment",
+        "engine_runs_off": "Coding engines are turned off on this server",
         "offering_not_permitted": "Not available in this kind of installation with your organization's models",
         "engine_profile_widening": "No longer allowed by your organization",
         "engine_isolation_unavailable": "Needs the gVisor sandbox runtime on this server",
         "engine_group_required": "Only some groups in your organization can use it"
       },
+      "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
+      "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
+      "runsOffAdmin": "Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
+      "runsOffMember": "Coding engines aren't set up on this server yet. Ask your admin.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
         "guide": "install guide",
@@ -8065,7 +8172,9 @@
       "resume": "Resume",
       "runNow": "Run now",
       "history": "History",
-      "delete": "Delete"
+      "delete": "Delete",
+      "edit": "Edit",
+      "editNamed": "Edit {{name}}"
     },
     "delete": {
       "title": "Delete {{name}}?",
@@ -8087,7 +8196,9 @@
       "skippedQueueFull": "Skipped: a run was already waiting",
       "waitingForLastRun": "Waiting for the last run to finish",
       "pending": "Starting…",
-      "none": "No runs yet."
+      "none": "No runs yet.",
+      "classic": "Ran on classic chat",
+      "classicCapIgnored": "Ran on classic chat; the cost cap doesn't apply"
     },
     "create": {
       "title": "New schedule",
@@ -8136,7 +8247,11 @@
       "onceAtHint": "In your time zone ({{timeZone}}). At least a minute from now, at most a year ahead.",
       "onceNotExisting": "That time doesn't exist on that day in your time zone: the clocks skip it. Pick another time.",
       "onceTooSoon": "Pick a time at least a minute from now.",
-      "onceTooFar": "Pick a time at most a year ahead."
+      "onceTooFar": "Pick a time at most a year ahead.",
+      "discardTitle": "Discard this schedule?",
+      "discardMessage": "What you entered here isn't saved and will be lost.",
+      "discardConfirm": "Discard",
+      "keepEditing": "Keep editing"
     },
     "webhook": {
       "title": "Your webhook",
@@ -8161,11 +8276,13 @@
       "scheduleDisabled": "This schedule was turned off because its owner can no longer run it.",
       "limit": "You have reached the number of schedules allowed. Delete one first.",
       "budgetCeiling": "The budget per run is too high.",
-      "unavailable": "Scheduled runs need durable agent chat, which is off for your organization.",
+      "unavailable": "Scheduled runs can't be set up for your organization right now. Try again later.",
       "triggerTokenInvalid": "The webhook's trigger token does not match. Copy the current token from the schedule and try again.",
       "ranOnce": "This schedule already ran once. It won't run again; you can delete it.",
       "notApproved": "This schedule wasn't approved, so it wasn't made.",
-      "approvalUsed": "That approval already made a schedule that was deleted. Ask again to set up a new one."
+      "approvalUsed": "That approval already made a schedule that was deleted. Ask again to set up a new one.",
+      "changed": "This schedule was changed somewhere else while you were editing. It now shows what was saved; make your change again.",
+      "storeUnavailable": "Scheduled runs need a database setup this server doesn't have. Ask your administrator to run MongoDB as a replica set."
     },
     "reason": {
       "scheduledRunsDisabled": "scheduled runs were turned off for the organization",
@@ -8174,6 +8291,7 @@
       "actorNotPerson": "its owner is not a person",
       "orgInactive": "the organization is inactive",
       "agentForbidden": "its owner can no longer use this agent",
+      "agentVersionNotLatest": "it runs an earlier version of its agent, and chat without the agent harness runs only the latest: edit it to follow the latest version",
       "agentDeleted": "its agent was deleted",
       "narrowing": "the agent's settings no longer allow this run",
       "rolloutLegacy": "the durable agent harness is off for the organization",
@@ -8216,6 +8334,16 @@
       "onceTomorrow": "Once, tomorrow at {{time}}",
       "onceOn": "Once, {{date}}",
       "withZone": "{{when}} ({{timeZone}})"
+    },
+    "budgetNotApplied": "Its cost cap of {{amount}} USD doesn't apply: your organization's runs use the classic chat, which has no cost cap.",
+    "lastChangedFrom": "Last changed from a chat",
+    "skippedNext": "Next run skipped",
+    "skippedNextAt": "The run at {{date}} will be skipped",
+    "edit": {
+      "title": "Edit schedule",
+      "submit": "Save",
+      "fixedHint": "The agent, its budget, its deadline and what happens to overlapping or missed runs stay as they were set. To change them, make a new schedule.",
+      "discardTitle": "Discard your changes?"
     }
   },
   "unknownEffectCard": {
@@ -8240,6 +8368,7 @@
   },
   "memoryChip": {
     "saved": "Saved to your memories",
+    "waiting": "Waiting for your review",
     "review": "Review"
   },
   "activityPanel": {
@@ -9002,7 +9131,11 @@
       "install_packages_one": "Install packages",
       "install_packages_other": "Install packages {{count}} times",
       "scheduleCreate_one": "Set up a schedule",
-      "scheduleCreate_other": "Set up {{count}} schedules"
+      "scheduleCreate_other": "Set up {{count}} schedules",
+      "scheduleUpdate_one": "Change a schedule",
+      "scheduleUpdate_other": "Change {{count}} schedules",
+      "scheduleDelete_one": "Delete a schedule",
+      "scheduleDelete_other": "Delete {{count}} schedules"
     },
     "engineWants": "{{engine}} wants to:",
     "childWants": "The code task wants to:",
@@ -9071,7 +9204,9 @@
     "waitingForOwner_other": "Waiting for the conversation's owner to decide on {{count}} steps",
     "denyAllLabel": "Deny all: {{title}}",
     "titleSiteUpload": "Allow uploads to {{destination}} for this run?",
-    "titleSchedule": "Set up a schedule"
+    "titleSchedule": "Set up a schedule",
+    "titleScheduleUpdate": "Change a schedule",
+    "titleScheduleDelete": "Delete a schedule"
   },
   "engineSignIn": {
     "title": "Coding engine sign-in",

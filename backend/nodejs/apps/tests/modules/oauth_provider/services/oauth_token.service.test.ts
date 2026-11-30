@@ -17,6 +17,9 @@ import {
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../../src/libs/repositories/oauth-app'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { setOAuthTokenRepository, type OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
+import { forOrg, getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
 // OAuthAccessToken.findOne is read with .lean(); a fake has to answer it.
 const leanResult = (value: unknown): any => ({ lean: () => Promise.resolve(value) })
@@ -802,6 +805,56 @@ describe('OAuthTokenService', () => {
       const result = await service.revokeToken('token', 'client-1', 'refresh_token')
       expect(result).to.be.true
       expect(refreshStub.calledOnce).to.be.true
+    })
+
+    describe('on PostgreSQL, with no session', () => {
+      const bound: Array<[string, string | undefined]> = []
+      beforeEach(() => {
+        bound.length = 0
+        process.env.DOC_STORE = 'postgres'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return false
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return true
+          },
+        } as unknown as OAuthTokenRepository)
+      })
+      afterEach(() => {
+        delete process.env.DOC_STORE
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      })
+
+      it('revokes each kind as the org that holds the token', async () => {
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: 'org-a' }),
+          resolveRefresh: async () => ({ orgId: 'org-b' }),
+        } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-b']])
+      })
+
+      it('runs as before for a token no org holds', async () => {
+        setIdentityLookup({ resolveToken: async () => null, resolveRefresh: async () => null } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', undefined], ['refresh', undefined]])
+      })
+
+      it('keeps an org already bound and asks no lookup', async () => {
+        const refuse = async () => {
+          throw new Error('no lookup with an org bound')
+        }
+        setIdentityLookup({ resolveToken: refuse, resolveRefresh: refuse } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
     })
   })
 
