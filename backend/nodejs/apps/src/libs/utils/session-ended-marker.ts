@@ -70,6 +70,7 @@ async function connectedStore(): Promise<KeyValueStoreService> {
 }
 
 const defaultWriter: SessionEndedWriter = async (key, value, expected) => {
+  // secret-writes: not a configuration key (a session-end time, plain text by the key registry, never a secret)
   return (await connectedStore()).compareAndSet<string>(key, expected, value);
 };
 
