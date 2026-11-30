@@ -358,6 +358,17 @@ class _Readyz:
 
     def close(self) -> None:
         self.server.shutdown()
+        self.server.server_close()
+
+
+def test_the_stand_in_server_releases_its_port_when_closed() -> None:
+    import socket
+
+    ready = _Readyz(200)
+    ready.close()
+    assert ready.server.socket.fileno() == -1
+    with socket.socket() as client:
+        assert client.connect_ex(("127.0.0.1", int(ready.port))) != 0
 
 
 def _record_opened(storage: Path, port: str, release: str | None = None, **env: str) -> subprocess.CompletedProcess[str]:
@@ -551,11 +562,34 @@ def _qdrant_with_a_volume(path: Path) -> dict | None:
     for svc in services.values():
         if not str(svc.get("image", "")).startswith("qdrant/qdrant"):
             continue
-        for mount in svc.get("volumes") or []:
-            source, _, target = str(mount).partition(":")
-            if target.split(":")[0] == "/qdrant/storage" and not source.startswith((".", "/", "$")):
-                return svc
+        if any(_named_volume_at(mount, "/qdrant/storage") for mount in svc.get("volumes") or []):
+            return svc
     return None
+
+
+def _named_volume_at(mount: str | dict, path: str) -> bool:
+    """Whether a Compose ``volumes:`` entry, short (``src:dst[:mode]``) or long (a mapping), mounts a named volume at
+    ``path``. A bind mount (a path or a variable as the source) is the operator's directory, not a volume."""
+    if isinstance(mount, dict):
+        source, target = str(mount.get("source") or ""), str(mount.get("target") or "")
+        return target == path and mount.get("type", "volume") == "volume" and bool(source)
+    source, _, target = str(mount).partition(":")
+    return target.split(":")[0] == path and bool(source) and not source.startswith((".", "/", "$", "~"))
+
+
+@pytest.mark.parametrize(("mount", "named"), [
+    ("qdrant_storage:/qdrant/storage", True),
+    ("qdrant_storage:/qdrant/storage:rw", True),
+    ({"type": "volume", "source": "qdrant_storage", "target": "/qdrant/storage"}, True),
+    ({"source": "qdrant_storage", "target": "/qdrant/storage"}, True),
+    ("./data:/qdrant/storage", False),
+    ("${DATA}:/qdrant/storage", False),
+    ({"type": "bind", "source": "./data", "target": "/qdrant/storage"}, False),
+    ({"type": "volume", "source": "qdrant_storage", "target": "/qdrant/snapshots"}, False),
+    ({"type": "tmpfs", "target": "/qdrant/storage"}, False),
+])
+def test_a_named_storage_volume_is_found_in_either_compose_syntax(mount: str | dict, named: bool) -> None:
+    assert _named_volume_at(mount, "/qdrant/storage") is named
 
 
 def test_every_compose_qdrant_on_a_named_volume_runs_the_guard() -> None:
