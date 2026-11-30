@@ -272,7 +272,6 @@ async def build_partitioned_edges(
     phase('blocks indexed', blocks=len(index.rows), files=len(order))
     chosen = set(order) if selection is None else set(selection)
     full = selection is None and touched_record_ids is None
-    started_ms = int(time.time() * 1000)
     build_id = None
     result = eb.EdgeBuildResult(blocks=len(index.rows), files_total=len(order))
 
@@ -595,13 +594,13 @@ async def build_partitioned_edges(
     if build_id is not None and not dry_run:                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(
-            graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms + 1, fence)
+            graph_provider, org_id, record_group_id, index, chosen, build_id, generation + 1, fence)
     result.skipped_files = sorted(unknown)
     return result
 
 
 async def _delete_stale(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str, index: SymbolIndex,
-                        records: set[str], build_id: str, written_before: int,
+                        records: set[str], build_id: str, before_generation: int,
                         fence: Callable[[], Awaitable[None]]) -> int:
     """The final pass: delete the selected records' edges that another build wrote, a few thousand source keys at a time
     (a list of every block key of a large repo is repo-sized), never an edge written since this build began."""
@@ -613,7 +612,7 @@ async def _delete_stale(graph_provider: IGraphDBProvider, org_id: str, record_gr
             return 0
         chunk, keys = keys, []
         return await eb._delete_previous_edges(graph_provider, org_id, record_group_id, chunk, build_id,
-                                               written_before=written_before, fence=fence)
+                                               before_generation=before_generation, fence=fence)
 
     for record_id in sorted(records):
         keys.extend(eb._source_keys_for(index, {record_id}))

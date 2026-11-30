@@ -2982,7 +2982,6 @@ async def build_code_graph_edges(
     (``prior_skipped``), as the bounded build does.
     """
     started = time.monotonic()
-    started_ms = int(time.time() * 1000)
     log = log or logger
     fence = fence or _no_fence
     scan_guard = {"guard": guard} if guard is not None else {}
@@ -3121,9 +3120,9 @@ async def build_code_graph_edges(
         await fence()
         removed = await _delete_previous_edges(
             graph_provider, org_id, record_group_id, source_keys, builder.build_id,
-            # Strictly newer than this build's start is a newer owner's write; the start's own millisecond is not
-            # told apart (a build takes longer than one).
-            written_before=started_ms + 1, fence=fence,
+            # An edge of a later generation is a later owner's write; this build's own generation is its own lineage
+            # (a retry under the same lease). An edge with no generation (written before it existed) qualifies.
+            before_generation=generation + 1, fence=fence,
         )
         builder.result.edges_removed = removed
     builder.result.skipped_files = sorted(kept)
@@ -3451,7 +3450,7 @@ async def _records_pointing_into(
 
 async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
                                  record_group_id: str, source_keys: list[str],
-                                 build_id: str, written_before: int | None = None,
+                                 build_id: str, before_generation: int | None = None,
                                  fence: Callable[[], Awaitable[None]] | None = None) -> int:
     """Remove the code_graph edges sourced by the re-resolved files that this
     build (``build_id``) did not write.
@@ -3476,6 +3475,6 @@ async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
             },
             exclude={"buildId": build_id},
             # An owner whose lease lapsed mid-pass must not remove what the next owner has written since.
-            **({"older_than": {"updatedAtTimestamp": written_before}} if written_before is not None else {}),
+            **({"older_than": {"buildGeneration": before_generation}} if before_generation is not None else {}),
         )
     return removed

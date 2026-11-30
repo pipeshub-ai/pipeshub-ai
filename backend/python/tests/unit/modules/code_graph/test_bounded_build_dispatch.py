@@ -128,3 +128,24 @@ async def test_the_edges_a_build_writes_carry_its_generation(tmp_path, monkeypat
         monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
     await _build(graph, _budget(4096), tmp_path, generation=42)
     assert graph.code_edges() and {e["buildGeneration"] for e in graph.code_edges()} == {42}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
+async def test_a_build_replaces_edges_written_before_generations_existed(tmp_path, monkeypatch, bounded) -> None:
+    """Migration: no ``buildGeneration`` reads as 0; the next build overwrites such an edge and its final pass removes one it no
+    longer finds, while an edge of a later generation stays."""
+    graph = FakeGraphProvider()
+    await project(graph, FILES)
+    if bounded:
+        monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
+    await _build(graph, _budget(4096), tmp_path, generation=1)
+    real = graph.code_edges()[0]
+    legacy = {k: v for k, v in real.items() if k != "buildGeneration"} | {"_from": real["_to"], "_to": real["_from"],
+                                                                        "constraintName": "x", "buildId": "legacy"}
+    later = {**legacy, "_to": real["_from"], "_from": real["_from"] + "z", "buildId": "later", "buildGeneration": 9}
+    graph.edges.extend([legacy, later])
+    await _build(graph, _budget(4096), tmp_path, generation=3)
+    ids = {e["buildId"] for e in graph.code_edges()}
+    assert "legacy" not in ids and "later" in ids
+    assert {e["buildGeneration"] for e in graph.code_edges() if e["buildId"] not in ("later",)} == {3}

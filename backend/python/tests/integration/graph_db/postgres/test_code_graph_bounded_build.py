@@ -168,5 +168,33 @@ async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(pg_db) -
         return None
 
     removed = await _delete_stale(p, p.org, group, index, set(index.blocks_by_record), "an-older-owner",
-                                  int(time.time() * 1000) - 3_600_000, no_fence)
+                                  5, no_fence)   # generation 4 lapsed owner: deletes below 5
     assert removed == 0 and await _edges(p, record_ids) == written
+
+
+def _legacy(edge: dict) -> dict:
+    return {"_from": edge["_to"], "_to": edge["_from"], "relationshipType": "CALLS", "constraintName": "code_graph:calls:legacy",
+            "orgId": edge["orgId"], "recordGroupId": edge["recordGroupId"], "source": CODE_GRAPH_SOURCE,
+            "confidence": "INFERRED", "buildId": "legacy-build", "updatedAtTimestamp": 1, "createdAtTimestamp": 1}
+
+
+async def test_edges_written_before_generations_existed_are_replaced_and_removed_by_the_next_build(pg_db) -> None:
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    await _bounded(p, group, blobs, generation=1)
+    legacy = [_legacy(e) for e in (await _docs(p, record_ids))[:3]]
+    await p.batch_upsert_node_relations(legacy)
+    ends = {(d["_from"], d["_to"]) for d in legacy}
+    assert ends <= {(e["_from"], e["_to"]) for e in await _docs(p, record_ids)}
+    await _bounded(p, group, blobs, generation=3)
+    after = await _docs(p, record_ids)
+    assert not [e for e in after if e.get("buildId") == "legacy-build"]
+    assert {e["buildGeneration"] for e in after} == {3}
+
+
+async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a_newer_one(pg_db) -> None:
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    await _bounded(p, group, blobs, generation=5)
+    newer = _legacy((await _docs(p, record_ids))[0]) | {"buildId": "later-owner", "buildGeneration": 9}
+    await p.batch_upsert_node_relations([newer])
+    await _bounded(p, group, blobs, generation=6)
+    assert [e for e in await _docs(p, record_ids) if e.get("buildId") == "later-owner"]

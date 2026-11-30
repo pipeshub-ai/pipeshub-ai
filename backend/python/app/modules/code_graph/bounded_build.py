@@ -77,7 +77,7 @@ async def build_repo_edges(
     prior = None if full_retry or selection is None else set(selection)
     costs = BuildCosts(state.full_duration_ms, state.incremental_duration_ms, state.incremental_records) if state else None
     touched = None if full_retry else touched_record_ids
-    generation = (state.generation if state is not None else 0) if generation is None else generation
+    generation = ((state.generation or 0) if state is not None else 0) if generation is None else generation
     skipped = set(state.skipped) if state else set()
     if needed <= reservation:
         # It fits: the build that has always run, at its own speed. Watched while it loads, before it writes.

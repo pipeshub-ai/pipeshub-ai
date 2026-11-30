@@ -96,7 +96,7 @@ async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(repo: _R
         return None
 
     removed = await _delete_stale(repo.graph, repo.org_id, repo.group_id, index, set(index.blocks_by_record),
-                                  "an-older-owner", long_ago, no_fence)
+                                  "an-older-owner", 5, no_fence)   # a lapsed owner of generation 4 (the build above is 5)
     assert removed == 0
     assert await _all_edges(repo) == written
 
@@ -197,3 +197,38 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
         repo.graph.delete_edges_by_source_keys = real
     assert fired, "the hook never ran: the build wrote no final pass"
     assert await _all_edges(repo) == whole
+
+
+def _legacy(edge: dict) -> dict:
+    """An edge as a release without build generations wrote it: reversed ends (so no build resolves it), no generation."""
+    return {"_from": edge["_to"], "_to": edge["_from"], "relationshipType": "CALLS", "constraintName": "code_graph:calls:legacy",
+            "orgId": edge["orgId"], "recordGroupId": edge["recordGroupId"], "source": CODE_GRAPH_SOURCE,
+            "confidence": "INFERRED", "buildId": "legacy-build", "updatedAtTimestamp": 1, "createdAtTimestamp": 1}
+
+
+async def test_edges_written_before_generations_existed_are_replaced_and_removed_by_the_next_build(repo: _Repo) -> None:
+    """Migration: an edge with no ``buildGeneration`` reads as generation 0. A build overwrites it when it writes the same
+    edge (``keep_newer`` never protects it) and its final pass removes it when it no longer exists."""
+    await _bounded(repo, generation=1)
+    docs = await _edge_docs(repo)
+    legacy = [_legacy(e) for e in docs[:3]]
+    assert all("buildGeneration" not in doc for doc in legacy)
+    await repo.graph.batch_upsert_node_relations(legacy)
+    ends = {(d["_from"], d["_to"]) for d in legacy}
+    assert ends <= {(e["_from"], e["_to"]) for e in await _edge_docs(repo)}
+    await _bounded(repo, generation=3)
+    after = await _edge_docs(repo)
+    assert not (ends & {(e["_from"], e["_to"]) for e in after if e.get("buildId") == "legacy-build"}), "a legacy edge survived"
+    assert {e["buildGeneration"] for e in after} == {3}
+
+
+async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a_newer_one(repo: _Repo) -> None:
+    await _bounded(repo, generation=5)
+    mine = await _all_edges(repo)
+    # a later owner's edge on a key this build does not write
+    newer = _legacy((await _edge_docs(repo))[0]) | {"buildId": "later-owner", "buildGeneration": 9, "updatedAtTimestamp": 1}
+    await repo.graph.batch_upsert_node_relations([newer])
+    await _bounded(repo, generation=6)
+    kept = {(e["_from"], e["_to"]) for e in await _edge_docs(repo) if e.get("buildId") == "later-owner"}
+    assert (newer["_from"], newer["_to"]) in kept, "an edge of a later generation was removed"
+    assert {k for k in await _all_edges(repo)} >= set(mine)
