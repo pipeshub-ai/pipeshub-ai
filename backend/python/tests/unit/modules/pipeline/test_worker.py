@@ -1889,6 +1889,28 @@ async def test_a_paused_output_is_resumed_on_the_next_wake_instead_of_run_again(
     # is valid only for the fingerprint it was kept for, so no other run can use it for different work.
     state = await h.pause_state(job)
     assert state is not None and (state.sends, state.charged) == (0, 0)
+    assert state.kept_output == "" and state.kept_fingerprint == "", "the kept output is dropped when the run completes"
+
+
+@pytest.mark.asyncio
+async def test_completing_drops_the_kept_output_but_keeps_the_send_counts_and_the_cap(fleet: FleetRedis) -> None:
+    """A run that sent twice and paused (keeping an output) and then completes: the output goes, the 2 sends stay, and a later
+    run of the same content still has only the one send the cap leaves."""
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=2))
+    h.stage.result = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    before = await h.pause_state(job)
+    assert before is not None and before.kept_output and before.sends == 2
+    h.stage.resume_paused = AsyncMock(return_value=StageResult(outcome=StageOutcome.COMPLETED, output="done"))  # type: ignore[attr-defined]
+    h.clock.advance(600_000)
+    await h.deliver(job)
+    after = await h.pause_state(job)
+    assert after is not None and after.sends == 2 and after.kept_output == "" and after.kept_fingerprint == ""
+    other = _job(virtual_record_id="vr-later", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    assert await h.judge.reserve(other, attempt=1, stale_ms=60_000) == 1, "one send left, not three"
 
 
 @pytest.mark.asyncio

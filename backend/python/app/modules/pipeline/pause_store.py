@@ -52,7 +52,9 @@ end
 """
 
 # KEYS: budget, runs, fence  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run, state key,
-#   noted, waited_for, kept_fingerprint, kept_output
+#   noted, waited_for, kept_fingerprint, kept_output, finished
+# With ``finished`` '1' (the run completed or was skipped) the output a pause kept is dropped, in the same script as the counts, which
+# stay: it is large, and only the fingerprint it was kept for could use it.
 # With ``noted`` '1' (a PAUSED outcome) the note replaces the last one, an empty field removed, in the same script as the counts.
 # A run whose attempt a forced reset has fenced off (its state was reset after it was claimed) commits nothing.
 # (``attempt`` orders the writers of a budget; ``run`` is the id of the reservation to release: unique per run, so runs of
@@ -88,6 +90,7 @@ if ARGV[13] == '1' then
     if ARGV[13 + i] == '' then redis.call('HDEL', key, field) else redis.call('HSET', key, field, ARGV[13 + i]) end
   end
 end
+if ARGV[17] == '1' then redis.call('HDEL', key, 'kept_output', 'kept_fingerprint') end
 if redis.call('HGET', key, 'final') ~= '1' then redis.call('EXPIRE', key, tonumber(ARGV[9])) end
 return redis.call('HGETALL', key)
 """
@@ -337,6 +340,7 @@ class PauseStore:
         run: str | None = None,
         fence: str = "",
         note: PauseNote | None = None,
+        finished: bool = False,
     ) -> PauseState | None:
         """Commit one run's counts atomically and release its reservation (``_COMMIT``). With ``create`` (a PAUSED
         outcome) a missing budget starts at ``since_ms``; otherwise one is created only when the run spent anything.
@@ -347,6 +351,7 @@ class PauseStore:
             _COMMIT, [key, self._runs_key(state_key), self._fence_key(state_key)], attempt, sends, charged, trials, since_ms, ledger_at_since, scope,
             scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0", run or str(attempt), fence,
             "0" if note is None else "1", noted.waited_for, noted.kept_fingerprint, noted.kept_output,
+            "1" if finished else "0",
         )
         state = self._state(raw, key)
         if state is None and create:

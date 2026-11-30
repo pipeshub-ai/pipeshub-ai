@@ -371,7 +371,9 @@ class StageJobHandler:
             # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
             # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the
             # failed sends its model calls made before it (a request that failed, then one that answered) count here.
-            committed = await self._commit_sends(job, run_attempt, trace)
+            committed = await self._commit_sends(
+                job, run_attempt, trace, finished=result.outcome in (StageOutcome.COMPLETED, StageOutcome.SKIPPED)
+            )
             if result.outcome is StageOutcome.RETRY and committed is not None and trace is not None and trace.requests > 0:
                 # Failed sends in a run that retries: the next send waits the backoff too.
                 await self._pause.back_off(
@@ -612,13 +614,15 @@ class StageJobHandler:
                 delay_s=compute_retry_backoff_seconds(max(attempt, 1)),
             ) from None
 
-    async def _commit_sends(self, job: StageJob, attempt: int, trace: JobTrace | None) -> PauseState | None:
+    async def _commit_sends(
+        self, job: StageJob, attempt: int, trace: JobTrace | None, *, finished: bool = False
+    ) -> PauseState | None:
         """Commit what a run that did not pause spent (a RETRY, a failure, a timeout, a completion) and release its
         reservation, so the next run's allowance counts it. A commit that fails leaves the reservation to go stale,
         and a stale reservation counts as fully spent."""
         if self._pause is None or not self._pause.available:
             return None
-        return await self._pause.commit(job, attempt=attempt, trace=trace)
+        return await self._pause.commit(job, attempt=attempt, trace=trace, finished=finished)
 
     async def _clear_pause(self, job: StageJob, attempt: int) -> None:
         """A COMPLETED or SKIPPED revision starts its pause budget over, unless a later attempt has written it since."""

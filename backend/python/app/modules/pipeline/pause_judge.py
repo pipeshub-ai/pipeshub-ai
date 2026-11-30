@@ -359,7 +359,9 @@ class PauseJudge:
             job.budget_key, run=_run_id(job, attempt), attempt=attempt, cap=limits.sends, per_run=PER_RUN_SENDS, now_ms=await self._now(), stale_ms=stale_ms
         )
 
-    async def commit(self, job: StageJob, *, attempt: int, trace: JobTrace | None) -> PauseState | None:
+    async def commit(
+        self, job: StageJob, *, attempt: int, trace: JobTrace | None, finished: bool = False
+    ) -> PauseState | None:
         """Commit a run that did not pause: its failed sends, charged sends and trials, and release its reservation. A
         run that spent nothing creates no budget."""
         scope = trace.scope() if trace is not None else None
@@ -380,6 +382,7 @@ class PauseJudge:
                 scope=scope_key,
                 scope_ledger=scope_ledger,
                 create=False,
+                finished=finished,
             )
         except PauseStoreUnavailable as exc:
             self._logger.warning("the sends of %s were not committed (%s); its reservation counts them", job.state_key, exc)
