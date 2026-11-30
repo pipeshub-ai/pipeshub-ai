@@ -1,0 +1,94 @@
+"""Several real processes writing one repository that shares bytes between paths, while the collection of what no row names runs: the counts stay exact and no
+row names an object that is gone."""
+
+# ruff: noqa: ANN001, ANN201, ANN202, S101
+from __future__ import annotations
+
+import hashlib
+import multiprocessing as mp
+import os
+import pathlib
+import random
+import time
+
+import pytest
+
+from app.connectors.sources.local_repo import store
+from app.connectors.sources.local_repo.manifest_db import ManifestDB
+
+KEY = "repo-key-0001"
+SEED = int(os.environ.get("QA_E4_SEED") or random.SystemRandom().randrange(2**31))
+
+
+def sha(t):
+    return hashlib.sha256(t.encode()).hexdigest()
+
+
+def e(p, t):
+    return {"path": p, "sha256": sha(t), "content": t}
+
+
+def refs_exact(repo):
+    """refs equal, sha by sha, the count of rows (files and history) naming it, and the counter equals their bytes."""
+    with repo._db(create=True).read() as conn:
+        rows = {s: (n, b) for s, n, b in conn.execute(
+            "SELECT sha, COUNT(*), MAX(MAX(blocks, ((size + 4095) / 4096) * 4096)) FROM "
+            "(SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) GROUP BY sha")}
+        refs = {s: (n, b) for s, n, b in conn.execute("SELECT sha, n, blocks FROM refs")}
+        counter = int(ManifestDB.get_meta(conn, "physical_bytes", "0"))
+    assert refs == rows
+    assert counter == sum(b for _, b in rows.values())
+
+
+def _writer(base, seed, n):
+    os.environ[store.BASE_ENV] = base
+    store._e1_checked.clear()
+    r = store.Repo("org1", "user1", KEY, base=pathlib.Path(base))
+    rng = random.Random(seed)
+    shared = ["shared content\n" * 500, "other shared\n" * 300]
+
+    def retry(f, *a):
+        for _ in range(400):
+            try:
+                return f(*a)
+            except store.StoreError as exc:
+                if exc.reason != "repository_busy":
+                    raise
+                time.sleep(0.02)
+        raise RuntimeError("busy for 8 s")
+
+    for i in range(n):
+        op = rng.random()
+        if op < 0.6:
+            retry(r.store, [e(f"w{seed}/p{rng.randint(0, 5)}.py", rng.choice([*shared, f"own {seed} {i}\n"]))])
+        elif op < 0.75:
+            retry(r.diff, [], False, [f"w{seed}/p{rng.randint(0, 5)}.py"])
+        elif op < 0.85:
+            retry(r.commit)
+        else:
+            retry(r.janitor)
+
+
+@pytest.mark.timeout(900)
+def test_three_processes_sharing_bytes_with_collection_racing(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    print("seed", SEED)
+    store._e1_checked.clear()
+    r = store.Repo("org1", "user1", KEY, base=tmp_path)
+    r.save_meta(name="x")
+    r.store([e("seed.py", "shared content\n" * 500)])
+    ctx = mp.get_context("spawn")
+    procs = [ctx.Process(target=_writer, args=(str(tmp_path), SEED + k, 40)) for k in range(3)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(240)
+        assert p.exitcode == 0, p.exitcode
+    store._e1_checked.clear()
+    r = store.Repo("org1", "user1", KEY, base=tmp_path)
+    r.commit()
+    r.janitor()
+    refs_exact(r)
+    with r._db().read() as conn:
+        named = {s for (s,) in conn.execute("SELECT sha FROM files WHERE state != 2 UNION SELECT sha FROM history")}
+    assert [s for s in named if not r._object(s).is_file()] == []
