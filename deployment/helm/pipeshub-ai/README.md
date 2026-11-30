@@ -413,13 +413,16 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
     case "$replicas" in
       ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
     esac
-    undrained=""
-    # Arithmetic, not $(seq ...): a command substitution that fails or prints too few numbers checks too few pods.
-    for (( i = 0; i < replicas; i++ )); do
+    # Counted in the shell, not with $(seq ...), whose failure or short output would leave pods unchecked; and 1.17
+    # goes ahead only if the number of pods checked is the replica count.
+    undrained=""; checked=0; i=0
+    while [ "$i" -lt "$replicas" ]; do
       kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
         '[ "$(head -n 1 /qdrant/storage/.pipeshub-qdrant-drained 2>/dev/null)" = "$1" ]' _ "$release" \
         || undrained="$undrained $REL-qdrant-$i"
+      checked=$((checked + 1)); i=$((i + 1))
     done
+    [ "$checked" -eq "$replicas" ] || { echo "checked $checked of $replicas Qdrant pods; run this again" >&2; break; }
     [ -z "$undrained" ] || { echo "not yet moved off RocksDB:$undrained; wait for those pods to become ready, then run this again" >&2; break; }
   fi
 done
