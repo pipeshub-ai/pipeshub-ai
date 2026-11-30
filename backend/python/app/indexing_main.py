@@ -155,6 +155,7 @@ from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import error_class
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.indexing_workers import indexing_worker_count
@@ -2224,12 +2225,9 @@ async def _republish_stranded_records(
                     record_key, CollectionNames.RECORDS.value, claim, snapshot
                 )
             except Exception as claim_exc:
-                logger.error(
-                    "Could not record a republish claim for stranded "
-                    "record %s; skipping it this tick rather than risk "
-                    "re-sending it every tick: %s",
-                    record_key,
-                    claim_exc,
+                # Skipped this tick rather than risk re-sending it every tick. The class of the failure, not its text (a driver's can carry data).
+                error_class.log_failure(
+                    logger, "stranded_republish.claim_failed", claim_exc, include_error_text=False, record_id=record_key, op="claim",
                 )
                 return False
             if not claimed:
