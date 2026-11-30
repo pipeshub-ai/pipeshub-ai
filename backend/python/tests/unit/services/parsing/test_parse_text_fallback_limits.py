@@ -11,8 +11,8 @@ import base64
 import gc
 import gzip
 import logging
+import pickle
 import random
-import statistics
 import time
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -212,6 +212,18 @@ async def _heartbeat_gaps(work: Callable[[], Awaitable[object]]) -> list[float]:
     return gaps
 
 
+def _unpickle_time() -> float:
+    """The fastest of five unpicklings of 20,000 small block-like records here: the kind of work the parent does for
+    a pool result, so it scales with the host as that pause does (3.5-5 ms on a dev host)."""
+    blob = pickle.dumps([{"index": i, "text": "value value value value", "kind": "text"} for i in range(20_000)])
+    best = float("inf")
+    for _ in range(5):
+        started = time.perf_counter()
+        pickle.loads(blob)
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
 @pytest.fixture
 def real_parse_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The parse service's pool of one real worker process, as the parsing service runs it."""
@@ -233,9 +245,12 @@ def real_parse_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.mark.asyncio
 @pytest.mark.timeout(300)
 async def test_a_64_mb_fallback_in_the_real_parse_pool_leaves_the_event_loop_free(real_parse_pool: None) -> None:
-    """While a 64 MB file is read in the pool, the loop keeps nearly all the heartbeats it gets idle and no interval
-    is long next to an idle loop's typical one. Both come from this run, so a busy host moves them together. A pause
-    of the parent (unpickling thousands of blocks, a collection of its heap) shows in the longest interval."""
+    """While a 64 MB file is read in the pool, no interval of the loop is long next to this host's own speed. The
+    parent does pause for the result (it unpickles thousands of blocks, ~30 ms on a dev host): that pause is CPU
+    work, so it is held to a multiple of the same kind of work timed here first. An idle loop's heartbeat is not a
+    measure of that: it is the 1 ms timer on any host, so a runner a third as fast took the pause past 90 of them
+    (93) while nothing regressed. A pause that blocks the loop for seconds (the whole result held, a collection of
+    the parent's heap) is still far past the bound."""
     from app.services.parsing.text_fallback import read_as_text
 
     line = b'{"key": "value value value value", "n": 1 "oops"}\n'
@@ -250,11 +265,16 @@ async def test_a_64_mb_fallback_in_the_real_parse_pool_leaves_the_event_loop_fre
     await read_as_text(
         line * 20, "warm.json", fmt="json", extension="json", provider=ParserProvider.DEFAULT, rejection=ValueError("x"),
     )
+    unpickle = _unpickle_time()
     gc.collect()  # start from a collected heap, as a service that has run a while is, without freezing anything
     gaps = await _heartbeat_gaps(read)
-    idle = await _heartbeat_gaps(lambda: asyncio.sleep(sum(gaps)))
-    typical = statistics.median(idle)
-    assert max(gaps) < 90 * typical, f"longest interval {max(gaps) / typical:.0f} times an idle loop's typical one"
+    # The reference is itself timed: on a host slow or busy enough to make it 30 ms, 40 of them would let a whole
+    # second through, so the bound never passes half a second.
+    bound = min(40 * unpickle, 0.5)  # wall-clock-ok: five times the longest pause CI has shown (~95 ms)
+    assert max(gaps) < bound, (
+        f"longest interval {max(gaps) * 1000:.0f} ms, bound {bound * 1000:.0f} ms "
+        f"({max(gaps) / unpickle:.0f} times this host's unpickling of 20,000 small blocks)"
+    )
 
 
 def test_the_text_is_cut_in_slices_so_no_single_call_sees_the_whole_file(monkeypatch: pytest.MonkeyPatch) -> None:
