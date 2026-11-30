@@ -262,3 +262,14 @@ async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(store, monk
 async def test_the_stamp_leaves_another_orgs_group_alone(store) -> None:
     g, strip = store
     await world_of.stamp_leaves_another_orgs_group_alone(g, LOG, lambda org: strip(g, org))
+
+
+async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(store, monkeypatch) -> None:
+    g, strip = store
+    await world_of.per_org_fill_resumes_by_key(g, LOG, monkeypatch, lambda org: strip(g, org))
+
+
+@pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
+async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(store, how) -> None:
+    g, strip = store
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(g, LOG, lambda org: strip(g, org), how)

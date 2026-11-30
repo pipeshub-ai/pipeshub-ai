@@ -294,3 +294,12 @@ async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(arango, mon
 
 async def test_the_stamp_leaves_another_orgs_group_alone(arango) -> None:
     await world_of.stamp_leaves_another_orgs_group_alone(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(arango, monkeypatch) -> None:
+    await world_of.per_org_fill_resumes_by_key(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+@pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
+async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(arango, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org), how)

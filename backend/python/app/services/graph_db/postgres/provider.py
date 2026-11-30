@@ -14,6 +14,9 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.record_group_stamp import (
+    stamp_generic_record_group_writes,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
@@ -48,6 +51,7 @@ _MIXINS = (CodeGraphMixin, RecordsMixin, HierarchyMixin, HubMixin, TrashMixin, L
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
+    stamp_generic_record_group_writes(_m)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):

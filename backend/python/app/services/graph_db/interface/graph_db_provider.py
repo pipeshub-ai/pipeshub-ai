@@ -28,6 +28,7 @@ from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import Person
+from app.services.graph_db.common.record_group_stamp import stamp_generic_record_group_writes
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -563,9 +564,14 @@ class IGraphDBProvider(ABC):
     #: entity index's pass marker, so a pass saved under another order starts over instead of resuming a cursor that could skip rows.
     ENTITY_INDEX_PAGE_ORDER: str = ""
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        """Give the record groups a generic write named the ``repoKey`` their name derives (see ``common/record_group_stamp``). A provider overrides it."""
+        raise NotImplementedError(f"{type(self).__name__} does not stamp the repoKey of a group a generic write names")
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         instrument_org_methods(cls)  # shadow/enforce check of every org_id argument
+        stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================

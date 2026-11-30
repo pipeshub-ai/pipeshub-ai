@@ -65,6 +65,11 @@ async def _hot_rows(tx: Tx, hot: tuple[str, tuple[str, ...]], keys: list[str], v
 class CoreMixin(PgBase):
     """Generic documents and edges (collection-addressed), as the other modules use them."""
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        org = current_org_id()
+        if keys:
+            await self._q(lambda tx: _sync_code_file_scope(tx, org, keys), transaction, write=True)
+
     # ---- generic documents -------------------------------------------------------------------------------------
     async def get_document(self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         org = None if _system_apps(collection) else current_org_id()     # a missing org raises: it is not an empty graph

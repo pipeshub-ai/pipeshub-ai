@@ -144,16 +144,22 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
             unmarked += skipped          # nothing is pending anywhere now, so a skipped org's rows have been repaired or removed: mark it in the same step
 
     async def fill_one(org_id: str) -> bool:
-        """Fill one org on its own (the store-wide walk is off while an org is skipped); False when rows remain that the fill cannot reach."""
+        """Fill one org on its own (the store-wide walk is off while an org is skipped), by key pages like the store-wide walk, so the cost stays linear in
+        the org's code files; False when rows remain that the fill cannot reach."""
         nonlocal total
         idle = 0
+        cursor = ScopeCursor()
         while True:
-            if updated := await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id):
-                total, idle = total + updated, 0
+            updated = await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id, cursor=cursor)
+            total += updated
+            if updated:
+                idle = 0
+            if updated or not cursor.exhausted:
                 continue
             if not await graph_provider.code_path_scope_pending(org_id=org_id):
                 return True
             idle += 1
+            cursor = ScopeCursor()
             if idle >= _IDLE_PASSES:
                 return False
 

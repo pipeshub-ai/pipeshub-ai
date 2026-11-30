@@ -214,8 +214,9 @@ def test_every_provider_method_that_writes_a_record_is_a_driven_stamp_path_or_sa
         RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP,
     )
     writers = {name for name in dir(IGraphDBProvider) if re.fullmatch(RECORD_WRITER_NAME, name)}
-    assert writers <= set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP), sorted(writers)
-    assert set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP) <= set(dir(IGraphDBProvider))
+    from app.services.graph_db.common.record_group_stamp import GENERIC_RECORD_WRITERS
+    assert writers <= set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP) | set(GENERIC_RECORD_WRITERS), sorted(writers)
+    assert set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP) | set(GENERIC_RECORD_WRITERS) <= set(dir(IGraphDBProvider))
 
 
 _GENERIC_WRITERS = {
@@ -292,3 +293,85 @@ async def test_a_skipped_org_is_marked_again_when_the_store_had_settled_but_its_
     await migration.run_code_path_scope_backfill(store, LOG)
     assert migration.marker_key("org2") in store.points
     assert store.file_reads == 0
+
+
+class CostingStore(FakeStore):
+    """Counts the code files a call reads: a batch with no cursor starts from the first row (reads the filled ones in front of it), a keyed page reads only itself."""
+
+    def __init__(self, rows: int) -> None:
+        super().__init__(2, external=0, pending={"org0": rows})
+        self.rows, self.filled, self.reads = rows, 0, 0
+
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
+        if org_id != "org0":
+            if cursor is not None:
+                cursor.exhausted = True
+            return 0
+        if cursor is not None:
+            if cursor.exhausted or self.filled >= self.rows:
+                cursor.exhausted = True
+                return 0
+            take = min(limit, self.rows - self.filled)
+            self.reads += take
+        else:
+            take = min(limit, self.rows - self.filled)
+            self.reads += self.filled + take          # from the start: the filled rows again, then the batch
+        self.filled += take
+        self.pending["org0"] -= take
+        return take
+
+
+@pytest.mark.parametrize("rows", [2_000, 4_000])
+async def test_the_fill_of_one_org_reads_each_code_file_once(rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With an org skipped the new org is filled on its own: the code files read stay linear in the org's code files (a batch that restarts from the
+    first row reads about rows squared over the batch size)."""
+    monkeypatch.setattr(migration, "_BATCH", 100)
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    store = CostingStore(rows)
+    store.points[migration.skipped_key("org1")] = {"done": False}          # an org is skipped: no store-wide walk
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert store.filled == rows
+    assert store.reads <= rows * 1.05, (rows, store.reads)
+
+
+def test_every_generic_record_writer_of_every_provider_stamps_the_group_it_names() -> None:
+    """The runtime guard: each generic writer a provider class carries is wrapped, so a write of a record's recordGroupId cannot skip the stamp."""
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.common.record_group_stamp import GENERIC_RECORD_WRITERS
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+    for cls in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+        for name in GENERIC_RECORD_WRITERS:
+            owner = next(k for k in cls.__mro__ if name in k.__dict__)
+            if owner.__name__ == "IGraphDBProvider":
+                continue          # the interface's default delegates to update_node_fields_if_match, which is wrapped
+            fn = owner.__dict__[name]
+            chain = [fn, getattr(fn, "__wrapped__", None), getattr(getattr(fn, "__wrapped__", None), "__wrapped__", None)]
+            assert any(getattr(f, "_stamps_record_groups", False) for f in chain), f"{cls.__name__}.{name}"
+
+
+async def test_a_generic_write_that_names_a_group_stamps_it_or_raises() -> None:
+    from app.services.graph_db.common.record_group_stamp import (
+        stamp_generic_record_group_writes,
+    )
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+    class Stamping:
+        stamped: list = []
+
+        async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None) -> bool:
+            return True
+
+        async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+            self.stamped.append((keys, group_ids, transaction))
+    stamp_generic_record_group_writes(Stamping)
+    store = Stamping()
+    await store.update_node_fields_if_match("r1", "records", {"recordGroupId": "g1"}, {}, "t")
+    await store.update_node_fields_if_match("r2", "records", {"indexingStatus": "X"}, {})          # no group named: nothing to stamp
+    await store.update_node_fields_if_match("r3", "recordGroups", {"recordGroupId": "g"}, {})       # not the records collection
+    assert Stamping.stamped == [(["r1"], ["g1"], "t")]
+
+    class Unstamping(Stamping):
+        _stamp_record_group_keys = IGraphDBProvider._stamp_record_group_keys
+    with pytest.raises(NotImplementedError):
+        await Unstamping().update_node_fields_if_match("r1", "records", {"recordGroupId": "g1"}, {})

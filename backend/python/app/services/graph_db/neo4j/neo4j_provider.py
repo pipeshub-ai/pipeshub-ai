@@ -2603,6 +2603,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {"rows": rows}, txn_id=transaction,
         )
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        await self._stamp_repo_keys_of([{"recordGroupId": g, "recordType": "CODE_FILE"} for g in group_ids], transaction)
+
     async def _stamp_repo_keys_of_records(self, records: Iterable[Record], transaction: str | None) -> None:
         """``_stamp_repo_keys_of`` for ``Record`` objects (the connectors' write path)."""
         await self._stamp_repo_keys_of(

@@ -315,3 +315,37 @@ async def test_the_code_scope_sweep_walks_internal_organisations_only(pg_provide
     with system("code-path-scope-test"):
         swept = await pg_provider._code_scope_orgs(None)
     assert org in swept and external not in swept, (org in swept, external in swept)
+
+
+async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(pg_provider, monkeypatch) -> None:
+    await world_of.per_org_fill_resumes_by_key(pg_provider, LOG, monkeypatch, _strip)
+
+
+@pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
+async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(pg_provider, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how)
+
+
+async def test_the_stamp_costs_one_read_and_no_write_when_every_key_is_current(pg_provider, monkeypatch) -> None:
+    """The connectors' write path pays one statement for the groups and their parents when every key is current, and a write only when one differs:
+    this is the cost budget (the stamp's share of a batch is one planned statement, 10 % of a 1,000-record batch at 300,000 code files)."""
+    from app.core.db import Tx
+    org, connector = new_org(), "conn-code"
+    with ctx(org):
+        world = await world_of.write_world(pg_provider, org, connector, 3)
+    statements: list[str] = []
+    real_fetch, real_execute = Tx.fetch, Tx.execute
+
+    async def fetch(self, sql, *args, **kwargs):  # noqa: ANN202
+        statements.append(sql)
+        return await real_fetch(self, sql, *args, **kwargs)
+
+    async def execute(self, sql, *args, **kwargs):  # noqa: ANN202
+        statements.append(sql)
+        return await real_execute(self, sql, *args, **kwargs)
+    monkeypatch.setattr(Tx, "fetch", fetch)
+    monkeypatch.setattr(Tx, "execute", execute)
+    with ctx(org):
+        await pg_provider.batch_upsert_records(world["record_objects"])
+    stamp = [s for s in statements if "graph.code_record_groups" in s or "graph.stamp_repo_keys" in s]
+    assert [("code_record_groups" in s) for s in stamp] == [True], stamp          # one read, no write

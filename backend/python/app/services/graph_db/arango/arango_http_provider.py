@@ -11807,6 +11807,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """, {"keys": sorted(set(keys)), "@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value}, txn_id=transaction)
         await self._stamp_repo_keys_of(keys, transaction)
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        if keys:
+            await self._stamp_repo_keys_of(keys, transaction)
+
     async def _stamp_repo_keys_of(self, record_keys: list[str], transaction: str | None) -> None:
         """Give the record groups these code records name, and those groups' parents, the ``repoKey`` their name derives where it is missing or differs
         (a group written or renamed by an older build), as the backfill derives it."""

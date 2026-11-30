@@ -25,6 +25,9 @@ from app.modules.code_graph.block_projection import (
     write_code_file_blocks_to_graph,
 )
 from app.modules.parsers.code_parser import CodeFileParser
+from app.services.graph_db.common.record_group_stamp import (
+    GENERIC_RECORD_WRITERS as _GENERIC_RECORD_WRITERS,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -336,24 +339,47 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
 # Every way the current build writes a code record into the graph; each must stamp the repoKey of the group it names. A record writer added to the
 # provider without the stamp is a path the test below does not drive: add it here (and to the provider's stamp) or say why it writes no code record.
 RECORD_WRITE_PATHS = ("batch_upsert_nodes", "batch_update_nodes", "update_node", "batch_upsert_records")
+GENERIC_RECORD_WRITERS = _GENERIC_RECORD_WRITERS
+
+
+async def generic_write(g: Any, how: str, record_id: str, doc: dict, group: str, connector: str) -> None:  # noqa: ANN401
+    """Write a record's ``recordGroupId`` through one of the generic writers (they take a collection and a field map)."""
+    import uuid as _uuid
+
+    from app.services.graph_db.conditions import EQ, Cond
+    fields = {"recordGroupId": group, "connectorId": connector}
+    if how == "update_node_fields_if_match":
+        await g.update_node_fields_if_match(record_id, "records", fields, {"recordType": "CODE_FILE"})
+    elif how == "update_node_fields_if":
+        await g.update_node_fields_if(record_id, "records", fields, [Cond("recordType", EQ, "CODE_FILE")])
+    elif how == "update_nodes_fields_if_match":
+        await g.update_nodes_fields_if_match("records", [(record_id, fields, {"recordType": "CODE_FILE"})])
+    elif how == "update_node_if_match":
+        await g.update_node_if_match(record_id, "records", {**doc, **fields}, "recordType", "CODE_FILE")
+    elif how == "update_node_if_unchanged":
+        await g.update_node_if_unchanged(record_id, "records", fields, doc, {"recordType": "CODE_FILE"})
+    elif how == "compare_and_set_record_fields":
+        await g.batch_update_nodes([{"id": record_id, "contentRev": "rev-1"}], "records")
+        await g.compare_and_set_record_fields([record_id], "rev-1", fields)
+    else:          # a record of its own, into the group
+        new = f"generic-{_uuid.uuid4().hex[:8]}"
+        node = {**doc, "_key": new, "id": new, "externalRecordId": new, **fields}
+        if how == "ensure_nodes":
+            await g.ensure_nodes([node], "records")
+        else:
+            await g.create_node_if_absent(new, "records", node)
+
+
 RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP = {
     "upsert_record_under_parent": "Neo4j only; a knowledge-base move, stamped through the same helper",
-    # Generic writers that take a collection or a field map: no production caller hands them a code record's group
-    # (``tests/unit/migrations/test_code_path_scope_migration.py::test_no_caller_writes_a_records_group_through_a_generic_writer``).
-    "ensure_nodes": "generic; no caller names the records collection",
-    "create_node_if_absent": "generic; no caller names the records collection",
-    "update_node_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
-    "update_node_if_unchanged": "generic conditional write; no caller sets recordGroupId or connectorId",
-    "update_node_fields_if": "generic conditional write; no caller sets recordGroupId or connectorId",
-    "update_node_fields_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
-    "update_nodes_fields_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
+    # The generic writers (record_group_stamp.GENERIC_RECORD_WRITERS) stamp at runtime and are driven by the generic stamp test; set_record_properties
+    # goes through update_node_fields_if with p_<name> fields only.
     "set_record_properties": "writes p_<name> property fields only",
     # Fixed field sets that never include recordGroupId or connectorId.
     "claim_push_record": "push-claim fields only",
     "retag_push_record": "push-claim fields only",
     "write_attempt_start": "attempt and status fields only",
     "compare_and_set_indexing_status": "status fields only",
-    "compare_and_set_record_fields": "revision-guarded fields; no caller sets recordGroupId or connectorId",
     "reset_indexing_status_for_connector": "status fields only",
     "records_accept_indexed_copy": "indexed-copy flags only",
     "update_queued_duplicates_status": "status fields only",
@@ -395,11 +421,14 @@ async def new_build_write_stamps_the_repo_key_of_an_old_build_group(
             await g.update_node(world["records"][1], "records", {"connectorId": connector, "recordGroupId": code_group})
         elif how == "batch_upsert_records":
             await g.batch_upsert_records([world["record_objects"][1]])
+        elif how in GENERIC_RECORD_WRITERS:
+            await generic_write(g, how, world["records"][1], doc, code_group, connector)
         else:
             await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
         found = {name: await records_at(g, org, connector, world, name) for name in ("acme/repo1", "repo1")}
         groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", [top, code_group], raise_on_error=True)}
-    assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
+    if how not in ("ensure_nodes", "create_node_if_absent"):          # these create a record of their own: the file of the first record is not the point
+        assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
     assert (groups[top]["repoKey"], groups[code_group]["repoKey"]) == ("repo1", "code repository"), groups
 
 
@@ -454,3 +483,47 @@ async def stamp_leaves_another_orgs_group_alone(g: IGraphDBProvider, logger: Any
     with for_org(other, job="code-path-scope-test"):
         after = await g.get_document(foreign, "recordGroups")
     assert after is None or not after.get("repoKey"), after
+
+
+async def per_org_fill_resumes_by_key(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
+    """While an org is skipped the store is not walked; a new org's rows are filled on its own, by key pages that only move forward (a batch that restarts
+    from the first row reads the filled ones again and again)."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    stuck, fresh = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24]
+    connector = f"conn-{_uuid.uuid4().hex[:6]}"
+    with for_org(stuck, job="code-path-scope-test"):
+        await write_world(g, stuck, connector, 1)
+    await strip(stuck)
+    real_pending = g.code_path_scope_pending
+
+    async def stuck_pending(*, org_id: str | None = None) -> bool:
+        return True if org_id in (None, stuck) else await real_pending(org_id=org_id)
+    monkeypatch.setattr(g, "code_path_scope_pending", stuck_pending)
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    await backfill(g, logger)          # the stuck org ends up skipped
+    with for_org(stuck, job="code-path-scope-test"):
+        assert await g.get_sync_point(migration.skipped_key(stuck), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+    with for_org(fresh, job="code-path-scope-test"):
+        world = await write_world(g, fresh, connector + "b", 40)
+    await strip(fresh)
+    monkeypatch.setattr(migration, "_BATCH", 10)
+    real, seen = g.backfill_code_path_scope, []
+
+    async def spy(limit: int = 5000, *, org_id: str | None = None, cursor: Any = None) -> int:  # noqa: ANN401
+        seen.append((org_id, cursor is not None))
+        before = (cursor.org or "", cursor.after or "") if cursor is not None else None
+        updated = await real(limit=limit, org_id=org_id, cursor=cursor)
+        if cursor is not None and not cursor.exhausted:
+            assert (cursor.org or "", cursor.after or "") > before, (before, cursor)          # forward only
+        return updated
+    monkeypatch.setattr(g, "backfill_code_path_scope", spy)
+    await backfill(g, logger, fresh=False)
+    assert seen and all(org is not None and keyed for org, keyed in seen), seen          # no store-wide call, every batch keyed
+    assert sum(1 for org, _ in seen if org == fresh) <= (40 + 80) // 10 + 6, seen          # 40 code files and 80 groups, in pages of 10
+    with for_org(fresh, job="code-path-scope-test"):
+        assert await migration.scope_ready(g, fresh)
+        files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
+    assert all(f.get("connectorId") == connector + "b" for f in files)
