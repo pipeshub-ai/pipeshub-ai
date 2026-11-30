@@ -14,6 +14,7 @@ import {
   OAuthDeviceCodeStatus,
 } from '../../../libs/repositories/oauth-token'
 import { OAuthGrantType, type OAuthAppDto } from '../../../libs/repositories/oauth-app'
+import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
 import type { DeviceCodeDto } from '../../../libs/repositories/oauth-token';
 
 type ClaimedApproval = DeviceCodeDto & { userId: string; orgId: string };
@@ -313,6 +314,8 @@ export class OAuthDeviceService {
     if (!userCode) {
       throw new BadRequestError('user_code is required')
     }
+    // Runs in the signed-in person's org: a login stored in another org is brought into it first.
+    await getIdentityLookup().adoptDevice(userCode);
     const record = await getOAuthTokenRepository().findDeviceByUserCode(userCode)
     if (!record) {
       throw new NotFoundError('Unknown user_code')
