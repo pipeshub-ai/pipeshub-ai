@@ -236,10 +236,16 @@ def is_budget_refusal(exc: BaseException, *, this_link_only: bool = False) -> bo
         policy_error_from_exception,
     )
 
-    links = (exc,) if this_link_only else _iter_exception_chain(exc)  # type: ignore[arg-type]
+    # Explicit causes only (``raise ... from``): a failure raised while a refusal was being handled carries it as its
+    # implicit context, and may be a bug of ours that must not be waited on as a spent budget.
+    links: list[BaseException] = [exc]
+    while not this_link_only and links[-1].__cause__ is not None and len(links) < 50:
+        links.append(links[-1].__cause__)
     if any(getattr(link, "budget_refusal", False) is True for link in links):
         return True
-    hit = policy_error_from_exception(exc, provider_errors_only=True, this_link_only=this_link_only)
+    hit = policy_error_from_exception(
+        exc, provider_errors_only=True, this_link_only=this_link_only, causes_only=True
+    )
     return hit is not None and hit.kind is GatewayPolicyKind.BUDGET
 
 

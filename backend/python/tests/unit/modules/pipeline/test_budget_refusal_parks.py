@@ -184,3 +184,20 @@ async def test_a_budget_park_waits_per_message_and_never_stops_the_consumer_clai
         with pytest.raises(StagePaused) as parked:
             await harness.deliver(job)
         assert parked.value.pauses_consumer is False and parked.value.counts_toward_backstop is False
+
+
+async def test_a_bug_raised_while_handling_a_refusal_is_not_parked_as_a_spent_budget() -> None:
+    from google.genai import errors as genai_errors
+
+    try:
+        try:
+            raise genai_errors.ClientError(402, BODY, None)
+        except Exception:
+            {}["missing"]  # a bug in the handler: the refusal is only its __context__
+    except KeyError as bug:
+        h, job = hs.WorkerHarness(), hs.make_job()
+        h.seed(job)
+        h.stage.result = bug
+        with pytest.raises(KeyError):
+            await h.deliver(job)
+        assert h.handler.outcomes("classify")["error"] == 1

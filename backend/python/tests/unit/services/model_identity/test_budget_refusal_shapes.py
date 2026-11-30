@@ -178,14 +178,18 @@ def test_a_budget_body_in_a_stream_error_event_without_a_status_is_a_budget_refu
     assert classify_exception(exc)[0] == BUDGET_EXCEEDED_CODE
 
 
-def test_a_huge_braced_error_text_is_not_parsed() -> None:
-    import time
+def test_a_huge_braced_error_text_is_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted, not timed: a wall-clock bound flakes on a loaded runner. No parse call may be made for it."""
+    from app.services.model_identity import errors
 
+    parses: list[int] = []
+    real = errors._parse_body
+    monkeypatch.setattr(errors, "_parse_body", lambda body: (parses.append(len(str(body))), real(body))[1])
     huge = RuntimeError("upstream answered 500: " + str({"rows": [{"id": i, "text": "x" * 50} for i in range(60_000)]}))
-    started = time.perf_counter()
     assert not is_budget_refusal(huge)
     MessageErrorClassifier.classify_by_exception(huge)
-    assert time.perf_counter() - started < 0.5
+    error_class.classify_error(huge)
+    assert parses == []
 
 
 def test_a_text_without_a_policy_marker_is_never_parsed() -> None:
@@ -274,3 +278,35 @@ def test_a_bug_raised_while_a_budget_refusal_propagates_is_still_internal() -> N
             raise TypeError("our bug") from refusal
     except TypeError as bug:
         assert error_class.classify_error(bug) == "internal"
+
+
+def _bug_raised_while_handling(refusal: BaseException) -> BaseException:
+    try:
+        try:
+            raise refusal
+        except Exception:
+            {}["missing"]  # a bug in the handler: the refusal is only its __context__
+    except KeyError as bug:
+        return bug
+    raise AssertionError
+
+
+def test_a_bug_raised_while_handling_a_refusal_is_not_a_refusal() -> None:
+    """Only an explicit cause (``raise ... from``) says the failure was the refusal; an implicit context may be unrelated."""
+    bug = _bug_raised_while_handling(_openai_402())
+    assert not is_budget_refusal(bug)
+    assert error_class.classify_error(bug) == "internal"
+
+
+def test_the_store_failure_that_wraps_a_refusal_with_from_is_still_one() -> None:
+    """The incident's shape: both VectorStoreError raise sites use ``from e``."""
+    for make in (_openai_402, lambda: genai_errors.ClientError(402, BODY, None)):
+        refusal = make()
+        try:
+            try:
+                raise refusal
+            except Exception as e:
+                raise VectorStoreError("Failed to store documents in vector store") from e
+        except VectorStoreError as outer:
+            assert is_budget_refusal(outer)
+            assert MessageErrorClassifier.classify_by_exception(outer) == MessageErrorType.TRANSIENT

@@ -170,7 +170,7 @@ def _is_provider_error(exc: BaseException) -> bool:
 
 
 def policy_error_from_exception(
-    exc: BaseException, *, provider_errors_only: bool = False, this_link_only: bool = False
+    exc: BaseException, *, provider_errors_only: bool = False, this_link_only: bool = False, causes_only: bool = False
 ) -> GatewayPolicyError | None:
     """``classify_gateway_error`` for an SDK exception, whatever shape it has.
 
@@ -180,9 +180,10 @@ def policy_error_from_exception(
 
     ``provider_errors_only`` reads the provider's own error objects and nothing else: an exception raised by our code
     or a parser may quote a document, and a document is not a refusal. A wrapper is skipped, its cause is read.
-    ``this_link_only`` reads ``exc`` alone, not its causes.
+    ``this_link_only`` reads ``exc`` alone, not its causes. ``causes_only`` follows ``raise ... from`` and not the implicit
+    context: a failure raised while a refusal was being handled may be unrelated to it.
     """
-    for current in ((exc,) if this_link_only else _chain(exc)):
+    for current in ((exc,) if this_link_only else _chain(exc, causes_only=causes_only)):
         if isinstance(current, GatewayPolicyError):
             return current
         if provider_errors_only and not _is_provider_error(current):
@@ -254,12 +255,12 @@ def record_refusal(error: GatewayPolicyError, workload_class: str) -> None:
     metrics.inc(metrics.GATEWAY_POLICY_REFUSALS, error.kind.value, workload_class)
 
 
-def _chain(exc: BaseException | None) -> Iterator[BaseException]:
+def _chain(exc: BaseException | None, *, causes_only: bool = False) -> Iterator[BaseException]:
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
         yield exc
-        exc = exc.__cause__ or exc.__context__
+        exc = exc.__cause__ if causes_only else (exc.__cause__ or exc.__context__)
 
 
 def _error_object(body: Any) -> dict[str, Any]:  # noqa: ANN401 - a value of unknown shape (JSON or user input)
