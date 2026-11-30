@@ -48,6 +48,7 @@ import {
   idOf as idOfValue,
   rowAuthorOf,
   visibleRows,
+  withheldCardAnswer,
   withoutQuote,
   type ReaderRow,
 } from '../services/conversation/privacy/visibility';
@@ -749,7 +750,13 @@ async function forkerMaySee<R extends object>(
     ) {
       return [];
     }
-    return [mine ? row : withoutQuote(row)];
+    if (mine) return [row];
+    // Someone else's answer to a card is copied as the chat shows it: answered, never what was picked.
+    return [
+      judged.cardWithheld === true
+        ? withheldCardAnswer(withoutQuote(row))
+        : withoutQuote(row),
+    ];
   });
 }
 

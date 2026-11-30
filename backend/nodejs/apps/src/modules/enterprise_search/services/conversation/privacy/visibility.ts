@@ -722,7 +722,7 @@ const isApprovalAnswer = (row: ReaderRow): boolean =>
  * one who may not, the card's row is hidden, and the turn reads as one question. Any other words bound to a card are a
  * turn of their own for their author too, and read as one.
  */
-const withheldCardAnswer = <T extends object>(row: T): T => {
+export const withheldCardAnswer = <T extends object>(row: T): T => {
   const r = row as Plain;
   const text = typeof r.content === 'string' ? r.content : '';
   const content = APPROVAL_TEXT.test(text)
@@ -6765,6 +6765,17 @@ export async function includableRows<R extends object>(
       const row = m as unknown as ReaderRow & Plain;
       const type = row.messageType;
       if (type === 'system' || type === 'feedback') return m;
+      if (type === 'user_query' || type === 'note') {
+        // Someone else's answer to a card reaches no model but its author's, and their quote goes, as on the
+        // label path.
+        const own = rowAuthorOf(row, ownerId) === reader.userId;
+        if (own) return sealed(m);
+        const id = idOf(row._id);
+        const card =
+          (id !== undefined && verdicts.get(id)?.cardWithheld === true) ||
+          answersACard(row);
+        return sealed(card ? cardAnswerForModel(m) : withoutQuote(m));
+      }
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
       const cut =

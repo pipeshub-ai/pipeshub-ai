@@ -111,3 +111,34 @@ describe("someone else's later run, in a build whose answers carry no label", ()
     ])
   })
 })
+
+describe("someone else's answer to a card, in a build whose answers carry no label", () => {
+  beforeEach(() => resetVisibility())
+  afterEach(() => resetVisibility())
+
+  const picks = (): Row[] => [
+    { _id: nextId(), sessionId: ROOM, orgId: ORG, messageType: 'user_query', content: 'Plan the launch', requestedBy: DANA, createdAt: T1 },
+    answer('Which region?', DANA, { provenance: undefined }),
+    { _id: nextId(), sessionId: ROOM, orgId: ORG, messageType: 'user_query', content: 'User selections:\nWhich region? -> EU private pilot', answersCard: nextId(), requestedBy: DANA, createdAt: T1 },
+  ]
+
+  const questionsFor = async (who: string): Promise<string[]> => {
+    const rows = picks()
+    const w = world(rows)
+    const sent = await includableRows({ userId: who, orgId: ORG, member: true }, room, rows, {
+      deps: { ...w.deps, labelRule: async () => false },
+      member: true,
+    })
+    return sent.filter((r) => (r as Row).messageType === 'user_query').map((r) => String((r as Row).content))
+  }
+
+  it("reaches another person's later run only as answered, never with the picks", async () => {
+    const sent = await questionsFor(CAROL)
+    expect(sent.join('\n')).to.not.include('EU private pilot')
+    expect(sent[1]).to.equal('Answered a question from the assistant.')
+  })
+
+  it("reaches its author's own run whole", async () => {
+    expect((await questionsFor(DANA))[1]).to.include('EU private pilot')
+  })
+})
