@@ -1506,10 +1506,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.distributedIndexingConcurrency | quote }}
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if hasKey .Values.config "mcpAllowPrivateNetworkUrls" }}
             - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
               value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if hasKey .Values.config "apiToolsetsAllowPrivateNetworkUrls" }}
             - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
               value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
