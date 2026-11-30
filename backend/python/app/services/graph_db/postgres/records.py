@@ -468,6 +468,23 @@ class RecordsMixin(PgBase):
         # Row-level security shows only the org's own partition: a row of another org is never seen here, so none is counted.
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0028 hold only numeric ones); no marker."""
+        if not rows:
+            return 0
+        org = current_org_id()
+        try:
+            out = await self._q(lambda tx: tx.fetch(
+                """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
+                SET doc = n.doc || jsonb_build_object('queuedAtTimestamp', v.clock)
+                FROM unnest($2::text[], $3::bigint[]) AS v(id, clock)
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = v.id AND n.doc->>'indexingStatus' IN ('QUEUED', 'NOT_STARTED')
+                  AND coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' RETURNING n.id""",
+                org, [k for k, _ in rows], [int(c) for _, c in rows]), None, write=True)
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return len(out)
+
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:

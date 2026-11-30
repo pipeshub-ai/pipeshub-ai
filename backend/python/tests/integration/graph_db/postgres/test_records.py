@@ -61,7 +61,7 @@ CALLS = {
     "list_sync_points": ("o", "syncPoints"),
     "remove_sync_point": ("k", "syncPoints"), "_delete_records_with_their_types": (["r"],),
     "page_record_ids_by_type": ("o", ["FILE"]),
-    "list_unsupported_page": ("o", "c1", None, 10), "get_waiting_record_page": ("o", "c1", "QUEUED", None, 10), "get_waiting_split_page": ("o", "due", "QUEUED", "c1", 0, None, 10), "get_virtual_record_mappings_page": ("o", None, 10), "transition_unsupported": (["r"], "QUEUED"),
+    "list_unsupported_page": ("o", "c1", None, 10), "get_waiting_record_page": ("o", "c1", "QUEUED", None, 10), "get_waiting_split_page": ("o", "due", "QUEUED", "c1", 0, None, 10), "mark_waiting_records": ("o", [("r", 1.0)]), "get_virtual_record_mappings_page": ("o", None, 10), "transition_unsupported": (["r"], "QUEUED"),
 }
 
 

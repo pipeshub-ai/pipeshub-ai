@@ -3035,6 +3035,14 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+        """Give records that are waiting (QUEUED or NOT_STARTED) the marker the due seek reads, and a numeric queue time where they have none: ``rows`` are
+        ``(key, queue time)``, the time to use for a record whose own is not a number. Only records of ``org_id`` still in a waiting status are written, in one
+        statement per call, so a record a consumer took meanwhile is left alone; a record that already has both is rewritten to the same values. Returns how many
+        records were written. PostgreSQL has no marker (its partial index is defined by the status): it normalises the queue time alone. A failure raises."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def get_waiting_split_page(
         self,
         org_id: str,

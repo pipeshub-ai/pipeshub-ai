@@ -293,6 +293,7 @@ class TestAbstractMethodInventory:
         "list_unsupported_page",
         "get_waiting_record_page",
         "get_waiting_split_page",
+        "mark_waiting_records",
         "get_virtual_record_mappings_page",
         "transition_unsupported",
         "claim_push_record",

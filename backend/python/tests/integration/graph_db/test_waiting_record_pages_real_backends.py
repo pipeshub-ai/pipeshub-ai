@@ -341,6 +341,34 @@ async def test_the_three_split_seeks_return_what_their_reference_does_in_order_f
             assert got == want, (kind, connector, status, limit, got, want)
 
 
+async def test_the_backfill_marks_legacy_waiting_rows_so_the_due_seek_finds_them_and_leaves_other_rows_alone(world: World) -> None:  # noqa: F811
+    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+
+    c = world.connector("legacy")
+    now = int(time.time() * 1000)
+    old = now - 7_200_000
+    legacy = {"unmarked": dict(queuedAtTimestamp=old), "no-clock": dict(updatedAtTimestamp=old - 5)}
+    if world.store != "arango":                     # its schema refuses a text clock
+        legacy["text-clock"] = dict(queuedAtTimestamp=str(old - 9))
+    rows = [record_doc(world.key(k), world.org, c, QUEUED, **v) for k, v in legacy.items()]
+    rows.append(record_doc(world.key("done"), world.org, c, COMPLETED, queuedAtTimestamp=old))
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        before = await _walk_split(world, "due", QUEUED, c, float(now), 100)
+        assert world.store == "postgres" and len(before) >= 1 or before == [], "legacy rows are in the due seek before the backfill"
+        state = BackfillState()
+        while not state.cycle_done([c]):
+            await backfill_waiting_markers(world.provider, __import__("logging").getLogger("bf"), world.org, [c], state, page_size=2, max_pages=3, now_ms=now)
+        after = await _walk_split(world, "due", QUEUED, c, float(now), 100)
+        assert sorted(after) == sorted(world.key(k) for k in legacy), after
+        for k in legacy:
+            assert await world.waiting_marked(world.key(k)) in (True, None)
+        done = await world.provider.get_document(world.key("done"), RECORDS)
+        assert done["indexingStatus"] == COMPLETED and await world.waiting_marked(world.key("done")) in (False, None)
+        doc = await world.provider.get_document(world.key("no-clock"), RECORDS)
+        assert doc["queuedAtTimestamp"] == old - 5          # from its updatedAt
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

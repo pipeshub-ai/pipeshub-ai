@@ -211,3 +211,12 @@ def _bind_unit_test_fixtures() -> None:
 
 
 _bind_unit_test_fixtures()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_waiting_backfill_state() -> None:
+    """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
+    import app.indexing_main as im
+
+    im._BACKFILL_STATES.clear()
+    im._BACKFILL_CLEAN_CYCLES.clear()

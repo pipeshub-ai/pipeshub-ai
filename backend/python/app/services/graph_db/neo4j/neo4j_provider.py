@@ -17823,6 +17823,32 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own))
 
     @override
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+        if not rows:
+            return 0
+        waiting = ", ".join(f"'{s}'" for s in WAITING_RECORD_STATUSES)
+        self.validator.validate_node_update(CollectionNames.RECORDS.value, {"queuedAtTimestamp": rows[0][1]})
+        try:
+            out = await self.client.execute_query(
+                f"""
+                UNWIND $rows AS row
+                MATCH (r:Record {{id: row.key}})
+                WHERE r.orgId = $org_id AND r.indexingStatus IN [{waiting}]
+                SET r.{_MATCH_LOCK} = true
+                REMOVE r.{_MATCH_LOCK}
+                WITH r, row WHERE r.indexingStatus IN [{waiting}]
+                SET r:{_WAITING_LABEL}
+                SET r.queuedAtTimestamp = CASE WHEN r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL
+                                               THEN r.queuedAtTimestamp ELSE row.clock END
+                RETURN count(r) AS written
+                """,
+                parameters={"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return int((out[0].get("written") if out else 0) or 0)
+
+    @override
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:

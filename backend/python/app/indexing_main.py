@@ -70,6 +70,7 @@ from app.modules.indexing.named_entity_persist_retry import (
     retry_pending_named_entity_persists,
 )
 from app.modules.indexing.named_entity_sweep import run_named_entity_sweep_loop
+from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
 from app.modules.indexing.rate_limit_deferral import (
     DEFERRAL_PENDING_FIELD,
     deferral_due,
@@ -1980,6 +1981,19 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+# Per organisation: where the waiting-marker backfill is (waiting_backfill.py). A cycle that finishes with nothing to repair, twice in a row, is what lets the
+# legacy walk go quiet when the operator has turned it off; the first cycle after a start always runs, so a restart cannot hide an unmarked record.
+_BACKFILL_STATES: dict[str, BackfillState] = {}
+_BACKFILL_CLEAN_CYCLES: dict[str, int] = {}
+
+
+def waiting_backfill_pages_per_pass() -> int:
+    try:
+        return max(0, int(os.environ.get("STRANDED_WAITING_BACKFILL_PAGES", "5")))
+    except ValueError:
+        return 5
+
+
 def stranded_legacy_walk_enabled() -> bool:
     """Whether the stranded-record sweep still walks the whole waiting set of each connector, besides the seeks of the indexes that hold only the records it can
     send. On until the waiting marker and the queue times are backfilled and no replica of an older release is writing (the retirement gate); the seeks run either way."""
@@ -2317,6 +2331,21 @@ async def _republish_stranded_records(
 
     split_said = False
 
+    async def _backfill_some() -> None:
+        """A few pages of the waiting-marker backfill per pass, then the cycle's result: two cycles in a row that repaired nothing end the legacy walk's duty."""
+        budget = waiting_backfill_pages_per_pass()
+        if budget <= 0:
+            return
+        nonlocal connector_ids
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+        state = _BACKFILL_STATES.setdefault(org_id, BackfillState())
+        active = [c for c in connector_ids if await _is_active(c)]
+        await backfill_waiting_markers(graph_provider, logger, org_id, active, state, page_size=page_size, max_pages=budget, now_ms=pass_started_ms)
+        if state.cycle_done(active):
+            state.restart()
+            _BACKFILL_CLEAN_CYCLES[org_id] = _BACKFILL_CLEAN_CYCLES.get(org_id, 0) + 1 if state.last_cycle_repaired == 0 else 0
+
     async def _pages_split(status_value: str, seen: set[str]) -> AsyncGenerator[list[dict], None]:
         """The records of the org waiting in ``status_value`` that the rule can send, read from the indexes that hold only them: those queued at or before the age cutoff
         (per connector), those whose rate-limit wait has ended (per org), and the uploads the sweep may re-send (per connector). Each read is a seek whose cost is its own
@@ -2362,7 +2391,7 @@ async def _republish_stranded_records(
         """The waiting records the loop below looks at: the legacy walk of the whole waiting set while it is on (``stranded_legacy_walk_enabled``), then the seeks of
         ``_pages_split`` for what the walk did not yield. With the walk off, the seeks alone: the cost of a pass is the size of what can be sent, not of what waits."""
         seen: set[str] = set()
-        if stranded_legacy_walk_enabled():
+        if stranded_legacy_walk_enabled() or _BACKFILL_CLEAN_CYCLES.get(org_id, 0) < 2:
             async for rows in _pages_in_status(status_value):
                 seen.update(r.get("_key") or r.get("id") for r in rows)
                 yield rows
@@ -2409,6 +2438,11 @@ async def _republish_stranded_records(
                 after_key = page[-1].get("_key") or page[-1].get("id")
                 if len(page) < page_size or not after_key:
                     break
+
+    try:
+        await _backfill_some()
+    except Exception as exc:                  # the backfill is an addition: a failure of it must not stop the sweep
+        logger.warning("Waiting-marker backfill failed this pass: %s", type(exc).__name__)
 
     for status_value, pages in (
         (ProgressStatus.QUEUED.value, _pages_waiting(ProgressStatus.QUEUED.value)),

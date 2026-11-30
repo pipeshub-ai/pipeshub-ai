@@ -3725,6 +3725,26 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
     @override
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+        if not rows:
+            return 0
+        try:
+            out = await self.http_client.execute_aql(
+                """
+                FOR row IN @rows
+                    LET d = DOCUMENT(@@records, row.key)
+                    FILTER d != null AND d.orgId == @org_id AND d.indexingStatus IN @waiting
+                    LET clock = IS_NUMBER(d.queuedAtTimestamp) ? d.queuedAtTimestamp : row.clock
+                    UPDATE d WITH { queuedAtTimestamp: clock, waitingSince: clock } IN @@records
+                    RETURN 1
+                """,
+                {"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "@records": CollectionNames.RECORDS.value},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return len(out or [])
+
+    @override
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:

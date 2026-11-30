@@ -86,6 +86,7 @@ def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwis
 STATUS_TEXT_WITHOUT_MARKING = {
     "_ensure_indexes": "the index definitions name the field; nothing is written",
     "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
+    "mark_waiting_records": "the backfill: it writes waitingSince itself, with the queue time, for records still waiting",
     "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
 }
 

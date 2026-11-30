@@ -87,6 +87,18 @@ class FakeRecordGraph:
         )
         return [dict(r) for r in matching[:limit]]
 
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
+        written = 0
+        for key, clock in rows:
+            record = self.records.get(key)
+            if record is None or record.get("indexingStatus") not in ("QUEUED", "NOT_STARTED"):
+                continue
+            queued = record.get("queuedAtTimestamp")
+            clock_now = queued if isinstance(queued, (int, float)) and not isinstance(queued, bool) else clock
+            record.update(queuedAtTimestamp=clock_now, waitingSince=clock_now)
+            written += 1
+        return written
+
     async def get_waiting_split_page(self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int):  # noqa: ANN201
         """The seeks of the three kinds of waiting record, by the reference of their contract (tests/support/waiting_split_reference.py)."""
         from tests.support.waiting_split_reference import split_page

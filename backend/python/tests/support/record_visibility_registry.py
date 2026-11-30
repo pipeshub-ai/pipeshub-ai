@@ -205,6 +205,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "update_indexing_status_for_record_ids": (Rule.WRITE, ""),
     "update_record_fields_for_ids": (Rule.WRITE, "the request of a Force reindex, by id, whatever the record's status"),
     "get_waiting_record_page": (Rule.ALL, "the stranded sweep reads the waiting rows as get_documents_paginated did, trashed ones too; it skips a trashed one itself (is_live_record) where that matters"),
+    "mark_waiting_records": (Rule.WRITE, "gives records that wait the marker and a numeric queue time, by key; it touches no other field"),
     "get_waiting_split_page": (Rule.ALL, "the same rows as get_waiting_record_page, read from the indexes of the three kinds the sweep can send; the sweep skips a trashed one itself"),
     "get_virtual_record_mappings_page": (Rule.ALL, "mapping rows, not records: the orphan sweep asks the trash separately (get_virtual_record_ids_in_use with DELETED)"),
     "get_records_with_refresh_intent": (Rule.LIVE, "the intent sweep's read leaves the trash out; it re-reads each record under its lease"),

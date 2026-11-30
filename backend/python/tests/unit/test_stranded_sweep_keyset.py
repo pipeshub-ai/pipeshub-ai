@@ -7,6 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_waiting_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases count the reads of the sweep itself: the marker backfill (its own file) reads pages too."""
+    monkeypatch.setenv("STRANDED_WAITING_BACKFILL_PAGES", "0")
+
 import tests.unit.test_indexing_main as base
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from tests.unit.test_indexing_main import _run_stranded, _stranded_env, _sweep_graph
