@@ -142,3 +142,18 @@ async def test_a_copy_a_legacy_pass_finalises_after_the_twins_follower_looked_is
     await world.drain()
     row = world.graph.rows["copy"]
     assert row["extractionStatus"] != "SKIPPED" or row.get("classifyOwed"), f"the copy stayed finalised on the old snapshot: {row}"
+
+
+@pytest.mark.asyncio
+async def test_a_heal_whose_state_read_fails_still_gives_the_copy_the_classification_the_group_holds() -> None:
+    world = World(copies=0)
+    _twin(world)
+    _finalised(world, "copy", "SKIPPED")
+
+    async def broken(key: str) -> None:
+        raise RuntimeError("state store down")
+
+    world.enrichment._states.get = broken  # type: ignore[method-assign]
+    await world.enrichment.heal_after_legacy("org-1", VRID, REV)
+    row = world.graph.rows["copy"]
+    assert row["extractionStatus"] != "SKIPPED" or row.get("classifyOwed"), row

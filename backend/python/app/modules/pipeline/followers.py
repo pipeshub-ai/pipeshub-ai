@@ -374,11 +374,15 @@ class FollowerEnrichment:
         """Once for a group a legacy pass finalised copies of: the twin may have been classified between the pass's last read and its writes, and
         its own follower may have looked for owing copies before those writes. The classification is taken from the stage state when that is
         COMPLETED, as the follower does. Best effort: the copies stay as the legacy settle left them, which is what they were before the heal."""
+        giver = None
         try:
             state = await self._states.get(f"{vrid}:{rev}:classify") if vrid and rev else None
-            giver = None
             if state is not None and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED:
                 giver = {"extractionStatus": ProgressStatus.COMPLETED.value, "contentRev": rev}
+        except Exception:
+            # An unreadable state is no reason to skip the heal: without a giver it looks for a COMPLETED sibling in the group.
+            self._logger.warning("followers.heal_state_read_failed vrid=%s", vrid, exc_info=True)
+        try:
             _ = await self.reowe_finalised_copies(org_id, vrid, rev, giver=giver)
         except Exception:
             self._logger.warning("followers.reowe_after_legacy_failed vrid=%s", vrid, exc_info=True)

@@ -213,6 +213,7 @@ async def test_an_entity_collection_create_replaces_a_stale_pin(_witness) -> Non
     config = ConfigurationService(log, InMemoryKeyValueStore(log))
     pins = CollectionPinStore(config, log)
     store = object.__new__(EntityVectorStore)
+    store._index_ensures, store._drops = {}, 0
     store.config_service = config
     store.logger = log
     store._embedding_size = 4
