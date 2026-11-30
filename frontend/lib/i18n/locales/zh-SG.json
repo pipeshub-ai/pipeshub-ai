@@ -159,8 +159,6 @@
       "historyTooLarge": "此对话太长，无法继续。请开始新的聊天。",
       "engineUnavailable": "此代理的编程引擎目前无法在此部署上运行。请联系你的管理员。",
       "engineProfileUntrusted": "此代理的编程引擎未针对此部署签名，因此无法在此运行。请联系你的管理员。",
-      "engineSandboxMissing": "编程引擎需要沙盒插件，此部署未安装。请联系你的管理员。",
-      "engineRunsOff": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "configUnavailable": "暂时无法加载你所在组织的设置，因此没有启动任何操作。请稍后重新发送消息。",
       "placement": "此智能体无法为你的组织在此服务器上运行。请联系管理员。",
       "accountMissing": "此代理的模型账户在这里尚未设置。请让你的管理员在 AI 模型中为此引擎设置一个模型，然后再发送。",
@@ -201,7 +199,6 @@
       "sandboxUnavailable": "没有空闲的沙箱来运行此任务，因此未执行任何操作。请几分钟后重试；如果问题持续出现，请联系管理员。",
       "storeUnavailable": "文件存储在几分钟内都无法访问，因此此任务已停止。请几分钟后重试；如果问题持续出现，请联系管理员。",
       "eventFlood": "编码引擎发送的更新远超任务可承受的数量，因此已被停止。请重新发送消息；如果问题持续出现，请联系管理员。",
-      "gvisorUnavailable": "编程引擎需要此服务器上的 gVisor 沙盒运行时。请让管理员安装 — 安装指南：https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "编码引擎无法连接 PipesHub 的工具，因此此任务在完成前已停止。请重新发送你的消息；如果问题持续出现，请联系管理员。",
       "egressVolumeExceeded": "此任务传输的数据超过了此服务器上单个任务的上限，因此已停止。请改为较小的任务，或向管理员询问该上限。",
       "secretBlocked": "此任务的一个请求看起来包含密钥（API 密钥或访问令牌），PipesHub 已将其拦截，因此任务已停止。请从消息或文件中移除该密钥后重新发送。",
@@ -215,7 +212,8 @@
       "operatorStoppedEgress": "你的管理员已关闭编码沙箱的互联网访问，因此此任务已停止。请重新发送你的消息；助手将在不使用编码引擎的情况下回答。",
       "imageUntrusted": "此智能体的沙箱镜像未使用本服务器信任的密钥签名，因此未启动任何内容。请联系管理员。",
       "outOfMemory": "此任务内存不足，已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
-      "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。"
+      "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
+      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。"
     },
     "toolFailure": {
       "unavailable": "无法连接 {{tool}}。",
@@ -7818,7 +7816,6 @@
       "notInstalledHow": "此服务器未安装 {{engine}}，因此暂时无法选择。这不是一项设置：运行您的 PipesHub 服务器的人员使用 {{command}} 安装后，即可在此处选择。",
       "notInstalledClaudeCode": "{{engine}} 未安装在此服务器上，因此暂时无法选择。需要 Claude Code {{version}}，用你自己的 claude 可执行文件构建——参见 {{command}}。",
       "runsOffAdmin": "此服务器上的编程引擎已关闭。在 Docker Compose 上，运行 ./install.sh --enable-engines。否则，设置 HARNESS_ENGINE_RUNS=true（.env）并重启。",
-      "runsOffMember": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "isolation": {
         "required": "编码引擎需要此服务器上的 gVisor 沙箱运行时 —",
         "guide": "安装指南",
@@ -7826,7 +7823,66 @@
         "noSyscallFilter": "编码引擎在 gVisor 上运行，但未启用其自身的系统调用过滤器——少了一层防护。",
         "syscallFilterGuide": "如何开启"
       },
-      "orgDescription": "成员未选择其他引擎时，代理模式聊天将代码和文件工作交给的引擎。"
+      "orgDescription": "成员未选择其他引擎时，代理模式聊天将代码和文件工作交给的引擎。",
+      "setup": {
+        "title": "引擎设置",
+        "count": "{{total}} 项中 {{ok}} 项就绪",
+        "ready": "编程引擎已就绪：{{engines}}",
+        "showChecks": "显示检查项",
+        "hideChecks": "隐藏检查项",
+        "recheck": "重新检查",
+        "rechecking": "正在检查…",
+        "recheckFailed": "暂时无法重新运行检查。请稍后再试。",
+        "state": {
+          "ok": "通过",
+          "action_needed": "需要处理",
+          "unknown": "无法检查"
+        },
+        "names": {
+          "engine_sandbox": "引擎沙箱",
+          "engine_runs": "引擎运行",
+          "isolation": "沙箱隔离",
+          "images": "引擎镜像",
+          "models": "模型访问",
+          "labs": "Labs：Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "此服务器没有引擎沙箱。",
+          "engine_runs": "此服务器上没有运行编程引擎的 worker。",
+          "isolation": "这些引擎所需的沙箱运行时未安装：{{engines}}。",
+          "images": "未安装，或未针对此服务器签名：{{engines}}。",
+          "models": "你的组织的 AI 模型都不能用于：{{engines}}。",
+          "labs": "Labs 中的 Agent harness 已关闭。"
+        },
+        "unknown": "暂时无法检查。这不是失败；点击重新检查再试一次。",
+        "copyCommand": "复制命令",
+        "copied": "命令已复制",
+        "copyFailed": "无法复制命令。请选中后自行复制。",
+        "addModel": "添加模型",
+        "turnOn": "开启",
+        "openPage": "打开",
+        "readGuide": "阅读指南",
+        "adminNotReady": "编程引擎尚未设置。",
+        "finishSetup": "在 AI 设置中完成设置",
+        "notSetUpReason": "尚未设置"
+      },
+      "cards": {
+        "title": "引擎",
+        "ready": "就绪",
+        "needsSetup": "需要设置",
+        "offForOrg": "已为你的组织关闭",
+        "version": "版本 {{version}}",
+        "needs": "需要：{{checks}}",
+        "claudeCodeByo": "Claude Code 使用你自己的 claude 二进制文件运行：其镜像在你的服务器上由你提供的二进制文件构建。",
+        "adminGuide": "管理员指南",
+        "unavailableGroup": "此服务器上不可用",
+        "unavailableHelp": "这些引擎没有针对此服务器签名的配置文件，因此无法在此运行。"
+      },
+      "banner": {
+        "notReady": "编程引擎尚未就绪。",
+        "openChecklist": "打开设置清单",
+        "dismiss": "关闭"
+      }
     },
     "org": {
       "title": "组织 AI 设置",
