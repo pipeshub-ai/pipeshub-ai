@@ -80,14 +80,16 @@ async def hubspot_source(
         assert owner_id, "The PipesHub test user's HubSpot user has no active owner record"
 
         run = uuid.uuid4().hex[:8]
-        deals = {
-            "owned": await create_deal(client, {"dealname": f"PipesHub IT {run} owned", "amount": "1234",
-                                                "hubspot_owner_id": owner_id}),
-            "shared": await create_deal(client, {"dealname": f"PipesHub IT {run} shared",
-                                                 "hs_shared_user_ids": str(user["id"])}),
-            "not_theirs": await create_deal(client, {"dealname": f"PipesHub IT {run} not theirs"}),
+        seeds = {
+            "owned": {"dealname": f"PipesHub IT {run} owned", "amount": "1234", "hubspot_owner_id": owner_id},
+            "shared": {"dealname": f"PipesHub IT {run} shared", "hs_shared_user_ids": str(user["id"])},
+            "not_theirs": {"dealname": f"PipesHub IT {run} not theirs"},
         }
+        # Recorded one by one inside the try: a failed create still deletes the deals made before it.
+        deals: dict[str, str] = {}
         try:
+            for name, properties in seeds.items():
+                deals[name] = await create_deal(client, properties)
             await wait_until_searchable(client, list(deals.values()))
             yield {"key": key, "user": user, "owner_id": owner_id, "run": run, "deals": deals}
         finally:
