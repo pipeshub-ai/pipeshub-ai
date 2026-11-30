@@ -22,6 +22,7 @@ import { dropKeys, keysOf } from './carry/keymap';
 import { deleteKeyedRow, recordKeys } from './keyed-rows';
 import { putRefusals } from './refusals';
 import { writeWithDocuments } from './carry/run';
+import { carryMongo } from './carry/steps';
 
 const IDENT = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/;
 const ident = (s: string): string => {
@@ -285,6 +286,7 @@ export async function replaceDocs(
       const refused = new Set(stats.skipped.map((x) => x.id));
       await writeWithDocuments(
         k,
+        carryMongo(rt),
         m.collection,
         raw as Array<Record<string, unknown>>,
         new Set([...refused].map((id) => id.toLowerCase())),

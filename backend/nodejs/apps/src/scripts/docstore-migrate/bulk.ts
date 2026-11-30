@@ -138,6 +138,7 @@ export async function bulk(
               const st = await repo.importBatch(m.collection, docs, tx);
               await writeWithDocuments(
                 k,
+                carryMongo(rt),
                 m.collection,
                 offered,
                 new Set(st.skipped.map((x) => x.id.toLowerCase())),

@@ -38,7 +38,6 @@ def e(path, text):
 @pytest.fixture
 def base(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
-    store._e1_checked.clear()
     return tmp_path
 
 
@@ -262,7 +261,6 @@ def test_no_statement_of_the_versioned_rows_scans_a_table(base):
 
 # ---- rollback to the earlier release (TC-4, TC-21) ------------------------------------------------------------------------------------------
 def reopen(base):
-    store._e1_checked.clear()  # a new process
     return store.Repo("org1", "user1", KEY, base=base)
 
 
@@ -291,7 +289,7 @@ def test_a_commit_queued_by_the_new_code_and_finished_by_the_earlier_one_is_dete
     prior = earlier(base)
     prior.commit_status()
     assert prior.wait_commit(status["epoch"], 60)
-    with repo._db().read() as conn:  # what the detection must catch: change_seq did not move
+    with ManifestDB(repo.dir / "manifest.db").read() as conn:  # what the detection must catch: change_seq did not move (read directly: any call of the repository checks)
         assert ManifestDB.get_meta(conn, "change_seq") == ManifestDB.get_meta(conn, "e1_seq")
         assert ManifestDB.get_meta(conn, "committed_epoch") != ManifestDB.get_meta(conn, "e1_epoch")
     again = reopen(base)
@@ -573,3 +571,62 @@ def test_a_repair_pass_that_runs_out_of_its_share_resumes_where_it_stopped(base,
     monkeypatch.setattr(store, "_monotonic", lambda: next(ticks, 99))
     fixed = [repo.repair_objects(until=1) for _ in range(8)]
     assert sum(fixed) == 6 and all(n <= 1 for n in fixed)
+
+
+def test_a_collection_that_lands_between_the_horizon_and_the_page_does_not_leave_holes(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n"), e("b.py", "b1\n")])
+    repo.commit()
+    lease, g1 = repo.pin_lease(3600)
+    repo.store([e("a.py", "a2\n")])
+    repo.commit()
+    real = ManifestDB.snapshot_page
+
+    def collect_first(conn, g, after, page):
+        monkeypatch.setattr(ManifestDB, "snapshot_page", real)
+        repo.release_lease(lease)  # nothing holds g1 now: the collection takes the version of a.py that was live at it
+        repo.gc_history(repo._db())  # lands after the reader looked at the horizon
+        return real(conn, g, after, page)
+
+    monkeypatch.setattr(ManifestDB, "snapshot_page", staticmethod(collect_first))
+    got = {}
+    try:
+        for p, s, _size, _m in repo.snapshot_entries(g1):
+            got[p] = s
+    except store.StoreError as exc:
+        assert exc.reason == "generation_collected"  # refused later is fine
+    assert got == {"a.py": sha("a1\n"), "b.py": sha("b1\n")}  # what was yielded is the whole generation, never a page with a hole
+
+
+def test_a_repository_made_again_at_the_same_path_gets_its_own_generations(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n")])
+    repo.commit()
+    assert repo.destroy()
+    again = mk(base)
+    again.store([e("a.py", "a1\n")])
+    again.commit()
+    again.store([e("a.py", "a2\n")])
+    again.commit()
+    assert again.generation() == again.meta().get("generation") == 2
+
+
+def test_an_earlier_release_that_writes_while_this_process_is_running_is_noticed_by_the_next_call(base):
+    """A rolling restart: this process opened the repository, and an earlier release (still serving) writes to it afterwards. The check for an
+    earlier writer is made on every call, not once per process, so the leased generation is never read as another content."""
+    repo = mk(base)
+    repo.store([e("a.cc", "a1\n"), e("b.cc", "b1\n")])
+    repo.commit()
+    g1 = repo.generation()
+    lease, _ = repo.pin_lease(3600)
+    assert {p: s for p, (s, _) in read_at(repo, g1).items()}["a.cc"] == sha("a1\n")
+    old = earlier(base)
+    old.store([e("a.cc", "a2\n")])
+    old.commit()
+    with pytest.raises(store.StoreError, match="generation_collected"):  # not a silent read of a2 as generation g1
+        read_at(repo, g1)
+    assert repo.renew_lease(lease, 60) is False  # the lease on it is gone: a sync that held it deletes nothing
+    repo.store([e("b.cc", "b2\n")])
+    repo.commit()
+    snap = read_at(repo, repo.generation())
+    assert snap["a.cc"][0] == sha("a2\n") and snap["b.cc"][0] == sha("b2\n") and repo.generation() > g1

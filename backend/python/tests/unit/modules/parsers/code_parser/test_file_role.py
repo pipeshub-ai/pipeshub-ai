@@ -56,7 +56,7 @@ from app.modules.parsers.code_parser.file_role import (
         ("src/components/Widget.tsx", FileRole.SOURCE),
     ],
 )
-def test_role_cascade(path, expected):
+def test_role_cascade(path, expected) -> None:
     assert classify_file_role(path) is expected
 
 
@@ -73,7 +73,7 @@ def test_role_cascade(path, expected):
         "backend/workflows/pipeline.ts",
     ],
 )
-def test_segment_matching_not_substring(path):
+def test_segment_matching_not_substring(path) -> None:
     assert classify_file_role(path) is FileRole.SOURCE
 
 
@@ -93,12 +93,12 @@ def test_segment_matching_not_substring(path):
         "web/bun.lockb",
     ],
 )
-def test_ignored_paths(path):
+def test_ignored_paths(path) -> None:
     assert is_ignored_path(path) is True
 
 
 @pytest.mark.parametrize("path", ["src/client.py", "app/main.ts", "lib/util.js"])
-def test_not_ignored(path):
+def test_not_ignored(path) -> None:
     assert is_ignored_path(path) is False
 
 
@@ -124,7 +124,7 @@ def test_output_dir_names_inside_source_roots(path: str, ignored: bool) -> None:
     assert is_ignored_path(path) is ignored
 
 
-def test_should_index_rejects_ignored_and_generated():
+def test_should_index_rejects_ignored_and_generated() -> None:
     assert should_index_code_file("node_modules/x/index.js")[0] is False
     assert should_index_code_file("api/service.pb.go")[0] is False
 
@@ -133,7 +133,7 @@ def test_should_index_rejects_ignored_and_generated():
     assert role is FileRole.SOURCE
 
 
-def test_a_directory_named_build_is_ignored_not_merely_labelled():
+def test_a_directory_named_build_is_ignored_not_merely_labelled() -> None:
     # `build/` is dependency output; the whole tree is skipped rather than
     # indexed with role=build.
     assert is_ignored_path("build/generated/app.js") is True
@@ -195,17 +195,17 @@ def test_content_that_is_not_generated(content: bytes) -> None:
 
 # A file version control lists is source the repository chose to keep, whatever its folder is called.
 @pytest.mark.parametrize("path", ["build/config/BUILD.gn", "build/util/x.py", "out/tools/run.py", "dist/main.py", "target/Main.java", "tests/data/build/x.py"])
-def test_tracked_files_in_folders_named_like_build_output_are_indexed(path):
+def test_tracked_files_in_folders_named_like_build_output_are_indexed(path) -> None:
     ok, _ = should_index_code_file(path, tracked=True)
     assert ok and not is_ignored_path(path, tracked=True)
 
 
 @pytest.mark.parametrize("path", ["node_modules/a/x.js", "web/node_modules/a/x.js", "venv/lib/x.py", "third_party/lib.py", "vendor/m/x.go", "app.min.js", "yarn.lock", "x.map"])
-def test_tracked_files_still_leave_out_dependencies_caches_and_minified_files(path):
+def test_tracked_files_still_leave_out_dependencies_caches_and_minified_files(path) -> None:
     assert is_ignored_path(path, tracked=True)
 
 
-def test_untracked_behaviour_is_unchanged_for_other_connectors():
+def test_untracked_behaviour_is_unchanged_for_other_connectors() -> None:
     assert is_ignored_path("build/x.py") and is_ignored_path("out/x.py") and is_ignored_path("packages/web/dist/app.js")
     assert not should_index_code_file("build/x.py")[0]
 
@@ -227,7 +227,10 @@ _HANDWRITTEN = {
     "webpack loader source": b"/** @type {import('webpack').LoaderDefinition} */\nmodule.exports = function (source) {\n  return `__webpack_require__(${JSON.stringify(source)})`;\n};\n",
     "webpack's own source": b"'use strict';\nexports.require = \"__webpack_require__\";\nexports.moduleCache = '__webpack_module_cache__';\n",
     "c comment box": b"/******/\n/* hand-written */\nint main(void) { return 0; }\n",
+    "string literal naming the marker": b'assert detect(b"// webpackBootstrap")\n',
     "c banner": b"/*******/\nint x;\n",
+    "c comment box with trailing blank": b"/******/ \nint main(void) { return 0; }\n",
+    "c comment box with trailing tab": b"/******/\t\nint main(void) { return 0; }\n",
     "es module shim by hand": b"'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\n// hand-written shim\nmodule.exports.x = 1;\n",
     "es module shim assigning a value": b"'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\nexports.x = 1;\n",
     "plain node": b"const express = require('express');\nconst app = express();\n",
@@ -237,22 +240,22 @@ _HANDWRITTEN = {
 
 
 @pytest.mark.parametrize("kind", sorted(_BUNDLES))
-def test_a_committed_bundle_or_compiler_output_is_generated_by_its_content(kind):
+def test_a_committed_bundle_or_compiler_output_is_generated_by_its_content(kind) -> None:
     assert is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
     assert has_generator_header(_BUNDLES[kind])
 
 
 @pytest.mark.parametrize("kind", sorted(_HANDWRITTEN))
-def test_hand_written_source_is_not_taken_for_a_bundle(kind):
+def test_hand_written_source_is_not_taken_for_a_bundle(kind) -> None:
     assert not has_generator_header(_HANDWRITTEN[kind])
     assert not is_generated_content(_HANDWRITTEN[kind] + b"x = 1\n" * 10)
 
 
 @pytest.mark.parametrize("path", ["obj/Debug/x.py", "env/lib/loader.py", "env/bin/activate_this.py"])
-def test_tracked_obj_and_env_folders_stay_out_and_bin_is_kept(path):
+def test_tracked_obj_and_env_folders_stay_out_and_bin_is_kept(path) -> None:
     assert is_ignored_path(path, tracked=True)
 
 
-def test_a_tracked_bin_folder_holds_source():
+def test_a_tracked_bin_folder_holds_source() -> None:
     assert not is_ignored_path("bin/run.py", tracked=True)
     assert is_ignored_path("bin/run.py")  # not tracked: unchanged

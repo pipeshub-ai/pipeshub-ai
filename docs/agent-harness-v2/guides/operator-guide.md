@@ -43,8 +43,20 @@ proxy's control port on its own container.
 Durable runs need a MongoDB replica set with a `majority` journal, the relay and the worker; Compose ships all
 three on. The full list, and how the app reports the first one missing, is in the admin guide's
 [Turning the harness on](admin-guide.md#turning-the-harness-on). Coding engines also need
-`HARNESS_ENGINE_RUNS=true` and, in production, gVisor (`./install.sh --install-gvisor`,
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
+`HARNESS_ENGINE_RUNS=true`, the sandbox broker, their images and, in production, gVisor:
+`./install.sh --enable-engines` sets all four up on Compose, at install or later, and restarts only the broker, its
+proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). The engine images are the ones the
+app image's own allowlist names, the file its worker reads, read with the image's own Python (never pulled, no
+network), under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from it
+when missing). It builds the missing ones from a clone of the repository whose allowlist pins exactly those images,
+or else from the build files the app image carries (images from this release on, capability `engine-build-files`),
+copied into `.engines-src/`, so nothing unverified is downloaded; anything else is refused before a setting changes.
+Building needs `curl`, `python3`, `sha256sum`, `tar` and access to github.com (the pinned engine releases), pypi.org and
+registry.npmjs.org; with the images loaded it needs none of them. It refuses while the app it would restart has the
+harness off (`AGENT_HARNESS_WORKER_ENABLED`, in `.env` or exported; `PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade
+--enable-engines` turns both on) or the sandbox broker is unhealthy. When a new install or an upgrade cannot get the
+images, the stack starts with engines off in `.env` and the summary says so. `./install.sh --disable-engines` turns
+them off.
 
 Size the host with [sizing.md](sizing.md); for an install with no internet, follow
 [air-gapped-install.md](air-gapped-install.md).
@@ -127,8 +139,9 @@ engine run.
 
 **Engine versions** move with the release: `backend/python/harness_engines/allowlist.json` pins each engine's
 version and image, a conversation keeps the version it started on while that version stays listed, and new
-conversations start on the first one listed. Rebuild the engine images after an upgrade that changes them
-(`deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
+conversations start on the first one listed. Rebuild the engine images after an upgrade that changes them:
+`./install.sh --enable-engines` builds the ones missing for the running release (or
+`deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
 candidate gate: [Harness CVE response](runbooks.md#harness-cve-response). The upgrade pipeline (ADR-OPS-01 D7):
 a scheduled candidate job gates each engine's latest release every night and uploads a catalog entry and a
 draft allowlist change; a reviewed release adds the version beside the default, an org opts in by naming it in
