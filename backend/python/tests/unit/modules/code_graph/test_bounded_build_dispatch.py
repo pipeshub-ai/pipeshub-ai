@@ -181,6 +181,12 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
         return EdgeBuildResult()
 
     monkeypatch.setattr(bounded_build, "build_partitioned_edges", bounded)
+    # One build first, untraced: the lines a build runs for the first time allocate (the coverage tracer records them, the
+    # interpreter specialises them), and tracemalloc would count that as the build's memory still held.
+    await _build(graph, _budget(4096), tmp_path)
+    assert held, "the build never fell back"
+    loaded[0] = False
+    held.clear()
     tracemalloc.start()
     try:
         base = tracemalloc.get_traced_memory()[0]
