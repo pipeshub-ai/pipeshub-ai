@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.run_sql import run_sql
 
-revision = "platform_data_0011"
-down_revision = "platform_data_0010"
+revision = "platform_data_0012"
+down_revision = "platform_data_0011"
 branch_labels = None
 depends_on = None
 # A contract. A build before platform_data_0005 does not check `visible_at` in its list, count, mark-all-read and by-id paths, so it would
