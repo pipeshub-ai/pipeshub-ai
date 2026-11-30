@@ -139,6 +139,9 @@ from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, is_text_fallba
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
+from app.services.resource_governor.shape_estimate import is_text_reader
+from app.services.resource_governor.shape_scan import scan_spool
+from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -1445,6 +1448,23 @@ class EventProcessor:
             and not self._use_service_pipeline()
         )
 
+    async def _spool_shape_fields(
+        self, dispatch: Any, spool: SpoolHandle | None, *, scans_for_secrets: bool  # noqa: ANN401 - the file dispatch, or None
+    ) -> dict[str, Any]:
+        """What START_PARSING tells the memory reservation of a spooled record: its reader, that the body is a
+        file, and for a text reader the whole-file density (counted in a worker thread, before the parse reads
+        the file). Nothing for a record that was not spooled, so its reservation is the flat one; nothing for a
+        record the parsing service or the secret scan reads, whose memory this process does not hold as measured;
+        nothing either while no governor is running here, since nothing would read the density."""
+        if spool is None or dispatch is None or scans_for_secrets or self._use_service_pipeline() or not shape_scan_wanted():
+            return {}
+        reader = dispatch.route.value
+        fields: dict[str, Any] = {"reader": reader, "spooled": True}
+        if is_text_reader(reader):
+            result = await scan_spool(spool.path, reader)
+            fields["density"], fields["scan_reason"] = result.density, result.reason
+        return fields
+
     async def _spooled_md5(self, spool: SpoolHandle, record_type: str | None, mime_type: str | None) -> str | None:
         """``_hash_for_dedup`` of the spool file's bytes, taken in a thread in pieces: the same value, no whole-file
         buffer for the content that is not normalised first (everything but HTML and a JSON object)."""
@@ -2526,6 +2546,7 @@ class EventProcessor:
             scans_for_secrets = self._scans_for_secrets(
                 record_type, reads_as_code_file=reads_as_code_file
             )
+            shape_fields = await self._spool_shape_fields(dispatch, spool, scans_for_secrets=scans_for_secrets)
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
                 # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
@@ -2988,6 +3009,7 @@ class EventProcessor:
                     record_id=record_id,
                     tier=parse_tier,
                     size_bytes=size_bytes,
+                    **shape_fields,
                     **(
                         {"pages": inspected.pages, "scanned": inspected.scanned}
                         if inspected.pages

@@ -104,6 +104,13 @@ class PipelineEventData(BaseModel):
     pages: int | None = None
     scanned: bool | None = None
     cells: int | None = None
+    # What shapes the record's memory reservation (shape_estimate): the reader that parses it (START_DOWNLOAD:
+    # the gate's; START_PARSING: the dispatch's), whether its body is a spool file, and the whole-file density
+    # counted over it (None for a binary reader, an unscanned file, or a scan that failed: ``scan_reason``).
+    reader: str | None = None
+    spooled: bool = False
+    density: float | None = None
+    scan_reason: str | None = None
 
 
 class PipelineEvent(BaseModel):

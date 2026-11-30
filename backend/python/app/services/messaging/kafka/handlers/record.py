@@ -3144,6 +3144,13 @@ class RecordEventHandler(BaseEventService):
                 data=PipelineEventData(
                     record_id=record_id,
                     size_bytes=known_size if isinstance(known_size, int) and known_size > 0 else None,
+                    # The reader the gate's judgement selects: the code-file dispatch, else the type that decides how
+                    # the file is read (None when neither names one: the consumer then reads it from the labels).
+                    reader=(
+                        decision.route.route.value if decision.route is not None
+                        else decision.file_type.route.value if decision.file_type is not None and decision.file_type.route is not None
+                        else None
+                    ),
                 ),
             )
 

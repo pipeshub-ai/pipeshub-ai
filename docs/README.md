@@ -10,6 +10,7 @@ In-repo design docs:
 - [Connectors — design, decisions, permissions, error logging and testing for building a connector](./connectors/) (start at [CONNECTOR.md](../CONNECTOR.md))
 - [How the context layer works: Blocks, hierarchy and knowledge graph, agent tools, permissions, agent loop](./context-layer.md)
 - [Indexing service — architecture, data flow, admission control, and the throughput-collapse root cause](./indexing-service.md)
+- [Parse memory estimate — what a spooled record's parse holds, measured by reader, size and density; the reservation, the refusal and how to measure again](./parse-memory-estimate.md)
 - [Non-streaming chat endpoints — HLD, LLD, data flow, error contract, and tests](./non-streaming-chat.md)
 - [S3 connector — IAM role (AssumeRole) authentication: base key, trust policy, external ID](./connectors/s3-iam-role.md)
 - [Fork chat — start a new chat from any message: approach, what is written to MongoDB, what is copied, failure handling](./fork-chat.md)
