@@ -7,7 +7,6 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from uuid import uuid4
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -152,6 +151,7 @@ from app.utils.llm import (
 )
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -785,8 +785,8 @@ async def _upload_chat_attachments(
             if item.size <= 0:
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
 
-            record_id = str(uuid4())
-            virtual_record_id = str(uuid4())
+            record_id = new_time_ordered_id()
+            virtual_record_id = new_time_ordered_id()
             extension = _attachment_extension(item.fileName, item.mimeType)
             is_image = _is_image_attachment(item.mimeType)
             is_text = _is_text_attachment(item.mimeType)

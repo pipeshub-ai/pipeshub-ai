@@ -2655,7 +2655,10 @@ def _sweep_graph(pages, active_ids):
     ):
         if skip:
             return []
-        return pages.get((filters or {}).get("indexingStatus"), [])
+        rows = pages.get((filters or {}).get("indexingStatus"), [])
+        connector = (filters or {}).get("connectorId")
+        rows = [r for r in rows if connector is None or r.get("connectorId") == connector]
+        return sorted((r for r in rows if not after_key or r["_key"] > after_key), key=lambda r: r["_key"])[:limit]
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
@@ -4999,6 +5002,13 @@ class TestSweepsRunUnderEachOrganisation:
 
         graph.get_documents_paginated = AsyncMock(side_effect=paged)
         graph.get_document = AsyncMock(return_value={"isActive": False})
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "c"}])
+
+        async def waiting(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+            seen.append(("waiting", current_org_id()))
+            return [r for r in orgs[current_org_id()] if r["orgId"] == org_id and r["connectorId"] == connector_id and r.get("indexingStatus") == status]
+
+        graph.get_waiting_record_page = AsyncMock(side_effect=waiting)
 
         async def update_node(key, collection, fields, *a, **k: object) -> bool:
             seen.append(("update:" + key, current_org_id()))

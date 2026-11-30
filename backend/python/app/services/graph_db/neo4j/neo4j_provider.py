@@ -139,7 +139,13 @@ from app.modules.code_graph.build_state import (
     SYNC_POINT_SUFFIX as CODE_EDGE_BUILD_SUFFIX,
 )
 from app.modules.code_graph.edge_build_trigger import is_code_record
-from app.modules.indexing.record_diagnostics import WriteKind, cypher_parts
+from app.modules.indexing.record_diagnostics import (
+    PARKED_WHILE_OFF,
+    WriteKind,
+    cypher_parked_flag,
+    cypher_parts,
+    with_parked_flag,
+)
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import (
     NamedEntityGraphMixin,
@@ -270,6 +276,14 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
+from app.services.graph_db.neo4j.index_retirement import (
+    SCHEMA_GENERATION,
+    FleetVerdict,
+    UnknownFleet,
+    allowed_by_fleet,
+    drop_retired,
+    without_retired,
+)
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
 from app.services.graph_db.neo4j.kh_scope import by_ids as _cypher_by_ids
 from app.services.graph_db.neo4j.neo4j_client import (
@@ -333,6 +347,7 @@ from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event
 from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
 
 # Constants
@@ -929,11 +944,17 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
+_PARKED_BACKFILL_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, id)"      # the backfill's keyset pass, per connector
+_PARKED_FLAG_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, parkedWhileOff, id)"
 _PARKED_WALK_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, reason, id)"
 # Keyset pages of ``get_documents_paginated`` (label, filter fields in order) -> (index, hint) whose index ends with the key.
 _KEYSET_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("Record", ("connectorId", "indexingStatus", "reason")): (
         "record_parked_while_off", _PARKED_WALK_HINT),
+    # The same walk once it filters on the flag (the reads are rewritten, see ``_parked_flag_in_use``): held by a hint, since with stale
+    # statistics the planner took Record(connectorId, id) and sorted the connector's records.
+    ("Record", ("connectorId", "indexingStatus", "parkedWhileOff")): ("record_parked_flag", _PARKED_FLAG_HINT),
+    ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "orgId")): ("record_parked_flag", _PARKED_FLAG_HINT),
 }
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
@@ -1046,6 +1067,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _STAGE_STATE_STALE_INDEX: ("StageState", ("status", "updatedAtMs")),
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
+    "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
 }
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
@@ -1186,6 +1208,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # The hinted indexes being read without, so each is logged once.
         self._hint_indexes_missing: set[str] = set()
         self._index_online: set[str] = set()
+        # Who says whether every member of the fleet runs a schema that no longer reads a retired index. Unknown until the fleet source is set.
+        self.fleet_verdict: FleetVerdict = UnknownFleet()
+        self._parked_flag_ready = False
+        self._reason_index_retired = False
+        self._backfilled_at: int | None = None
+        # An older member has been reported since the last backfill that ran with the fleet clean: what it parked has no flag.
+        self._older_member_seen = False
+        # The last backfill left a row unflagged; it is tried again at the start of the next walk, not on every page.
+        self._backfill_incomplete = False
+        self._reason_index_seen_gone = False
+        self._reason_index_checked_until = 0.0
         self._unique_id_verified: set[str] = set()
 
 
@@ -2048,6 +2081,136 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
         return indexes
 
+    def _generate_replacement_indexes(self) -> list[str]:
+        """The indexes that replace the ones of ``index_retirement.RETIRED_INDEXES``. Always created, and created before any retired one is dropped."""
+        return [
+            # Exact bare-name lookup within a connector (SC-6). Without the orgId prefix of the index it replaces: 24 characters on every entry,
+            # and the statements still bind orgId, which is then read off the few rows the name selects.
+            "CREATE INDEX block_connector_name_folded IF NOT EXISTS FOR (n:Block) ON (n.connectorId, n.nameFolded)",
+            # Records parked by a connector turn-off, read per connector by the turn-on re-queue and the stranded-record sweeps, in a keyset on
+            # id. Keyed on the flag, not on the free-text reason: the index holds only the parked rows (a record carries a reason of ~250
+            # bytes on any failure, and every status change of such a record re-keyed the reason index).
+            "CREATE INDEX record_parked_flag IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.parkedWhileOff, n.id)",
+        ]
+
+    async def _await_indexes_online(self, seconds: int = 20) -> None:
+        """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
+        longer: the retirement then waits for the next start."""
+        try:
+            await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
+        except Exception as exc:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
+                                    op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
+
+    async def _reason_index_gone(self, *, latch: bool = True) -> bool:
+        """Whether the reason-keyed parked index has been retired (and so no read may name it): it is absent and its replacement, the flag's
+        index, is ONLINE. A retirement latches (a manual drop, or a store before ``ensure_schema``, has no online flag index and does not),
+        unless ``latch`` is False: while an older member is up it re-creates the index at its start, so the answer follows the store.
+        The answer is kept for 30 s, so a walk of many pages asks once; a failed ask keeps the last answer."""
+        if self._reason_index_retired and latch:
+            return True
+        now = time.monotonic()
+        if now < self._reason_index_checked_until:
+            return self._reason_index_seen_gone
+        try:
+            rows = await self.client.execute_query(
+                "SHOW INDEXES YIELD name, state WHERE name IN ['record_parked_while_off', 'record_parked_flag'] RETURN name, state")
+        except Exception:
+            return self._reason_index_retired
+        state = {r["name"]: r["state"] for r in rows or []}
+        gone = "record_parked_while_off" not in state and state.get("record_parked_flag") == "ONLINE"
+        self._reason_index_seen_gone = gone
+        self._reason_index_retired = gone
+        if not (gone and latch):
+            self._reason_index_checked_until = now + 30.0
+        return gone
+
+    async def _parked_flag_in_use(self, *, restart: bool = True) -> bool:
+        """Whether the parked-while-off reads filter on the flag. ``restart`` is True at the first page of a walk.
+
+        The verdict is read on every call and is monotone (see ``FleetVerdict``): a member below the generation, once seen, keeps the read on
+        the reason until a backfill has run after the fleet is clean again, because what that member parked has no flag. A verdict that cannot
+        be read changes nothing. Once the reason's index is retired no read may name it, so the flag is the only path: the backfill runs
+        (it is idempotent) and the flag is used whatever the verdict says. While an older member is reported after that, it may park rows
+        without the flag at any time, so the backfill runs at the start of every walk, and once more when the fleet is clean again."""
+        try:
+            oldest: int | None = await self.fleet_verdict.oldest_schema_generation()
+        except Exception:
+            oldest = None
+        older = oldest is not None and oldest < SCHEMA_GENERATION
+        clean = oldest is not None and oldest >= SCHEMA_GENERATION
+        if older:
+            self._older_member_seen = True
+        elif clean and self._older_member_seen:
+            self._parked_flag_ready = False          # the fleet is clean again: what the older member parked since is flagged by one more pass
+        gone = False if clean else await self._reason_index_gone(latch=not older)
+        if older and (oldest != self._backfilled_at or (gone and restart)):
+            self._parked_flag_ready = False          # new to us, or it may have parked since the last walk began: the next read backfills
+        if not clean and not gone:
+            return self._parked_flag_ready if oldest is None else False
+        if not self._parked_flag_ready:
+            if self._backfill_incomplete and not restart:
+                return gone          # a held row stopped the last pass; the next walk tries again, not every page of this one
+            complete = await self._backfill_parked_flag()
+            self._backfilled_at = oldest
+            self._backfill_incomplete = not complete
+            if not complete:
+                return gone          # a held row left some unflagged: the reason read serves while its index exists, and the next walk tries again
+            self._parked_flag_ready = True
+            if clean:
+                self._older_member_seen = False
+            settle = getattr(self.fleet_verdict, "settle", None)
+            if settle is not None:
+                try:
+                    await settle()      # the source may latch an older member it saw; the backfill has taken what it parked
+                except Exception as exc:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
+                                            op="_parked_flag_in_use", step="settle_fleet_verdict")
+        return True
+
+    async def _backfill_parked_flag(self, batch: int = 5000, write_batch: int = 500) -> bool:
+        """Flag the records parked before the flag existed, or by a member that did not set it; True when every one was reached.
+
+        Per connector, a keyset read of the rows that need it (``record_connector_status_id``: connector, status, id; no lock taken), then
+        the writes in small batches that touch only those rows. A row held by a writer delays and fails its own batch (logged, left for the
+        next read), not the pass."""
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        complete = True
+        apps = await self.client.execute_query(f"MATCH (a:{collection_to_label(CollectionNames.APPS.value)}) RETURN a.id AS id")
+        for app in apps or []:
+            after = ""
+            while True:
+                rows = await self.client.execute_query(
+                    f"""
+                    MATCH (n:{label})
+                    {_PARKED_BACKFILL_HINT}
+                    WHERE n.connectorId = $connector AND n.indexingStatus = $off AND n.id > $after
+                    WITH n ORDER BY n.connectorId, n.indexingStatus, n.id LIMIT $batch
+                    RETURN n.id AS id, n.reason = $reason AND n.parkedWhileOff IS NULL AS needs
+                    """,
+                    parameters={"connector": app["id"], "off": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF,
+                                "after": after, "batch": batch},
+                )
+                ids = [r["id"] for r in rows or [] if r.get("needs")]
+                for start in range(0, len(ids), write_batch):
+                    try:
+                        await self.client.execute_query(
+                            f"""
+                            MATCH (n:{label}) WHERE n.id IN $ids AND n.indexingStatus = $off AND n.reason = $reason AND n.parkedWhileOff IS NULL
+                            SET n.parkedWhileOff = true
+                            """,
+                            parameters={"ids": ids[start:start + write_batch], "off": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF},
+                            timeout=5.0,          # a row held by a writer fails this batch after a moment, not the pass
+                        )
+                    except Exception as exc:
+                        complete = False
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.WARNING,
+                                                op="_backfill_parked_flag", step="flag_batch")
+                if len(rows or []) < batch:
+                    break
+                after = rows[-1]["id"]
+        return complete
+
     def _generate_fulltext_indexes(self) -> list[str]:
         """Full-text indexes, which use a different DDL form to range indexes.
 
@@ -2207,7 +2370,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "Neo4j Community Edition: property existence constraints are not supported, skipped")
 
             # Indexes are strategically placed based on query pattern analysis
-            await self._apply_schema(self._generate_performance_indexes(), "performance indexes")
+            retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
+            await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
+            await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
+            await self._await_indexes_online()
+            await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
             )
@@ -2294,6 +2461,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             Node in Neo4j format (with id, label)
         """
         neo4j_node = _owned(arango_node)
+        if collection == CollectionNames.RECORDS.value:
+            # Every plain record write passes here: the flag the parked-while-off index is keyed on is set and cleared with the fields it derives from.
+            neo4j_node = with_parked_flag(neo4j_node)
 
         # Convert _key to id
         if "_key" in neo4j_node:
@@ -2334,6 +2504,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 arango_node.pop(k, None)
         else:
             arango_node = _owned(neo4j_node)
+        # The park flag is the Neo4j index key's, not part of the document a caller sees or writes back.
+        arango_node.pop(PARKED_WHILE_OFF, None)
 
         # Convert id to _key
         if "id" in arango_node:
@@ -2505,6 +2677,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             label = collection_to_label(collection)
             parameters: dict = {"skip": skip, "limit": limit}
 
+            order_filters = filters
+            if (
+                collection == CollectionNames.RECORDS.value and filters
+                and filters.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value and filters.get("reason") == CONNECTOR_OFF
+                and "connectorId" in filters and await self._parked_flag_in_use(restart=not after_key)
+            ):
+                # The records parked by a connector turn-off are found by the flag (record_parked_flag), not by the reason's text. orgId
+                # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
+                filters = {("parkedWhileOff" if k == "reason" else k): (True if k == "reason" else v) for k, v in filters.items()}
+                order_filters = {k: v for k, v in filters.items() if k != "orgId"}
+
             where_clauses: list[str] = []
             if filters:
                 for field, value in filters.items():
@@ -2531,7 +2714,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
                 order_cypher = "ORDER BY " + ", ".join(
-                    [f"n.{field}" for field in filters] + ["n.id ASC"]
+                    [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
 
             if return_fields:
@@ -16347,7 +16530,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # Every item before the statement: it writes them all or none.
         for item in items:
             self.validator.validate_node_update(CollectionNames.RECORDS.value, item["set"])
-        items = [{**item, "set": _owned(item["set"])} for item in items]
+        items = [{**item, "set": with_parked_flag(_owned(item["set"]))} for item in items]
         cleared = ", ".join(f"r.{name} = null" for name in TRASH_STATE_FIELDS)
         # Each statement commits on its own unless explicit transactions are on, so a
         # restore split over statements could stop halfway, and an external id given
@@ -17406,6 +17589,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 {run_with}
                 SET n.indexingStatus = $status, n += {run_patch}
                 {"SET n += $fields" if fields else ""}
+                {cypher_parked_flag("n", "$status", "$fields.reason" if fields and "reason" in fields else None)}
                 {_cypher_kh_state_for("n", label, fields or {})}
                 """,
                 parameters={"ids": unique_ids, "status": status, "now": get_epoch_timestamp_in_ms(), **({"fields": dict(fields)} if fields else {})},
@@ -17426,7 +17610,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return 0
         coll = CollectionNames.RECORDS.value
         self.validator.validate_node_update(coll, dict(fields))
-        fields = _owned(fields)
+        fields = with_parked_flag(_owned(fields))
         label = collection_to_label(coll)
         rows = await self.client.execute_query(
             f"""
@@ -17511,6 +17695,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {visibility_clause}
             {run_with}
             SET n.indexingStatus = $status{reason_clause}, n += {run_patch}
+            {cypher_parked_flag("n", "$status", "$reason" if reason is not None else None)}
             """
             parameters: dict = {
                 "connector_id": connector_id,
@@ -17681,6 +17866,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE n.indexingStatus = $expected
             {run_with}
             SET n.indexingStatus = $new_status{queued_stamp}, n += {run_patch}
+            {cypher_parked_flag("n", "$new_status")}
             RETURN n.id AS id
             """
             results = await self.client.execute_query(
@@ -17822,6 +18008,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE n.indexingStatus = $expected AND {cypher_live_record("n")}
             {run_with}
             SET n.indexingStatus = $to, n.reason = null{stamp}, n += {run_patch}
+            {cypher_parked_flag("n", "$to")}
             RETURN n.id AS id
             """,
             parameters={
@@ -18144,6 +18331,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if "indexingStatus" in fields:
             # COMPLETED sets hasIndexedCopy and EMPTY clears it, as every indexingStatus write does.
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
+        fields = with_parked_flag(fields)
         label = collection_to_label(CollectionNames.RECORDS.value)
         # With no status in the fields the status variable is null: the patch is empty.
         run_with, run_patch = cypher_parts("n", WriteKind.STATUS_VAR, status="$status")
