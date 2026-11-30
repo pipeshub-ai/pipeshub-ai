@@ -21,7 +21,10 @@ from unittest.mock import MagicMock
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import RecordType
 from app.modules.code_graph import edge_builder as eb
-from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider, collection_to_label
+from app.services.graph_db.neo4j.neo4j_provider import (
+    Neo4jProvider,
+    collection_to_label,
+)
 from tests.perf.code_graph_build.measure import rss_mb
 from tests.perf.code_graph_build.replay import GROUP, ORG, ReplayProvider
 
@@ -102,7 +105,7 @@ async def build(db: str, files: int) -> None:
     ctx.__exit__(None, None, None)
     stop = True
     await poller
-    peak_kb = int([line for line in open("/proc/self/status") if line.startswith("VmHWM")][0].split()[1])
+    peak_kb = int([line for line in open("/proc/self/status") if line.startswith("VmHWM")][0].split()[1])  # noqa: RUF015
     print("RESULT " + json.dumps({
         "files": files, "error": err, "wall_s": round(wall, 1), "peak_rss_mb": round(peak_kb / 1024),
         "base_rss_mb": round(base), "result": res.as_log_fields() if res else None,

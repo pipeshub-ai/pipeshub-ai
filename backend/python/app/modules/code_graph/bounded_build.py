@@ -15,8 +15,18 @@ from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_budget import BuildBudget
 from app.modules.code_graph.build_cost import BuildCosts
 from app.modules.code_graph.facts_source import NodeCodeFactsSource
-from app.modules.code_graph.partitioned_build import build_partitioned_edges, process_rss, release_memory
-from app.modules.code_graph.symbol_store import ScratchDiskUnavailable, ScratchStore, reserve_disk, scratch_dir, sweep_stale
+from app.modules.code_graph.partitioned_build import (
+    build_partitioned_edges,
+    process_rss,
+    release_memory,
+)
+from app.modules.code_graph.symbol_store import (
+    ScratchDiskUnavailable,
+    ScratchStore,
+    reserve_disk,
+    scratch_dir,
+    sweep_stale,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001
 
 if TYPE_CHECKING:

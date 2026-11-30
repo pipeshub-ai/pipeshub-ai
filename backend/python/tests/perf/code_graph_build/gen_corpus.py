@@ -42,15 +42,18 @@ def _candidates(src: Path, limit: int, max_bytes: int) -> list[str]:
 def _one(args: tuple[str, str, int]) -> tuple | None:
     src, rel, ordinal = args
     from app.config.constants.arangodb import CollectionNames
-    from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+    from app.modules.code_graph.block_projection import (
+        BlockProjectionContext,
+        write_code_file_blocks_to_graph,
+    )
     from app.modules.code_graph.facts_source import facts_from_blob_record
     from app.modules.parsers.code_parser import CodeFileParser
     from app.modules.parsers.code_parser.lang_config import detect_language
     from tests.unit.modules.code_graph.conftest import FakeGraphProvider
 
-    global _PARSER
+    global _PARSER  # noqa: PLW0603
     try:
-        _PARSER
+        _PARSER  # noqa: B018
     except NameError:
         _PARSER = CodeFileParser()
     language = detect_language(rel.rsplit("/", 1)[-1])
@@ -70,7 +73,7 @@ def _one(args: tuple[str, str, int]) -> tuple | None:
     facts = facts_from_blob_record(record_id, {"block_containers": container.model_dump(mode="json", exclude_none=True)})
     docs = []
     for key, doc in graph.blocks.items():
-        doc = dict(doc)
+        doc = dict(doc)  # noqa: PLW2901
         doc.update({"_key": key, "orgId": ORG, "recordGroupId": GROUP})
         docs.append(doc)
     _ = CollectionNames

@@ -33,7 +33,7 @@ def path_order(by_record: dict[str, list[str]], paths_sorted: list[str]) -> list
     return [b for r in paths_sorted for b in by_record[r]]
 
 
-def timed(fn, n: int) -> tuple[float, float]:  # noqa: ANN001
+def timed(fn, n: int) -> tuple[float, float]:
     t0 = time.perf_counter()
     fn()
     dt = time.perf_counter() - t0
@@ -89,14 +89,14 @@ def main() -> None:
     def read_b() -> None:
         for k in reads:
             row = con.execute("SELECT v FROM r WHERE k=?", (k,)).fetchone()
-            pickle.loads(row[0])  # noqa: S301
+            pickle.loads(row[0])
     out["b_read_us"] = timed(read_b, len(reads))[1]
 
     def read_b_batched() -> None:       # a unit's keys in a few IN queries, as ``prefetch`` does
         for i in range(0, len(order), 500):
             chunk = order[i:i + 500]
             for _k, v in con.execute(f"SELECT k, v FROM r WHERE k IN ({','.join('?' * len(chunk))})", chunk):
-                pickle.loads(v)  # noqa: S301
+                pickle.loads(v)
     out["b_batched_read_us"] = timed(read_b_batched, len(order))[1]
     con.close()
     os.unlink(path)

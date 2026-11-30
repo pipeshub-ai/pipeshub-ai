@@ -1,21 +1,26 @@
 """BuildBudget (G-43 TC-1): headroom is re-read per unit and the reservation is a ceiling."""
 import pytest
 
-from app.modules.code_graph.build_budget import BuildBudget, CgroupMemory, UnitSizer, WaitingOnMemory
+from app.modules.code_graph.build_budget import (
+    BuildBudget,
+    CgroupMemory,
+    UnitSizer,
+    WaitingOnMemory,
+)
 
 MIB = 1 << 20
 
 
 class Scripted:
-    def __init__(self, *values):
+    def __init__(self, *values):  # noqa: ANN204
         self.values, self.reads = list(values), 0
 
-    def available(self):
+    def available(self):  # noqa: ANN201
         self.reads += 1
         return self.values[min(self.reads - 1, len(self.values) - 1)]
 
 
-async def _nosleep(_):
+async def _nosleep(_):  # noqa: ANN202
     return None
 
 

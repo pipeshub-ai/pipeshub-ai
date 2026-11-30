@@ -16,7 +16,10 @@ import time
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE, build_code_graph_edges
+from app.modules.code_graph.edge_builder import (
+    CODE_GRAPH_SOURCE,
+    build_code_graph_edges,
+)
 from app.modules.code_graph.partitioned_build import build_partitioned_edges
 from tests.integration.graph_db.test_code_graph_real_backends import (  # noqa: F401 -- `repo` is a fixture
     BLOCKS,
@@ -30,7 +33,7 @@ from tests.integration.graph_db.test_code_graph_real_backends import (  # noqa: 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
-async def _all_edges(repo: _Repo) -> dict[tuple, tuple]:
+async def _all_edges(repo: _Repo) -> dict[tuple, tuple]:  # noqa: F811
     out: dict[tuple, tuple] = {}
     keys = [f"{RECORDS}/{rid}" for rid in repo.record_ids.values()]
     for rid in repo.record_ids.values():
@@ -45,13 +48,13 @@ async def _all_edges(repo: _Repo) -> dict[tuple, tuple]:
     return out
 
 
-async def _bounded(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202
+async def _bounded(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202, F811
     return await build_partitioned_edges(
         graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs,
         batch_files=1, partition_files=1, touched_record_ids=touched, generation=generation)
 
 
-async def test_older_than_deletes_only_edges_written_before_it(repo: _Repo) -> None:
+async def test_older_than_deletes_only_edges_written_before_it(repo: _Repo) -> None:  # noqa: F811
     await _build(repo)
     sources = [repo.block_id("src/shop/a.py", "function:caller")]
     filters = {"source": CODE_GRAPH_SOURCE, "orgId": repo.org_id, "recordGroupId": repo.group_id}
@@ -66,12 +69,12 @@ async def test_older_than_deletes_only_edges_written_before_it(repo: _Repo) -> N
     assert await _edges_from(repo, caller) == []
 
 
-async def _edges_from(repo: _Repo, block_key: str) -> list[dict]:
+async def _edges_from(repo: _Repo, block_key: str) -> list[dict]:  # noqa: F811
     edges = await repo.graph.get_edges_from_node(f"{BLOCKS}/{block_key}", RELATIONS)
     return [e for e in edges or [] if e.get("source") == CODE_GRAPH_SOURCE]
 
 
-async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(repo: _Repo) -> None:
+async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(repo: _Repo) -> None:  # noqa: F811
     await _bounded(repo)
     bounded = await _all_edges(repo)
     assert bounded, "the world writes cross-file edges"
@@ -81,16 +84,16 @@ async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(repo: _Re
     assert await _all_edges(repo) == bounded
 
 
-async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(repo: _Repo) -> None:
+async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(repo: _Repo) -> None:  # noqa: F811
     """A lapsed owner's delete: edges carry this build's time, so a pass that began earlier leaves them."""
-    from app.modules.code_graph.partitioned_build import _delete_stale
     from app.modules.code_graph import edge_builder as eb
+    from app.modules.code_graph.partitioned_build import _delete_stale
 
     await _bounded(repo)
     written = await _all_edges(repo)
     files = await eb._scan_repo_files(repo.graph, repo.org_id, repo.group_id)
     index = await eb._index_blocks(repo.graph, repo.org_id, repo.group_id, files)
-    long_ago = int(time.time() * 1000) - 3_600_000        # the lapsed owner started an hour ago
+    long_ago = int(time.time() * 1000) - 3_600_000        # the lapsed owner started an hour ago  # noqa: F841
 
     async def no_fence() -> None:
         return None
@@ -101,8 +104,11 @@ async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(repo: _R
     assert await _all_edges(repo) == written
 
 
-async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(repo: _Repo) -> None:
-    from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(repo: _Repo) -> None:  # noqa: F811
+    from app.modules.code_graph.block_projection import (
+        BlockProjectionContext,
+        write_code_file_blocks_to_graph,
+    )
     from app.modules.parsers.code_parser import CodeFileParser
 
     await _bounded(repo)
@@ -124,7 +130,7 @@ async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(r
     assert CollectionNames.BLOCKS.value == BLOCKS
 
 
-async def _edge_docs(repo: _Repo) -> list[dict]:
+async def _edge_docs(repo: _Repo) -> list[dict]:  # noqa: F811
     """Every code-graph edge document of the repo, as stored."""
     out: list[dict] = []
     keys = [f"{RECORDS}/{rid}" for rid in repo.record_ids.values()]
@@ -144,7 +150,7 @@ def _as_lapsed(edge: dict, when: int) -> dict:
     return doc
 
 
-async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(repo: _Repo) -> None:
+async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(repo: _Repo) -> None:  # noqa: F811
     """G-43: a lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
     await _bounded(repo)
     stored = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _edge_docs(repo)}
@@ -160,12 +166,12 @@ async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(rep
     assert {e["buildId"] for e in await _edge_docs(repo)} == {"lapsed-owner-A"}
 
 
-async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(repo: _Repo) -> None:
+async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(repo: _Repo) -> None:  # noqa: F811
     """G-43 end to end: A's chunk lands between B's writes and B's final delete, on the product path."""
     flags: list[bool] = []
     real_upsert = repo.graph.batch_upsert_node_relations
 
-    async def record(edges, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    async def record(edges, *args, **kwargs):  # noqa: ANN202
         flags.append(bool(kwargs.get("keep_newer")))
         return await real_upsert(edges, *args, **kwargs)
 
@@ -184,7 +190,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
     real = repo.graph.delete_edges_by_source_keys
     fired: list[int] = []
 
-    async def inject(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    async def inject(*args, **kwargs):  # noqa: ANN202
         if not fired:
             fired.append(1)
             await repo.graph.batch_upsert_node_relations(late, keep_newer=keep_newer)     # what a lapsed owner's write is
@@ -206,7 +212,7 @@ def _legacy(edge: dict) -> dict:
             "confidence": "INFERRED", "buildId": "legacy-build", "updatedAtTimestamp": 1, "createdAtTimestamp": 1}
 
 
-async def test_edges_written_before_generations_existed_are_replaced_and_removed_by_the_next_build(repo: _Repo) -> None:
+async def test_edges_written_before_generations_existed_are_replaced_and_removed_by_the_next_build(repo: _Repo) -> None:  # noqa: F811
     """Migration: an edge with no ``buildGeneration`` reads as generation 0. A build overwrites it when it writes the same
     edge (``keep_newer`` never protects it) and its final pass removes it when it no longer exists."""
     await _bounded(repo, generation=1)
@@ -222,7 +228,7 @@ async def test_edges_written_before_generations_existed_are_replaced_and_removed
     assert {e["buildGeneration"] for e in after} == {3}
 
 
-async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a_newer_one(repo: _Repo) -> None:
+async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a_newer_one(repo: _Repo) -> None:  # noqa: F811
     await _bounded(repo, generation=5)
     mine = await _all_edges(repo)
     # a later owner's edge on a key this build does not write
@@ -231,12 +237,12 @@ async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a
     await _bounded(repo, generation=6)
     kept = {(e["_from"], e["_to"]) for e in await _edge_docs(repo) if e.get("buildId") == "later-owner"}
     assert (newer["_from"], newer["_to"]) in kept, "an edge of a later generation was removed"
-    assert {k for k in await _all_edges(repo)} >= set(mine)
+    assert {k for k in await _all_edges(repo)} >= set(mine)  # noqa: C416
 
 
 # -- both builds, on every store: the lapsed-owner protections (QA-G43-22), clock skew (QA-G43-15), the product path ---------
 
-async def _in_process(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202
+async def _in_process(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202, F811
     return await build_code_graph_edges(
         graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs,
         touched_record_ids=touched, generation=generation)
@@ -245,12 +251,12 @@ async def _in_process(repo: _Repo, touched: set[str] | None = None, generation: 
 PATHS = {"in-process": _in_process, "bounded": _bounded}
 
 
-async def _stamps(repo: _Repo) -> dict[tuple, tuple]:
+async def _stamps(repo: _Repo) -> dict[tuple, tuple]:  # noqa: F811
     return {(e["_from"], e["_to"], e["relationshipType"]): (e.get("buildId"), e.get("buildGeneration")) for e in await _edge_docs(repo)}
 
 
 @pytest.mark.parametrize("path", sorted(PATHS))
-async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(repo: _Repo, path: str) -> None:
+async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(repo: _Repo, path: str) -> None:  # noqa: F811
     """The owner of generation 5 lost its lease and its build runs on: the owner of generation 6 has finished. Its writes must
     not replace B's edges (keep_newer) and its final pass must not remove them (the generation fence); reverting either
     fails this test, on the build it protects."""
@@ -264,10 +270,13 @@ async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(repo
 
 @pytest.mark.parametrize("path", sorted(PATHS))
 async def test_a_host_clock_far_ahead_keeps_no_stale_edge_and_no_stale_data(
-        repo: _Repo, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo: _Repo, path: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """QA-G43-15: B1 ran on a host whose clock is an hour ahead; B2, on a right clock, builds after a file changed.
     Edges are ordered by generation, so what B2 leaves is what a whole build leaves."""
-    from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+    from app.modules.code_graph.block_projection import (
+        BlockProjectionContext,
+        write_code_file_blocks_to_graph,
+    )
     from app.modules.parsers.code_parser import CodeFileParser
     build = PATHS[path]
     real = time.time
@@ -290,7 +299,7 @@ async def test_a_host_clock_far_ahead_keeps_no_stale_edge_and_no_stale_data(
 
 @pytest.mark.parametrize("forced", ["in-process", "bounded"])
 async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_store(
-        repo: _Repo, forced: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo: _Repo, forced: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """``build_repo_edges`` itself (dispatch, budget, scratch store, spill behind a one-entry cache) against the real store."""
     from app.modules.code_graph import bounded_build
     from app.modules.code_graph.build_budget import BuildBudget

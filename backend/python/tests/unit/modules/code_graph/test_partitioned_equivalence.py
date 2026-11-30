@@ -46,6 +46,7 @@ async def test_the_prepass_build_writes_the_edges_a_whole_build_writes(family: s
 async def test_a_per_unit_go_vote_writes_a_wrong_edge(monkeypatch) -> None:
     """Negative control (R2-1): with the repo-wide vote not pinned, 1-file units vote alone and the oracle sees it."""
     from app.modules.code_graph.import_resolution import ImportResolution
+
     from .partition_worlds import prepass_problems
     monkeypatch.setattr(ImportResolution, "pin_go_modules", lambda self, modules: None)
     assert [p for seed in range(7700, 7704) for p in await prepass_problems("govote", seed, 1, 1)]
@@ -69,6 +70,7 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
 
     from app.modules.code_graph.build_budget import BuildBudget
     from app.modules.code_graph.partitioned_build import build_partitioned_edges
+
     from .conftest import FakeGraphProvider
     from .partition_worlds import GROUP_ID, ORG_ID, edge_rows, project, whole_build
 
@@ -82,10 +84,10 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
     units: list[int] = []
 
     class Source:
-        def available(self):
+        def available(self):  # noqa: ANN202
             return (4096 << 20) if len(units) < 2 else (130 << 20)    # a co-tenant takes the memory after two units
 
-    async def nosleep(_):
+    async def nosleep(_):  # noqa: ANN202
         return None
 
     budget = BuildBudget(source=Source(), sleep=nosleep, floor_bytes=32 << 20)
@@ -107,8 +109,10 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
 @pytest.mark.asyncio
 async def test_a_selection_past_the_measured_crossover_is_built_in_full(tmp_path) -> None:
     import random
+
     from app.modules.code_graph.build_cost import BuildCosts
     from app.modules.code_graph.partitioned_build import build_partitioned_edges
+
     from .conftest import FakeGraphProvider
     from .partition_worlds import GROUP_ID, ORG_ID, edge_rows, project, whole_build
 
@@ -120,12 +124,12 @@ async def test_a_selection_past_the_measured_crossover_is_built_in_full(tmp_path
     await project(graph, files)
     persisted = []
 
-    async def persist(ids):
+    async def persist(ids):  # noqa: ANN202
         persisted.append(ids)
 
     touched = set(list(graph.code_files)[:3])
-    costs = BuildCosts(full_ms=1000, incremental_ms=1000, incremental_records=100)     # crossover: 100 records... 
-    result = await build_partitioned_edges(
+    costs = BuildCosts(full_ms=1000, incremental_ms=1000, incremental_records=100)     # crossover: 100 records...  # noqa: F841
+    result = await build_partitioned_edges(  # noqa: F841
         graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph, batch_files=2,
         partition_files=2, touched_record_ids=touched, persist_selection=persist,
         costs=BuildCosts(full_ms=10, incremental_ms=1000, incremental_records=100))   # crossover 1 record: 3 touched > 1

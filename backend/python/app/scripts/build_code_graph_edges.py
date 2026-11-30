@@ -37,7 +37,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from app.config.configuration_service import ConfigurationService  # noqa: E402
+from app.config.configuration_service import ConfigurationService  # noqa: E402, I001
 from app.config.providers.encrypted_store import EncryptedKeyValueStore  # noqa: E402
 from app.core.org_context import for_org  # noqa: E402
 from app.core.org_jobs import for_each_org  # noqa: E402
@@ -49,7 +49,7 @@ from app.modules.code_graph.build_state import (  # noqa: E402
     needs_full_build,
 )
 from app.modules.code_graph.bounded_build import build_repo_edges  # noqa: E402
-from app.modules.code_graph.edge_builder import EdgeBuildResult  # noqa: E402
+from app.modules.code_graph.edge_builder import EdgeBuildResult  # noqa: E402, TC001
 from app.modules.code_graph.facts_source import BlobCodeFactsSource  # noqa: E402
 from app.modules.transformers.blob_storage import BlobStorage  # noqa: E402
 from app.services.graph_db.graph_db_provider_factory import (  # noqa: E402

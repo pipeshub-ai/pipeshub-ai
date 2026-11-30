@@ -30,9 +30,9 @@ from app.modules.code_graph.symbol_store import live_size
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from app.modules.code_graph.build_budget import BuildBudget
     from app.modules.code_graph.edge_builder import EdgeBuildResult
     from app.modules.code_graph.facts_source import CodeFactsSource
-    from app.modules.code_graph.build_budget import BuildBudget
     from app.modules.code_graph.symbol_store import ScratchStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -68,7 +68,7 @@ class SpillBindingStore(MemoryBindingStore):
         self.maps = {m: store.dict(.04) for m in BINDING_MAPS}
 
 
-async def _in_thread(fn, *args):  # noqa: ANN001,ANN202
+async def _in_thread(fn, *args):  # noqa: ANN001, ANN002, ANN202
     """Run CPU work off the event loop; inline under CODE_GRAPH_SYNC_THREADS so a profiler sees it."""
     if os.environ.get("CODE_GRAPH_SYNC_THREADS"):
         return fn(*args)
@@ -148,11 +148,11 @@ def process_rss() -> int:
     try:
         import psutil
         return int(psutil.Process().memory_info().rss)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 0
 
 
-def _prefetch(table: Any, keys: Any) -> None:
+def _prefetch(table: Any, keys: Any) -> None:  # noqa: ANN401
     """Warm a spilled table for the keys a unit will read; a table held in memory has nothing to warm."""
     warm = getattr(table, "prefetch", None)
     if warm is not None:
@@ -239,19 +239,19 @@ async def build_partitioned_edges(
             with open("/proc/self/status") as f:
                 status = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in f
                           if line.startswith(("RssAnon", "RssFile"))}
-            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "
+            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "  # noqa: T201
                   f"{name} {fields}", flush=True)
             if scratch is not None and name in ("blocks indexed", "repo globals taken", "partition"):
                 for row in scratch.report():
                     if row["faults"] or row["used"] > 1_000_000:
-                        print(f"  SPILL {row}", flush=True)
+                        print(f"  SPILL {row}", flush=True)  # noqa: T201
         if os.environ.get("CODE_GRAPH_GC_COUNTS") and name in ("bindings batch", "partition"):
             import collections
             now = collections.Counter(type(o).__name__ for o in gc.get_objects())
             grew = {k: v - gc_counts.get(k, 0) for k, v in now.items() if v - gc_counts.get(k, 0) > 5000}
             gc_counts.clear()
             gc_counts.update(now)
-            print(f"GC {name} {fields} objects={sum(now.values())} grew={dict(sorted(grew.items(), key=lambda kv: -kv[1])[:6])}",
+            print(f"GC {name} {fields} objects={sum(now.values())} grew={dict(sorted(grew.items(), key=lambda kv: -kv[1])[:6])}",  # noqa: T201
                   flush=True)
         if os.environ.get("CODE_GRAPH_TRACEMALLOC") and name in ("blocks indexed", "repo globals taken", "bindings batch", "partition"):
             import tracemalloc
@@ -261,7 +261,7 @@ async def build_partitioned_edges(
                 total = sum(x.size for x in snap)
                 top = "; ".join(f"{x.size / 1e6:.1f}MB {x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
                                 for x in snap[:10])
-                print(f"MEM {name} {fields} total={total / 1e6:.1f}MB top: {top}", flush=True)
+                print(f"MEM {name} {fields} total={total / 1e6:.1f}MB top: {top}", flush=True)  # noqa: T201
 
     files = await eb._scan_repo_files(graph_provider, org_id, record_group_id, scratch)
     if scratch is not None:
@@ -464,7 +464,7 @@ async def build_partitioned_edges(
             if scratch is not None:
                 prefetch_for(facts + imports, set(), {block for block, _ in facts})
 
-            def resolve(b=b, imports=imports, facts=facts, final=final) -> list:
+            def resolve(b=b, imports=imports, facts=facts, final=final) -> list:  # noqa: ANN001
                 if imports:
                     b.resolve_imports(imports)
                 bindings.install(b)
@@ -584,7 +584,7 @@ async def build_partitioned_edges(
         prefetch_for(work, part)
         b.result = result
 
-        def resolve(b=b, work=work, part=part) -> list:
+        def resolve(b=b, work=work, part=part) -> list:  # noqa: ANN001
             b.resolve_imports(work)
             bindings.install(b)
             b.resolve_rest(work)

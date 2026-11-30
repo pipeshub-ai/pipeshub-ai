@@ -72,7 +72,7 @@ class CgroupMemory:
         try:
             import psutil
             return int(psutil.virtual_memory().available)
-        except Exception:  # noqa: BLE001 -- no psutil or no readable memory info: unknown, the caller fails closed
+        except Exception:
             return None
 
 

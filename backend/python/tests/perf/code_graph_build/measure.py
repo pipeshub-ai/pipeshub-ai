@@ -35,16 +35,16 @@ class Phases:
             self.peak = max(self.peak, self.cur)
             time.sleep(1.0)
 
-    def wrap(self, owner, name, label, is_async):
+    def wrap(self, owner, name, label, is_async):  # noqa: ANN201
         orig = getattr(owner, name)
 
-        def record(t0, r0):
+        def record(t0, r0):  # noqa: ANN202
             self.cur = rss_mb()
             self.rows.append({"phase": label, "secs": round(time.monotonic() - t0, 2), "rss_start_mb": round(r0),
                               "rss_end_mb": round(self.cur), "rss_peak_mb": round(max(self.peak, self.cur))})
 
         if is_async:
-            async def w(*a, **k):
+            async def w(*a, **k):  # noqa: ANN202
                 t0, r0 = time.monotonic(), rss_mb()
                 self.peak = r0
                 try:
@@ -52,7 +52,7 @@ class Phases:
                 finally:
                     record(t0, r0)
         else:
-            def w(*a, **k):
+            def w(*a, **k):  # noqa: ANN202
                 t0, r0 = time.monotonic(), rss_mb()
                 self.peak = r0
                 try:
@@ -91,7 +91,7 @@ async def main() -> None:
     ph.wrap(eb, "_Builder", "builder_init", False) if False else None
     orig_init = eb._Builder.__init__
 
-    def init(self, *args, **kw):
+    def init(self, *args, **kw):  # noqa: ANN202
         t0, r0 = time.monotonic(), rss_mb()
         ph.peak = r0
         orig_init(self, *args, **kw)
@@ -105,7 +105,7 @@ async def main() -> None:
     orig_write = prov.batch_upsert_node_relations
     wt = {"secs": 0.0}
 
-    async def timed_write(edges, transaction=None, **kwargs):
+    async def timed_write(edges, transaction=None, **kwargs):  # noqa: ANN202
         t0 = time.monotonic()
         r = await orig_write(edges, transaction, **kwargs)
         wt["secs"] += time.monotonic() - t0
@@ -155,7 +155,7 @@ async def main() -> None:
     except Exception as exc:  # reported, not hidden
         err, res = repr(exc), None
     total = time.monotonic() - t0
-    peak_kb = int([l for l in open("/proc/self/status") if l.startswith("VmHWM")][0].split()[1])
+    peak_kb = int([l for l in open("/proc/self/status") if l.startswith("VmHWM")][0].split()[1])  # noqa: E741, RUF015
     out = {
         "files": a.files, "facts": not a.no_facts, "base_rss_mb": round(base_rss), "error": err,
         "wall_s": round(total, 1), "cpu_s": round(time.process_time(), 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,

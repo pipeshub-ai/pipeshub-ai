@@ -51,7 +51,7 @@ _JVM_SOURCE_EXTENSIONS = (".java", ".kt", ".scala", ".groovy")
 _MAX_BARREL_HOPS = 8
 
 
-def _app(table: Any, key: str, item: str) -> None:
+def _app(table: Any, key: str, item: str) -> None:  # noqa: ANN401
     if hasattr(table, "append"):
         table.append(key, item)
     else:
@@ -67,7 +67,7 @@ class ImportResolution:
     """
 
     def __init__(self, file_paths: set[str], index: SymbolIndex | None = None,
-                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:  # noqa: ANN401
         """*file_paths*: every file of the repo; *index*: the build's symbol index, handed to registered resolvers;
         *ts_configs*: the repo's tsconfig/jsconfig settings."""
         self._files = file_paths
@@ -77,7 +77,7 @@ class ImportResolution:
         # an absolute import looks itself up instead of scanning all files with
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
-        def table() -> Any:   # in the build's scratch store when it has one (G-43), else a plain dict
+        def table() -> Any:   # in the build's scratch store when it has one (G-43), else a plain dict  # noqa: ANN401
             return store.multi(.1) if store is not None else {}
 
         self._modules_by_suffix: dict[str, list[str]] = table()

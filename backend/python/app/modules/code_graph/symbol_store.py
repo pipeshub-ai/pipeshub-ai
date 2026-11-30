@@ -15,8 +15,8 @@ import fcntl
 import os
 import pickle
 import secrets
-import sys
 import sqlite3
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -139,7 +139,7 @@ class _CountingConnection(sqlite3.Connection):
 class ScratchStore:
     """One build's sqlite file. ``close`` removes it; the lock is held until then."""
 
-    def __init__(self, directory: str, cache_bytes: int, allow_tmpfs: bool = False,
+    def __init__(self, directory: str, cache_bytes: int, allow_tmpfs: bool = False,  # noqa: FBT001, FBT002
                  reservation: DiskReservation | None = None) -> None:
         if not allow_tmpfs and is_tmpfs(directory):
             raise RuntimeError(f"scratch directory {directory} is on tmpfs; the spill would live in memory")
@@ -314,7 +314,7 @@ def sweep_stale(directory: str) -> int:
     return removed
 
 
-def live_size(obj: Any, _seen: set[int] | None = None) -> int:
+def live_size(obj: Any, _seen: set[int] | None = None) -> int:  # noqa: ANN401
     """Bytes an object keeps alive in the interpreter (strings, containers, dataclass attributes), not its pickle's."""
     seen = _seen if _seen is not None else set()
     if id(obj) in seen:
@@ -338,12 +338,12 @@ class _Overhead:
         self.live_per_item = 0.0
         self._n = 0
 
-    def wants(self, value: Any) -> bool:
+    def wants(self, value: Any) -> bool:  # noqa: ANN401
         """Whether this value is a sample: only sampled values are pickled and measured; the rest are sized by the ratio."""
         self._n += 1
         return self._n % (16 if self._n < 4096 else 256) == 1     # the ratio settles; then sample rarely
 
-    def size(self, value: Any, pickled: int) -> int:
+    def size(self, value: Any, pickled: int) -> int:  # noqa: ANN401
         if pickled:
             live = live_size(value)
             self.ratio = 0.8 * self.ratio + 0.2 * (live / pickled)
@@ -352,7 +352,7 @@ class _Overhead:
         return int(self.live_per_item) + 120   # + the cache's own entry (key, tuple, OrderedDict slot)
 
 
-def _enc(key: Any) -> str:
+def _enc(key: Any) -> str:  # noqa: ANN401
     if isinstance(key, str):
         return key
     if isinstance(key, tuple):
@@ -396,7 +396,7 @@ class SpillDict(MutableMapping):
         return self._cap_value
 
     # -- cache
-    def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded
+    def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded  # noqa: ANN401
         old = self._cache.pop(key, None)
         if old:
             self._used -= old[1]
@@ -419,10 +419,10 @@ class SpillDict(MutableMapping):
             self._used -= s
             self._evicted = True
 
-    def _disk(self, key: str) -> Any:
+    def _disk(self, key: str) -> Any:  # noqa: ANN401
         with self._s.lock:
             row = self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=?", (key,)).fetchone()
-        return _MISSING if row is None else pickle.loads(row[0])[1]  # noqa: S301 -- our own scratch file
+        return _MISSING if row is None else pickle.loads(row[0])[1]
 
     # -- mapping
     def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
@@ -449,7 +449,7 @@ class SpillDict(MutableMapping):
     def unpin_all(self) -> None:
         self._pinned.clear()
 
-    def __getitem__(self, key: Any) -> Any:
+    def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
         key = key if key.__class__ is str else _enc(key)
         self.reads += 1
         if self._pinned and key in self._pinned:
@@ -481,7 +481,7 @@ class SpillDict(MutableMapping):
             self._s.db.executemany(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", rows)
             self._s.wrote(len(rows))
 
-    def __setitem__(self, key: Any, value: Any) -> None:
+    def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
         original, key = key, _enc(key)
         if self._s.frozen:
             self.late_sets += 1
@@ -489,7 +489,7 @@ class SpillDict(MutableMapping):
         self._dirty[key] = original      # written out when the entry is evicted (or the table is read whole), not before
         self._n = -1
 
-    def __delitem__(self, key: Any) -> None:
+    def __delitem__(self, key: Any) -> None:  # noqa: ANN401
         key = _enc(key)
         self._dirty.pop(key, None)
         with self._s.lock:
@@ -532,7 +532,7 @@ class SpillDict(MutableMapping):
     def __iter__(self) -> Iterator[str]:
         self.flush()
         with self._s.lock:
-            keys = [pickle.loads(v)[0] for (v,) in self._s.db.execute(f"SELECT v FROM {self._t}")]  # noqa: S301
+            keys = [pickle.loads(v)[0] for (v,) in self._s.db.execute(f"SELECT v FROM {self._t}")]
         return iter(keys)
 
     def items(self) -> ItemsView:
@@ -558,7 +558,7 @@ class SpillDict(MutableMapping):
                     f"SELECT k, v FROM {self._t} WHERE k IN ({','.join('?' * len(chunk))})", chunk).fetchall()
             found = set()
             for k, v in rows:
-                value = pickle.loads(v)[1]  # noqa: S301 -- our own scratch file
+                value = pickle.loads(v)[1]
                 found.add(k)
                 self.faults += 1
                 self._remember(k, value, self._overhead.size(value, 0))
@@ -566,7 +566,7 @@ class SpillDict(MutableMapping):
                 if k not in found:
                     self._note_absent(k)
 
-    def append(self, key: str, item: Any) -> None:
+    def append(self, key: str, item: Any) -> None:  # noqa: ANN401
         """``d[key]`` is a list; add ``item`` to it (creating it)."""
         current = self.get(key)
         if current is None:
@@ -574,7 +574,7 @@ class SpillDict(MutableMapping):
         current.append(item)
         self[key] = current
 
-    def add_to(self, key: str, item: Any) -> None:
+    def add_to(self, key: str, item: Any) -> None:  # noqa: ANN401
         """``d[key]`` is a set; add ``item`` to it (creating it)."""
         current = self.get(key)
         if current is None:
@@ -635,7 +635,7 @@ class SpillMulti(SpillDict):
                 else:
                     self._note_absent(k)
 
-    def append(self, key: Any, item: Any) -> None:
+    def append(self, key: Any, item: Any) -> None:  # noqa: ANN401
         key = _enc(key)
         self._pending_rows.append((key, item))
         if len(self._pending_rows) >= 4000:
@@ -660,7 +660,7 @@ class SpillMulti(SpillDict):
         except KeyError:
             return default
 
-    def __getitem__(self, key: Any) -> Any:
+    def __getitem__(self, key: Any) -> Any:  # noqa: ANN401
         key = key if key.__class__ is str else _enc(key)
         hit = self._cache.get(key)
         if hit is not None:
@@ -676,7 +676,7 @@ class SpillMulti(SpillDict):
         self._remember(key, rows, sum(len(v) + 56 for v in rows) + 200)
         return rows
 
-    def __setitem__(self, key: Any, value: Any) -> None:
+    def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
         key = _enc(key)
         self.flush()
         with self._s.lock:
@@ -686,7 +686,7 @@ class SpillMulti(SpillDict):
         self._cache.pop(key, None)
         self._absent.pop(key, None)
 
-    def __delitem__(self, key: Any) -> None:
+    def __delitem__(self, key: Any) -> None:  # noqa: ANN401
         key = _enc(key)
         self.flush()
         with self._s.lock:

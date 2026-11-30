@@ -6,14 +6,19 @@ import pytest
 
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.symbol_index import SymbolIndex
-from app.modules.code_graph.symbol_store import ScratchStore, SpillDict, scratch_dir, sweep_stale
+from app.modules.code_graph.symbol_store import (
+    ScratchStore,
+    SpillDict,
+    scratch_dir,
+    sweep_stale,
+)
 
 from .conftest import FakeGraphProvider
-from .partition_worlds import GENERATORS, edge_rows, project, whole_build
+from .partition_worlds import GENERATORS, project, whole_build
 
 
 @pytest.fixture
-def scratch(tmp_path):
+def scratch(tmp_path):  # noqa: ANN201
     store = ScratchStore(str(tmp_path), cache_bytes=2_000)   # a cache this small makes nearly every read a fault
     yield store
     store.close()
@@ -33,7 +38,7 @@ async def test_a_build_over_the_spilled_index_writes_the_same_edges(family, seed
 
     built = []
 
-    async def spilled(graph, org, group, repo_files, index=None):
+    async def spilled(graph, org, group, repo_files, index=None):  # noqa: ANN202
         built.append(SymbolIndex.spilled(store))
         return await real(graph, org, group, repo_files, built[-1])
 
@@ -157,7 +162,7 @@ def test_a_sweeper_holding_the_new_lock_does_not_fail_the_build(tmp_path, monkey
     from app.modules.code_graph import symbol_store
     real, calls = fcntl.flock, []
 
-    def flaky(fd, how):  # noqa: ANN001, ANN202
+    def flaky(fd, how):  # noqa: ANN202
         calls.append(how)
         if len(calls) == 1:
             raise BlockingIOError(11, "held by a sweeper")

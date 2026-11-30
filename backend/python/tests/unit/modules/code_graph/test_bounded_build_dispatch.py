@@ -29,7 +29,7 @@ def _budget(free_mib: int) -> BuildBudget:
     return BuildBudget(source=_Headroom(free_mib * MIB), share=0.5, floor_bytes=1 * MIB)
 
 
-async def _build(graph, budget, tmp_path, **kw):  # noqa: ANN001, ANN003, ANN202
+async def _build(graph, budget, tmp_path, **kw):  # noqa: ANN202
     kw.setdefault("touched_record_ids", None)
     return await bounded_build.build_repo_edges(
         graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, deleted_names=set(),
@@ -37,14 +37,14 @@ async def _build(graph, budget, tmp_path, **kw):  # noqa: ANN001, ANN003, ANN202
 
 
 @pytest.fixture
-def spies(monkeypatch):  # noqa: ANN001, ANN201
+def spies(monkeypatch):  # noqa: ANN201
     calls: list[str] = []
 
-    async def in_process(**_):  # noqa: ANN003
+    async def in_process(**_):  # noqa: ANN202
         calls.append("in_process")
         return EdgeBuildResult()
 
-    async def bounded(**_):  # noqa: ANN003
+    async def bounded(**_):  # noqa: ANN202
         calls.append("bounded")
         return EdgeBuildResult()
 
@@ -75,7 +75,7 @@ async def test_a_build_that_outgrows_the_reservation_while_loading_falls_back_to
     graph = FakeGraphProvider()
     await project(graph, FILES)
 
-    async def too_big(**kw):  # noqa: ANN003
+    async def too_big(**kw):  # noqa: ANN202
         spies.append("in_process")
         kw["guard"]("loading facts")        # the process has grown past the reservation
         return EdgeBuildResult()
@@ -167,7 +167,7 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     loaded = [False]
     real_load = eb._load_facts
 
-    async def load(*a, **k):  # noqa: ANN002, ANN003, ANN202
+    async def load(*a, **k):  # noqa: ANN202
         out = await real_load(*a, **k)
         loaded[0] = True
         return out
@@ -176,7 +176,7 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     monkeypatch.setattr(bounded_build, "process_rss", lambda: 10**12 if loaded[0] else 0)       # trips once the facts are in
     held: list[int] = []
 
-    async def bounded(**_):  # noqa: ANN003
+    async def bounded(**_):  # noqa: ANN202
         held.append(tracemalloc.get_traced_memory()[0])
         return EdgeBuildResult()
 
@@ -203,17 +203,17 @@ async def test_the_guard_trips_while_the_facts_load_not_after_the_resolution(tmp
     messages: list[str] = []
     real_load = graph.load
 
-    async def load(org_id, record_ids):  # noqa: ANN001, ANN202
+    async def load(org_id, record_ids):  # noqa: ANN202
         import copy
         return copy.deepcopy(await real_load(org_id, record_ids))        # a blob store hands out facts nobody else holds
 
     graph.load = load
 
     class Log:
-        def info(self, fmt, *args):  # noqa: ANN001, ANN002, ANN202
+        def info(self, fmt, *args):  # noqa: ANN202
             messages.append(fmt % args)
 
-    async def bounded(**_):  # noqa: ANN003
+    async def bounded(**_):  # noqa: ANN202
         seen.append("bounded")
         return EdgeBuildResult()
 

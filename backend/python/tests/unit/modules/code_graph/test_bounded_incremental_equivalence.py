@@ -18,7 +18,15 @@ from app.modules.code_graph.symbol_store import ScratchStore
 from app.modules.parsers.code_parser import CodeFileParser
 
 from .conftest import GROUP_ID, ORG_ID
-from .test_incremental_equivalence import Graph, Repo, code_edges, describe, full_graph, project, rid
+from .test_incremental_equivalence import (
+    Graph,
+    Repo,
+    code_edges,
+    describe,
+    full_graph,
+    project,
+    rid,
+)
 
 SEEDS = range(int(os.environ.get("CODE_GRAPH_EQ_SEEDS", "15")))
 STEPS = int(os.environ.get("CODE_GRAPH_EQ_STEPS", "8"))
@@ -102,11 +110,11 @@ async def test_a_build_without_a_facts_source_is_admitted_like_any_other(tmp_pat
     ran = []
     real_bounded, real_whole = bounded_build.build_partitioned_edges, bounded_build.eb.build_code_graph_edges
 
-    async def bounded_spy(**kwargs):
+    async def bounded_spy(**kwargs):  # noqa: ANN202
         ran.append("bounded")
         return await real_bounded(**kwargs)
 
-    async def whole_spy(**kwargs):
+    async def whole_spy(**kwargs):  # noqa: ANN202
         ran.append("in_process")
         return await real_whole(**kwargs)
 
@@ -114,10 +122,10 @@ async def test_a_build_without_a_facts_source_is_admitted_like_any_other(tmp_pat
     monkeypatch.setattr(bounded_build.eb, "build_code_graph_edges", whole_spy)
 
     class Plenty:
-        def available(self):
+        def available(self):  # noqa: ANN202
             return 8 << 30
 
-    async def build(budget):
+    async def build(budget):  # noqa: ANN202
         return await bounded_build.build_repo_edges(
             graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None, deleted_names=set(),
             facts_source=None, budget=budget, directory=str(tmp_path))
@@ -132,7 +140,7 @@ async def test_a_build_without_a_facts_source_is_admitted_like_any_other(tmp_pat
     assert {(e["_from"], e["_to"], e["relationshipType"]) for e in graph.code_edges()} == in_process_edges
 
     class Starved:
-        def available(self):
+        def available(self):  # noqa: ANN202
             return 1 << 20
 
     with pytest.raises(WaitingOnMemory):                # and it waits for memory like any other build

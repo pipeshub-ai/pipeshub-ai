@@ -23,11 +23,11 @@ from collections import defaultdict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar, override
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
@@ -1456,11 +1456,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.info("🚀 Ensuring ArangoDB schema (collections, graph, departments)...")
 
             # Build a lookup: collection name → schema (None means no validation schema)
-            schema_by_collection: Dict[str, Any] = {}
+            schema_by_collection: dict[str, Any] = {}
             for col_name, col_schema in NODE_COLLECTIONS:
-                schema_by_collection[col_name] = col_schema
+                schema_by_collection[col_name] = col_schema  # noqa: PERF403
             for col_name, col_schema in EDGE_COLLECTIONS:
-                schema_by_collection[col_name] = col_schema
+                schema_by_collection[col_name] = col_schema  # noqa: PERF403
 
             # 1. Create all collections (node + edge)
             required_schemas_applied = True
@@ -2183,7 +2183,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     # ==================== Transaction Management ====================
 
     async def begin_transaction(
-        self, read: list[str], write: list[str], explicit: bool | None = None,
+        self, read: list[str], write: list[str], explicit: bool | None = None,  # noqa: FBT001
     ) -> str:
         """
         Begin a database transaction - FULLY ASYNC.
@@ -4552,7 +4552,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -4619,7 +4619,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "nodes": arango_nodes
             }
 
-            aql_query = f"""
+            aql_query = """
                 FOR doc IN @nodes
                     FILTER DOCUMENT(@@collection, doc._key) != null
                     UPDATE doc IN @@collection
@@ -5470,7 +5470,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # `id` has to be projected back out of `_key`, or a caller asking
             # for it gets null and cannot key results to what it requested.
             projected = ", ".join(
-                f"id: doc._key" if f == "id" else f"{f}: doc.{f}"
+                "id: doc._key" if f == "id" else f"{f}: doc.{f}"
                 for f in return_fields
             )
             return_expr = "{" + projected + "}"
@@ -7189,7 +7189,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -11118,7 +11118,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return False
 
     @staticmethod
-    def _extract_legacy_record_group_ids(raw_filters: Any) -> list[str] | None:
+    def _extract_legacy_record_group_ids(raw_filters: Any) -> list[str] | None:  # noqa: ANN401
         """Parse a legacy KB knowledge entry's `filters` (stringified JSON or
         dict) and return its `recordGroups` id list, or None if absent/empty
         (meaning "no restriction — search every KB", the pre-migration
@@ -14425,7 +14425,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return {
                     "success": False,
                     "code": 403,
-                    "reason": f"You do not have permission to access this knowledge base"
+                    "reason": "You do not have permission to access this knowledge base"
                 }
             # Retired roles read as READER, so only OWNER and WRITER delete.
             if user_role not in ("OWNER", "WRITER"):
@@ -15459,7 +15459,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """Check if organization exists"""
         try:
@@ -17969,7 +17969,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -18015,7 +18015,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "eventData": None,
                 }
             edge_collections = await self._get_all_edge_collections()
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -19110,7 +19110,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "eventData": None,
                 }
             edge_collections = await self._get_all_edge_collections()
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -25473,7 +25473,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None
     ) -> str | None:
         """
@@ -29287,7 +29287,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         search: str | None = None,
         sort_by: str | None = None,
         sort_order: str | None = None,
-        is_deleted: bool = False,
+        is_deleted: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""

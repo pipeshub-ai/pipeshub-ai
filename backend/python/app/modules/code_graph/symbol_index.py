@@ -127,7 +127,7 @@ class KindFlag:
     whether a definition of the same qualified name exists), so the answer comes with the row the ladder reads anyway.
     """
 
-    def __init__(self, index: "SymbolIndex", callable_flag: bool) -> None:
+    def __init__(self, index: "SymbolIndex", callable_flag: bool) -> None:  # noqa: FBT001
         self._index, self._callable = index, callable_flag
 
     def __iter__(self):  # noqa: ANN204 -- one pass over the rows, for the rare caller that wants the members
@@ -153,7 +153,7 @@ class KindFlag:
 class MethodsByOwner:
     """owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
 
-    def __init__(self, table: Any = None, current: Any = None) -> None:
+    def __init__(self, table: Any = None, current: Any = None) -> None:  # noqa: ANN401
         self._table = table
         self._plain: dict[str, list[tuple[str, str]]] = {}
         # ``method_index``: where two methods of an owner share a name (overloads) it keeps the last one, and so must this.
@@ -218,7 +218,7 @@ class SymbolIndex:
     c_visible: dict[str, set[str]] = field(default_factory=dict)
 
     @classmethod
-    def spilled(cls, store: Any) -> SymbolIndex:
+    def spilled(cls, store: Any) -> SymbolIndex:  # noqa: ANN401
         """An index whose repo-sized tables live in ``store`` (a ``ScratchStore``) behind a byte-bounded cache."""
         index = cls()
         for name, share in (("rows", .3), ("file_by_block", .08), ("record_by_block", .08), ("family_by_block", .04),
@@ -315,14 +315,14 @@ class SymbolIndex:
             _append(self.declared_types, path, row.key)
 
 
-def _append(table: Any, key: str, item: str) -> None:
+def _append(table: Any, key: str, item: str) -> None:  # noqa: ANN401
     if hasattr(table, "append"):
         table.append(key, item)
     else:
         table.setdefault(key, []).append(item)
 
 
-def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:
+def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:  # noqa: ANN401
     if hasattr(table, "add_to"):
         current = table.get(key)
         if current is None:

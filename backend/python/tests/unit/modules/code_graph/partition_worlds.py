@@ -11,14 +11,17 @@ code has a partition loop, which the same tests then drive.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import random
 from dataclasses import replace
 
 from app.modules.code_graph import edge_builder as eb
-from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+from app.modules.code_graph.block_projection import (
+    BlockProjectionContext,
+    write_code_file_blocks_to_graph,
+)
 from app.modules.parsers.code_parser import CodeFileParser
+
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 
 logging.disable(logging.WARNING)
@@ -39,7 +42,7 @@ def _dirs(rng: random.Random) -> list[str]:
     return rng.sample(pool, 4)
 
 
-def gen_py(rng):
+def gen_py(rng):  # noqa: ANN201
     d = _dirs(rng)
     f = {}
     base, mid, leaf = rng.sample(["Base", "Mid", "Leaf", "Node"], 3)
@@ -68,14 +71,14 @@ def gen_py(rng):
     return f
 
 
-def gen_ts(rng):
+def gen_ts(rng):  # noqa: ANN201
     d = _dirs(rng)
     ext = rng.choice([".ts", ".js"])
     f = {}
     cls = rng.choice(["Store", "Repo", "Cache"])
     f[f"{d[3]}/lib/impl{ext}"] = (f"export class {cls} {{\n  get(k) {{ return this.load(k); }}\n  load(k) {{ return k; }}\n}}\n"
                                   f"export function make() {{ return new {cls}(); }}\n")
-    f[f"{d[3]}/lib/index{ext}"] = f"export * from './impl';\nexport {{ util }} from './util';\n"
+    f[f"{d[3]}/lib/index{ext}"] = "export * from './impl';\nexport { util } from './util';\n"
     f[f"{d[3]}/lib/util{ext}"] = "export function util() { return 1; }\n"
     f[f"{d[0]}/main{ext}"] = (f"import {{ {cls}, make, util }} from '../{d[3]}/lib';\n"
                               f"export class Sub extends {cls} {{\n  get(k) {{ return super.get(k); }}\n}}\n"
@@ -86,7 +89,7 @@ def gen_ts(rng):
     return f
 
 
-def gen_go(rng):
+def gen_go(rng):  # noqa: ANN201
     d = _dirs(rng)
     f = {"go.mod": None}
     # One package split across two files (methods in a file sorting before the type).
@@ -99,7 +102,7 @@ def gen_go(rng):
     return f
 
 
-def gen_rust(rng):
+def gen_rust(rng):  # noqa: ANN201
     d = rng.choice(["aa", "zz"])
     f = {}
     f["core/src/lib.rs"] = "pub mod store;\npub mod row;\npub mod impls;\npub use row::Row;\n"
@@ -112,7 +115,7 @@ def gen_rust(rng):
     return f
 
 
-def gen_java(rng):
+def gen_java(rng):  # noqa: ANN201
     d = _dirs(rng)
     kt = rng.random() < 0.4
     f = {}
@@ -131,7 +134,7 @@ def gen_java(rng):
     return f
 
 
-def gen_cs(rng):
+def gen_cs(rng):  # noqa: ANN201
     d = _dirs(rng)
     f = {}
     f[f"{d[3]}/Lib/IHandler.cs"] = "namespace Acme.Lib\n{\n    public interface IHandler { int Handle(); }\n}\n"
@@ -145,7 +148,7 @@ def gen_cs(rng):
     return f
 
 
-def gen_php(rng):
+def gen_php(rng):  # noqa: ANN201
     d = _dirs(rng)
     f = {}
     f[f"{d[3]}/src/Base.php"] = "<?php\nnamespace Acme;\n\nclass Base {\n    public function run() { return $this->stop(); }\n    public function stop() { return 1; }\n}\n"
@@ -156,7 +159,7 @@ def gen_php(rng):
     return f
 
 
-def gen_c(rng):
+def gen_c(rng):  # noqa: ANN201
     d = rng.sample(["aa", "zz", "m", "lib"], 3)
     cpp = rng.random() < 0.5
     h, c = (".hpp", ".cpp") if cpp else (".h", ".c")
@@ -179,7 +182,7 @@ def gen_c(rng):
     return f
 
 
-def gen_govote(rng):
+def gen_govote(rng):  # noqa: ANN201
     """Go module path is a majority vote over the repo's imports; cmd/a imports an outside module whose tail names pkg/util."""
     f = {"go.mod": None, "pkg/util/u.go": "package util\n\nfunc U() int { return 1 }\n",
          "pkg/conf/c.go": "package conf\n\nfunc C() int { return 2 }\n",
@@ -190,14 +193,14 @@ def gen_govote(rng):
     return f
 
 
-def gen_overloads(rng):
+def gen_overloads(rng):  # noqa: ANN201
     """C++ overloads: two methods of one class share a name, and the index keeps one of them per (owner, name)."""
     f = {"lib/shape.hpp": "class Shape { public: virtual int area(int n); virtual int area(double d); int id(); };\n",
          "lib/shape.cpp": '#include "shape.hpp"\nint Shape::area(int n) { return id() + n; }\nint Shape::area(double d) { return id(); }\nint Shape::id() { return 1; }\n',
          "app/sq.cpp": ('#include "../lib/shape.hpp"\nclass Sq : public Shape { public: int area(int n); int area(double d); };\n'
                         "int Sq::area(int n) { return id() * n; }\nint Sq::area(double d) { return id(); }\n"
                         "int use(Sq* s) { return s->area(2) + s->area(1.5); }\n")}
-    return f
+    return f  # noqa: RET504
 
 
 GENERATORS = {"overloads": gen_overloads, "govote": gen_govote, "py": gen_py, "ts": gen_ts, "go": gen_go, "rust": gen_rust, "java": gen_java, "cs": gen_cs,
@@ -338,10 +341,10 @@ async def one(family: str, seed: int, ks: list[int], *, stale: bool = False, con
         meta_diff = {key for key in got_keys & set(want) if any(m != want[key] for m in written[key])}
         conflicts = {key for key, ms in written.items() if len(set(ms)) > 1}
         if missing or extra or meta_diff or conflicts:
-            def name(node):
+            def name(node):  # noqa: ANN202
                 coll, _, key = node.partition("/")
-                b = g.blocks.get(key)
-                return f"{g.code_files.get(b['recordId'])}::{b.get('qualifiedName')}" if b else g.code_files.get(key, node)
+                b = g.blocks.get(key)  # noqa: B023
+                return f"{g.code_files.get(b['recordId'])}::{b.get('qualifiedName')}" if b else g.code_files.get(key, node)  # noqa: B023
             fmt = lambda ks_: "; ".join(sorted(f"{name(a)} -{r}-> {name(b)}" for a, b, r in ks_))  # noqa: E731
             problems.append(f"{family} seed={seed} K={k} whole={len(want)} missing={len(missing)} extra={len(extra)} "
                             f"meta={len(meta_diff)} conflicts={len(conflicts)}\n  missing: {fmt(missing)}\n"
@@ -354,7 +357,7 @@ async def one(family: str, seed: int, ks: list[int], *, stale: bool = False, con
 
 
 async def prepass_build(graph: FakeGraphProvider, batch: int, part: int, spill_dir: str | None = None,
-                        cache_bytes: int = 2_000, budget=None) -> dict[tuple, tuple]:  # noqa: ANN001
+                        cache_bytes: int = 2_000, budget=None) -> dict[tuple, tuple]:
     """The product's partitioned build (pre-pass + partitions), final graph state; spilled when ``spill_dir`` is given."""
     from app.modules.code_graph.partitioned_build import build_partitioned_edges
     from app.modules.code_graph.symbol_store import ScratchStore
@@ -367,11 +370,11 @@ async def prepass_build(graph: FakeGraphProvider, batch: int, part: int, spill_d
     finally:
         if store:
             store.close()
-    return {k: v for k, v in edge_rows(graph).items()}
+    return {k: v for k, v in edge_rows(graph).items()}  # noqa: C416
 
 
 async def prepass_problems(family: str, seed: int, batch: int, part: int, spill_dir: str | None = None,
-                           budget=None) -> list[str]:  # noqa: ANN001
+                           budget=None) -> list[str]:
     files = GENERATORS[family](random.Random(seed))
     whole_graph = FakeGraphProvider()
     await project(whole_graph, files)

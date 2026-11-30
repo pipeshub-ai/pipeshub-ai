@@ -6,7 +6,7 @@ import pytest
 from app.modules.code_graph import symbol_index as si
 
 from .conftest import FakeGraphProvider
-from .partition_worlds import edge_rows, prepass_build, project, whole_build
+from .partition_worlds import prepass_build, project, whole_build
 
 FIXTURE = Path(__file__).parent / "fixtures" / "chromium_java_overloads"
 FILES = {f"android_webview/java/{p.name}": p.read_text() for p in sorted(FIXTURE.glob("*.java"))}

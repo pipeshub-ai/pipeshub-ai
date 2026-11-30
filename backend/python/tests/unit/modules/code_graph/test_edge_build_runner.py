@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.code_graph import edge_build_trigger
-from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
-from app.modules.code_graph.edge_build_runner import CodeEdgeBuildRunner
 from app.modules.code_graph.bounded_build import ScratchDiskUnavailable
 from app.modules.code_graph.build_budget import WaitingOnMemory
+from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
+from app.modules.code_graph.edge_build_runner import CodeEdgeBuildRunner
 from app.modules.code_graph.edge_builder import EdgeBuildResult
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints

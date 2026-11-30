@@ -56,35 +56,35 @@ class Trace:
                     lru.popitem(last=False)
 
 
-def traced_dict(name: str, orig: dict, tr: Trace):
+def traced_dict(name: str, orig: dict, tr: Trace):  # noqa: ANN201
     factory = getattr(orig, "default_factory", None)
 
     class T(dict):
-        def __getitem__(self, k):
+        def __getitem__(self, k):  # noqa: ANN204
             tr.touch(name, k)
             return dict.__getitem__(self, k)
 
-        def __missing__(self, k):
+        def __missing__(self, k):  # noqa: ANN204
             if factory is None:
                 raise KeyError(k)
             v = self[k] = factory()
             return v
 
-        def get(self, k, d=None):
+        def get(self, k, d=None):  # noqa: ANN202
             tr.touch(name, k)
             return dict.get(self, k, d)
 
-        def __contains__(self, k):
+        def __contains__(self, k):  # noqa: ANN204
             tr.touch(name, k)
             return dict.__contains__(self, k)
 
     t = T(orig)
-    return t
+    return t  # noqa: RET504
 
 
-def traced_set(name: str, orig: set, tr: Trace):
+def traced_set(name: str, orig: set, tr: Trace):  # noqa: ANN201
     class S(set):
-        def __contains__(self, k):
+        def __contains__(self, k):  # noqa: ANN204
             tr.touch(name, k)
             return set.__contains__(self, k)
     return S(orig)
@@ -101,9 +101,9 @@ async def main() -> None:
     prov = ReplayProvider(a.db, a.files)
     tr = Trace([1_000, 10_000, 100_000, 1_000_000, 3_000_000], a.sample)
     captured: dict = {}
-    real_resolve = eb._resolve
+    real_resolve = eb._resolve  # noqa: F841
 
-    def resolve(builder, index, reresolve):
+    def resolve(builder, index, reresolve):  # noqa: ANN202
         for t in TABLES:
             setattr(index, t, traced_dict(t, getattr(index, t), tr))
         for s in SETS:

@@ -6,10 +6,17 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from app.modules.code_graph import deleted_files, edge_build_trigger
-from app.modules.code_graph.build_state import BuildStateStore, needs_full_build, still_owed
-from app.modules.code_graph.bounded_build import ScratchDiskUnavailable, build_repo_edges
+from app.modules.code_graph.bounded_build import (
+    ScratchDiskUnavailable,
+    build_repo_edges,
+)
 from app.modules.code_graph.build_budget import WaitingOnMemory
-from app.modules.code_graph.build_state import BuildOutcome
+from app.modules.code_graph.build_state import (
+    BuildOutcome,
+    BuildStateStore,
+    needs_full_build,
+    still_owed,
+)
 from app.telemetry.modules import code_graph_metrics
 from app.utils.env_config import env_int
 

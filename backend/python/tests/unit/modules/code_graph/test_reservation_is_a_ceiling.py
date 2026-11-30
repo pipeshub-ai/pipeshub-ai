@@ -27,7 +27,7 @@ def _world(modules: int = 2500, functions: int = 12) -> dict[str, str]:
         body = []
         imports = f"from pkg{(m + 1) % modules}.mod import f0 as g\n"
         for k in range(functions):
-            body.append(f"def f{k}(x):\n    y = f{(k + 1) % functions}(x)\n    return g(y) + {k}\n")
+            body.append(f"def f{k}(x):\n    y = f{(k + 1) % functions}(x)\n    return g(y) + {k}\n")  # noqa: PERF401
         files[f"pkg{m}/mod.py"] = imports + "\n\n".join(body)
     return files
 
@@ -40,7 +40,7 @@ class _Headroom:
         return self.free
 
 
-async def _grown(tmp_path) -> tuple[int, int, FakeGraphProvider, dict]:  # noqa: ANN001
+async def _grown(tmp_path) -> tuple[int, int, FakeGraphProvider, dict]:
     files = _world()
     graph = FakeGraphProvider()
     await project(graph, files)

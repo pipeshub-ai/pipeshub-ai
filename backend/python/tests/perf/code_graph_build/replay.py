@@ -46,7 +46,7 @@ class ReplayProvider:
     async def count_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self._blocks}").fetchone()[0]
 
-    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *, raise_on_error=False):
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *, raise_on_error=False):  # noqa: ANN201
         assert collection == CollectionNames.RECORDS.value
         return [{"_key": r} for (r,) in self.db.execute("SELECT record_id FROM files WHERE rowid<=?", (self.max_rowid,))]
 
@@ -60,7 +60,7 @@ class ReplayProvider:
                 out[rid] = CodeFileInfo(file_path=path, referenced_names=tuple(json.loads(ref)))
         return out
 
-    async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None, sort_field=None,
+    async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None, sort_field=None,  # noqa: ANN201
                                       transaction=None, raise_on_error=False, after_key=None, return_fields=None):
         rows = self.db.execute(
             f"SELECT doc FROM {self._blocks} WHERE key>? ORDER BY key LIMIT ?", (after_key or "", limit)).fetchall()
@@ -110,5 +110,5 @@ class ReplayProvider:
         self.db.close()
 
 
-def _unused() -> Any:
+def _unused() -> Any:  # noqa: ANN401
     return None

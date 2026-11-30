@@ -51,14 +51,31 @@ def test_the_scratch_directory_resolves_to_the_data_volume_each_deployment_mount
     assert scratch_dir() == str(tmp_path / "code-graph-scratch")
 
 
+def _compose(path) -> dict:
+    """A compose file as ``docker compose`` reads it: YAML with its own tags (``!reset``, ``!override``) kept as plain values."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    return yaml.load(path.read_text(), Loader=Loader)
+
+
 def test_every_compose_file_that_mounts_the_data_volume_sets_the_data_dir() -> None:
-    """QA-G43-20: scratch in the writable layer on the files that did not say where the volume is."""
-    import re
+    """QA-G43-20: scratch in the writable layer on the files that did not say where the volume is. Parsed, not grepped: the
+    first version mixed list and mapping entries in one ``environment`` and broke four files' YAML."""
     missing = []
-    for path in (ROOT / "deployment" / "docker-compose").rglob("*.yml"):
-        text = path.read_text()
-        if "pipeshub_data:/data/pipeshub" in text and not re.search(r"PIPESHUB_DATA_DIR[=:]", text):
-            missing.append(str(path.relative_to(ROOT)))
+    for path in sorted((ROOT / "deployment" / "docker-compose").rglob("*.yml")):
+        services = (_compose(path) or {}).get("services") or {}
+        for name, service in services.items():
+            volumes = [v for v in (service or {}).get("volumes") or [] if isinstance(v, str)]
+            if not any(v.startswith("pipeshub_data:/data/pipeshub") for v in volumes):
+                continue
+            env = service.get("environment") or []
+            keys = {e.split("=", 1)[0] for e in env} if isinstance(env, list) else set(env)
+            if "PIPESHUB_DATA_DIR" not in keys:
+                missing.append(f"{path.relative_to(ROOT)}:{name}")
     assert missing == []
 
 

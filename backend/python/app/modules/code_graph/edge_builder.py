@@ -253,7 +253,7 @@ class _RepoFiles:
     than read off every block.
     """
 
-    def __init__(self, graph_provider: IGraphDBProvider, org_id: str, store: Any = None) -> None:
+    def __init__(self, graph_provider: IGraphDBProvider, org_id: str, store: Any = None) -> None:  # noqa: ANN401
         self._graph_provider = graph_provider
         self._org_id = org_id
         # With a scratch store the per-file tables live in it (G-43); without one they are plain dicts.
@@ -276,7 +276,7 @@ class _RepoFiles:
 
 
 async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
-                           record_group_id: str, store: Any = None) -> _RepoFiles:
+                           record_group_id: str, store: Any = None) -> _RepoFiles:  # noqa: ANN401
     """Every code file in the repo, including those with no blocks.
 
     Import resolution needs the empty ones: an empty `__init__.py` is what
@@ -495,7 +495,7 @@ class _UnionSet:
 
     steps = 0       # items yielded by any union since the process began: a build's file-table passes, counted by the tests
 
-    def __init__(self, *parts: Any) -> None:
+    def __init__(self, *parts: Any) -> None:  # noqa: ANN401
         self._parts = [p for p in parts if p is not None]
         self._len: int | None = None
 
@@ -525,7 +525,7 @@ class _UnionSet:
 class _Builder:
     def __init__(self, index: SymbolIndex, org_id: str, record_group_id: str,
                  log: logging.Logger, repo_paths: set[str] | None = None,
-                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None, generation: int = 0) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None, generation: int = 0) -> None:  # noqa: ANN401
         self.index = index
         self.org_id = org_id
         self.record_group_id = record_group_id

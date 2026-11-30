@@ -3,16 +3,20 @@
 The world is the one QA found: one generated file at the parser's own maximum of calls, and files that read it. The
 bounded build used to skip the file (and with it every file reading it) and write no edge at all.
 """
-import logging
 
 import pytest
 
 from app.modules.code_graph import bounded_build
 from app.modules.code_graph.build_budget import BuildBudget
-from app.modules.code_graph.partitioned_build import build_partitioned_edges
 
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
-from .partition_worlds import GENERATORS, edge_rows, one, prepass_problems, project, whole_build
+from .partition_worlds import (
+    GENERATORS,
+    edge_rows,
+    prepass_problems,
+    project,
+    whole_build,
+)
 
 MIB = 1 << 20
 
@@ -36,7 +40,7 @@ def _world(functions: int = 500, calls: int = 40, readers: int = 20) -> dict[str
     return files
 
 
-async def _bounded(files, tmp_path, headroom_mib: int, monkeypatch):  # noqa: ANN001, ANN202
+async def _bounded(files, tmp_path, headroom_mib: int, monkeypatch):  # noqa: ANN202
     graph = FakeGraphProvider()
     await project(graph, files)
     monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1_000 * MIB)       # the estimate says: not in process
@@ -75,7 +79,7 @@ async def test_every_file_split_into_groups_of_blocks_writes_the_whole_builds_ed
     from app.modules.code_graph import partitioned_build
     real, steps = partitioned_build.giant_steps, []
 
-    def spy(index, record_id, facts_per_step):  # noqa: ANN001, ANN202
+    def spy(index, record_id, facts_per_step):  # noqa: ANN202
         steps.append(real(index, record_id, 1))          # one fact per step: as small as a group can be
         return steps[-1]
 

@@ -9,21 +9,28 @@ from __future__ import annotations
 
 import os
 import random
-import sqlite3
 
 import pytest
 
 from app.modules.code_graph import symbol_store
-from app.modules.code_graph.bounded_build import ScratchDiskUnavailable, build_repo_edges
+from app.modules.code_graph.bounded_build import (
+    ScratchDiskUnavailable,
+    build_repo_edges,
+)
 from app.modules.code_graph.build_budget import BuildBudget, WaitingOnMemory
 from tests.unit.modules.code_graph.conftest import GROUP_ID, ORG_ID, FakeGraphProvider
-from tests.unit.modules.code_graph.partition_worlds import GENERATORS, edge_rows, project, whole_build
+from tests.unit.modules.code_graph.partition_worlds import (
+    GENERATORS,
+    edge_rows,
+    project,
+    whole_build,
+)
 
 SEED = int(os.environ.get("CODE_GRAPH_FAILURE_SEED", "93301"))
 
 
 @pytest.fixture(autouse=True)
-def _bounded(monkeypatch):
+def _bounded(monkeypatch):  # noqa: ANN202
     """These worlds are small enough to be built in process: the estimate says otherwise, so the bounded path runs."""
     from app.modules.code_graph import bounded_build
     monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
@@ -40,7 +47,7 @@ class Script:
         return self.plenty if self.calls < self.switch_at else self.after
 
 
-async def _world():
+async def _world():  # noqa: ANN202
     files = GENERATORS["py"](random.Random(SEED))
     for m in range(120):
         files[f"zz/m{m:03d}.py"] = f"from zz.m{(m + 1) % 120:03d} import f0 as g\n\n" + "\n\n".join(
@@ -60,9 +67,9 @@ async def _world():
     return g, want, before
 
 
-async def _retry(g, tmp_path, selection):
+async def _retry(g, tmp_path, selection):  # noqa: ANN202
     from app.modules.code_graph.build_state import BuildState
-    fields = {f: None for f in BuildState._fields}
+    fields = dict.fromkeys(BuildState._fields)
     fields.update(skipped=(), selection=tuple(selection) if selection else None)
     budget = BuildBudget(source=Script(1 << 30, 1 << 30, 10**9), share=0.5, floor_bytes=1 << 20)
     await build_repo_edges(graph_provider=g, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None,
@@ -70,23 +77,23 @@ async def _retry(g, tmp_path, selection):
                            state=BuildState(**fields))
 
 
-def _scratch_left(tmp_path):
+def _scratch_left(tmp_path):  # noqa: ANN202
     return [n for n in os.listdir(tmp_path) if n.endswith((".sqlite", ".lock", ".reserve")) and n != ".ledger.lock"]
 
 
 @pytest.mark.asyncio
-async def test_scratch_disk_full_mid_build_defers_and_deletes_nothing(tmp_path, monkeypatch):
+async def test_scratch_disk_full_mid_build_defers_and_deletes_nothing(tmp_path, monkeypatch):  # noqa: ANN201
     g, want, before = await _world()
     real_init = symbol_store.ScratchStore.__init__
 
-    def tiny(self, *a, **k):
+    def tiny(self, *a, **k):  # noqa: ANN202
         real_init(self, *a, **k)
         self.db.execute("PRAGMA max_page_count=40")          # ~160 KB: the volume fills during the build
 
     monkeypatch.setattr(symbol_store.ScratchStore, "__init__", tiny)
     persisted = []
 
-    async def persist(records):
+    async def persist(records):  # noqa: ANN202
         persisted[:] = list(records)
 
     budget = BuildBudget(source=Script(64 << 20, 64 << 20, 10**9), share=0.5, floor_bytes=1 << 20)
@@ -107,16 +114,16 @@ async def test_scratch_disk_full_mid_build_defers_and_deletes_nothing(tmp_path, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("switch_at", [2, 4, 6])    # the build reads headroom 7 times on this world: early, middle, in the last unit
-async def test_headroom_collapsing_mid_build_waits_and_deletes_nothing(tmp_path, switch_at):
+async def test_headroom_collapsing_mid_build_waits_and_deletes_nothing(tmp_path, switch_at):  # noqa: ANN201
     g, want, before = await _world()
     slept = []
 
-    async def sleep(s):
+    async def sleep(s):  # noqa: ANN202
         slept.append(s)
 
     persisted = []
 
-    async def persist(records):
+    async def persist(records):  # noqa: ANN202
         persisted[:] = list(records)
 
     budget = BuildBudget(source=Script(64 << 20, 1 << 20, switch_at), share=0.5, floor_bytes=4 << 20,
@@ -133,11 +140,11 @@ async def test_headroom_collapsing_mid_build_waits_and_deletes_nothing(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_unknown_headroom_waits(tmp_path):
+async def test_unknown_headroom_waits(tmp_path):  # noqa: ANN201
     g, _, before = await _world()
 
     class Unknown:
-        def available(self):
+        def available(self):  # noqa: ANN202
             return None
 
     with pytest.raises(WaitingOnMemory):
@@ -148,7 +155,7 @@ async def test_unknown_headroom_waits(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_live_builds_scratch_survives_another_builds_sweep(tmp_path):
+async def test_a_live_builds_scratch_survives_another_builds_sweep(tmp_path):  # noqa: ANN201
     keep = symbol_store.ScratchStore(str(tmp_path), 1 << 20)
     stale = os.path.join(tmp_path, "999999-dead.sqlite")
     open(stale, "w").close()
@@ -160,10 +167,11 @@ async def test_a_live_builds_scratch_survives_another_builds_sweep(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_two_builds_admitted_together_do_not_both_claim_the_same_free_disk(tmp_path, monkeypatch):
+async def test_two_builds_admitted_together_do_not_both_claim_the_same_free_disk(tmp_path, monkeypatch):  # noqa: ANN201
     """The slice promises a per-directory disk ledger (D2): two builds whose needs together exceed the free bytes must
     not both pass admission."""
     import shutil
+
     from app.modules.code_graph import bounded_build
     g, _, _ = await _world()
     blocks = len(g.blocks)
@@ -173,7 +181,7 @@ async def test_two_builds_admitted_together_do_not_both_claim_the_same_free_disk
     admitted = []
     real = bounded_build.build_partitioned_edges
 
-    async def hold(**kw):
+    async def hold(**kw):  # noqa: ANN202
         admitted.append(1)
         import asyncio
         await asyncio.sleep(0.2)
@@ -182,7 +190,7 @@ async def test_two_builds_admitted_together_do_not_both_claim_the_same_free_disk
     monkeypatch.setattr(bounded_build, "build_partitioned_edges", hold)
     import asyncio
 
-    async def one():
+    async def one():  # noqa: ANN202
         try:
             await build_repo_edges(graph_provider=g, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None,
                                    deleted_names=set(), facts_source=g,

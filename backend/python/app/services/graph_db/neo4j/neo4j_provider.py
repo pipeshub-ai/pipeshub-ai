@@ -22,15 +22,14 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Collection, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 from neo4j.exceptions import ClientError, TransientError
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
@@ -1320,7 +1319,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     # ==================== Transaction Management ====================
 
     async def begin_transaction(
-        self, read: list[str], write: list[str], explicit: bool | None = None,
+        self, read: list[str], write: list[str], explicit: bool | None = None,  # noqa: FBT001
     ) -> str:
         """
         Begin a Neo4j transaction.
@@ -2825,7 +2824,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -5339,7 +5338,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             // Walk step by step — each hop filtered BEFORE expanding next level
 
             """.strip()
-            step_count = len(path) 
+            step_count = len(path)
             step_blocks:list[str] = []
             for i in range(1,step_count):
                 prev_node = f"n{i-1}"
@@ -5383,7 +5382,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -6554,7 +6553,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             RETURN reduce(s = "", name IN clean_path | 
                 CASE WHEN s = "" THEN name ELSE s + '/' + name END
             ) AS file_path
-            """
+            """  # noqa: W291
             results = await self.client.execute_query(
                 query,
                 parameters={"record_id": record_id},
@@ -8198,7 +8197,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return False
 
     @staticmethod
-    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:
+    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:  # noqa: ANN001
         """Parse a legacy KB knowledge entry's `filters` (stringified JSON or
         dict) and return its `recordGroups` id list, or None if absent/empty
         (meaning "no restriction — search every KB", the pre-migration
@@ -10439,7 +10438,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "childTable": record.get("childTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -10528,7 +10527,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "parentTable": record.get("parentTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -14313,7 +14312,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None
     ) -> str | None:
         """
@@ -14772,7 +14771,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """Check if an organization exists"""
         try:
@@ -15707,7 +15706,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -15732,7 +15731,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -15742,7 +15741,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -16618,7 +16617,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -16628,7 +16627,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -29065,7 +29064,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         search: str | None = None,
         sort_by: str | None = None,
         sort_order: str | None = None,
-        is_deleted: bool = False,
+        is_deleted: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""
@@ -29172,7 +29171,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             sort_field = sort_by or "updatedAtTimestamp"
             is_asc = (sort_order or "desc").lower() == "asc"
 
-            def sort_key(doc: dict) -> Any:
+            def sort_key(doc: dict) -> Any:  # noqa: ANN401
                 primary = doc.get(sort_field)
                 if primary is None and sort_field != "updatedAtTimestamp":
                     primary = doc.get("updatedAtTimestamp")
@@ -29180,7 +29179,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     primary = doc.get("createdAtTimestamp")
                 return (primary,)
 
-            try:
+            try:  # noqa: SIM105
                 agents.sort(key=sort_key, reverse=not is_asc)
             except Exception:
                 pass

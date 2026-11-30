@@ -14,8 +14,14 @@ import uuid
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
-from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE, build_code_graph_edges
+from app.modules.code_graph.block_projection import (
+    BlockProjectionContext,
+    write_code_file_blocks_to_graph,
+)
+from app.modules.code_graph.edge_builder import (
+    CODE_GRAPH_SOURCE,
+    build_code_graph_edges,
+)
 from app.modules.code_graph.partitioned_build import build_partitioned_edges
 from app.modules.parsers.code_parser import CodeFileParser
 from tests.integration.graph_db.test_code_graph_real_backends import FILES, _write_repo
@@ -40,14 +46,14 @@ async def _edges(p: OrgBound, record_ids: dict[str, str]) -> dict[tuple, tuple]:
     return out
 
 
-async def _repo(pg_db):  # noqa: ANN001, ANN202
+async def _repo(pg_db):  # noqa: ANN202
     p = OrgBound(StandInProvider(logging.getLogger("cg"), pg_db), new_org())
     group, connector = f"g-{uuid.uuid4().hex[:8]}", f"c-{uuid.uuid4().hex[:8]}"
     record_ids, blobs = await _write_repo(p, p.org, connector, group, FILES)
     return p, group, connector, record_ids, blobs
 
 
-async def _bounded(p, group, blobs, touched=None, generation=5):  # noqa: ANN001, ANN202
+async def _bounded(p, group, blobs, touched=None, generation=5):  # noqa: ANN202
     return await build_partitioned_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs,
                                          batch_files=1, partition_files=1, touched_record_ids=touched, generation=generation)
 
@@ -122,7 +128,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
     flags: list[bool] = []
     real_upsert = p.batch_upsert_node_relations
 
-    async def record(edges, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    async def record(edges, *args, **kwargs):  # noqa: ANN202
         flags.append(bool(kwargs.get("keep_newer")))
         return await real_upsert(edges, *args, **kwargs)
 
@@ -138,7 +144,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
     real = p.delete_edges_by_source_keys
     fired: list[int] = []
 
-    async def inject(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    async def inject(*args, **kwargs):  # noqa: ANN202
         if not fired:
             fired.append(1)
             await p.batch_upsert_node_relations(late, keep_newer=keep_newer)
@@ -155,7 +161,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
 
 async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(pg_db) -> None:
     """The build-level age fence on PostgreSQL (reverting ``older_than`` in the build fails this test)."""
-    import time
+
     from app.modules.code_graph import edge_builder as eb
     from app.modules.code_graph.partitioned_build import _delete_stale
     p, group, _, record_ids, blobs = await _repo(pg_db)
@@ -200,7 +206,7 @@ async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a
     assert [e for e in await _docs(p, record_ids) if e.get("buildId") == "later-owner"]
 
 
-async def _in_process(p, group, blobs, touched=None, generation=5):  # noqa: ANN001, ANN202
+async def _in_process(p, group, blobs, touched=None, generation=5):  # noqa: ANN202
     return await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs,
                                         touched_record_ids=touched, generation=generation)
 
@@ -209,7 +215,7 @@ def _paths():  # noqa: ANN202
     return {"in-process": _in_process, "bounded": _bounded}
 
 
-async def _stamps(p, record_ids):  # noqa: ANN001, ANN202
+async def _stamps(p, record_ids):  # noqa: ANN202
     return {(e["_from"], e["_to"], e["relationshipType"]): (e.get("buildId"), e.get("buildGeneration")) for e in await _docs(p, record_ids)}
 
 

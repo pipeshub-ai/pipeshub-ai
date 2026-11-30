@@ -1,4 +1,6 @@
 """TC-10 (G-43 S0): the ratio harness's verdict, with its negative control, and S1's counters on a real bounded build."""
+import random
+
 import pytest
 
 from app.modules.code_graph.build_budget import BuildBudget
@@ -9,8 +11,6 @@ from tests.perf.code_graph_build.ratio import ratios, verdict
 
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 from .partition_worlds import GENERATORS, project
-
-import random
 
 GOOD = {"cpu_ratio": 1.8, "rows_writes_after_scan": 0}
 BAD = {"cpu_ratio": 9.0, "rows_writes_after_scan": 0}

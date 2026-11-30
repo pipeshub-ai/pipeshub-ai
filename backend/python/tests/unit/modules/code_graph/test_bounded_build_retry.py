@@ -23,8 +23,8 @@ class _Headroom:
         return 4096 * MIB
 
 
-def _state(**kw):  # noqa: ANN003, ANN202
-    fields = {f: None for f in BuildState._fields}
+def _state(**kw):  # noqa: ANN202
+    fields = dict.fromkeys(BuildState._fields)
     fields.update(skipped=(), selection=None, pending=True, last_build=1)
     fields.update(kw)
     return BuildState(**fields)
@@ -38,7 +38,7 @@ async def _stale_graph() -> FakeGraphProvider:
     return graph
 
 
-async def _retry(graph, state, monkeypatch, bounded: bool):  # noqa: ANN001, ANN202
+async def _retry(graph, state, monkeypatch, bounded: bool):  # noqa: ANN202
     if bounded:
         monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
     return await bounded_build.build_repo_edges(
@@ -47,7 +47,7 @@ async def _retry(graph, state, monkeypatch, bounded: bool):  # noqa: ANN001, ANN
 
 
 @pytest.fixture
-def scratch(tmp_path, monkeypatch):  # noqa: ANN001, ANN201
+def scratch(tmp_path, monkeypatch):  # noqa: ANN201
     monkeypatch.setenv("CODE_GRAPH_SCRATCH_DIR", str(tmp_path))
 
 
