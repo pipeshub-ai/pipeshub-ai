@@ -371,3 +371,22 @@ async def test_a_redis_index_without_the_unit_kind_field_gives_the_not_ready_ans
     response = await service.search_with_filters(["q"], "alice", ORG, limit=40, code_vector_scope="summary")
 
     assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422 and response["searchResults"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_service_without_a_dict_is_asked_again_each_time_not_a_crash() -> None:
+    from app.services.vector_db.symbol_unit_kind import is_backfilled
+
+    class Slotted:
+        __slots__ = ("calls",)
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def get_config(self, key: str, default: object = None, **_: object) -> bool:
+            self.calls += 1
+            return True
+
+    service = Slotted()
+    assert await is_backfilled(service) is True and await is_backfilled(service) is True
+    assert service.calls == 2

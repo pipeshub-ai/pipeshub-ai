@@ -29,7 +29,7 @@ async def is_backfilled(config_service: Any) -> bool:  # noqa: ANN401
     A yes is kept for ``_SEEN_SECONDS`` in this process, so a busy summary search does not read the configuration store each time; an
     operator who deletes the marker to run the job again is obeyed everywhere within that time, with no reader restarted.
     """
-    seen = vars(config_service).get(_SEEN)
+    seen = getattr(config_service, _SEEN, None)
     if isinstance(seen, float) and time.monotonic() - seen < _SEEN_SECONDS:
         return True
     try:

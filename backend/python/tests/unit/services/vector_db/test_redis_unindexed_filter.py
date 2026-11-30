@@ -639,7 +639,7 @@ class TestBackfill:
         return server, svc
 
     async def test_a_count_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
-        """QA-G40-10: the field is in the schema (so `_require_indexed` passes) but only some documents have it; an answer would be a silent subset."""
+        """The field is in the schema (so `_require_indexed` passes) but only some documents have it; an answer would be a silent subset."""
         server, svc = await self._server_filling_unit_kind()
         with pytest.raises(IndexBackfilling) as raised:
             await svc.count_points("col", self._summary_filter())
@@ -661,7 +661,7 @@ class TestBackfill:
         assert server.searched()
 
     async def test_a_dense_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled_and_sends_no_hybrid(self) -> None:
-        """QA-G40-15 (R3): the FT.HYBRID path (a dense query) has its own guard, after `_require_indexed`."""
+        """The FT.HYBRID path (a dense query) has its own guard, after `_require_indexed`."""
         from app.services.vector_db.models import HybridSearchRequest
 
         server, svc = await self._server_filling_unit_kind()
@@ -672,7 +672,7 @@ class TestBackfill:
         assert not server.searched()
 
     async def test_the_summary_scope_is_answered_while_another_field_is_being_filled(self) -> None:
-        """QA-G40-15 (R6): the guard asks for the fields the query names, not for a quiet index; `metadata_unitKind` is complete."""
+        """The guard asks for the fields the query names, not for a quiet index; `metadata_unitKind` is complete."""
         server = _Server(*self.FIELDS, "metadata_unitKind")
         svc = server.store()
         assert await svc.count_points("col", self._summary_filter()) == 0      # the idle index: unitKind is recorded complete

@@ -94,11 +94,12 @@ def symbol_points_of(org_id: str, virtual_record_ids: list[str]) -> FilterExpres
     )
 
 
-async def _position(config_service: Any, collections: list[str]) -> dict[str, str]:  # noqa: ANN401
+async def _position(config_service: Any, collections: list[str], logger: Logger) -> dict[str, str]:  # noqa: ANN401
     """The saved position, only if it was made for these very collections: a collection that joined later has not seen the earlier pages."""
     try:
         saved = await config_service.get_config(POSITION_KEY, None, use_cache=False, raise_on_error=True)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Could not read the symbol unit kind back-fill's position (%s): the pass starts from the first organisation", type(exc).__name__)
         return {}
     if not isinstance(saved, dict) or saved.get("collections") != sorted(collections):
         return {}
@@ -156,7 +157,7 @@ async def backfill_symbol_unit_kind(
         # a deactivated organisation is visited too: if it is switched on again, its old symbol points must not pass the scope
         listed = [*await graph_provider.get_all_orgs(raise_on_error=True), *await graph_provider.get_all_orgs(active=False, raise_on_error=True)]
         orgs = sorted({str(o.get("_key") or o.get("id") or "") for o in listed} - {""})      # a stable order: the position is an org key
-    saved = await _position(config_service, collections)
+    saved = await _position(config_service, collections, logger)
     done = 0
     extensions: dict[str, str | None] = {}
     skipped: list[str] = []

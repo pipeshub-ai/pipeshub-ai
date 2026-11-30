@@ -490,3 +490,19 @@ async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_f
     await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
 
     assert order[:2] == ["release", "close"]      # released before it was closed, after the failure
+
+
+async def test_a_saved_position_that_cannot_be_read_is_logged_and_the_pass_starts_from_the_first_org(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _graph({"o1": [_rec("a", "va")], "o2": [_rec("b", "vb")]})
+    db, (config, _) = _vector_db(), _config()
+
+    async def get_config(key: str, default: object = None, **_: object) -> object:
+        if key == POSITION_KEY:
+            raise RuntimeError("store down")
+        return default
+
+    config.get_config = AsyncMock(side_effect=get_config)
+    with caplog.at_level(logging.WARNING, logger=LOG.name):
+        assert await _run(graph, db, config, ["c"]) == 2
+    assert {o for o, _, _ in graph.pages} == {"o1", "o2"}, "it starts again from the first org"
+    assert any("position" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
