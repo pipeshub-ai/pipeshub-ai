@@ -151,7 +151,7 @@ from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
 from app.services.resource_governor.yield_signal import YieldSignal
-from app.telemetry.backend import METRICS_BACKEND
+from app.modules.indexing.recovery_metrics import FOREIGN_ORG_WAITING_RECORDS, INDEX_NOT_READY_SKIPS
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
@@ -1025,12 +1025,6 @@ async def _upkeep_lanes(
 # because orphans are rare and every page costs a graph read; the cursor below
 # carries the position forward so successive ticks cover the rest.
 ORPHAN_SCAN_MAX_PAGES_PER_TICK = 4
-# Waiting records whose orgId is not that of their connector's owner, seen by the stranded sweep and left alone.
-FOREIGN_ORG_WAITING_RECORDS = METRICS_BACKEND.counter(
-    "pipeshub_stranded_foreign_org_records_total",
-    "Waiting records found on a connector owned by another organisation and left unswept by the stranded-record sweep. Neo4j counts the rows its read sees; ArangoDB and PostgreSQL never read another organisation's rows, so they report 0",
-    [],
-)
 # Between pages, while the indexing loop is busy (see LoopShare).
 ORPHAN_SCAN_MAX_PAUSE_SECONDS = 5.0
 # The key the walk of an org's mappings stopped after ("" = from the top): a keyset, so a page costs a page however many mappings there are
@@ -1972,15 +1966,6 @@ async def _republish_refresh_intents(
 
 def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
-
-
-# A recovery scan whose index is missing or populating is skipped for the pass. The provider says so once per index; this counts every skipped pass, so
-# a scan that never runs (an index that never comes online) shows as a rate, not as one old line.
-INDEX_NOT_READY_SKIPS = METRICS_BACKEND.counter(
-    "pipeshub_recovery_index_not_ready_skips_total",
-    "Recovery scans skipped for a pass because the index they seek is missing or still populating",
-    ["sweep"],
-)
 
 
 class _WaitingWalk:
