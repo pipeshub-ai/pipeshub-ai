@@ -51,6 +51,27 @@ export const proposeMemorySchema = z.object({
     .strict(),
 });
 
+const memoryParams = runParams.extend({ memoryId: boundedId });
+
+/** ADR-MEM-04 D1: whether the run may ask its person to forget a memory, before the card is shown. */
+export const forgettableMemorySchema = z.object({
+  params: memoryParams,
+  query: z.object(attempt).strict(),
+});
+
+/** ADR-MEM-04 D3: forget a memory on the person's own approval of the call (its interaction and call digest). */
+export const forgetMemorySchema = z.object({
+  params: memoryParams,
+  body: z
+    .object({
+      ...attempt,
+      interactionId: boundedId,
+      callArgsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+      calledAs: boundedId.optional(),
+    })
+    .strict(),
+});
+
 type Handler = (
   req: HarnessAttemptRequest,
   res: Response,
@@ -96,6 +117,27 @@ export class AgentHarnessMemoryController {
       kind: body.kind,
       scope: body.scope,
       ...(body.replaces !== undefined ? { replaces: body.replaces } : {}),
+    });
+  });
+
+  forgettable = this.handle(async (claims, req) => {
+    const { params, query } = forgettableMemorySchema.parse(req);
+    await this.authority.authorizeAttempt(claims, query);
+    return this.memories.forgettableForRun(
+      claims.orgId,
+      claims.runId,
+      params.memoryId,
+    );
+  });
+
+  forget = this.handle(async (claims, req) => {
+    const { params, body } = forgetMemorySchema.parse(req);
+    const { interactionId, callArgsDigest, calledAs, ...fenced } = body;
+    await this.authority.authorizeAttempt(claims, fenced);
+    return this.memories.forgetForRun(claims.orgId, claims.runId, params.memoryId, {
+      interactionId,
+      callArgsDigest,
+      ...(calledAs !== undefined ? { calledAs } : {}),
     });
   });
 

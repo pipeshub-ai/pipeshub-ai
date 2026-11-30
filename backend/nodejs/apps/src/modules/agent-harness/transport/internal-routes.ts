@@ -96,6 +96,12 @@ export const AGENT_HARNESS_INTERNAL_PREFIX = '/api/v1/agent-harness/internal';
 /** Schedule requests one run may make a minute (ADR-SCH-01 D3); the worker's own address and the run key the count. */
 export const CHAT_SCHEDULES_PER_RUN_PER_MINUTE = 30;
 
+/**
+ * `forget_memory` requests one run may make a minute (ADR-MEM-04): each forget needs its person's approval, so a run
+ * asking more often than this is a broken or hostile worker.
+ */
+export const MEMORY_FORGETS_PER_RUN_PER_MINUTE = 30;
+
 /** What this Node names to its workers: its own features and those of an edition's bound services. */
 export function nodeCapabilitiesOf(
   container: Container,
@@ -318,6 +324,30 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
     router.post('/runs/:runId/memories', attempt, memories.propose);
     // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
     router.get('/runs/:runId/memories/search', attempt, memories.search);
+    // ADR-MEM-04: `forget_memory`, checked before its card, then made from the person's own approval.
+    const forgets = createKeyedRateLimiter(
+      container.isBound('Logger')
+        ? container.get<Logger>('Logger')
+        : Logger.getInstance({ service: 'AgentHarnessInternal' }),
+      {
+        prefix: 'harness-memory-forgets',
+        maxRequestsPerMinute: MEMORY_FORGETS_PER_RUN_PER_MINUTE,
+        message: 'Too many forget requests for this run',
+        anonymousSubKey: (req) => String(req.params['runId']),
+      },
+    );
+    router.get(
+      '/runs/:runId/memories/:memoryId/forgettable',
+      attempt,
+      forgets,
+      memories.forgettable,
+    );
+    router.post(
+      '/runs/:runId/memories/:memoryId/forget',
+      attempt,
+      forgets,
+      memories.forget,
+    );
   }
 
   if (container.isBound(AGENT_HARNESS_CHAT_SCHEDULES)) {

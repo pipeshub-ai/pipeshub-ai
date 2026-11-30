@@ -38,6 +38,11 @@ import {
 import { relevanceScores, searchOrder } from '../domain/memory-ranking';
 import { tombstoneFor, tombstoneIdOf } from '../domain/memory-tombstones';
 import type { ActorAuthority } from '../ports/schedules';
+import type { JournalEvent } from '../domain/journal';
+import {
+  type ApprovedCallRequest,
+  ownApprovalProblem,
+} from '../domain/own-approval';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
@@ -132,6 +137,27 @@ const ownedLike = (entry: MemoryEntry, run: HarnessRun): boolean => {
   }
 };
 
+/**
+ * Whether `run`'s person may forget `entry` from that run (ADR-MEM-04 D3): their own, of a scope they own, and one
+ * the run could be given. A shared conversation (SS2) is never given its person's own memories, so from one only
+ * this conversation's; a conversation memory only from its own conversation. An agent's memory never.
+ */
+function forgettableBy(entry: MemoryEntry, run: HarnessRun): boolean {
+  if (entry.ownerId !== run.actorId) return false;
+  if (entry.scope === 'session') return entry.sessionId === run.sessionId;
+  return entry.scope === 'user' && run.sessionRole === undefined;
+}
+
+/** The worker's `forget_memory` (ADR-MEM-04), as its calls are journaled and approved. */
+export const FORGET_MEMORY_TOOL_ID = 'pipeshub@memory/forget_memory';
+
+/** What a run's `forget_memory` call answers once the person approved it. */
+export interface ForgetOutcome {
+  forgotten: boolean;
+  /** `gone`: nothing to forget, it was already deleted (a retry, or the Memories page meanwhile). */
+  reason?: 'gone';
+}
+
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
 
@@ -156,6 +182,11 @@ export interface MemoryServiceOptions {
    * labels as the run's person, as admission does with their own. Absent: runs cannot search memory.
    */
   actors?: Pick<ActorAuthority, 'authorize'>;
+  /**
+   * The run's journal (ADR-MEM-04 D3): a forget is made only from the person's own approval journaled there. Absent:
+   * runs cannot forget.
+   */
+  journal?: { runEvents(orgId: string, runId: string): Promise<JournalEvent[]> };
   logger?: HarnessLogger;
   now?: () => number;
 }
@@ -185,6 +216,7 @@ export class MemoryService {
   >;
   private readonly choices: PersonalMemoryChoice | undefined;
   private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
+  private readonly journal: MemoryServiceOptions['journal'];
   private readonly logger: HarnessLogger;
   protected readonly now: () => number;
 
@@ -195,6 +227,7 @@ export class MemoryService {
     this.runs = options.runs;
     this.choices = options.choices;
     this.actors = options.actors;
+    this.journal = options.journal;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
   }
@@ -985,6 +1018,115 @@ export class MemoryService {
     if (updated === null) throw memoryNotFound();
     this.logGovernance('memory.edited', viewer, entry);
     return memoryView(updated);
+  }
+
+  /**
+   * Whether `run` may ask its person to forget `memoryId` (ADR-MEM-04 D1): their own memory, of their own scopes, in
+   * a scope the run could be given (a shared conversation: this conversation's only). Asked before the card, so a
+   * call that can't succeed is refused without asking anyone. Answers the memory's id and scope, never its words.
+   */
+  async forgettableForRun(
+    orgId: string,
+    runId: string,
+    memoryId: string,
+  ): Promise<{ memoryId: string; scope: MemoryScope }> {
+    const { run } = await this.forgetting(orgId, runId);
+    const entry = await this.store.get(orgId, memoryId);
+    if (entry === null || !forgettableBy(entry, run)) throw memoryNotFound();
+    return { memoryId: entry.memoryId, scope: entry.scope };
+  }
+
+  /**
+   * Forgets `memoryId` for `run`'s person (ADR-MEM-04 D3), only on their own approval of exactly this call journaled
+   * in the run: never an approver for them, a held grant or an org rule. As the Memories page deletes: buried
+   * before and after the delete, so a racing acceptance still leaves the fact buried. Already gone answers `gone`.
+   */
+  async forgetForRun(
+    orgId: string,
+    runId: string,
+    memoryId: string,
+    request: Omit<ApprovedCallRequest, 'toolId' | 'arguments'>,
+  ): Promise<ForgetOutcome> {
+    const { run, journal } = await this.forgetting(orgId, runId);
+    const why = ownApprovalProblem(
+      await journal.runEvents(orgId, runId),
+      run,
+      {
+        ...request,
+        toolId: FORGET_MEMORY_TOOL_ID,
+        arguments: { memory_id: memoryId },
+      },
+      FORGET_MEMORY_TOOL_ID,
+    );
+    if (why !== null) {
+      throw new HarnessMemoryRefusedError(
+        'MEMORY_FORGET_NOT_APPROVED',
+        `This forget was not approved as asked (${why})`,
+      );
+    }
+    const entry = await this.store.get(orgId, memoryId);
+    if (entry === null) {
+      this.logForgotten(run, null, 'gone');
+      return { forgotten: false, reason: 'gone' };
+    }
+    if (!forgettableBy(entry, run)) throw memoryNotFound();
+    await this.bury(entry);
+    await this.store.delete(orgId, memoryId);
+    await this.bury(entry);
+    this.logForgotten(run, entry.scope, 'forgotten');
+    return { forgotten: true };
+  }
+
+  private async forgetting(
+    orgId: string,
+    runId: string,
+  ): Promise<{
+    run: HarnessRun;
+    journal: NonNullable<MemoryServiceOptions['journal']>;
+  }> {
+    const journal = this.journal;
+    if (journal === undefined) {
+      throw new HarnessUnavailableError('Forgetting memories is not available here');
+    }
+    const subject = await this.runs.readClaimSubject(orgId, runId);
+    if (subject === null) throw new HarnessNotFoundError();
+    const run = subject.run;
+    // As `propose`: a run may forget only where it may keep (its pin grants the person's own scopes), while memory is on.
+    const writes = pinnedMemory(subject.pinned)?.writeScopes ?? [];
+    if (
+      !writes.some((scope) => OWN_SCOPES.includes(scope)) ||
+      (await this.policy(orgId)).mode === 'off' ||
+      (await this.personOff(orgId, run.actorId))
+    ) {
+      throw this.refused(
+        run,
+        'MEMORY_WRITE_NOT_GRANTED',
+        'This run may not change memories',
+      );
+    }
+    return { run, journal };
+  }
+
+  private logForgotten(
+    run: HarnessRun,
+    scope: MemoryScope | null,
+    outcome: 'forgotten' | 'gone',
+  ): void {
+    this.logger.info(
+      'memory.forgotten',
+      harnessLogMeta('memory.forgotten', {
+        orgId: run.orgId,
+        sessionId: run.sessionId,
+        runId: run.runId,
+        ...(scope !== null ? { scope } : {}),
+        outcome,
+      }),
+    );
+  }
+
+  /** One of the caller's own memories, if they may read it now (ADR-MEM-04 D2: a forget card shows its words). */
+  async getOwn(viewer: MemoryViewer, memoryId: string): Promise<MemoryView> {
+    return memoryView(await this.ownVisible(viewer, memoryId));
   }
 
   /** The owner may always delete their own memory, whether or not they may still read it. */

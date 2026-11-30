@@ -7181,6 +7181,12 @@
           "delete": "它将停止运行并删除其历史记录。其运行启动的对话会保留。"
         }
       }
+    },
+    "forgetMemory": {
+      "about": "关于你的一条记忆",
+      "here": "此对话中的一条记忆",
+      "unknown": "你的一条记忆",
+      "note": "除非你保留它，否则它不会再被使用，也不会因再次提及而被重新保存。"
     }
   },
   "codeTaskCard": {
@@ -7938,7 +7944,8 @@
       "limit": "同时处理的记忆过多。请稍后重试。",
       "notReviewable": "这条记忆已审核过。",
       "policyInvalid": "请检查记忆设置。",
-      "replaceUnknown": "此处无法替换该记忆。"
+      "replaceUnknown": "此处无法替换该记忆。",
+      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。"
     },
     "notSaving": "持久化代理聊天关闭期间，代理不会保存新的记忆。你仍可以在此查看、编辑和删除已保存的内容。"
   },
@@ -9066,7 +9073,8 @@
     "titleSiteUpload": "允许本次运行上传到 {{destination}}？",
     "titleSchedule": "设置计划",
     "titleScheduleUpdate": "更改计划",
-    "titleScheduleDelete": "删除计划"
+    "titleScheduleDelete": "删除计划",
+    "titleForgetMemory": "忘记一条记忆"
   },
   "engineSignIn": {
     "title": "编程引擎登录",
@@ -9257,6 +9265,10 @@
     "updatePlan": {
       "present": "正在更新计划",
       "past": "已更新计划"
+    },
+    "forgetMemory": {
+      "present": "正在忘记一条记忆",
+      "past": "已忘记一条记忆"
     }
   },
   "orgDeletion": {

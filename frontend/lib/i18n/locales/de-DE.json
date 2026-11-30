@@ -7134,6 +7134,12 @@
           "delete": "Er läuft nicht mehr und sein Verlauf wird gelöscht. Unterhaltungen, die seine Läufe gestartet haben, bleiben erhalten."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "Eine Erinnerung über dich",
+      "here": "Eine Erinnerung aus dieser Unterhaltung",
+      "unknown": "Eine deiner Erinnerungen",
+      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
     }
   },
   "codeTaskCard": {
@@ -7990,7 +7996,8 @@
       "limit": "Zu viele Erinnerungen auf einmal. Versuchen Sie es später erneut.",
       "notReviewable": "Diese Erinnerung wurde bereits geprüft.",
       "policyInvalid": "Prüfen Sie die Erinnerungseinstellungen.",
-      "replaceUnknown": "Diese Erinnerung kann hier nicht ersetzt werden."
+      "replaceUnknown": "Diese Erinnerung kann hier nicht ersetzt werden.",
+      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen."
     },
     "notSaving": "Der Agent speichert keine neuen Erinnerungen, solange der dauerhafte Agent-Chat ausgeschaltet ist. Sie können Gespeichertes hier weiterhin prüfen, bearbeiten und löschen."
   },
@@ -9118,7 +9125,8 @@
     "titleSiteUpload": "Uploads an {{destination}} für diesen Lauf erlauben?",
     "titleSchedule": "Zeitplan einrichten",
     "titleScheduleUpdate": "Zeitplan ändern",
-    "titleScheduleDelete": "Zeitplan löschen"
+    "titleScheduleDelete": "Zeitplan löschen",
+    "titleForgetMemory": "Eine Erinnerung vergessen"
   },
   "engineSignIn": {
     "title": "Anmeldung für Coding-Engines",
@@ -9311,6 +9319,10 @@
     "updatePlan": {
       "present": "Aktualisiert den Plan",
       "past": "Plan aktualisiert"
+    },
+    "forgetMemory": {
+      "present": "Erinnerung wird vergessen",
+      "past": "Erinnerung vergessen"
     }
   },
   "orgDeletion": {

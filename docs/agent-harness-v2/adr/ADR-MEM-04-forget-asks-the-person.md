@@ -97,12 +97,13 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
 
 ### D5. What the person sees afterwards
 
-- **The step:** the activity step says "Forgot a memory", or "Didn't forget it: you declined" or "it was already
-  gone". The memory's text is never repeated in a step, so a shared conversation's viewers learn nothing.
+- **The step:** the activity step says "Forgot a memory" (a built-in in the tool display registry, translated in every
+  locale). The memory's text is never repeated in a step, so a shared conversation's viewers learn nothing. A declined
+  forget shows as Denied on its card; one that could not be made shows as a failed step, and the model says why.
 - **The Memories page:** the memory no longer appears. A later mention of the same fact waits for review there
   (tombstone).
 
-## Not doing, and when to revisit
+### Not doing, and when to revisit
 
 - **Forget by description** ("forget everything about Acme"): the model finds candidates with `recall_memories` and
   asks one card each. A bulk tool would put several memories behind one decision the person may not read closely.
@@ -111,7 +112,7 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   because of the tombstone. No trash.
 - **Forgetting from engines:** revisit only if engines get a person-facing card path for their own tools.
 
-## Tests (pre-registered)
+### Tests (pre-registered)
 
 - **Policy (Python):** `MemoryAsks` asks for every valid call under every layer combination, including an org layer
   of `allow` for writes and a tool rule of `allow`. Its card offers no grant. Each impossible call (unknown, other
@@ -130,10 +131,50 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
 - **Stores:** no store change. Forget uses `get`, `bury` and `delete`, already in the contract on all three stores.
 - **Frontend:** the card's wording, the owner's read of the text, a viewer's card without it, and the step's three
   outcomes.
-- **End-to-end (harness project, scripted model):** a person says "forget that I work at Acme", the card shows the
-  memory, Allow removes it from the Memories page, and a later mention waits for review. Deny keeps it. Run on the
-  default and the `pg` lane.
+- **End-to-end (journey runner, scripted model):** `remember` keeps a fact; the model's `forget_memory` on it is asked
+  on a card; Deny keeps it, Allow removes it from the person's memories, and the same fact said again waits for review.
+  A feature of the journey registry, so the runner's full tier runs it on every stack it drives.
+
+## As built
+
+- **Node.** `domain/own-approval.ts` (`ownApprovalProblem`): the person's own approval of exactly a call, moved out of
+  `ChatScheduleService` so schedules and forgets share one rule. `MemoryService.forgettableForRun` and `forgetForRun`
+  (`FORGET_MEMORY_TOOL_ID = 'pipeshub@memory/forget_memory'`), with the run journal as a new optional `journal`
+  dependency (bound to the execution service; absent, forgetting answers 503). A run may forget only where its pin
+  grants the person's own scopes and memory is on (`MEMORY_WRITE_NOT_GRANTED` otherwise, as `propose`). A new refusal
+  `MEMORY_FORGET_NOT_APPROVED` (403) in the error contract. Routes: `GET
+  …/internal/runs/:runId/memories/:memoryId/forgettable` and `POST …/forget` (attempt token, fenced, a per-run rate
+  limit of 30 a minute as the schedules routes have), and the owner-only `GET /api/v1/agent-harness/memories/:memoryId`;
+  all three in the OpenAPI and the QA-26 inventory. `callArgsDigest` is the worker's `sha256:`-prefixed digest.
+- **Worker.** `ForgetMemoryTool` (`harness_core/memories/forget_tool.py`): one `memory_id`, effect `write`, sink
+  `self`, risk `destructive`, idempotent; it names the approval it ran under (`ToolContext.interaction_id` and
+  `args_digest`) and the host decides. `MemorySource` gains `forgettable` and `forget_approved` (Node and in-memory,
+  three cases in the shared contract, the Node one against the real routes). The model's id is one encoded path
+  segment, so no id reaches another route. `MemoryAsks` (`app/harness/memory_asks.py`) wraps the run's policy after
+  the schedules' wrapper. The assembler registers the tool for a run with a person in it (not a child, a sub-agent or
+  a fired run) whose pin grants `user` or `session`; the engine path passes `forget=False`.
+- **Frontend.** `isForgetMemory` (matched whole), the title "Forget a memory", `MemoryForgetSummary` (the memory read
+  as the viewer through `MemoriesApi.get`, never its id), no conversation grant or "Don't ask again" on the card. The
+  step's words come from a `forgetMemory` built-in in `tool-display.json`. Every string in all ten locales.
+- **End to end.** The journey runner's `memory.forget` feature (`memory_forget_turn` in `deployment/e2e/journeys.py`,
+  alone in its group, on `assistant.agent` and `agent.quick`): `remember` keeps a fact; `forget_memory` on it is asked
+  on a card, Deny keeps it, Allow removes it from the Memories page, and the same fact said again waits for review.
+  The other loop paths are tracked as gap MEM04-FU-1 in the journey registry.
+
+## Deviations
+
+- **D5's step.** The design had the step itself say "Didn't forget it: you declined". As built, a decline shows as
+  Denied on the card the person answered, and a refused forget as a failed step whose result the model words; the
+  step's own label is only "Forgot a memory". Nothing of the memory reaches either.
+- **The end-to-end case** runs in the journey runner (`memory.forget`), not as a Playwright harness spec: the runner
+  drives the decisions through the same routes the chat uses and reads the person's memories back, which is what the
+  case asserts. Its other loop paths are gap MEM04-FU-1.
+
+## Owner amendments
+
+- 2026-11-30: the owner asked for the design ("start the forget tool design"), then for it to be built in one PR with
+  the ADR ("go ahead and build it in one PR").
 
 ## Status
 
-**Proposed** (2026-11-30).
+**Accepted** (2026-11-30). Built as designed.

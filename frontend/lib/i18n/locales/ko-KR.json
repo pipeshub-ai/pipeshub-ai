@@ -7181,6 +7181,12 @@
           "delete": "더 이상 실행되지 않고 기록이 삭제됩니다. 실행으로 시작된 대화는 유지됩니다."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "나에 대한 기억",
+      "here": "이 대화의 기억",
+      "unknown": "내 기억 중 하나",
+      "note": "다시 보관하지 않는 한 다시 사용되지 않고, 언급되어도 다시 저장되지 않습니다."
     }
   },
   "codeTaskCard": {
@@ -7938,7 +7944,8 @@
       "limit": "한 번에 메모리가 너무 많습니다. 나중에 다시 시도하세요.",
       "notReviewable": "이 메모리는 이미 검토되었습니다.",
       "policyInvalid": "메모리 설정을 확인하세요.",
-      "replaceUnknown": "이 메모리는 여기서 바꿀 수 없습니다."
+      "replaceUnknown": "이 메모리는 여기서 바꿀 수 없습니다.",
+      "forgetNotApproved": "이 기억은 잊히지 않았습니다. 해당 요청에 대한 승인을 확인할 수 없었습니다. 여기에서 삭제할 수 있습니다."
     },
     "notSaving": "지속형 에이전트 채팅이 꺼져 있는 동안 에이전트는 새 기억을 저장하지 않습니다. 저장된 내용은 여기에서 계속 검토, 편집, 삭제할 수 있습니다."
   },
@@ -9066,7 +9073,8 @@
     "titleSiteUpload": "이 실행에서 {{destination}}(으)로 업로드를 허용하시겠습니까?",
     "titleSchedule": "일정 만들기",
     "titleScheduleUpdate": "예약 변경",
-    "titleScheduleDelete": "예약 삭제"
+    "titleScheduleDelete": "예약 삭제",
+    "titleForgetMemory": "기억 잊기"
   },
   "engineSignIn": {
     "title": "코딩 엔진 로그인",
@@ -9257,6 +9265,10 @@
     "updatePlan": {
       "present": "계획 업데이트 중",
       "past": "계획을 업데이트함"
+    },
+    "forgetMemory": {
+      "present": "기억을 잊는 중",
+      "past": "기억을 잊음"
     }
   },
   "orgDeletion": {

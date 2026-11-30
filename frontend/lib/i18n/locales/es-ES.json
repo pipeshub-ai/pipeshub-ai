@@ -7200,6 +7200,12 @@
           "delete": "Deja de ejecutarse y se elimina su historial. Las conversaciones que iniciaron sus ejecuciones se conservan."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "Un recuerdo sobre ti",
+      "here": "Un recuerdo de esta conversación",
+      "unknown": "Uno de tus recuerdos",
+      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
     }
   },
   "codeTaskCard": {
@@ -8089,7 +8095,8 @@
       "limit": "Demasiados recuerdos a la vez. Vuelve a intentarlo más tarde.",
       "notReviewable": "Este recuerdo ya se revisó.",
       "policyInvalid": "Revisa los ajustes de memoria.",
-      "replaceUnknown": "Ese recuerdo no se puede sustituir aquí."
+      "replaceUnknown": "Ese recuerdo no se puede sustituir aquí.",
+      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí."
     },
     "notSaving": "El agente no guarda recuerdos nuevos mientras el chat de agente persistente está desactivado. Aún puedes revisar, editar y eliminar lo guardado aquí."
   },
@@ -9270,7 +9277,8 @@
     "titleSiteUpload": "¿Permitir subidas a {{destination}} en esta ejecución?",
     "titleSchedule": "Crear una programación",
     "titleScheduleUpdate": "Cambiar una programación",
-    "titleScheduleDelete": "Eliminar una programación"
+    "titleScheduleDelete": "Eliminar una programación",
+    "titleForgetMemory": "Olvidar un recuerdo"
   },
   "engineSignIn": {
     "title": "Inicio de sesión en motores de código",
@@ -9465,6 +9473,10 @@
     "updatePlan": {
       "present": "Actualizando el plan",
       "past": "Actualizó el plan"
+    },
+    "forgetMemory": {
+      "present": "Olvidando un recuerdo",
+      "past": "Recuerdo olvidado"
     }
   },
   "orgDeletion": {

@@ -165,7 +165,7 @@ function redactValue(value: unknown, key = ''): { value: unknown; redacted: bool
   return { value, redacted: false };
 }
 
-function parseArgs(args: string): unknown {
+export function parseArgs(args: string): unknown {
   try {
     return JSON.parse(args);
   } catch {

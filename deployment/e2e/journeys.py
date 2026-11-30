@@ -141,6 +141,8 @@ SUPPORT: dict[str, tuple[str, ...]] = {
     "plan": ("assistant.agent", "agent.quick"),
     # R49-PLAN (ADR-MEM-01 D7): a memory kept for one conversation, on the loop paths whose runs the person starts.
     "memory.session": ("assistant.agent", "agent.quick", "assistant.mode"),
+    # ADR-MEM-04: "forget that" asks its person on a card; denied it keeps the memory, allowed it forgets it for good.
+    "memory.forget": ("assistant.agent", "agent.quick"),
     "memory": ("assistant.agent", "agent.quick", "agent.deep", "job.opencode", "job.codex", "job.claude_code",
                "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen", "job.acp-dsh", "surface.mcp",
                "surface.slack", "assistant.mode"),
@@ -217,6 +219,7 @@ TURNS: dict[str, tuple[str, ...]] = {
     "toolset": ("toolset",),
     "memory": ("memory",),
     "memory_session": ("memory.session",),
+    "memory_forget": ("memory.forget",),
     "plan": ("plan",),
     "steer": ("steering",),
     "erase": ("erasure",),
@@ -228,7 +231,7 @@ TURNS: dict[str, tuple[str, ...]] = {
 }
 # A turn that counts what a server was asked runs alone in its group: every journey lists the same scripted SaaS. The
 # sandbox turn restarts Node and pauses the broker, which no other journey may see.
-ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "hub", "find_read"})
+ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "memory_forget", "hub", "find_read"})
 # R44SMALL-FU-4: MR-16's journey lowers the per-input cap for the services (a restart of Node, the worker and the query
 # service), which no other journey may see.
 ALONE_CELLS = frozenset({("attach", "job.opencode", "seeded")})
@@ -2736,6 +2739,57 @@ def memory_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     return [(f, ok, detail) for f in features]
 
 
+def memory_forget_turn(ctx: Ctx, features: list[str]) -> list[Line]:
+    """ADR-MEM-04: a kept memory the run's model asks to forget is asked about on a card every time. Denied, it stays;
+    allowed, it is gone from the person's memories, and the same fact said again waits for their review instead of
+    being kept at once (its tombstone). Alone in its group (every run of the person recalls their memories); the
+    memories are deleted after."""
+    word = canary(ctx.notes["journey"], "memoryforget")
+    item = {"content": f"The person's badge number is {word}.", "kind": "fact", "scope": "user"}
+    kept = run_turn(ctx, script(ctx, [f"tool remember {json.dumps({'memories': [item]})}"], f"kept-{ctx.marker}"))
+    found: list[Json] = []
+
+    def listed() -> list[Json]:
+        return [m for m in (ctx.api.ok("GET", MEMORIES) or {}).get("memories") or [] if word in json.dumps(m)]
+
+    def settled() -> bool:
+        found[:] = listed()
+        return any(m.get("status") == "accepted" for m in found)
+
+    try:
+        sh.wait_until(settled, timeout=60, what="the memory to be kept", every=2)
+    except StackError:
+        pass
+    memory_id = next((str(m.get("memoryId")) for m in found if m.get("status") == "accepted"), "")
+    forget = [f"tool forget_memory {json.dumps({'memory_id': memory_id})}"]
+    denied = run_turn(ctx, script(ctx, forget, f"declined-{ctx.marker}"), decide="denied")
+    after_deny = [m.get("memoryId") for m in listed()]
+    allowed = run_turn(ctx, script(ctx, forget, f"forgot-{ctx.marker}"), decide="approved")
+    after_allow = [m.get("memoryId") for m in listed()]
+    again = run_turn(ctx, script(ctx, [f"tool remember {json.dumps({'memories': [item]})}"], f"again-{ctx.marker}"))
+    statuses: list[str] = []
+
+    def restated() -> bool:
+        statuses[:] = [str(m.get("status")) for m in listed()]
+        return bool(statuses) and "pending" not in statuses
+
+    try:
+        sh.wait_until(restated, timeout=60, what="the restated memory to settle", every=2)
+    except StackError:
+        pass
+    for m in listed():
+        ctx.api.request("DELETE", f"{MEMORIES}/{m.get('memoryId')}")
+    asked = [c for t in (denied, allowed) for c in cards_of(t) if "forget_memory" in str(c.get("toolName") or "")]
+    ok = (kept.last == "RUN_FINISHED" and bool(memory_id) and len(asked) == 2 and memory_id in after_deny
+          and memory_id not in after_allow and allowed.last == "RUN_FINISHED" and again.last == "RUN_FINISHED"
+          and statuses == ["proposed"])
+    detail = (f"kept {memory_id or 'nothing'} (conversation {kept.session} ended {kept.last}); forget cards "
+              f"{len(asked)} (want 2); after Deny it is {'kept' if memory_id in after_deny else 'gone'} (want kept), "
+              f"after Allow {'gone' if memory_id not in after_allow else 'kept'} (want gone, run ended {allowed.last}); "
+              f"said again it is {statuses or 'not stored'} (want ['proposed'], waiting for review)")
+    return [(f, ok, detail) for f in features]
+
+
 def pinned_recall(ctx: Ctx, t: Turn) -> list[str]:
     """The memories Node pinned for the turn's run (``x.pipeshub.memory.recalled``)."""
     memory = ((t.spec(ctx.stack).get("extensions") or {}).get("x.pipeshub") or {}).get("memory") or {}
@@ -3343,6 +3397,7 @@ PROBES: dict[str, Callable[[Ctx, list[str]], list[Line]]] = {
     "toolset": toolset_turn,
     "memory": memory_turn,
     "memory_session": memory_session_turn,
+    "memory_forget": memory_forget_turn,
     "plan": plan_turn,
     "web": web_turn,
     "use": use_turn,

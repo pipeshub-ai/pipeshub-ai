@@ -7275,6 +7275,12 @@
           "delete": "It stops running and its history is deleted. Conversations its runs started are kept."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "A memory about you",
+      "here": "A memory of this conversation",
+      "unknown": "One of your memories",
+      "note": "It won't be used again, or saved again from a mention, unless you keep it."
     }
   },
   "connectCard": {
@@ -8054,7 +8060,8 @@
       "limit": "Too many memories at once. Try again later.",
       "notReviewable": "This memory was already reviewed.",
       "policyInvalid": "Check the memory settings.",
-      "replaceUnknown": "That memory can't be replaced here."
+      "replaceUnknown": "That memory can't be replaced here.",
+      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here."
     },
     "notSaving": "The agent is not saving new memories while durable agent chat is switched off. You can still review, edit and delete what is stored here."
   },
@@ -9182,7 +9189,8 @@
     "titleSiteUpload": "Allow uploads to {{destination}} for this run?",
     "titleSchedule": "Set up a schedule",
     "titleScheduleUpdate": "Change a schedule",
-    "titleScheduleDelete": "Delete a schedule"
+    "titleScheduleDelete": "Delete a schedule",
+    "titleForgetMemory": "Forget a memory"
   },
   "engineSignIn": {
     "title": "Coding engine sign-in",
@@ -9375,6 +9383,10 @@
     "updatePlan": {
       "present": "Updating the plan",
       "past": "Updated the plan"
+    },
+    "forgetMemory": {
+      "present": "Forgetting a memory",
+      "past": "Forgot a memory"
     }
   },
   "orgDeletion": {

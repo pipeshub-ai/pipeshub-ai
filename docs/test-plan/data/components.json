@@ -1939,6 +1939,8 @@
       ],
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/own-approval.ts",
+        "backend/python/app/harness/memory_asks.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
@@ -1956,6 +1958,8 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
+        "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
@@ -2739,6 +2743,7 @@
       ],
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/schedule-*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/own-approval.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/scheduled-run-admission.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/actor-agent-versions.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/schedules.ts",

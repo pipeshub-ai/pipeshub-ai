@@ -89736,6 +89736,29 @@ paths:
         '404': { description: The caller's user was not found }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/memories/{memoryId}:
+    get:
+      tags: [Agent Harness Memory]
+      summary: Read one of the caller's memories
+      operationId: getOwnMemory
+      description: |
+        One memory the caller owns and may read now (ADR-MEM-04 D2: a forget card shows its words to its
+        owner). Anyone else, and a memory the caller may not read now, gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [user:read]
+      parameters:
+        - { name: memoryId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        '401': { description: Not authenticated }
+        '403': { description: The token lacks user:read }
+        '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not the caller's, or not visible to the caller now" }
+        '503': { description: Memory is not configured on this deployment }
     patch:
       tags: [Agent Harness Memory]
       summary: Edit one of the caller's memories
@@ -89867,6 +89890,92 @@ paths:
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
         '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
+  /agent-harness/internal/runs/{runId}/memories/{memoryId}/forgettable:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Whether the run may ask its person to forget a memory (forget_memory)
+      operationId: internalAgentHarnessForgettableMemory
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-04 D1). Asked before a
+        `forget_memory` card, so a call that cannot succeed is refused without asking anyone: the memory
+        must be the run's person's own, of the user or session scope, and one the run could be given (in a
+        shared conversation, this conversation's only). Answers its id and scope, never its words.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: memoryId, in: path, required: true, schema: { type: string, maxLength: 256 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: The run may ask about it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memoryId, scope]
+                properties:
+                  memoryId: { type: string }
+                  scope: { type: string, enum: [user, session] }
+        '400': { description: Invalid request }
+        '401': { description: Missing or invalid attempt token }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run may not change memories, or memory is off" }
+        '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: Forgetting is not available on this deployment }
+
+  /agent-harness/internal/runs/{runId}/memories/{memoryId}/forget:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Forget a memory the run's person approved forgetting (forget_memory)
+      operationId: internalAgentHarnessForgetMemory
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-04 D3). Forgets the memory
+        only when the run's journal holds the run's person's own approval of exactly this call (never an
+        approver for them, a held grant or an org rule), and only a memory the run may forget. As the
+        Memories page deletes, the memory is deleted and its fact buried, so a later mention waits for
+        review. A memory already gone answers `forgotten: false, reason: gone`.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: memoryId, in: path, required: true, schema: { type: string, maxLength: 256 } }
+      requestBody:
+        required: true
+        description: The attempt, and the approved call
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, interactionId, callArgsDigest]
+              properties:
+                attemptId: { type: string, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                interactionId: { type: string, maxLength: 256 }
+                callArgsDigest: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+                calledAs: { type: string, maxLength: 256 }
+      responses:
+        '200':
+          description: What became of it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [forgotten]
+                properties:
+                  forgotten: { type: boolean }
+                  reason: { type: string, enum: [gone] }
+        '400': { description: Invalid request }
+        '401': { description: Missing or invalid attempt token }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_FORGET_NOT_APPROVED`, or `HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`" }
+        '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories:
     get:

@@ -7181,6 +7181,12 @@
           "delete": "它將停止執行並刪除其歷史記錄。其執行啟動的對話會保留。"
         }
       }
+    },
+    "forgetMemory": {
+      "about": "關於你的一則記憶",
+      "here": "此對話中的一則記憶",
+      "unknown": "你的一則記憶",
+      "note": "除非你保留它，否則它不會再被使用，也不會因再次提及而被重新儲存。"
     }
   },
   "codeTaskCard": {
@@ -7938,7 +7944,8 @@
       "limit": "同時處理的記憶過多。請稍後再試。",
       "notReviewable": "這則記憶已審核過。",
       "policyInvalid": "請檢查記憶設定。",
-      "replaceUnknown": "此處無法替換該記憶。"
+      "replaceUnknown": "此處無法替換該記憶。",
+      "forgetNotApproved": "這則記憶沒有被忘記：無法確認你對該請求的核准。你可以在這裡刪除它。"
     },
     "notSaving": "持久化代理聊天關閉期間，代理不會儲存新的記憶。你仍可以在此檢視、編輯和刪除已儲存的內容。"
   },
@@ -9066,7 +9073,8 @@
     "titleSiteUpload": "允許本次執行上傳到 {{destination}}？",
     "titleSchedule": "設定排程",
     "titleScheduleUpdate": "變更排程",
-    "titleScheduleDelete": "刪除排程"
+    "titleScheduleDelete": "刪除排程",
+    "titleForgetMemory": "忘記一則記憶"
   },
   "engineSignIn": {
     "title": "程式設計引擎登入",
@@ -9257,6 +9265,10 @@
     "updatePlan": {
       "present": "正在更新計畫",
       "past": "已更新計畫"
+    },
+    "forgetMemory": {
+      "present": "正在忘記一則記憶",
+      "past": "已忘記一則記憶"
     }
   },
   "orgDeletion": {

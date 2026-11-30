@@ -7461,6 +7461,12 @@
           "delete": "Přestane běžet a jeho historie se smaže. Konverzace, které jeho běhy zahájily, zůstanou."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "Vzpomínka o vás",
+      "here": "Vzpomínka z této konverzace",
+      "unknown": "Jedna z vašich vzpomínek",
+      "note": "Pokud si ji neponecháte, už se nepoužije ani se znovu neuloží ze zmínky."
     }
   },
   "codeTaskCard": {
@@ -8188,7 +8194,8 @@
       "limit": "Příliš mnoho vzpomínek najednou. Zkuste to později.",
       "notReviewable": "Tato vzpomínka už byla zkontrolována.",
       "policyInvalid": "Zkontrolujte nastavení paměti.",
-      "replaceUnknown": "Tuto vzpomínku zde nelze nahradit."
+      "replaceUnknown": "Tuto vzpomínku zde nelze nahradit.",
+      "forgetNotApproved": "Tato vzpomínka nebyla zapomenuta: váš souhlas s tímto požadavkem se nepodařilo ověřit. Můžete ji smazat zde."
     },
     "notSaving": "Když je trvalý chat s agentem vypnutý, agent neukládá nové vzpomínky. Uložené vzpomínky můžete i nadále kontrolovat, upravovat a mazat."
   },
@@ -9422,7 +9429,8 @@
     "titleSiteUpload": "Povolit v tomto běhu nahrávání na {{destination}}?",
     "titleSchedule": "Nastavit plán",
     "titleScheduleUpdate": "Změnit plán",
-    "titleScheduleDelete": "Smazat plán"
+    "titleScheduleDelete": "Smazat plán",
+    "titleForgetMemory": "Zapomenout vzpomínku"
   },
   "engineSignIn": {
     "title": "Přihlášení do programovacích enginů",
@@ -9619,6 +9627,10 @@
     "updatePlan": {
       "present": "Aktualizuje plán",
       "past": "Aktualizoval(a) plán"
+    },
+    "forgetMemory": {
+      "present": "Zapomínání vzpomínky",
+      "past": "Vzpomínka zapomenuta"
     }
   },
   "orgDeletion": {
