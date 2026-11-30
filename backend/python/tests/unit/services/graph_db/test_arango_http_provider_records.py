@@ -4370,3 +4370,9 @@ class TestRecordListingIndexHint:
         typed_provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("down"))
         with pytest.raises(GraphQueryError):
             await self._list(typed_provider)
+
+
+def test_the_forced_index_refusal_is_the_servers_error_1577_not_the_user_assert_1593() -> None:
+    """The retry that forgets a dropped index only runs when the code matches the one ArangoDB 3.12 sends for an unusable forced hint; the
+    tests above raise whatever the constant is, so the number is pinned here."""
+    assert ArangoHTTPProvider._FORCED_HINT_REFUSED == 1577

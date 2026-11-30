@@ -7297,8 +7297,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception as e:
             raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
 
-    # ERROR_QUERY_FORCED_INDEX_HINT_UNPOSSIBLE: the statement forces an index the server cannot use (it was dropped or rebuilt).
-    _FORCED_HINT_REFUSED = 1593
+    # ERROR_QUERY_FORCED_INDEX_HINT_UNUSABLE (1577): the statement forces an index the server cannot use (it was dropped or rebuilt).
+    _FORCED_HINT_REFUSED = 1577
     # How long "there is no such index" is believed before the indexes are read again (a provider that starts before the schema).
     _INDEX_MISS_RECHECK_SECONDS = 30.0
 
