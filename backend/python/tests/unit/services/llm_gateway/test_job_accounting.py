@@ -76,15 +76,26 @@ async def _serving(fleet: FleetRedis, successes: int) -> FleetBreaker:
     return breaker
 
 
-async def test_every_chargeable_attempt_of_a_call_is_charged(fleet: FleetRedis, no_sleep: None) -> None:
-    """20 served calls, then three 429 attempts: the first two are charged (20/20 and 20/21 served), the third is not
-    (20/22). The call's error and the run's trace both say 2: the last attempt does not overwrite the earlier ones."""
+async def test_a_stage_job_call_makes_one_attempt(fleet: FleetRedis, no_sleep: None) -> None:
+    """Inside a stage job the requeue is the retry (after the job's backoff): one 429 is one attempt, one send, one charge."""
     await _serving(fleet, 20)
+    wire_model = _Wire(429)
     with llm_job("job-1") as trace, pytest.raises(ProviderUnavailableError) as raised:
+        await LLMGateway(2).invoke(wire_model, "hi", provider=PROVIDER)
+    assert raised.value.charged == 1 and raised.value.chargeable is True and raised.value.requests == 1
+    assert trace.charged == 1 and trace.requests == 1
+    assert trace.pause_fields()["charged"] == 1
+    assert trace.pause_fields()["latency_s"] is not None, "the failed request's latency feeds the backoff"
+
+
+async def test_every_chargeable_attempt_of_a_call_outside_a_job_is_charged(fleet: FleetRedis, no_sleep: None) -> None:
+    """20 served calls, then three 429 attempts: the first two are charged (20/20 and 20/21 served), the third is not
+    (20/22). The call's error says 2: the last attempt does not overwrite the earlier ones. (Outside a stage job the
+    gateway keeps its 3 attempts per call.)"""
+    await _serving(fleet, 20)
+    with pytest.raises(ProviderUnavailableError) as raised:
         await LLMGateway(2).invoke(_Wire(429), "hi", provider=PROVIDER)
     assert raised.value.charged == 2 and raised.value.chargeable is True
-    assert trace.charged == 2
-    assert trace.pause_fields()["charged"] == 2
 
 
 def test_a_pause_adds_every_charged_send_to_the_budget() -> None:
@@ -206,8 +217,9 @@ async def test_each_request_an_sdk_retried_is_settled_and_charged_on_its_own(fle
     assert trace.requests == 3
 
 
-async def test_a_cancelled_attempt_counts_its_failed_sends(fleet: FleetRedis) -> None:
-    """The stage's deadline cuts off a call whose SDK has already sent and been refused: those sends still count."""
+async def test_a_cancelled_attempt_keeps_its_requests_apart_from_the_sends(fleet: FleetRedis) -> None:
+    """Our own code cuts off a call whose SDK has already sent and been refused: the requests are recorded as abandoned, not as
+    sends (the stage's own deadline charges them: test_worker.py)."""
 
     refused = asyncio.Event()
 
@@ -227,7 +239,7 @@ async def test_a_cancelled_attempt_counts_its_failed_sends(fleet: FleetRedis) ->
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-    assert trace.requests == 1
+    assert trace.requests == 0 and trace.abandoned == 1
 
 
 def test_remote_usage_charges_each_key_its_own_share() -> None:
@@ -271,3 +283,95 @@ async def test_a_request_refused_by_the_allowance_leaves_the_charges_of_those_it
     assert raised.value.charged == charged and raised.value.chargeable is True
     assert trace.charged == charged
     assert trace.pause_fields()["charged"] == charged
+
+
+class _Throttled:
+    """A call that comes back 429 without a request ever leaving the process (a limiter in front of the model)."""
+
+    @staticmethod
+    async def call() -> None:
+        err = RuntimeError("rate limit exceeded (429)")
+        err.status_code = 429  # type: ignore[attr-defined]
+        raise err
+
+
+async def test_a_429_that_never_reached_a_hooked_client_is_not_a_send(fleet: FleetRedis, no_sleep: None) -> None:
+    """on an observed client, no request on the wire means the throttle was absorbed before the model."""
+    with llm_job("job-1") as trace, pytest.raises(Exception):  # noqa: B017
+        await LLMGateway(2).call(_Throttled.call, provider=PROVIDER, hooked=True)
+    assert trace.requests == 0, "no wire request, no send"
+
+
+async def test_a_429_from_a_model_with_no_wire_hooks_is_a_send(fleet: FleetRedis, no_sleep: None) -> None:
+    """with no hooks 'nothing on the wire' cannot be told from 'not observed', so a real 429 must count (it was 289
+    requests for one revision when it did not)."""
+    with llm_job("job-1") as trace, pytest.raises(Exception):  # noqa: B017
+        await LLMGateway(2).call(_Throttled.call, provider=PROVIDER)
+    assert trace.requests == 1
+
+
+class _Slow:
+    """A model that answers after a pause (``status``), and counts how many of its requests are in flight at once."""
+
+    def __init__(self, status: int) -> None:
+        self.status, self.active, self.peak, self.requests = status, 0, 0, 0
+
+    async def ainvoke(self, value: object, /, **kwargs: object) -> str:
+        wire._request_hook(httpx.Request("POST", "http://host/v1/chat"))
+        self.active += 1
+        self.requests += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            self.active -= 1
+        wire.note_response(self.status)
+        if self.status >= 400:
+            raise RuntimeError(f"status {self.status}")
+        return "answer"
+
+
+async def test_calls_made_in_parallel_in_one_run_never_put_more_requests_in_flight_than_the_allowance(fleet: FleetRedis) -> None:
+    """three calls gathered in one run, allowance 1, the provider failing: one request goes out, the siblings wait for
+    it and are then refused (it was 4 requests for a cap of 3 before)."""
+    model = _Slow(503)
+    with llm_job("job-1", allowance=1) as trace:
+        results = await asyncio.gather(
+            *[LLMGateway(4).invoke(model, "hi", provider=PROVIDER) for _ in range(3)], return_exceptions=True
+        )
+    assert all(isinstance(r, ProviderUnavailableError) for r in results)
+    assert model.requests == 1 and model.peak == 1 and trace.requests == 1
+
+
+async def test_parallel_calls_whose_first_request_is_served_all_go_on(fleet: FleetRedis) -> None:
+    """The bound serialises requests only while they could use up the allowance: when the first is served the others are sent,
+    one at a time, and none is refused."""
+    model = _Slow(200)
+    with llm_job("job-1", allowance=1) as trace:
+        results = await asyncio.gather(*[LLMGateway(4).invoke(model, "hi", provider=PROVIDER) for _ in range(3)])
+    assert results == ["answer"] * 3 and model.peak == 1 and trace.requests == 0
+
+
+def test_a_probe_outside_the_meter_neither_spends_nor_is_refused() -> None:
+    """``wire.unmetered`` takes the probe out of the job's allowance."""
+    meter = wire.SendMeter(allowance=0)
+    with wire.metered(meter), wire.wire_scope():
+        with pytest.raises(wire.SendAllowanceSpent):
+            wire.admit_request()
+        with wire.unmetered():
+            wire.admit_request()
+
+
+def test_a_model_is_observable_only_when_every_client_carries_the_hook() -> None:
+    """an httpx client the hooks were never installed on is not observed, so its 429s must count."""
+
+    class Wrapper:
+        def __init__(self, client: httpx.AsyncClient) -> None:
+            self.async_client = client
+
+    bare = httpx.AsyncClient()
+    hooked = httpx.AsyncClient()
+    wire.install_wire_hook(hooked)
+    assert wire.is_observable(Wrapper(hooked)) is True
+    assert wire.is_observable(Wrapper(bare)) is False
+    assert wire.is_observable(object()) is False, "no client at all"

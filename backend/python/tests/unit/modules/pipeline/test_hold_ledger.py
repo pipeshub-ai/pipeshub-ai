@@ -396,6 +396,6 @@ async def test_a_job_at_the_charged_cap_waits_while_the_hold_cannot_be_asked(sim
 
     judge = PauseJudge(PauseStore(), clock_ms=sim_clock, limits=PauseLimits(), breaker=DownBreaker())  # type: ignore[arg-type]
     limits = await judge.limits()
-    prior = PauseState(since_ms=0, charged=limits.charged_sends, scope=f"{PK}:{CLS}")
+    prior = PauseState(since_ms=0, charged=limits.sends, scope=f"{PK}:{CLS}")
     with pytest.raises(PauseStoreUnavailable):
         await judge._ask_hold(_job(), prior, PK, CLS, None, 0, {"now_ms": 0, "ledger_now": 0, "limits": limits})
