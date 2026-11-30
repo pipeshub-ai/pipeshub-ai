@@ -1,4 +1,11 @@
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
+import { markSessionEndingActivities } from '../../../libs/utils/session-ended-marker';
+import { SESSION_INVALIDATING_ACTIVITIES } from '../../../libs/utils/userActivities.utils';
+import { afterCommit } from '../../../libs/utils/transaction-follow-up';
+import {
+  ensureSessionClock,
+  sessionNow,
+} from '../../../libs/utils/session-clock';
 import {
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
@@ -63,6 +70,34 @@ UserActivitySchema.index(
   { userId: 1, orgId: 1, isDeleted: 1, activityType: 1, createdAt: -1 },
   { name: 'session_ending_activity_lookup' },
 );
+
+// A session-ending activity is timed by the shared session clock (not this instance's own), because a session has ended when
+// such a time is at or after its start, and the start was stamped by whichever instance signed the person in.
+UserActivitySchema.pre('validate', async function () {
+  if (
+    this.isNew &&
+    this.createdAt === undefined &&
+    (SESSION_INVALIDATING_ACTIVITIES as readonly string[]).includes(
+      this.activityType,
+    )
+  ) {
+    await ensureSessionClock();
+    this.createdAt = new Date(sessionNow());
+  }
+});
+
+// Every write of a session-ending activity (sign-out, password or role change, lock, deletion...) is also recorded
+// where the Python services read it, so they stop honouring the session at once rather than after their cache time.
+// Inside a transaction that happens at its commit: a rolled-back write leaves no record.
+UserActivitySchema.post('save', async function (doc: IUserActivity) {
+  await afterCommit(doc.$session(), () => markSessionEndingActivities([doc]));
+});
+UserActivitySchema.post('insertMany', async function (docs) {
+  const written = docs as unknown as IUserActivity[];
+  await afterCommit(written[0]?.$session(), () =>
+    markSessionEndingActivities(written),
+  );
+});
 
 // 🔹 Ensure Validation Runs on `findOneAndUpdate`
 UserActivitySchema.pre('findOneAndUpdate', function () {
