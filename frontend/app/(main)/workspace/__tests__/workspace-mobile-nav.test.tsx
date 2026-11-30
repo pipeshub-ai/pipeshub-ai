@@ -15,6 +15,7 @@ let pathname = '/workspace/general';
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('../components/durable-default-notice', () => ({ DurableDefaultNotice: () => null }));
+vi.mock('../components/engine-setup-banner', () => ({ EngineSetupBanner: () => null }));
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: unknown) => unknown) => selector({}),
   selectIsAdmin: () => true,

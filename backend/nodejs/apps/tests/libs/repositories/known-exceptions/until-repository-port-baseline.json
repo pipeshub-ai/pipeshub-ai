@@ -3,7 +3,6 @@
     "libs/services/outbox/outbox.dispatcher.ts",
     "modules/artifacts/services/conversation-title.service.ts",
     "modules/authz/loaders/project.loader.ts",
-    "modules/authz/ports/project-access.port.ts",
     "modules/enterprise_search/controller/es_controller.ts",
     "modules/enterprise_search/controller/non-streaming-chat.controller.ts",
     "modules/enterprise_search/services/conversation/conversation-extensions.ts",

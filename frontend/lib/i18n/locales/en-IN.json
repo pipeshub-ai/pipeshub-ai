@@ -91,8 +91,6 @@
       "historyTooLarge": "This conversation is too long to continue. Start a new chat to keep going.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Ask your admin.",
       "engineProfileUntrusted": "This agent's coding engine isn't signed for this deployment, so it can't run here. Ask your admin.",
-      "engineSandboxMissing": "Coding engines need the sandbox add-on, which isn't installed on this deployment. Ask your admin.",
-      "engineRunsOff": "Coding engines aren't set up on this server yet. Ask your admin.",
       "configUnavailable": "Your organisation's settings couldn't be loaded just now, so nothing was started. Send your message again in a moment.",
       "placement": "This agent can't run on this server for your organisation. Ask your admin.",
       "accountMissing": "This agent's model account isn't set up here. Ask your admin to set up a model for this engine under AI Models, then send again.",
@@ -133,7 +131,6 @@
       "sandboxUnavailable": "No sandbox was free to run this task, so nothing was done. Try again in a few minutes; if it keeps happening, ask your admin.",
       "storeUnavailable": "File storage could not be reached for several minutes, so this task stopped. Try again in a few minutes; if it keeps happening, ask your admin.",
       "eventFlood": "The coding engine sent far more updates than a task can, so it was stopped. Send your message again; if it keeps happening, ask your admin.",
-      "gvisorUnavailable": "Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it — install guide: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "The coding engine couldn't reach PipesHub's tools, so this task stopped before it finished. Send your message again; if it keeps happening, ask your admin.",
       "egressVolumeExceeded": "This task moved more data than one task may on this server, so it stopped. Send a smaller request, or ask your admin about the limit.",
       "secretBlocked": "PipesHub blocked a request from this task because it looked like it contained a secret (an API key or access token), so the task stopped. Remove the secret from your message or files and send it again.",
@@ -147,7 +144,8 @@
       "operatorStoppedEgress": "Your admin turned off internet access for coding sandboxes, so this task stopped. Send your message again; the assistant will answer without the coding engine.",
       "imageUntrusted": "This agent's sandbox image isn't signed by a key this server trusts, so nothing was started. Ask your admin.",
       "outOfMemory": "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
-      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory."
+      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
+      "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings."
     },
     "toolFailure": {
       "unavailable": "{{tool}} could not be reached.",
@@ -8144,7 +8142,6 @@
       "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
       "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
       "runsOffAdmin": "Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
-      "runsOffMember": "Coding engines aren't set up on this server yet. Ask your admin.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
         "guide": "install guide",
@@ -8152,7 +8149,66 @@
         "noSyscallFilter": "Coding engines run on gVisor without its own syscall filter — one layer of defence short.",
         "syscallFilterGuide": "how to turn it on"
       },
-      "orgDescription": "The engine Agent-mode chats hand code and file work to when a person has not chosen one."
+      "orgDescription": "The engine Agent-mode chats hand code and file work to when a person has not chosen one.",
+      "setup": {
+        "title": "Engine setup",
+        "count": "{{ok}} of {{total}} ready",
+        "ready": "Coding engines are ready: {{engines}}",
+        "showChecks": "Show checks",
+        "hideChecks": "Hide checks",
+        "recheck": "Re-check",
+        "rechecking": "Checking…",
+        "recheckFailed": "The checks couldn't be run again right now. Try again in a moment.",
+        "state": {
+          "ok": "Passes",
+          "action_needed": "Needs action",
+          "unknown": "Couldn't be checked"
+        },
+        "names": {
+          "engine_sandbox": "Engine sandbox",
+          "engine_runs": "Engine runs",
+          "isolation": "Sandbox isolation",
+          "images": "Engine images",
+          "models": "Model access",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "This server has no engine sandbox.",
+          "engine_runs": "No worker on this server runs coding engines.",
+          "isolation": "The sandbox runtime these engines need isn't installed: {{engines}}.",
+          "images": "Not installed, or not signed for this server: {{engines}}.",
+          "models": "None of your organization's AI models can be used by: {{engines}}.",
+          "labs": "Agent harness is off in Labs."
+        },
+        "unknown": "Couldn't be checked right now. This isn't a failure; Re-check to try again.",
+        "copyCommand": "Copy command",
+        "copied": "Command copied",
+        "copyFailed": "The command couldn't be copied. Select it and copy it yourself.",
+        "addModel": "Add model",
+        "turnOn": "Turn on",
+        "openPage": "Open",
+        "readGuide": "Read the guide",
+        "adminNotReady": "Coding engines aren't set up yet.",
+        "finishSetup": "Finish setup in AI settings",
+        "notSetUpReason": "Not set up yet"
+      },
+      "cards": {
+        "title": "Engines",
+        "ready": "Ready",
+        "needsSetup": "Needs setup",
+        "offForOrg": "Off for your org",
+        "version": "Version {{version}}",
+        "needs": "Needs: {{checks}}",
+        "claudeCodeByo": "Claude Code runs from your own claude binary: its image is built on your server from the binary you bring.",
+        "adminGuide": "Admin guide",
+        "unavailableGroup": "Not available on this server",
+        "unavailableHelp": "These engines have no profile signed for this server, so they can't run here."
+      },
+      "banner": {
+        "notReady": "Coding engines aren't ready yet.",
+        "openChecklist": "Open the setup checklist",
+        "dismiss": "Dismiss"
+      }
     },
     "org": {
       "title": "Organization AI settings",

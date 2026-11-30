@@ -210,7 +210,7 @@ class TestSearchStaysInsideTheAgentsSources:
 
 
 class TestPagination:
-    @pytest.mark.parametrize(("skip_rows", "limits", "afters"), [(0, [10, 10, 10], [None, "rec-09", "rec-19"]), (1000, [20, 10], [None, "rec-19"])],
+    @pytest.mark.parametrize(("skip_rows", "limits", "afters"), [(0, [10, 10, 10], [None, "rec-09", "rec-19"]), (1000, [30], [None])],
                              ids=["page_reads", "large_reads"])
     async def test_a_page_number_reaches_that_page(self, graph: MagicMock, skip_rows: int, limits: list[int], afters: list[str | None]) -> None:
         stub_listing(graph, USER_KEY, {"app-drive": _docs(45)})
@@ -223,7 +223,8 @@ class TestPagination:
         body = json.loads(payload)
         assert [i["name"] for i in body["items"]] == [f"doc {i:02d}" for i in range(20, 30)]
         # The rows before the page are read as many at a time as the backend takes, each read resuming after the one before it; nothing is re-read
-        # from the top.
+        # from the top. A backend that takes large reads (``kh_skip_rows``) reads the last rows before the page with the page, in one read (20 passed over
+        # and the 10 of the page: one read of 30).
         pages = connector_pages(graph)
         assert [p["limit"] for p in pages] == limits
         assert [(p["after"] or {}).get("id") for p in pages] == afters
