@@ -817,6 +817,9 @@ class CollectionRegistry:
             if not _is_collection_missing(e):
                 raise
             self._logger.info("Collection %s already absent", name)
+        # Again once it is gone: an ensure that ran during the delete read the old collection's indexes and may have
+        # recorded them; the replacement must be checked, and any ensure still in flight records nothing.
+        self._indexed.forget(name)
         # A second epoch after the delete returned: a batch that was accepted under the first one while the delete was running
         # (it wrote into the collection being dropped) can no longer confirm. Retried like the first; if it cannot be made, the first
         # reset is still confirmed (the drop did happen) and the error is raised, so the cleanup fails visibly and can be run

@@ -158,6 +158,22 @@ async def test_an_ensure_that_a_reset_overtook_records_nothing() -> None:
     assert reads == 2 and registry.fence_ready("records") and registry._indexed.covers("records", ALL)
 
 
+async def test_an_ensure_during_a_drop_leaves_no_observation_for_the_replacement() -> None:
+    """An ensure that runs while the delete is awaited reads the old collection's indexes and records them; the drop
+    forgets them again once the collection is gone, so the replacement is checked rather than taken as indexed."""
+    store = _Store(indexed=ALL)
+    registry, _ = _registry(store)
+    registry._pins = lambda: AsyncMock()  # type: ignore[method-assign]  # epochs are not what this test is about
+
+    async def delete_collection(name: str) -> None:
+        await registry._ensure_payload_indexes(name)  # a write that missed the existence cache meanwhile
+        assert registry._indexed.covers(name, ALL)  # recorded against the collection being dropped
+
+    store.vdb.delete_collection = AsyncMock(side_effect=delete_collection)
+    await registry._drop("records")
+    assert not registry._indexed.covers("records", ALL)
+
+
 async def test_a_failure_a_reset_overtook_starts_no_backoff() -> None:
     store = _Store()
     store.down = True
