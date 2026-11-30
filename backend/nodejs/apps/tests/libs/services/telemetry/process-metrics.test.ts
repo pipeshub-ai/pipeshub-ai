@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import type { AddressInfo } from 'net';
+import type { EventLoopUtilization, performance } from 'perf_hooks';
 import {
   EVENT_LOOP_UTILIZATION_METRIC,
   createProcessMetricsRegistry,
@@ -23,15 +24,35 @@ function utilization(text: string): number {
 
 describe('process metrics (PERF-E autoscaling signal)', () => {
   it('reports the event loop busy share since the previous scrape', async () => {
-    const registry = createProcessMetricsRegistry();
-    await registry.metrics();
-    busyFor(120);
-    const busy = utilization(await registry.metrics());
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const idle = utilization(await registry.metrics());
-    expect(busy).to.be.greaterThan(0.6);
-    expect(idle).to.be.lessThan(0.5);
-  });
+    // The loop's own counters, scripted: the share is computed from the time the loop was active between two scrapes, so the test does not
+    // depend on how busy the host (or other work in this process) makes a real loop.
+    let active = 0
+    let idle = 0
+    const fake = ((a?: EventLoopUtilization, b?: EventLoopUtilization) => {
+      const at = { idle, active, utilization: 0 }
+      if (!a) return at
+      const base = b ?? { idle: 0, active: 0, utilization: 0 }
+      const dIdle = a.idle - base.idle
+      const dActive = a.active - base.active
+      return { idle: dIdle, active: dActive, utilization: dActive + dIdle === 0 ? 0 : dActive / (dActive + dIdle) }
+    }) as typeof performance.eventLoopUtilization
+    const registry = createProcessMetricsRegistry(fake)
+    await registry.metrics()
+    active += 120
+    const busy = utilization(await registry.metrics())
+    idle += 150
+    const quiet = utilization(await registry.metrics())
+    expect(busy).to.equal(1)
+    expect(quiet).to.equal(0)
+  })
+
+  it('reports a real loop as a share between 0 and 1', async () => {
+    const registry = createProcessMetricsRegistry()
+    await registry.metrics()
+    busyFor(20)
+    const share = utilization(await registry.metrics())
+    expect(share).to.be.within(0, 1)
+  })
 
   it('serves GET /metrics and nothing else', async () => {
     const server = createProcessMetricsServer().listen(0, '127.0.0.1');
