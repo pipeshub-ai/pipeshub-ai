@@ -95,7 +95,7 @@ def note_backoff_wait(seconds: float) -> None:
 # A graph transaction that timed out costs a whole transaction timeout before it fails (120 s by default on Neo4j), and a
 # store that busy stays busy for a while. So a run gets two retries of a timed-out write in all, shared by every write of
 # the run and every attempt of each, and a write that times out after that fails the run at once (stopReason graph_busy):
-# a resync saves the rest, rather than one run spending minutes on every page.
+# a resync tries again, rather than one run spending minutes on every page.
 TIMEOUT_RETRIES_PER_RUN = 2
 
 
