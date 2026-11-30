@@ -140,7 +140,10 @@ jobs:
       # The Electron local-sync tests drive a real file watcher against a real
       # temporary directory, so they are slower than the vitest suite (~45s) and
       # must run one file at a time — see the note on test:electron.
+      # About 1.5 minutes. A test file whose process never exits (a watcher left running) made `node --test` wait
+      # until the 6-hour job limit: fail it in minutes instead.
       - name: Run Electron main-process tests
+        timeout-minutes: 15
         run: |
           cd frontend
           npm run test:electron
@@ -269,8 +272,11 @@ jobs:
         id: changes
         run: |
           MERGE_BASE=$(git merge-base origin/main HEAD)
-          CHANGED_FILES=$(git diff --diff-filter=d --name-only "$MERGE_BASE" -- \
+          # Deletions count: a PR that deletes an installer script must fail the parse check, not skip it.
+          CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
+            'install.sh' \
+            'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
             'deployment/process_monitor.sh' \
             '.github/workflows/main.yml' || true)
@@ -302,6 +308,16 @@ jobs:
       - name: Installer unit tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_test.sh
+
+      # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
+      # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
+      # before it printed anything: parse the scripts that promise 3.2 with 3.2 itself.
+      - name: Installer parses under bash 3.2
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          docker run --rm --network none -v "$PWD:/w:ro" -w /w \
+            bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
 
       - name: Installer sandbox-plane tests
         if: steps.changes.outputs.changed == 'true'
