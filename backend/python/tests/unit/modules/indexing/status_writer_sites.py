@@ -77,6 +77,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("migrations/file_type_requeue/migration.py", "_walk_connector", "transition_unsupported"): STATUS_VAR,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
     ("modules/pipeline/duplicates.py", "release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/owed_repair.py", "_mark", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/state.py", "GraphHeadlineStatusWriter.set_headline", "compare_and_set_record_fields"): STATUS_VAR,
     ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator.index", "batch_update_nodes"): SINK_END,
     ("services/graph_db/arango/arango_http_provider.py", "ArangoHTTPProvider.reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
