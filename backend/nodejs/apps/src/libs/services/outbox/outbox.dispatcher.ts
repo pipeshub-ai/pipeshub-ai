@@ -1,4 +1,9 @@
-import { spawnDetached } from '../../context/orgContext';
+import {
+  forOrg,
+  orgContextStorage,
+  spawnDetached,
+} from '../../context/orgContext';
+import { signEnabled } from '../../context/envelope';
 import { Logger } from '../logger.service';
 import { IMessageProducer, StreamMessage } from '../../types/messaging.types';
 import { getOutboxRepository } from '../../repositories/outbox';
@@ -52,6 +57,39 @@ const CANDIDATE_BATCH = 20;
  * a scan of an enormous backlog.
  */
 const MAX_CANDIDATE_SCAN = 500;
+
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+
+/**
+ * With `ENVELOPE_SIGN` on, the stored event as an object and the org to sign it under: the top-level `payload.orgId`
+ * of its `{eventType, payload}` envelope, and nothing else (an `orgId` nested deeper is data about something else, and
+ * the ordering key is not the event). The producer signs only an object published with an org bound, and a consumer
+ * that enforces the envelope drops anything unsigned, so an event stored as text would never arrive there. The outbox
+ * row id becomes the event id, so a row published again (the broker took it, the mark did not land) is recognised.
+ * Null when signing is off or the event names no org: it is sent as stored, as before.
+ */
+function signedValueOf(
+  event: OutboxEventRow,
+): { value: Record<string, unknown>; orgId: string } | null {
+  if (!signEnabled()) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(event.value);
+  } catch {
+    return null;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return null;
+  const payload = (value as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  const orgId = (payload as { orgId?: unknown }).orgId;
+  if (typeof orgId !== 'string' || !OBJECT_ID.test(orgId)) return null;
+  return {
+    value: { ...(value as Record<string, unknown>), eventId: event._id },
+    orgId,
+  };
+}
 
 /** The started dispatchers, for {@link kickOutbox}. */
 const started = new Set<OutboxDispatcher>();
@@ -186,9 +224,10 @@ export class OutboxDispatcher {
   }
 
   private async deliver(event: OutboxEventRow): Promise<boolean> {
-    const message: StreamMessage<string> = {
+    const signed = signedValueOf(event);
+    const message: StreamMessage<string | Record<string, unknown>> = {
       key: event.key,
-      value: event.value,
+      value: signed ? signed.value : event.value,
       headers: event.headers,
     };
 
@@ -196,7 +235,14 @@ export class OutboxDispatcher {
       if (!this.producer.isConnected()) {
         await this.producer.connect();
       }
-      await this.producer.publish(event.topic, message);
+      const publish = (): Promise<void> =>
+        this.producer.publish(event.topic, message);
+      // Bound to the event's own org, and to nothing around it, so the producer signs it under that org alone.
+      await (signed
+        ? orgContextStorage.exit(() =>
+            forOrg(signed.orgId, 'outbox-dispatcher', publish),
+          )
+        : publish());
     } catch (error) {
       await this.recordFailure(event, error);
       return false;
