@@ -53,7 +53,7 @@
 #   EN-42 --doctor on an app image without the readiness CLI: says to upgrade, exit 2
 #   EN-43 --doctor when the app could not be asked: its reason, never a credential, exit 2
 #   EN-44 the doctor at the end of --enable-engines never fails it
-#   EN-45 --doctor with the harness off, --doctor with another action, --help
+#   EN-45 --doctor with the harness off, --doctor with another action or a failure before parsing (exit 2), --help
 #   EN-46 the doctor at the end of --upgrade while engines are on
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
@@ -1468,9 +1468,18 @@ eq "with the way to turn both on" "$(doctor_lines)" \
 new_install doctor-combined repo
 cp "$WORK/.env" "$TMP_ROOT/env.before"
 run_install --doctor --upgrade
-lacks "--doctor --upgrade is refused" "$RC" "0"
+eq "--doctor --upgrade is refused as could not check: exit 2, not 1 (not ready)" "$RC" "2"
 contains "with why" "$OUT" "--doctor only checks; run it on its own"
 eq "nothing changed" "$(same_env)$(ups)" "same"
+run_install --doctor --no-such-option
+eq "--doctor with an option the parser refuses exits 2" "$RC" "2"
+RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)
+run_install --doctor
+eq "--doctor with a missing override file exits 2" "$RC" "2"
+contains "naming the file" "$OUT" "missing-override.yml not found"
+run_install --stop
+eq "without --doctor the same failure still exits 1" "$RC" "1"
+RUN_ENV=()
 run_install --help
 contains "--help names --doctor" "$OUT" "--doctor         Check whether coding engines are ready"
 

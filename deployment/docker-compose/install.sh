@@ -102,8 +102,11 @@ success() { printf "${GREEN}  ✔${RESET} %s\n" "$*"; }
 warn()    { printf "${YELLOW}  !${RESET} %s\n" "$*"; }
 error()   { printf "${RED}  ✖${RESET} %s\n" "$*" >&2; }
 header()  { printf "\n${BOLD}${CYAN}%s${RESET}\n${DIM}" "$*"; printf '─%.0s' {1..60}; printf "${RESET}\n"; }
-# --doctor exits 2 when it could not check (Docker not answering, no install here), never 1, which means "not ready".
+# --doctor exits 2 when it could not check (Docker not answering, no install here, an option it refuses), never 1,
+# which means "not ready". Read from the arguments before anything can die: the override check and the parser come
+# before the parsed flag is known.
 DIE_STATUS=1
+for _arg in "$@"; do [[ "$_arg" != --doctor ]] || DIE_STATUS=2; done
 die()     { error "$*"; exit "$DIE_STATUS"; }
 
 # ── constants ─────────────────────────────────────────────────────────────────
@@ -318,7 +321,6 @@ if $FLAG_DOCTOR; then
             FLAG_ENABLE_ENGINES FLAG_DISABLE_ENGINES FLAG_BUILD FLAG_INSTALL_GVISOR; do
     [[ "${!_f}" == false ]] || die "--doctor only checks; run it on its own (./install.sh --doctor)."
   done
-  DIE_STATUS=2
 fi
 
 if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_STOP; then
