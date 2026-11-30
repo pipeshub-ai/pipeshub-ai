@@ -25955,7 +25955,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
                         LET org_target_doc = DOCUMENT(target_id)
-                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
+                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
                         FOR group_target_perm IN permission
                             FILTER group_target_perm._from == user_group_perm._to
                             AND group_target_perm._to == target_id
@@ -25983,7 +25983,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
                         LET org_target_doc = DOCUMENT(target_id)
-                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
+                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
                         FOR role_target_perm IN permission
                             FILTER role_target_perm._from == user_role_perm._to
                             AND role_target_perm._to == target_id
@@ -26136,7 +26136,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
                         LET org_target_doc = DOCUMENT(target_id)
-                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
+                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
                         FOR group_target_perm IN permission
                             FILTER group_target_perm._from == user_group_perm._to
                             AND group_target_perm._to == target_id
@@ -26164,7 +26164,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
                         LET org_target_doc = DOCUMENT(target_id)
-                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
+                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
                         FOR role_target_perm IN permission
                             FILTER role_target_perm._from == user_role_perm._to
                             AND role_target_perm._to == target_id
@@ -27943,7 +27943,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR group, userEdge IN 1..1 ANY p.from {permission}
                 FILTER userEdge.type == "USER"
                 FILTER IS_SAME_COLLECTION("{groups}", group) OR IS_SAME_COLLECTION("{roles}", group)
-                FILTER (@org_id != null AND (group.orgId == @org_id OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @org_id)))
+                FILTER {aql_group_or_role_of_org("group", "@org_id")}
                 FOR rg, groupEdge IN 1..1 ANY group._id {permission}
                     FILTER groupEdge.type == "GROUP" OR groupEdge.type == "ROLE"
                     FILTER IS_SAME_COLLECTION("{record_groups}", rg)

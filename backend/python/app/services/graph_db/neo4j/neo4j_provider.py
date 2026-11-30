@@ -9391,55 +9391,55 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         # Each aggregating CALL returns exactly one row, so a user with no apps
         # or no record groups still yields a row (and is not mistaken for missing).
-        query = """
-        MATCH (u:User {userId: $user_id})
+        query = f"""
+        MATCH (u:User {{userId: $user_id}})
         WITH u LIMIT 1
 
         // The user everywhere, plus each source account they authenticated a
         // connector as, counted for that connector only (get_accessible_containers).
         OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(source_account:User)
-        WITH u, [{user: u, connectorId: null}] +
-                [p IN collect({user: source_account, connectorId: linked.connectorId})
+        WITH u, [{{user: u, connectorId: null}}] +
+                [p IN collect({{user: source_account, connectorId: linked.connectorId}})
                    WHERE p.user IS NOT NULL] AS principals
 
-        CALL {
+        CALL {{
             WITH u, principals
-            CALL {
+            CALL {{
                 WITH u
                 MATCH (u)-[:USER_APP_RELATION]->(app:App)
                 WHERE u.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
                 WITH u
-                MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app:App)
+                MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(team:Teams)-[:USER_APP_RELATION]->(app:App)
                 // Only a team of the request's organization counts, and an app stamped with it or unstamped and linked to it alone
                 WHERE team.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
                 WITH u
-                MATCH (u)-[kbp:PERMISSION {type: 'USER'}]->(app:App {type: $kb_type})
+                MATCH (u)-[kbp:PERMISSION {{type: 'USER'}}]->(app:App {{type: $kb_type}})
                 WHERE app.orgId = $org_id AND __KB_EDGE_OK__
                 RETURN app
                 UNION
                 WITH u
-                MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:PERMISSION {type: 'TEAM'}]->(app:App {type: $kb_type})
+                MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(team:Teams)-[:PERMISSION {{type: 'TEAM'}}]->(app:App {{type: $kb_type}})
                 WHERE app.orgId = $org_id AND team.orgId = $org_id
                 RETURN app
                 UNION
                 WITH u, principals
                 UNWIND principals AS principal
-                MATCH (app:App {id: principal.connectorId})
+                MATCH (app:App {{id: principal.connectorId}})
                 WHERE u.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
-            }
+            }}
             WITH app
             // A hidden KB (a project's linked collection) is reachable only
             // when the caller names it, as in get_accessible_containers.
             WHERE ((size($source_ids) = 0 AND coalesce(app.isHidden, false) = false)
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
-            RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
-        }
+            RETURN collect(app {{.id, .name, .type, .permissionModel}}) AS apps
+        }}
 
         WITH u, principals, apps,
              [a IN apps
@@ -9447,13 +9447,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 AND coalesce(a.permissionModel, '') <> $app_level
               | a.id] AS record_level_app_ids
 
-        CALL {
+        CALL {{
             WITH u, principals, record_level_app_ids
-            CALL {
+            CALL {{
                 WITH principals, record_level_app_ids
                 UNWIND principals AS principal
                 WITH principal.user AS pu, principal.connectorId AS linked_connector, record_level_app_ids
-                MATCH (pu)-[:PERMISSION {type: 'USER'}]->(rg:RecordGroup)
+                MATCH (pu)-[:PERMISSION {{type: 'USER'}}]->(rg:RecordGroup)
                 WHERE (linked_connector IS NULL OR rg.connectorId = linked_connector)
                   AND rg.orgId = $org_id
                   AND coalesce(rg.isDeleted, false) = false
@@ -9463,8 +9463,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principals, record_level_app_ids
                 UNWIND principals AS principal
                 WITH principal.user AS pu, principal.connectorId AS linked_connector, record_level_app_ids
-                MATCH (pu)-[:PERMISSION {type: 'USER'}]->(grp)
-                WHERE (grp:Group OR grp:Role) AND (grp.orgId = $org_id OR (coalesce(grp.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: grp.connectorId}) WHERE kh_pa.orgId = $org_id }))
+                MATCH (pu)-[:PERMISSION {{type: 'USER'}}]->(grp)
+                WHERE (grp:Group OR grp:Role) AND {cypher_group_or_role_of_org("grp", "$org_id")}
                 MATCH (grp)-[:PERMISSION]->(rg:RecordGroup)
                 WHERE (linked_connector IS NULL OR rg.connectorId = linked_connector)
                   AND rg.orgId = $org_id
@@ -9474,8 +9474,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UNION
                 // An ORG grant reaches every member, so a linked account adds nothing.
                 WITH u, record_level_app_ids
-                MATCH (u)-[:BELONGS_TO {entityType: 'ORGANIZATION'}]->(org)
-                MATCH (org)-[:PERMISSION {type: 'ORG'}]->(rg:RecordGroup)
+                MATCH (u)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(org)
+                MATCH (org)-[:PERMISSION {{type: 'ORG'}}]->(rg:RecordGroup)
                 WHERE rg.orgId = $org_id
                   AND coalesce(rg.isDeleted, false) = false
                   AND rg.connectorId IN record_level_app_ids
@@ -9484,17 +9484,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principals, record_level_app_ids
                 UNWIND principals AS principal
                 WITH principal.user AS pu, principal.connectorId AS linked_connector, record_level_app_ids
-                MATCH (pu)-[:PERMISSION {type: 'USER'}]->(team:Teams)
+                MATCH (pu)-[:PERMISSION {{type: 'USER'}}]->(team:Teams)
                 WHERE team.orgId = $org_id
-                MATCH (team)-[:PERMISSION {type: 'TEAM'}]->(rg:RecordGroup)
+                MATCH (team)-[:PERMISSION {{type: 'TEAM'}}]->(rg:RecordGroup)
                 WHERE (linked_connector IS NULL OR rg.connectorId = linked_connector)
                   AND rg.orgId = $org_id
                   AND coalesce(rg.isDeleted, false) = false
                   AND rg.connectorId IN record_level_app_ids
                 RETURN rg
-            }
+            }}
             RETURN collect(rg) AS seed_rgs
-        }
+        }}
 
         // Records also inherit into record groups, so the walk is kept to
         // record-group nodes; otherwise it continues through every record
@@ -9506,7 +9506,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // (VarLengthExpand(Into)), three times the cost. The whole-path
         // predicate still requires child to be a RecordGroup, and keeps the
         // walk inside the seed's connector (a null connectorId matches none).
-        CALL {
+        CALL {{
             WITH seed_rgs, record_level_app_ids
             UNWIND seed_rgs AS seed
             WITH seed, record_level_app_ids
@@ -9518,13 +9518,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               AND coalesce(child.isDeleted, false) = false
               AND child.connectorId IN record_level_app_ids
             RETURN collect(DISTINCT child.id) AS nested_rg_ids
-        }
+        }}
 
-        CALL {
+        CALL {{
             WITH seed_rgs, nested_rg_ids
             UNWIND [rg IN seed_rgs | rg.id] + nested_rg_ids AS rg_id
             RETURN collect(DISTINCT rg_id) AS record_group_ids
-        }
+        }}
 
         RETURN u.id AS user_key, apps, record_group_ids
         """.replace("__INHERIT_DEPTH__", str(CONTAINER_INHERIT_MAX_DEPTH)).replace(
@@ -14061,9 +14061,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Build comprehensive access query
             # Check all access paths: direct, group, record group, nested record groups, org, KB.
             # Domain, "anyone" and link shares grant no access, so none is read here.
-            access_query = """
-            MATCH (caller:User {id: $user_key})
-            MATCH (rec:Record {id: $record_id})
+            access_query = f"""
+            MATCH (caller:User {{id: $user_key}})
+            MATCH (rec:Record {{id: $record_id}})
             WHERE rec.origin <> "CONNECTOR" OR rec.connectorId IN $user_apps_ids
 
             // Principals: the user, plus the source account the user authenticated this record's
@@ -14079,102 +14079,102 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             // of rows) to find this one record.
             OPTIONAL MATCH kh_up = (rec)-[:INHERIT_PERMISSIONS*1..5]->(kh_anc:RecordGroup)
             WITH caller, rec, source_accounts,
-                 [a IN collect(DISTINCT {node: kh_anc, depth: length(kh_up)}) WHERE a.node IS NOT NULL] AS kh_ancestors
+                 [a IN collect(DISTINCT {{node: kh_anc, depth: length(kh_up)}}) WHERE a.node IS NOT NULL] AS kh_ancestors
             WITH caller, rec, source_accounts, kh_ancestors,
                  [(rec)-[:BELONGS_TO]->(kh_kb:App) WHERE kh_kb.type = "KB" AND rec.connectorName = $kb_connector_name | kh_kb] AS kh_kbs
             UNWIND [caller] + source_accounts AS u
 
             // Direct access
-            OPTIONAL MATCH (u)-[directPerm:PERMISSION {type: "USER"}]->(rec)
+            OPTIONAL MATCH (u)-[directPerm:PERMISSION {{type: "USER"}}]->(rec)
             WITH u, rec, kh_ancestors, kh_kbs,
-                 [x IN COLLECT({type: "DIRECT", source: u, role: directPerm.role}) WHERE x.role IS NOT NULL] AS directAccess
+                 [x IN COLLECT({{type: "DIRECT", source: u, role: directPerm.role}}) WHERE x.role IS NOT NULL] AS directAccess
 
             // Group/Role access: User -> Group or Role -> Record
-            OPTIONAL MATCH (u)-[userGroupPerm:PERMISSION {type: "USER"}]->(g)-[groupRecPerm:PERMISSION]->(rec)
-            WHERE (g:Group OR g:Role) AND (g.orgId = $org_id OR (coalesce(g.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g.connectorId}) WHERE kh_pa.orgId = $org_id }))
+            OPTIONAL MATCH (u)-[userGroupPerm:PERMISSION {{type: "USER"}}]->(g)-[groupRecPerm:PERMISSION]->(rec)
+            WHERE (g:Group OR g:Role) AND {cypher_group_or_role_of_org("g", "$org_id")}
             WITH u, rec, kh_ancestors, kh_kbs, directAccess,
-                 [x IN COLLECT({type: "GROUP", source: g, role: groupRecPerm.role}) WHERE x.role IS NOT NULL] AS groupAccess
+                 [x IN COLLECT({{type: "GROUP", source: g, role: groupRecPerm.role}}) WHERE x.role IS NOT NULL] AS groupAccess
 
             // The record-group paths start at the ancestor the group holds the grant on
             // and only probe the principal's membership: a principal's own PERMISSION
             // edges can number tens of thousands, the groups granted on one node are few.
 
             // Record Group access: User -> Group or Role -> RecordGroup <- Record (INHERIT_PERMISSIONS)
-            CALL (u, kh_ancestors) {
+            CALL (u, kh_ancestors) {{
                 UNWIND [a IN kh_ancestors WHERE a.depth = 1 | a.node] AS rg
                 MATCH (g2)-[groupRgPerm:PERMISSION]->(rg)
-                WHERE (g2:Group OR g2:Role) AND (g2.orgId = $org_id OR (coalesce(g2.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g2.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupRgPerm.type IN ["GROUP", "ROLE"]
-                  AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g2) }
-                RETURN [x IN COLLECT({type: "RECORD_GROUP", source: rg, role: groupRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS recordGroupAccess
-            }
+                WHERE (g2:Group OR g2:Role) AND {cypher_group_or_role_of_org("g2", "$org_id")} AND groupRgPerm.type IN ["GROUP", "ROLE"]
+                  AND EXISTS {{ (u)-[:PERMISSION {{type: "USER"}}]->(g2) }}
+                RETURN [x IN COLLECT({{type: "RECORD_GROUP", source: rg, role: groupRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS recordGroupAccess
+            }}
 
             // Nested Record Group access: User -> Group or Role -> RecordGroup -> (nested RGs 2-5 levels) -> Record
-            CALL (u, kh_ancestors) {
+            CALL (u, kh_ancestors) {{
                 UNWIND [a IN kh_ancestors WHERE a.depth >= 2 | a.node] AS parentRg
                 MATCH (g3)-[groupParentRgPerm:PERMISSION]->(parentRg)
-                WHERE (g3:Group OR g3:Role) AND (g3.orgId = $org_id OR (coalesce(g3.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g3.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupParentRgPerm.type IN ["GROUP", "ROLE"]
-                  AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g3) }
-                RETURN [x IN COLLECT(DISTINCT {type: "NESTED_RECORD_GROUP", source: parentRg, role: groupParentRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS nestedRgAccess
-            }
+                WHERE (g3:Group OR g3:Role) AND {cypher_group_or_role_of_org("g3", "$org_id")} AND groupParentRgPerm.type IN ["GROUP", "ROLE"]
+                  AND EXISTS {{ (u)-[:PERMISSION {{type: "USER"}}]->(g3) }}
+                RETURN [x IN COLLECT(DISTINCT {{type: "NESTED_RECORD_GROUP", source: parentRg, role: groupParentRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS nestedRgAccess
+            }}
 
             // Direct User to Record Group access (with nested support)
-            CALL (u, kh_ancestors) {
+            CALL (u, kh_ancestors) {{
                 UNWIND [a IN kh_ancestors | a.node] AS rg2
-                MATCH (u)-[userRgPerm:PERMISSION {type: "USER"}]->(rg2)
-                RETURN [x IN COLLECT(DISTINCT {type: "DIRECT_USER_RECORD_GROUP", source: rg2, role: userRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS directUserRgAccess
-            }
+                MATCH (u)-[userRgPerm:PERMISSION {{type: "USER"}}]->(rg2)
+                RETURN [x IN COLLECT(DISTINCT {{type: "DIRECT_USER_RECORD_GROUP", source: rg2, role: userRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS directUserRgAccess
+            }}
 
             // Inherited RecordGroup permission: Record -> RecordGroup hierarchy (OUTBOUND), then User -> RecordGroup
             // Traverse UP from record to find RecordGroups in hierarchy, then check if user has direct permission
             OPTIONAL MATCH (rec)-[:INHERIT_PERMISSIONS*0..5]->(inheritedRg:RecordGroup)
-            OPTIONAL MATCH (u)-[inheritedRgPerm:PERMISSION {type: "USER"}]->(inheritedRg)
+            OPTIONAL MATCH (u)-[inheritedRgPerm:PERMISSION {{type: "USER"}}]->(inheritedRg)
             WITH u, rec, kh_ancestors, kh_kbs, directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess,
-                 [x IN COLLECT({type: "INHERITED_RECORD_GROUP", source: inheritedRg, role: inheritedRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS inheritedRgAccess
+                 [x IN COLLECT({{type: "INHERITED_RECORD_GROUP", source: inheritedRg, role: inheritedRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS inheritedRgAccess
 
             // Group/Role Inherited RecordGroup permission: Record -> RecordGroup hierarchy (OUTBOUND), then User -> Group or Role -> RecordGroup
-            CALL (u, kh_ancestors) {
+            CALL (u, kh_ancestors) {{
                 UNWIND [a IN kh_ancestors WHERE a.depth >= 2 | a.node] AS inheritedRg2
                 MATCH (g4)-[groupInheritedRgPerm:PERMISSION]->(inheritedRg2)
-                WHERE (g4:Group OR g4:Role) AND (g4.orgId = $org_id OR (coalesce(g4.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g4.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupInheritedRgPerm.type IN ["GROUP", "ROLE"]
-                  AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g4) }
-                RETURN [x IN COLLECT({type: "GROUP_INHERITED_RECORD_GROUP", source: inheritedRg2, role: groupInheritedRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS groupInheritedRgAccess
-            }
+                WHERE (g4:Group OR g4:Role) AND {cypher_group_or_role_of_org("g4", "$org_id")} AND groupInheritedRgPerm.type IN ["GROUP", "ROLE"]
+                  AND EXISTS {{ (u)-[:PERMISSION {{type: "USER"}}]->(g4) }}
+                RETURN [x IN COLLECT({{type: "GROUP_INHERITED_RECORD_GROUP", source: inheritedRg2, role: groupInheritedRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS groupInheritedRgAccess
+            }}
 
             // Organization access: User -> Organization -> Record
-            OPTIONAL MATCH (u)-[:BELONGS_TO]->(org:Organization {id: $org_id})-[orgRecPerm:PERMISSION]->(rec5:Record {id: $record_id})
+            OPTIONAL MATCH (u)-[:BELONGS_TO]->(org:Organization {{id: $org_id}})-[orgRecPerm:PERMISSION]->(rec5:Record {{id: $record_id}})
             WHERE orgRecPerm.type IN $org_share_types
               AND (rec5.origin <> "CONNECTOR" OR rec5.connectorId IN $user_apps_ids)
             WITH u, rec, kh_ancestors, kh_kbs, directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess, inheritedRgAccess, groupInheritedRgAccess,
-                 [x IN COLLECT({type: "ORGANIZATION", source: org, role: orgRecPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS orgAccess
+                 [x IN COLLECT({{type: "ORGANIZATION", source: org, role: orgRecPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS orgAccess
 
             // Organization Record Group access: User -> Organization -> RecordGroup -> Record
-            CALL (u, kh_ancestors) {
+            CALL (u, kh_ancestors) {{
                 UNWIND [a IN kh_ancestors WHERE a.depth <= 2 | a.node] AS rg3
-                MATCH (u)-[belongsTo:BELONGS_TO {entityType: "ORGANIZATION"}]->(org2:Organization {id: $org_id})-[orgRgPerm:PERMISSION {type: "ORG"}]->(rg3)
-                RETURN [x IN COLLECT(DISTINCT {type: "ORG_RECORD_GROUP", source: rg3, role: orgRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS orgRgAccess
-            }
+                MATCH (u)-[belongsTo:BELONGS_TO {{entityType: "ORGANIZATION"}}]->(org2:Organization {{id: $org_id}})-[orgRgPerm:PERMISSION {{type: "ORG"}}]->(rg3)
+                RETURN [x IN COLLECT(DISTINCT {{type: "ORG_RECORD_GROUP", source: rg3, role: orgRgPerm.role}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS orgRgAccess
+            }}
 
             // Knowledge Base access: KB is now an App node (type = "KB")
-            CALL (u, kh_kbs) {
+            CALL (u, kh_kbs) {{
                 UNWIND kh_kbs AS kb
-                MATCH (u)-[kbPerm:PERMISSION {type: "USER"}]->(kb)
+                MATCH (u)-[kbPerm:PERMISSION {{type: "USER"}}]->(kb)
                 WHERE kb.orgId = $org_id AND __KB_EDGE_OK__
-                RETURN [x IN COLLECT({type: "KNOWLEDGE_BASE", source: kb, role: kbPerm.role, folder: null}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS kbDirectAccess
-            }
+                RETURN [x IN COLLECT({{type: "KNOWLEDGE_BASE", source: kb, role: kbPerm.role, folder: null}}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS kbDirectAccess
+            }}
 
             // KB Team access: Only for KB records, not connector records
-            CALL (u, kh_kbs) {
+            CALL (u, kh_kbs) {{
                 UNWIND kh_kbs AS kb2
-                MATCH (team:Teams)-[team_grant:PERMISSION {type: "TEAM"}]->(kb2)
+                MATCH (team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb2)
                 WHERE team.orgId = $org_id
-                MATCH (u)-[team_member:PERMISSION {type: "USER"}]->(team)
-                RETURN [x IN COLLECT({
+                MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team)
+                RETURN [x IN COLLECT({{
                      type: "KNOWLEDGE_BASE_TEAM",
                      source: kb2,
                      role: __TEAM_GRANT_ROLE__,
                      folder: null
-                 }) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS kbTeamAccess
-            }
+                 }}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS kbTeamAccess
+            }}
 
             // For KB records, collect KB RecordGroup source IDs to deduplicate generic RG access paths
             WITH directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess, inheritedRgAccess, groupInheritedRgAccess, orgAccess, orgRgAccess, kbDirectAccess, kbTeamAccess,
@@ -22008,21 +22008,21 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """The viewer's holders, ``[holder, the one connector its grants count in, or None for any]``, and (``with_ids``) the first
         ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on."""
         rows = await self.client.execute_query(
-            """
-            MATCH (u:User {id: $user_key})
-            OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(kh_b:Group|Role|Teams)
-            WHERE ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
+            f"""
+            MATCH (u:User {{id: $user_key}})
+            OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
+            WHERE {cypher_principal_of_org("kh_b", "u.orgId")}
             WITH u, collect(DISTINCT kh_b.id) AS kh_badges
             OPTIONAL MATCH (u)-[:BELONGS_TO]->(kh_org:Organization)
             WITH u, kh_badges, collect(DISTINCT kh_org.id) AS kh_orgs
-            CALL (u) {
+            CALL (u) {{
                 OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User)
                 OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_lb)
                 WHERE (kh_lb:Group OR kh_lb:Role OR kh_lb:Teams) AND kh_e.type = 'USER'
-                  AND ((kh_lb:Teams AND kh_lb.orgId = u.orgId) OR ((kh_lb:Group OR kh_lb:Role) AND (kh_lb.orgId = u.orgId OR (coalesce(kh_lb.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_lb.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
+                  AND {cypher_principal_of_org("kh_lb", "u.orgId")}
                 RETURN collect(DISTINCT [kh_link.connectorId, kh_src.id])
                        + collect(DISTINCT [kh_link.connectorId, kh_lb.id]) AS kh_linked
-            }
+            }}
             RETURN u.id AS user, kh_badges AS badges, kh_orgs AS orgs, kh_linked AS linked
             """,
             parameters={"user_key": user_key}, txn_id=transaction, plain=True,
@@ -22083,21 +22083,21 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         organizations, its groups, roles and teams of any connector, and the source
         account authenticated for this connector with its own."""
         rows = await self.client.execute_query(
-            """
-            MATCH (u:User {id: $user_key})
-            OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(kh_b:Group|Role|Teams)
-            WHERE ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
+            f"""
+            MATCH (u:User {{id: $user_key}})
+            OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
+            WHERE {cypher_principal_of_org("kh_b", "u.orgId")}
             WITH u, collect(DISTINCT kh_b.id) AS kh_badges
             OPTIONAL MATCH (u)-[:BELONGS_TO]->(kh_org:Organization)
             WITH u, kh_badges, collect(DISTINCT kh_org.id) AS kh_orgs
-            CALL (u) {
+            CALL (u) {{
                 OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User)
                 WHERE kh_link.connectorId = $connector_id
                 OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_b)
                 WHERE (kh_b:Group OR kh_b:Role OR kh_b:Teams) AND kh_e.type = 'USER'
-                  AND ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
+                  AND {cypher_principal_of_org("kh_b", "u.orgId")}
                 RETURN collect(DISTINCT kh_src.id) + collect(DISTINCT kh_b.id) AS kh_linked
-            }
+            }}
             RETURN [u.id] + kh_badges + kh_orgs + kh_linked AS grantees
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
