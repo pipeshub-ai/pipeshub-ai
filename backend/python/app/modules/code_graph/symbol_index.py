@@ -177,8 +177,14 @@ class KindFlag:
             if key in self:
                 yield key
 
+    # Lookups answered from a candidate that carried its kind, and lookups that had to read the row (a plain key): the second
+    # is the cost item 2 exists to remove, counted so a test can hold it down.
+    answered_by_candidate = 0
+    answered_by_row = 0
+
     def __contains__(self, block: object) -> bool:
         if block.__class__ is Cand:                  # the candidate list carried the kind: no row is read
+            KindFlag.answered_by_candidate += 1
             kind = block.kind
             if self._callable:
                 return kind in CALLABLE_KINDS
@@ -186,6 +192,8 @@ class KindFlag:
                 return False
             if not block.decl:
                 return True
+        else:
+            KindFlag.answered_by_row += 1
         row = self._index.rows.get(block)
         if row is None:
             return False

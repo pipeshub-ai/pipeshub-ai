@@ -153,3 +153,26 @@ async def test_passes_over_the_file_table_stay_within_two_per_file_in_a_mixed_la
     await _bounded(files, str(tmp_path), unit, budgeted=False)
     steps = _UnionSet.steps - before
     assert steps <= 2 * len(files), f"{steps} file-table steps for {len(files)} files in units of {unit}"
+
+
+def _static_call_world(files: int = 20, functions: int = 40) -> dict[str, str]:
+    """Each file defines a class and calls it by name from many functions: a receiver with no import binding, so the ladder looks
+    among the file's own blocks for a type of that name (the scan of a record's blocks that item 2's first version left on rows)."""
+    out = {}
+    for m in range(files):
+        body = [f"class Helper{m}:\n    def go(self):\n        return {m}\n"]
+        body += [f"def fn{k}(x):\n    return Helper{m}.go() + Helper{m}.go() + x\n" for k in range(functions)]
+        out[f"pkg/m{m:02d}.py"] = "\n\n".join(body)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_looked_up_among_a_files_blocks_does_not_read_a_row_per_block(tmp_path) -> None:
+    """S2 item 2: the type test of the file's blocks ran on every block (a lookup of the row each), a read per block per call.
+    Gate: type tests that had to read a row stay within two per block of the build (one per matching call), not one per block per call (36,000 here before)."""
+    from app.modules.code_graph.symbol_index import KindFlag
+    files = _static_call_world()
+    KindFlag.answered_by_candidate = KindFlag.answered_by_row = 0
+    result = await _bounded(files, str(tmp_path), 4, budgeted=False)
+    assert result.edges_written >= len(files) * 40, "the world must resolve its calls for the test to mean anything"
+    assert KindFlag.answered_by_row <= 2 * result.blocks, f"{KindFlag.answered_by_row} row reads for {result.blocks} blocks"

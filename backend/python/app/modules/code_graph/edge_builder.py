@@ -2399,9 +2399,11 @@ class _Builder:
         if member:
             return member, CONFIDENCE_EXTRACTED, RESOLUTION_IMPORT if bound else RESOLUTION_SAME_FILE
         if not bound:
+            # The record's blocks named like the receiver, then the types among them: the name is on the row the unit already
+            # holds, the type test costs a lookup of its own, so it runs on the few that match, not on every block of the file.
+            rows = self.index.rows
             local = [cid for cid in self.index.blocks_by_record.get(record_id, ())
-                     if cid in self.index.type_blocks
-                     and (self.index.rows[cid].name if cid in self.index.rows else None) == receiver]
+                     if (row := rows.get(cid)) is not None and row.name == receiver and cid in self.index.type_blocks]
             bound = local[0] if len(local) == 1 else None
         family = lang_family(None, call_file)
         rules = rules_for(family)
