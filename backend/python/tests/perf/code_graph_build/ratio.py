@@ -120,6 +120,7 @@ def main() -> None:
     ap.add_argument("--scratch", default=tempfile.gettempdir())
     ap.add_argument("--modes", default=",".join(MODES), help=f"of {','.join(MODES)}: in-process, no store, perfect cache, bounded, 1-entry control, bounded with the distinct-key count")
     ap.add_argument("--calls", action="store_true")
+    ap.add_argument("--force-bounded", action="store_true", help="bf, br, ctl and abs never take the in-process path (small corpora)")
     ap.add_argument("--baseline-calls", type=float, default=0.0,
                     help="Python-level table calls per block of the build before item 1 (the gate is 0.15x of it); 0 = not gated")
     a = ap.parse_args()
@@ -129,20 +130,21 @@ def main() -> None:
     small = {"PIPESHUB_MEMORY_BUDGET": str(head * MiB)}
     want = a.modes.split(",")
     runs: dict[str, dict] = {}
+    fb = ["--force-bounded"] if a.force_bounded else []
     if "ip" in want:
         runs["ip"] = run("measure", [*base, "--runner"], big)
     if "pm" in want:
         runs["pm"] = run("measure", [*base, "--no-store", "--batch", str(a.unit_files), "--part", str(a.unit_files)], big)
     if "bf" in want:
-        runs["bf"] = run("measure", [*base, "--runner", "--cache-fraction", "50"], small)
+        runs["bf"] = run("measure", [*base, "--runner", *fb, "--cache-fraction", "50"], small)
     if "br" in want:
-        runs["br"] = run("measure", [*base, "--runner"], small)
+        runs["br"] = run("measure", [*base, "--runner", *fb], small)
     if "ctl" in want:
-        runs["ctl"] = run("measure", [*base, "--runner", "--cache-fraction", "1e-9"], small)
+        runs["ctl"] = run("measure", [*base, "--runner", *fb, "--cache-fraction", "1e-9"], small)
     if "abs" in want:
-        runs["abs"] = run("measure", [*base, "--runner", "--absent-table", "family_by_block"], small)
+        runs["abs"] = run("measure", [*base, "--runner", *fb, "--absent-table", "family_by_block"], small)
     if "rec" in want:
-        runs["rec"] = run("measure", [*base, "--runner"], {**small, "CODE_GRAPH_TRACK_DISTINCT": "1"})
+        runs["rec"] = run("measure", [*base, "--runner", *fb], {**small, "CODE_GRAPH_TRACK_DISTINCT": "1"})
     out: dict = {"files": a.files, "blocks": a.blocks, "fit": a.fit, "headroom_mb": head, "reservation_mb": head // 2,
                  "cpu_s": {k: v["cpu_s"] for k, v in runs.items()}, "gc_share": {k: round(v.get("gc_s", 0) / max(v["cpu_s"], 1e-9), 3) for k, v in runs.items()}, "wall_s": {k: v["wall_s"] for k, v in runs.items()},
                  "digests": {k: v["edge_digest"] for k, v in runs.items()}}
