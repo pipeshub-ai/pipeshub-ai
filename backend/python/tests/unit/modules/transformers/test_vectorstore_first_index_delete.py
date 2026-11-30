@@ -27,6 +27,7 @@ from tests.unit.modules.transformers.test_vectorstore_resume import (
     RECORD,
     VRID,
     Chain,
+    _bound_org,  # noqa: F401  (autouse fixture of the module under reuse)
 )
 
 

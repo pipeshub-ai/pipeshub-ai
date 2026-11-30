@@ -11,9 +11,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.unit.modules.transformers.test_vectorstore_embed_setup import world  # noqa: F401
+
 
 @pytest.mark.asyncio
-async def test_one_failed_settings_read_does_not_pin_the_fallback_model(world) -> None:
+async def test_one_failed_settings_read_does_not_pin_the_fallback_model(world) -> None:  # noqa: F811
     vector_store, config, store, state, builds, key = world
     await vector_store.get_embedding_model_instance()  # the configured model
     assert builds[-1]["configuration"]["model"] == "text-embedding-3-small"

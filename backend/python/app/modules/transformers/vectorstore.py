@@ -392,7 +392,7 @@ def _server_counts(
     (a 5xx, a timeout) uses that count for this call only; the next call asks
     the server again.
     """
-    global _tokenize_unavailable
+    global _tokenize_unavailable  # noqa: PLW0603
     if not _tokenize_unavailable:
         try:
             return [n for chunk in _tokenize_chunks(texts) for n in _ask_chunk(ask_server, chunk)]
