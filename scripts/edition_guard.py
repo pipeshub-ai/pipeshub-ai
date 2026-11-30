@@ -555,7 +555,8 @@ def _open_script_import(path: str, text: str) -> bool:
 # with string arguments, ``toLowerCase``, ``toUpperCase`` and ``trim`` on strings. Any layout, brackets, comments and
 # escapes. Numbers may be written in hex, octal, binary or with a zero fraction; only integral values are read.
 # A run-time part is a reference to a variable: a name that is not a property or method, an object key, a literal word
-# (``true``, ``null``, ...) or one of the standard globals in _SCRIPT_GLOBALS. A ``require(...)``/``import(...)``
+# (``true``, ``null``, ...), an operator keyword (``void``, ``typeof``, ``new``, ``this``, ...) or one of the standard
+# globals in _SCRIPT_GLOBALS. A ``require(...)``/``import(...)``
 # argument with no run-time part (literals, regular expressions, operators, globals and method calls on them) that this
 # subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. An argument with no literal
 # at all (``require()`` in prose) is not judged. Only a specifier with a run-time part is left to review.
@@ -836,10 +837,13 @@ def _script_constant(source: str, i: int) -> tuple[str, int] | None:
 
 
 _SCRIPT_LITERAL_WORDS = frozenset({"true", "false", "null", "undefined", "NaN", "Infinity"})
+# Operator keywords and ``this``: never a variable.
+_SCRIPT_KEYWORDS = frozenset({"void", "typeof", "new", "delete", "in", "instanceof", "of", "this"})
 # Standard globals: a reference to one is not a run-time value.
 _SCRIPT_GLOBALS = frozenset({
     "String", "Number", "Array", "Object", "JSON", "Math", "decodeURIComponent", "encodeURIComponent", "decodeURI",
-    "encodeURI", "escape", "unescape", "atob", "btoa", "Buffer", "RegExp",
+    "encodeURI", "escape", "unescape", "atob", "btoa", "Buffer", "RegExp", "Boolean", "parseInt", "parseFloat",
+    "isNaN", "isFinite",
 })
 _SCRIPT_CLOSERS = {"(": ")", "[": "]", "{": "}"}
 _SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[A-Za-z]*")
@@ -848,8 +852,8 @@ _SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[A-Za-z
 def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     """Whether the argument at ``source[i:]`` (just inside an import call's parenthesis, up to its first top-level
     comma or the closing parenthesis) uses a run-time value, and where the argument ends. A run-time value is a
-    reference to a variable: a name that is not a property or method after ``.``, an object key, a literal word or
-    one of ``_SCRIPT_GLOBALS``. Anything it cannot read to the end, and an argument with no literal in it
+    reference to a variable: a name that is not a property or method after ``.``, an object key, a literal word, an
+    operator keyword (``void``, ``typeof``, ``this``, ...) or one of ``_SCRIPT_GLOBALS``. Anything it cannot read to the end, and an argument with no literal in it
     (``require()``, ``import(...)`` in prose, a method named ``import()``), counts as run-time, so it is never failed."""
     closers: list[str] = []  # brackets and template substitutions still open; "`" resumes a template at its "}"
     in_template = False
@@ -904,7 +908,7 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
         elif (word := _SCRIPT_NAME.match(source, i)) is not None:
             name, end = word.group(), word.end()
             key = closers[-1:] == ["}"] and source.startswith(":", _gap(source, end))
-            if not (after_dot or key or name in _SCRIPT_LITERAL_WORDS or name in _SCRIPT_GLOBALS):
+            if not (after_dot or key or name in _SCRIPT_LITERAL_WORDS or name in _SCRIPT_KEYWORDS or name in _SCRIPT_GLOBALS):
                 return True, i
             i, literal, value = end, literal or (not after_dot and name in _SCRIPT_LITERAL_WORDS), True
         elif char.isdigit():
