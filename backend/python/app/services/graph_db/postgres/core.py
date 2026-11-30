@@ -31,6 +31,7 @@ from app.services.graph_db.postgres.base import (
     _j,
     _node,
     _sync_code_file_scope,
+    _target_columns,
 )
 
 
@@ -412,7 +413,8 @@ class CoreMixin(PgBase):
 
     # ---- generic edges -----------------------------------------------------------------------------------------
     async def batch_create_edges(
-        self, edges: list[dict], collection: str, transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], collection: str, transaction: str | None = None, *, count_created: bool = False,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (), lock_held: set[str] | None = None,      # ignored: see the interface
     ) -> bool:
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
             raise NotImplementedError("batch_create_edges(count_created=True) is not supported on the PostgreSQL graph store")
@@ -428,28 +430,58 @@ class CoreMixin(PgBase):
 
         async def go(tx: Tx) -> None:
             if collection == "permission":   # one grant per pair, the last type wins (as a MERGE does); the types written together stay together
-                # Probe each pair of the batch through the edge key (an index lookup per pair), then delete what was found: a statement that
-                # joins the batch to the table scans every permission edge of the org when there are no statistics.
+                # Read the grants among the batch's holders and targets as one set, each column bound to its distinct values, then match them
+                # to the pairs in memory: whatever the plan, the read is bounded by the grants of the batch's targets. A per-pair probe joined
+                # to the table was planned as a join over every permission edge of the org when a custom plan knew the batch size or the
+                # statistics were stale.
                 pairs = {}
                 for r in rows.values():
                     pairs.setdefault((r["fc"], r["fi"], r["tc"], r["ti"]), []).append(r["k"])
                 keys = list(pairs)
-                stale = await tx.fetch("""/* pipeshub:graph.batch_create_edges_retype_probe */ SELECT f.fc, f.fi, f.tc, f.ti, e.ekey
-                    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) AS f(fc, fi, tc, ti, ks)
-                    CROSS JOIN LATERAL (SELECT x.ekey FROM graph.edges x WHERE x.org_id = $1 AND x.coll = 'permission' AND x.from_id = f.fi AND x.from_coll = f.fc
-                      AND x.to_id = f.ti AND x.to_coll = f.tc AND NOT (f.ks::jsonb ? x.ekey)) e""",
-                                       org, [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], [k[3] for k in keys], [_j(pairs[k]) for k in keys])
+                stale = await tx.fetch("""/* pipeshub:graph.batch_create_edges_retype_probe */ WITH c AS MATERIALIZED (SELECT x.from_coll, x.from_id, x.to_coll, x.to_id, x.ekey
+                    FROM graph.edges x WHERE x.org_id = $1 AND x.coll = 'permission' AND x.from_coll = ANY($7::text[]) AND x.from_id = ANY($8::text[])
+                      AND x.to_coll = ANY($9::text[]) AND x.to_id = ANY($10::text[]))
+                    SELECT f.fc, f.fi, f.tc, f.ti, c.ekey FROM c JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) AS f(fc, fi, tc, ti, ks)
+                      ON c.from_coll = f.fc AND c.from_id = f.fi AND c.to_coll = f.tc AND c.to_id = f.ti WHERE NOT (f.ks::jsonb ? c.ekey)""",
+                                       org, *([k[i] for k in keys] for i in range(4)), [_j(pairs[k]) for k in keys], *(sorted({k[i] for k in keys}) for i in range(4)))
                 if stale:
-                    await tx.execute("""/* pipeshub:graph.batch_create_edges_retype */ DELETE FROM graph.edges e USING unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) AS d(fc, fi, tc, ti, k)
-                        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_id = d.fi AND e.from_coll = d.fc AND e.to_id = d.ti AND e.to_coll = d.tc AND e.ekey = d.k""",
-                                     org, [r["fc"] for r in stale], [r["fi"] for r in stale], [r["tc"] for r in stale], [r["ti"] for r in stale], [r["ekey"] for r in stale])
-            await tx.execute("""/* pipeshub:graph.batch_create_edges */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    # custom plan: a generic one searched edges_by_target once per pair; the custom one reads the bound set once
+                    await tx.fetch_custom_plan("""/* pipeshub:graph.batch_create_edges_retype */ DELETE FROM graph.edges e USING unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) AS d(fc, fi, tc, ti, k)
+                        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = ANY($7::text[]) AND e.from_id = ANY($8::text[]) AND e.to_coll = ANY($9::text[])
+                        AND e.to_id = ANY($10::text[]) AND e.from_id = d.fi AND e.from_coll = d.fc AND e.to_id = d.ti AND e.to_coll = d.tc AND e.ekey = d.k RETURNING 1""",
+                                               org, *([r[c] for r in stale] for c in ("fc", "fi", "tc", "ti", "ekey")), *(sorted({r[c] for r in stale}) for c in ("fc", "fi", "tc", "ti")))
+            await tx.execute("""/* pipeshub:graph.batch_create_edges */ WITH lt AS (SELECT t.coll, t.doc->>'connectorId' AS app FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = ANY($4::text[]) AND t.id = ANY($5::text[])
+                     AND cardinality($5::text[]) > 0      -- the arrays an index takes, then the exact pairs
+                     AND EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) AS q(c, i) WHERE q.c = t.coll AND q.i = t.id)),
+                  -- the locks of the grants' targets (common.grant_locks), in one order: the org's, exclusively, for a team or a node without a connector,
+                  -- then each app's, shared
+                  held AS (SELECT (SELECT count(pg_advisory_xact_lock(hashtextextended('grant_org:' || $1, 0)))
+                                     FROM (SELECT 1 FROM lt WHERE lt.coll = 'teams' OR lt.app IS NULL LIMIT 1) o)
+                                + (SELECT count(pg_advisory_xact_lock_shared(hashtextextended('grant_app:' || $1 || ':' || s.a, 0)))
+                                     FROM (SELECT DISTINCT lt.app AS a FROM lt WHERE lt.app IS NOT NULL AND lt.coll <> 'teams' ORDER BY 1) s) AS n)
+                INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                 SELECT $1, $2, x.fc, x.fi, x.tc, x.ti, x.k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb)
                 FROM jsonb_to_recordset($3::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
+                WHERE (SELECT n FROM held) >= 0      -- the locks are taken once, before the first row is written
                 ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc, from_coll = EXCLUDED.from_coll, to_coll = EXCLUDED.to_coll""",
-                             org, collection, payload)
+                             org, collection, payload, *_target_columns(lock_grants))
         await self._q(go, transaction, write=True)
         return True
+
+    async def lock_grant_apps(self, targets: Sequence[tuple[str, str]], transaction: str | None = None, *,
+                              lock_held: set[str] | None = None) -> None:      # ignored: a held advisory lock costs nothing to take again
+        """Holds the app locks of ``targets`` shared until the transaction ends, as batch_create_edges does for its grants (common.grant_locks)."""
+        org = current_org_id()      # first: no org bound raises, whatever the targets
+        if not targets:
+            return
+        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.lock_grant_apps */ WITH lt AS (SELECT t.coll, t.doc->>'connectorId' AS app FROM graph.nodes t
+                WHERE t.org_id = $1 AND t.coll = ANY($2::text[]) AND t.id = ANY($3::text[])
+                AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS q(c, i) WHERE q.c = t.coll AND q.i = t.id)),
+              o AS (SELECT count(pg_advisory_xact_lock(hashtextextended('grant_org:' || $1, 0))) AS n
+                    FROM (SELECT 1 FROM lt WHERE lt.coll = 'teams' OR lt.app IS NULL LIMIT 1) x)
+            SELECT (SELECT n FROM o) + (SELECT count(pg_advisory_xact_lock_shared(hashtextextended('grant_app:' || $1 || ':' || s.a, 0)))
+                                        FROM (SELECT DISTINCT lt.app AS a FROM lt WHERE lt.app IS NOT NULL AND lt.coll <> 'teams' ORDER BY 1) s)""",
+                                            org, [c for c, _ in targets], [k for _, k in targets]), transaction)
 
     async def get_edge(self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
                        transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:

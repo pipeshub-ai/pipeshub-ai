@@ -15,7 +15,6 @@
  *  - The outbox is not followed (the dispatcher settles rows all day); `rollbackOnline` copies it once, at the end.
  */
 import { Log } from './bulk';
-import { clearMarkers } from './follow';
 import { MAPPINGS } from './mapping';
 import type { CollectionMapping } from './mapping/types';
 import {
@@ -35,8 +34,8 @@ import {
   freezeUnknown,
   handOver,
   notPostgresStore,
+  endMove,
   releasePostgres,
-  releaseAfterHandOver,
   resumeRelease,
   whileExclusive,
 } from './reverse';
@@ -501,32 +500,11 @@ async function rollbackOnlineLocked(
       stage = 'before';
       throw new Error(h.why);
     }
-    // MongoDB is the store: the carriers let go of what only the move held (before the job ends, while its login still works); one that
-    // does not keeps the job open, for a rollback run again
-    const { note: released, open } = await releaseAfterHandOver(rt, {
-      js,
-      failAt: o.failAt,
-      phase: 'rolled_back',
-    });
-    // the move is over: end the job (the import login's exemption closes with it) and leave no markers behind
-    try {
-      if (
-        o.failAt === 'finalize-checkpoint' &&
-        process.env.MIGRATE_TEST_HOOKS === '1'
-      )
-        throw new Error('injected failure after the store row');
-      js.progress.phase = 'rolled_back';
-      await js.checkpoint();
-      if (!open) await js.finish('done');
-      await clearMarkers(rt);
-    } catch (e) {
-      return {
-        ok: true,
-        stage: 'done',
-        freezeMs: Date.now() - t0,
-        message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): ${open ? '' : 'end the job and '}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${h.note}${released}`,
-      };
-    }
+    // MongoDB is the store: the carriers let go (before the job ends, while its login still works), then the job ends
+    const end = await endMove(rt, js, { failAt: o.failAt, after: h.note });
+    if (end.unfinished)
+      return { stage: 'done', freezeMs: Date.now() - t0, ...end.unfinished };
+    const released = end.note;
     return {
       ok: true,
       stage: 'done',

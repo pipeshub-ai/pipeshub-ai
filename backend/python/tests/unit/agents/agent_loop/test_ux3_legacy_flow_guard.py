@@ -15,9 +15,11 @@ from typing import Any
 import pytest
 
 from app.agents.agent_loop.hooks.flow_guard import (
+    _WATCHED,
     LEGACY_FLOW_REFUSAL,
     legacy_flow_guard,
     register_legacy_flow_guard,
+    request_label,
 )
 from harness_core.effects.flow import FlowRule
 from harness_core.kernel.hooks.middleware.context import ToolCallContext
@@ -111,6 +113,44 @@ async def test_lg5_the_durable_loops_hooks_carry_no_legacy_guard() -> None:
     ctx = ToolCallContext(tool_path=SEND[0], tool_input={}, tags=list(SEND[1]))
     await hooks.on(HookEvent.PRE_TOOL_USE).dispatch(ctx)
     assert ctx.decision == PreDecision.ALLOW
+
+
+async def test_lg6_the_flow_rule_refuses_before_the_approval_gate_can_stop_the_turn() -> None:
+    """A call the flow rule refuses is refused whatever a person answers: the per-tool approval gate (last) must not
+    first stop the turn on a card for it, or tell the model it only needs approving (QA6 T3-067: an MCP write)."""
+    from app.agents.agent_loop.factory import PipesHubAgentFactory
+    from harness_core.kernel.hooks.events import HookEvent
+
+    context = SimpleNamespace(
+        tool_state={}, previous_conversations=[{"role": "user_query"}], event_sink=None,
+        context_length=None, include_retrieval_context=False,
+    )
+    guard = legacy_flow_guard(context, (ASK,))
+    hooks = PipesHubAgentFactory._build_hooks(context, legacy_flow_guard=guard)  # type: ignore[arg-type]
+    ctx = ToolCallContext(tool_path=MCP[0], tool_input={}, tags=list(MCP[1]))
+    await hooks.on(HookEvent.PRE_TOOL_USE).dispatch(ctx)
+    assert ctx.decision == PreDecision.DENY and ctx.decision_reason == LEGACY_FLOW_REFUSAL
+
+
+async def test_lg7_a_call_the_approval_gate_blocks_after_the_guard_marks_nothing_as_read() -> None:
+    """The gate after the guard may block the call (an unattended client, a blocked tool): its result never reaches the
+    model, so the request's label stays complete and a later write is not refused for it (Cursor, #6808)."""
+    context = SimpleNamespace(tool_state={_WATCHED: True}, previous_conversations=[{"role": "user_query"}])
+    guard = legacy_flow_guard(context, ())
+    blocked = ToolCallContext(tool_path=MCP[0], tool_input={}, tags=list(MCP[1]))
+
+    async def gate_blocks() -> None:
+        blocked.deny("needs someone to approve it")
+
+    await guard(blocked, gate_blocks)
+    assert request_label(context) == {"complete": True, "sources": []}
+    ran = ToolCallContext(tool_path=MCP[0], tool_input={}, tags=list(MCP[1]))
+
+    async def gate_allows() -> None:
+        return None
+
+    await guard(ran, gate_allows)
+    assert request_label(context) is not None and request_label(context)["complete"] is False
 
 
 @pytest.mark.parametrize("mode", ["react", "planExecute"])

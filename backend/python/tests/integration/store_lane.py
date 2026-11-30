@@ -44,7 +44,7 @@ NEO4J_PASSWORD = "ensure-it-pass"
 # The images deployment/docker-compose/docker-compose.integration.*.yml pin, then what a host commonly has instead.
 IMAGES = {
     "neo4j": ("neo4j:5.26.0", "neo4j:5.26"),
-    "qdrant": ("qdrant/qdrant:v1.15",),
+    "qdrant": ("qdrant/qdrant:v1.20",),
     "redis": ("redis:7.2-alpine", "redis:7-alpine", "redis:7.4-alpine", "redis:7"),
 }
 # backend-matrix's graph jobs' ``discover``.

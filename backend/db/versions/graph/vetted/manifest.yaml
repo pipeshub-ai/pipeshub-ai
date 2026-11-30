@@ -164,7 +164,7 @@ functions:
           AND n.id > p_after ORDER BY hashtext(n.doc->>'filePath'), n.id LIMIT p_limit)
         SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'codeFiles' AND n.id = m.id ORDER BY n.id;
 
-# ---- code paths within a connector and a repo (graph_0024) ------------------------------------------------------------------------------
+# ---- code paths within a connector and a repo (graph_0025) ------------------------------------------------------------------------------
   # A connector's code files at one path (index nodes_codefile_scope_seek): the path read within the connector, not across the organisation.
   - name: graph.code_files_by_scope
     class: read

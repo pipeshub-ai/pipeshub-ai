@@ -160,6 +160,7 @@
       "engineUnavailable": "이 에이전트의 코딩 엔진은 지금 이 배포에서 실행할 수 없습니다. 관리자에게 문의하세요.",
       "engineProfileUntrusted": "이 에이전트의 코딩 엔진은 이 배포에 대해 서명되지 않아 여기에서 실행할 수 없습니다. 관리자에게 문의하세요.",
       "engineSandboxMissing": "코딩 엔진에는 샌드박스 애드온이 필요하지만 이 배포에는 설치되어 있지 않습니다. 관리자에게 문의하세요.",
+      "engineRunsOff": "이 서버에는 아직 코딩 엔진이 설정되지 않았습니다. 관리자에게 문의하세요.",
       "configUnavailable": "조직 설정을 지금 불러올 수 없어 아무것도 시작되지 않았습니다. 잠시 후 메시지를 다시 보내 주세요.",
       "placement": "이 서버에서는 조직을 위해 이 에이전트를 실행할 수 없습니다. 관리자에게 문의하세요.",
       "accountMissing": "이 에이전트의 모델 계정이 여기에 설정되어 있지 않습니다. 관리자에게 AI 모델에서 이 엔진용 모델을 설정해 달라고 요청한 다음 다시 보내세요.",
@@ -3963,7 +3964,8 @@
             "time_limit": "시간 제한에 도달함. 다음 동기화에서 이어서 진행합니다",
             "stalled": "사이트가 응답을 멈춤. 다음 동기화에서 이어서 진행합니다",
             "rate_limited": "사이트가 요청을 줄여 달라고 계속 응답함. 다음 동기화에서 이어서 진행합니다",
-            "start_not_recorded": "동기화 시작을 저장할 수 없어 동기화가 실행되지 않음. 다음 동기화에서 다시 시도합니다"
+            "start_not_recorded": "동기화 시작을 저장할 수 없어 동기화가 실행되지 않음. 다음 동기화에서 다시 시도합니다",
+            "graph_busy": "데이터베이스가 너무 바빠 모든 항목을 저장하지 못함. 다음 동기화에서 다시 시도합니다"
           },
           "pagesSaved": "페이지 {{count}}개 저장됨",
           "failed": "페이지 {{count}}개 실패",
@@ -7738,6 +7740,7 @@
       "engine_unavailable": "이 코딩 엔진은 이 배포에 설치되어 있지 않습니다.",
       "engine_profile_untrusted": "이 엔진의 프로필은 이 배포에 대해 서명되지 않았습니다.",
       "engine_sandbox_missing": "코딩 엔진에는 샌드박스 애드온이 필요하지만 이 배포에는 설치되어 있지 않습니다.",
+      "engine_runs_off": "이 서버에서 코딩 엔진이 꺼져 있습니다.",
       "engine_profile_widening": "조직에서 허용하지 않습니다."
     },
     "agent": {
@@ -7776,12 +7779,16 @@
         "engine_unavailable": "이 배포에 설치되어 있지 않음",
         "engine_profile_untrusted": "이 배포에 대해 서명되지 않은 프로필",
         "engine_sandbox_missing": "코딩 엔진에는 샌드박스 애드온이 필요하며, 이 배포에는 설치되어 있지 않음",
+        "engine_runs_off": "이 서버에서 코딩 엔진이 꺼져 있음",
         "offering_not_permitted": "조직의 모델로는 이 설치 유형에서 사용할 수 없음",
         "engine_profile_widening": "조직에서 더 이상 허용하지 않음",
         "engine_isolation_unavailable": "이 서버에 gVisor 샌드박스 런타임이 필요합니다",
         "engine_group_required": "조직의 일부 그룹만 사용할 수 있습니다"
       },
       "notInstalledHow": "이 서버에 {{engine}}이(가) 설치되어 있지 않아 아직 선택할 수 없습니다. 설정 항목이 아닙니다. PipesHub 서버를 운영하는 담당자가 {{command}}(으)로 설치하면 여기에서 선택할 수 있습니다.",
+      "notInstalledClaudeCode": "{{engine}}이(가) 이 서버에 설치되어 있지 않아 아직 선택할 수 없습니다. 직접 보유한 claude 바이너리로 빌드한 Claude Code {{version}}이(가) 필요합니다. {{command}}를 참고하세요.",
+      "runsOffAdmin": "이 서버에서 코딩 엔진이 꺼져 있습니다. HARNESS_ENGINE_RUNS=true로 설정하고 (.env) 다시 시작하세요.",
+      "runsOffMember": "이 서버에는 아직 코딩 엔진이 설정되지 않았습니다. 관리자에게 문의하세요.",
       "isolation": {
         "required": "코딩 엔진을 사용하려면 이 서버에 gVisor 샌드박스 런타임이 필요합니다 —",
         "guide": "설치 가이드",

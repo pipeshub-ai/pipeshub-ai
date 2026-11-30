@@ -2370,6 +2370,8 @@ index conversation.semantic_searches_pkey on conversation.semantic_searches uniq
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
+index graph.edges_external_by_app on graph.edges unique=false exclusion=false valid=true def=ed1d4438b02855e755e3dbee88c49050
+index graph.edges_external_by_holder on graph.edges unique=false exclusion=false valid=true def=793e6407deff782124890e80ac8380c9
 index graph.edges_pkey on graph.edges unique=true exclusion=false valid=true def=cb40875fb7aeea0903e6713524de17e3
 index graph.nodes_app_by_id on graph.nodes unique=false exclusion=false valid=true def=9fb2c424ad701514ef37f152dfa19f27
 index graph.nodes_block_name_seek on graph.nodes unique=false exclusion=false valid=true def=e008c0ac8ab0ab02de10697fc2be6c50
@@ -2658,6 +2660,7 @@ index kg.scope_members_by_app on kg.scope_members unique=false exclusion=false v
 index kg.scope_members_by_node on kg.scope_members unique=false exclusion=false valid=true def=bdceb2383f884502c22edff6bf0e30d7
 index kg.scope_members_pkey on kg.scope_members unique=true exclusion=false valid=true def=4bdea6ca4d0ddcd117fab409da9bd74d
 index kg.scope_members_tops on kg.scope_members unique=false exclusion=false valid=true def=714505c74620f0dc66a809c035e643af
+index kg.scope_members_viewer on kg.scope_members unique=false exclusion=false valid=true def=bfc4e9ca922cc21c90363a5f9ac24495
 index kg.scopes_app on kg.scopes unique=false exclusion=false valid=true def=753547d37e42392afe81e6a25977340e
 index kg.scopes_pkey on kg.scopes unique=true exclusion=false valid=true def=92c81946c98bf57da079ba68f85489b7
 index oauth.access_tokens_by_actor on oauth.access_tokens unique=false exclusion=false valid=true def=bc3d7e0515e91dc35794e4be69c871f8
@@ -5426,6 +5429,7 @@ schemaacl retrieval pipeshub_query USAGE grantable=false
 schemaacl retrieval pipeshub_restore USAGE grantable=false
 schemaacl retrieval pipeshub_vetted_retrieval USAGE grantable=false
 settings admins= extensions=plpgsql,vector,pg_trgm,pg_textsearch,btree_gin,pg_search,pg_stat_statements services=pipeshub_node,pipeshub_connectors,pipeshub_indexing,pipeshub_query,pipeshub_kv
+statistics kg.scope_members_keys on kg.scope_members owner=pipeshub_owner def=e858b7a2317fad46c9c2d296b66ae384
 sysfuncs@17 count=3330 md5=4ffc20628a8498ed9cac0aa6b3560b9e
 sysfuncs@17 count=3331 md5=787de60ec3a94cbcff93270564d6660f
 sysfuncs@18 count=3413 md5=e1d09e84fd442d7baa0c82daf2e7df8a
