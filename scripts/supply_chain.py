@@ -564,8 +564,9 @@ _PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\
 # A quoted pip (`"pip"`, `"$VENV/bin/pip"`) followed by `install` is the command itself, not a message, so a script keeps it.
 _QUOTED_PIP = re.compile(r"[\"'](?:[^\"']*/)?pip3?[\"']")
 # `--require-hashes` as a whole argument, bare or quoted (also inside a quoted run scalar), not inside a longer token.
+# A shell operator may follow it directly (`--require-hashes>install.log`).
 # shortcut: a quoted message with the option as a separate word (`"x --require-hashes"`) counts; tokenize if it ever matters.
-_HASH_OPT = re.compile(r"(?<![^\s\"'])--require-hashes(?![^\s\"'])")
+_HASH_OPT = re.compile(r"(?<![^\s\"'])--require-hashes(?![^\s\"'<>|&;)])")
 _UV_SYNC = re.compile(r"\buv\s+sync\b")
 # Each resolves a throwaway environment from the index at run time: no lock, no hash, whatever was published last.
 _PY_ADHOC = re.compile(r"\buv\s+run\b.*\s--with(?:=|\s)|\buvx\s|\buv\s+tool\s+(?:install|run)\b|\bpipx\s+(?:install|run)\b")
