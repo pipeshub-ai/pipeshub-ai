@@ -326,6 +326,46 @@ describe('P7.3 memory service (SV)', () => {
       expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.deep.include({ accepted: 0, proposed: 1, buried: 1 });
     });
 
+    describe('accepting on review while the person deletes it: whichever finishes last leaves it buried', () => {
+      const id = () => tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Prefers tables.' })!;
+      const waiting = async (): Promise<MemoryEntry> => {
+        policy = { mode: 'agent', review: 'always' };
+        const proposed = await proposeAgain('Prefers tables.');
+        await service.settleRun(RUN, cleanOf());
+        // An earlier delete of the same fact: accepting lifts this one.
+        await store.bury({ orgId: ORG, tombstoneId: id(), ownerId: 'alice', scope: 'user', sessionId: null, buriedAt: 1 });
+        return (await store.get(ORG, proposed.memoryId))!;
+      };
+
+      it('the delete runs between the accept and the lift', async () => {
+        const memory = await waiting();
+        const real = store.unbury.bind(store);
+        store.unbury = async (orgId, tombstoneId) => {
+          store.unbury = real;
+          await service.deleteOwn(viewerOf('alice'), memory.memoryId);
+          return real(orgId, tombstoneId);
+        };
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'accepted');
+        expect(await store.get(ORG, memory.memoryId)).to.equal(null);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+
+      it('the lift lands between the delete and its last bury', async () => {
+        const memory = await waiting();
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'accepted');
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set());
+        const real = store.delete.bind(store);
+        store.delete = async (orgId, memoryId) => {
+          store.delete = real;
+          const gone = await real(orgId, memoryId);
+          await store.unbury(orgId, id());
+          return gone;
+        };
+        await service.deleteOwn(viewerOf('alice'), memory.memoryId);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+    });
+
     it('a failed bury or delete leaves what a retry needs: the retry deletes it and buries it', async () => {
       const id = tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Is the CTO of PipesHub.' })!;
       for (const failing of ['bury', 'delete'] as const) {

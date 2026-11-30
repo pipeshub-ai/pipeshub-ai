@@ -60101,8 +60101,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent, or the caller cannot read it }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent, or the caller cannot read it" }
         '409': { description: Another version was published at the same moment; try again }
   /agents/{agentKey}/versions/{version}:
     get:
@@ -60132,7 +60132,7 @@ paths:
                       definition: { type: object, additionalProperties: true, description: The agent's definition as published }
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:read }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
   /agents/{agentKey}/versions/{version}/rollback:
     post:
       tags:
@@ -60173,8 +60173,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published at the same moment; try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
   /agents/{agentKey}/export:
@@ -87053,7 +87053,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -87302,7 +87302,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/interactions/authority:
@@ -89752,7 +89752,7 @@ paths:
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
-        '503': { description: This deployment cannot act as a run's person, or the memory store is unavailable }
+        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
 
   /agent-harness/internal/runs/{runId}/memories:
     get:

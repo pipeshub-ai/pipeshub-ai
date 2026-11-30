@@ -995,6 +995,8 @@ export class MemoryService {
     }
     await this.bury(entry);
     await this.store.delete(viewer.orgId, memoryId);
+    // A review accepting it meanwhile lifts the tombstone: the last of the two to finish leaves it buried.
+    await this.bury(entry);
     this.logGovernance('memory.deleted', viewer, entry);
   }
 
@@ -1055,10 +1057,16 @@ export class MemoryService {
       );
     }
     await this.supersede(updated, now);
-    // The person kept it again: a later restatement of it is kept as any other.
+    // The person kept it again: a later restatement of it is kept as any other. A delete of it that ran meanwhile
+    // buried it again, and this lift may have taken that tombstone: gone now, it is buried again (deleteOwn buries
+    // after its delete too, so whichever of the two finishes last leaves a deleted fact buried).
     const tombstoneId = tombstoneIdOf(updated);
-    if (tombstoneId !== null)
+    if (tombstoneId !== null) {
       await this.store.unbury(viewer.orgId, tombstoneId);
+      if ((await this.store.get(viewer.orgId, updated.memoryId)) === null) {
+        await this.bury(updated);
+      }
+    }
     this.logGovernance('memory.reviewed', viewer, entry, {
       decision,
       declassified: entry.label?.complete !== true,

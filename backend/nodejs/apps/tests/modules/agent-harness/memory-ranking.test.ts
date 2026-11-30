@@ -235,13 +235,17 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
         fact('Azure extra extra.', 300, 'azure'),
         fact('Kafka.', 200, 'kafka-1'),
         fact('Kafka.', 199, 'kafka-2'),
-        ...Array.from({ length: 97 }, (_, i) => fact('Obsidian.', 100 - i, `obsidian-${i}`)),
+        ...Array.from({ length: 97 }, (_, i) =>
+          fact('Obsidian.', 100 - i, `obsidian-${i}`),
+        ),
       ];
       const newest = [...entries].sort(newestFirst);
       const full = relevanceScores(newest, 'Azure Kafka');
       const order = ids(searchOrder(newest, 'Azure Kafka'));
       expect(order).to.have.members(['azure', 'kafka-1', 'kafka-2']);
-      const byScore = [...order].sort((a, b) => (full.get(b) ?? 0) - (full.get(a) ?? 0));
+      const byScore = [...order].sort(
+        (a, b) => (full.get(b) ?? 0) - (full.get(a) ?? 0),
+      );
       expect(order).to.deep.equal(byScore);
       expect(full.get('kafka-1')).to.be.greaterThan(full.get('azure')!);
       expect(order[0]).to.equal('kafka-1');
@@ -249,7 +253,12 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
 
     it('a standing preference is found by its words, never put first for being one', () => {
       const newest = [
-        memoryFixture({ memoryId: 'pref', kind: 'preference', content: 'Prefers tables.', createdAt: 9 }),
+        memoryFixture({
+          memoryId: 'pref',
+          kind: 'preference',
+          content: 'Prefers tables.',
+          createdAt: 9,
+        }),
         fact('Uses Kafka at work.', 8, 'kafka'),
       ];
       expect(ids(searchOrder(newest, 'Kafka'))).to.deep.equal(['kafka']);
@@ -258,8 +267,10 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
 
   describe('a shared conversation', () => {
     it("the conversation's own memories still fill the pin when personal ones rank above them all", () => {
-      const personal = Array.from({ length: MAX_RECALL_CANDIDATES + 10 }, (_, i) =>
-        fact(`The user uses Kafka tool ${i}.`, 1_000 + i, `user-${i}`),
+      const personal = Array.from(
+        { length: MAX_RECALL_CANDIDATES + 10 },
+        (_, i) =>
+          fact(`The user uses Kafka tool ${i}.`, 1_000 + i, `user-${i}`),
       );
       const conversation = Array.from(
         { length: MAX_RECALLED_MEMORIES + 5 },
