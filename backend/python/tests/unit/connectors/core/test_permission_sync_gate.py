@@ -145,12 +145,12 @@ async def test_a_missing_key_is_read_once_across_many_records() -> None:
 
 def test_the_open_types_are_storage_database_web_and_collections() -> None:
     assert OPEN_CONNECTOR_TYPES == {
-        "S3", "MINIO", "GCS", "AZURE BLOB", "AZURE FILES", "SMB", "CIFS", "POSTGRESQL", "MARIADB", "SNOWFLAKE", "WEB",
+        "S3", "MINIO", "CLOUDFLARE R2", "GCS", "AZURE BLOB", "AZURE FILES", "SMB", "CIFS", "POSTGRESQL", "MARIADB", "SNOWFLAKE", "WEB",
         "RSS", "KB",
     }
 
 
-@pytest.mark.parametrize("type_", ["S3", "MinIO", "GCS", "Azure Blob", "Azure Files", "SMB", "CIFS", "PostgreSQL",
+@pytest.mark.parametrize("type_", ["S3", "MinIO", "Cloudflare R2", "GCS", "Azure Blob", "Azure Files", "SMB", "CIFS", "PostgreSQL",
                                    "MariaDB", "Snowflake", "Web", "RSS", "KB"])
 def test_open_types_are_never_gated(type_: str) -> None:
     assert gated(_app(type_)) is False
@@ -180,6 +180,23 @@ async def test_a_processor_not_yet_initialized_changes_nothing() -> None:
     assert await proc.skips_permission_writes(CONNECTOR) is False
     assert await proc.apply_licence_gate(CONNECTOR, full_sync=False) is False
     proc.config_service.get_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_that_replaces_initialize_still_reads_the_licence() -> None:
+    """A subclass whose own ``initialize`` never calls this one must not switch the gate off."""
+    ran = []
+
+    class OwnSetup(DataSourceEntitiesProcessor):
+        async def initialize(self, org_id=None, **kwargs) -> None:
+            ran.append(org_id)
+
+    proc, _ = _gate_processor(UNLICENSED, initialized=False)
+    proc.__class__ = OwnSetup
+    assert await proc.skips_permission_writes(CONNECTOR) is False  # not initialized yet
+    await proc.initialize("org-1")
+    assert ran == ["org-1"]
+    assert await proc.skips_permission_writes(CONNECTOR) is True
 
 
 @pytest.mark.asyncio
