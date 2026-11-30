@@ -203,6 +203,13 @@ def _group_permission(group_id: str) -> Permission:
     return Permission(external_id=group_id, type=PermissionType.READ, entity_type=EntityType.GROUP)
 
 
+def _read_fixture(*, volume: bool) -> tuple[dict[str, Any], dict[str, str]]:
+    """The fixture and its rendered bodies, refused before any write if it names a relation the graph lacks."""
+    fixture = load_fixture(volume=volume)
+    check_relation_types(fixture, {relation.name for relation in RecordRelations})
+    return fixture, render_bodies(fixture)
+
+
 class DemoApp(App):
     def __init__(self, connector_id: str) -> None:
         super().__init__(Connectors.DEMO, AppGroups.DEMO, connector_id)
@@ -278,12 +285,11 @@ class DemoConnector(BaseConnector):
 
     # ------------------------------------------------------------------ fixture
 
-    def _load_fixture(self) -> dict[str, Any]:
+    async def _load_fixture(self) -> dict[str, Any]:
         if self._fixture is None:
-            fixture = load_fixture(volume=self._volume)
-            check_relation_types(fixture, {relation.name for relation in RecordRelations})
-            self._fixture = fixture
-            self._bodies = render_bodies(fixture)
+            # Reading, validating and rendering the full company takes seconds; the event loop serves other work meanwhile.
+            fixture, bodies = await asyncio.to_thread(_read_fixture, volume=self._volume)
+            self._fixture, self._bodies = fixture, bodies
         return self._fixture
 
     async def _read_options(self) -> None:
@@ -338,7 +344,7 @@ class DemoConnector(BaseConnector):
     async def init(self) -> bool:
         try:
             await self._read_options()
-            fx = self._load_fixture()
+            fx = await self._load_fixture()
             self.logger.info(
                 "Demo connector ready: %d records, %d containers, %d people",
                 len(fx["records"]), len(fx["containers"]), len(fx["people"]),
@@ -360,7 +366,7 @@ class DemoConnector(BaseConnector):
         user_id: str | None = None,
         convertTo: str | None = None,
     ) -> StreamingResponse:
-        self._load_fixture()
+        await self._load_fixture()
         body = self._bodies.get(record.external_record_id)
         if body is None and not self._volume:
             # A record synced while the option was on stays readable after it is turned off.
@@ -386,7 +392,7 @@ class DemoConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         await self._read_options()
-        fx = self._load_fixture()
+        fx = await self._load_fixture()
         now = _epoch_ms(datetime.now(timezone.utc))
 
         # The personas who can sign in want their accounts before anything else

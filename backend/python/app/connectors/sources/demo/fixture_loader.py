@@ -275,7 +275,7 @@ def _check_record(rec: Mapping, ids: Mapping[str, set[str]], containers: Mapping
     _check_required(owner, "container", rec.get("container"), ids["containers"])
     _check_refs(owner, "group", [rec.get("group")], ids["groups"])
     _check_refs(owner, "thread", [rec.get("thread")], ids["threads"])
-    _check_refs(owner, "parent", [rec.get("parent")], ids["records"])
+    _check_refs(owner, "parent", [rec.get("parent")], ids["records"] | ids["threads"])
     _check_refs(owner, "mentions_orgs", rec.get("mentions_orgs", []), ids["organizations"])
     named = sorted(PERSON_FIELDS & set(rec))
     for field in named:
