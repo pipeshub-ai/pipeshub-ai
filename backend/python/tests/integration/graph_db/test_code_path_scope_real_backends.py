@@ -305,3 +305,35 @@ async def test_one_orgs_key_page_does_not_read_the_other_orgs(store) -> None:
     assert len(rows) == 10
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
+
+
+async def test_a_stamp_in_a_skipped_org_clears_its_wait(store) -> None:
+    g, strip = store
+    await world_of.stamp_clears_the_skipped_record(g, LOG, lambda org: strip(g, org))
+
+
+async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> None:
+    """With 100,000 code files in another org, the pending check of one org costs that org's rows (a ``$org IS NULL OR`` disjunction read every code file)."""
+    import uuid as _uuid
+
+    from neo4j import AsyncGraphDatabase
+
+    from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_pending
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    g, _ = store
+    big, small = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24]
+    await g.client.execute_query("UNWIND range(1, 100000) AS i CREATE (:Codefiles {id: $big + '-' + toString(i), orgId: $big, connectorId: 'c'})", {"big": big})
+    await g.client.execute_query("UNWIND range(1, 20) AS i CREATE (:Codefiles {id: $small + '-' + toString(i), orgId: $small, connectorId: 'c'})", {"small": small})
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    try:
+        async with driver.session() as session:
+            result = await session.run("PROFILE " + cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True), {"org": small})
+            rows = [r async for r in result]
+            plan = (await result.consume()).profile
+    finally:
+        await driver.close()
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DETACH DELETE c } IN TRANSACTIONS OF 20000 ROWS", {"a": big, "b": small})
+    assert rows
+    hits = _db_hits(plan)
+    assert hits < 500, (hits, plan)

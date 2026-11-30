@@ -527,3 +527,23 @@ async def per_org_fill_resumes_by_key(g: IGraphDBProvider, logger: Any, monkeypa
         assert await migration.scope_ready(g, fresh)
         files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
     assert all(f.get("connectorId") == connector + "b" for f in files)
+
+
+async def stamp_clears_the_skipped_record(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+    """The current build writes a code record into an old-build group of an org the backfill skipped: the stamp writes a key there, so the org's wait
+    (its skipped record) starts over, and the next start tries it at once."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    org, connector = _uuid.uuid4().hex[:24], f"conn-{_uuid.uuid4().hex[:6]}"
+    with for_org(org, job="code-path-scope-test"):
+        world = await write_world(g, org, connector, 2)
+    await backfill(g, logger)
+    await strip(org)
+    with for_org(org, job="code-path-scope-test"):
+        await g.upsert_sync_point(migration.skipped_key(org), {"orgId": org, "done": False, "attempts": 5, "retryAt": 10**15}, CollectionNames.SYNC_POINTS.value)
+        doc = await g.get_document(world["records"][1], "records")
+        await g.batch_upsert_nodes([{**doc, "recordGroupId": world["groups"][1][1]}], "records")
+        left = await g.get_sync_point(migration.skipped_key(org), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+    assert not left, left

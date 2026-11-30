@@ -713,6 +713,25 @@ def _cypher_kh_tree_state(v: str) -> str:
 _SCOPE_FIELDS = frozenset({"connectorId", "recordGroupId"})
 
 
+def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: bool) -> str:
+    """Whether a row the backfill fills remains. One org: ``c.orgId = $org`` as a plain equality, so the (orgId, id) index serves it (a ``$org IS NULL OR``
+    disjunction kept the planner on a scan of every code file of the store)."""
+    # The range on id is there so the composite (orgId, id) index applies: a composite index is used only when every property it holds has a predicate.
+    code_org = " AND c.orgId = $org AND c.id > ''" if by_org else ""
+    group_org = " AND g.orgId = $org" if by_org else ""
+    return f"""
+            CALL () {{
+                MATCH (c:{code_file}) WHERE c.connectorId IS NULL{code_org}
+                MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                RETURN 1 AS one LIMIT 1
+                UNION
+                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL{group_org}
+                RETURN 1 AS one LIMIT 1
+            }}
+            RETURN count(one) > 0 AS pending
+            """
+
+
 def cypher_scope_page(code_file: str, *, by_org: bool) -> str:
     """The next page of code files lacking ``connectorId``, past ``$after`` in id order. One org: by (orgId, id) through the composite index, so a page reads
     that org's code files and not every org's ids in front of it."""
@@ -2616,15 +2635,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if not found:
             return
         named = {g["id"]: (g["name"], g["key"]) for g in found}
+        orgs = {g["id"]: g["org"] for g in found}
         # The parent is read whatever the child holds: a repo is found by its parent's key, and a child can be keyed under an unkeyed parent.
         parents = [{"org": g["org"], "conn": g["conn"], "parent": g["parent"]} for g in found if g.get("conn") and g.get("parent")]
         if parents:
             for p in await self.client.execute_query(
                 f"UNWIND $ps AS q MATCH (p:{group}) WHERE p.orgId = q.org AND p.connectorId = q.conn AND p.externalGroupId = q.parent "
-                "AND p.groupName IS NOT NULL RETURN p.id AS id, p.groupName AS name, p.repoKey AS key",
+                "AND p.groupName IS NOT NULL RETURN p.id AS id, p.groupName AS name, p.repoKey AS key, p.orgId AS org",
                 {"ps": parents}, txn_id=transaction,
             ) or []:
                 named[p["id"]] = (p["name"], p["key"])
+                orgs[p["id"]] = p["org"]
         rows = [{"id": i, "name": n, "key": repo_key(n)} for i, (n, current) in named.items() if current != repo_key(n)]
         if not rows:
             return
@@ -2639,6 +2660,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """,
             {"rows": rows}, txn_id=transaction,
         )
+        await self._clear_skipped_orgs({orgs[r["id"]] for r in rows}, transaction)
+
+    async def _clear_skipped_orgs(self, org_ids: set[str], transaction: str | None) -> None:
+        """A write of the current build stamped a key in these orgs: their rows are being repaired, so the backfill's wait on a skipped org starts over."""
+        from app.migrations.code_path_scope_migration import skipped_key
+        for org in sorted(org_ids):
+            await self.remove_sync_point(skipped_key(org), CollectionNames.SYNC_POINTS.value, transaction)
 
     async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
         if not keys:
@@ -11222,18 +11250,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         record = collection_to_label(CollectionNames.RECORDS.value)
         group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
         rows = await self.client.execute_query(
-            f"""
-            CALL () {{
-                MATCH (c:{code_file}) WHERE c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org)
-                MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
-                RETURN 1 AS one LIMIT 1
-                UNION
-                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL AND ($org IS NULL OR g.orgId = $org)
-                RETURN 1 AS one LIMIT 1
-            }}
-            RETURN count(one) > 0 AS pending
-            """,
-            {"org": org_id},
+            cypher_scope_pending(code_file, record, group, by_org=bool(org_id)), {"org": org_id} if org_id else {},
         )
         return bool(rows and rows[0].get("pending"))
 

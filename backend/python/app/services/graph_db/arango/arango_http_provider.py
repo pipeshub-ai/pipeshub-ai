@@ -11903,13 +11903,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET parents = (conn != null AND parent != null AND org != null ? (
                 FOR p IN @@groups FILTER p.orgId == org AND p.connectorId == conn AND p.externalGroupId == parent AND p.groupName != null
                     RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }) : [])
-            RETURN { key: gk, name: name, repoKey: key, parents: parents }
+            RETURN { key: gk, name: name, repoKey: key, org: org, parents: parents }
         """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []
         named: dict[str, tuple[str, str | None]] = {}
+        orgs: dict[str, str | None] = {}
         for g in found:
             named[g["key"]] = (g["name"], g.get("repoKey"))
+            orgs[g["key"]] = g.get("org")
             for p in g["parents"]:
                 named[p["key"]] = (p["name"], p.get("repoKey"))
+                orgs[p["key"]] = g.get("org")
         rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, (n, current) in named.items() if current != repo_key(n)]
         if not rows:
             return
@@ -11919,6 +11922,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey != row.repoKey
                 UPDATE g WITH { repoKey: row.repoKey } IN @@groups
         """, {"@groups": groups_c, "rows": rows}, txn_id=transaction)
+        from app.migrations.code_path_scope_migration import skipped_key
+        for org in sorted({orgs[r["key"]] for r in rows if orgs.get(r["key"])}):          # the backfill's wait on a skipped org starts over: its rows are being repaired
+            await self.remove_sync_point(skipped_key(org), CollectionNames.SYNC_POINTS.value)          # outside the caller's transaction, which does not name syncPoints
 
     @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:

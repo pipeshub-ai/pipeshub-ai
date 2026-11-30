@@ -46,6 +46,9 @@ class FakeStore:
     async def upsert_sync_point(self, key: str, data: dict, collection: str) -> None:
         self.points[key] = data
 
+    async def remove_sync_point(self, key: str, collection: str, transaction: str | None = None) -> None:
+        self.points.pop(key, None)
+
     def _orgs(self, org_id: str | None) -> list[str]:
         return list(self.pending) if org_id is None else [org_id]
 
@@ -451,3 +454,72 @@ def test_every_interface_writer_that_takes_a_collection_and_a_payload_is_guarded
     assert found - set(GENERIC_RECORD_WRITERS) - set(RECORD_WRITE_PATHS) - set(_WRITES_NO_RECORD) == set(), sorted(found)
     implicit = {"compare_and_set_record_fields"}          # writes the records collection without naming it
     assert set(GENERIC_RECORD_WRITERS) - implicit <= found, sorted(set(GENERIC_RECORD_WRITERS) - implicit - found)          # a wrapped name that no longer exists is stale
+
+
+async def test_a_due_skipped_org_is_retried_at_a_start_with_nothing_else_to_fill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A single-org install never gets a new org: the skipped org must still be tried again once its wait is over, and marked when it was repaired."""
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    clock = {"now": 1_000_000}
+    monkeypatch.setattr(migration, "_now_ms", lambda: clock["now"])
+    store = FakeStore(1, external=0)
+    real, repaired = store.code_path_scope_pending, {"on": False}
+
+    async def pending(*, org_id: str | None = None) -> bool:
+        return not repaired["on"] if org_id in (None, "org0") else await real(org_id=org_id)
+    monkeypatch.setattr(store, "code_path_scope_pending", pending)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.skipped_key("org0") in store.points
+    await migration.run_code_path_scope_backfill(store, LOG)          # within the wait: nothing is read
+    assert migration.marker_key("org0") not in store.points
+    repaired["on"] = True
+    clock["now"] += migration._RETRY_AFTER_MS + 1
+    await migration.run_code_path_scope_backfill(store, LOG)          # the same start, nothing new: the due org is tried and marked
+    assert migration.marker_key("org0") in store.points
+    assert migration.skipped_key("org0") not in store.points          # its wait record is gone
+
+
+def test_the_wait_on_a_skipped_org_is_capped_at_a_day() -> None:
+    assert migration._RETRY_CAP_MS == 24 * 3_600_000
+    assert min(migration._RETRY_AFTER_MS * 2 ** 10, migration._RETRY_CAP_MS) == migration._RETRY_CAP_MS
+
+
+# The interface methods that can set a record's group. A method that sets recordGroupId must be wrapped (GENERIC_RECORD_WRITERS), driven by the stamp
+# test (RECORD_WRITE_PATHS) or listed here with why it does not.
+_GROUP_PARAMS = {"group_id", "record_group_id", "recordGroupId", "new_group_id", "target_group_id", "destination_group_id", "to_group_id", "from_group_id",
+                 "parent_group_id", "group_ids", "record_group_ids"}
+_READER_PREFIXES = ("get_", "count_", "find_", "check_", "list_", "is_", "has_", "search_", "fetch_", "read_", "resolve_", "load_", "stream_")
+_GROUP_METHODS_THAT_SET_NO_RECORD_GROUP = {
+    "create_inherit_permissions_relation_record_group": "an edge between a record group and its permission source",
+    "delete_inherit_permissions_relation_record_group": "removes that edge",
+    "create_record_group_relation": "an edge from a record to a group; the record's recordGroupId is not written",
+    "create_record_groups_relation": "edges between groups",
+    "link_record_to_group": "an edge between a record and a group; the record's recordGroupId is not written",
+    "batch_upsert_record_groups": "writes the group nodes, never a record",
+    "ensure_record_group_walk_index": "an index",
+    "drop_record_group_walk_index": "an index",
+    "purge_trash_kept_record_groups": "removes groups",
+    "take_back_kept_record_group": "restores a group from the trash",
+    "reindex_record_group_records": "queues records for indexing: status fields only",
+    "replace_record_permissions": "permission edges of a record",
+    "sweep_deleted_connector_writes": "deletes the writes of a removed connector",
+}
+
+
+def test_no_interface_method_that_can_set_a_records_group_goes_unguarded() -> None:
+    """Inverted over the interface by what a method takes or is called, not by its payload: a dedicated writer such as ``set_record_group(record_id, group_id)``
+    has no collection and no field map, and still moves a record into a group."""
+    import inspect
+    import re
+
+    from app.services.graph_db.common.record_group_stamp import GENERIC_RECORD_WRITERS
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from tests.integration.graph_db.code_path_scope_support import RECORD_WRITE_PATHS
+    found = set()
+    for name, fn in inspect.getmembers(IGraphDBProvider, inspect.iscoroutinefunction):
+        if name.startswith(("_", *_READER_PREFIXES)):
+            continue
+        if (_GROUP_PARAMS & set(inspect.signature(fn).parameters)) or re.search(r"(set|move|assign|change|reparent|transfer)_.*group|record.*_group|group.*record", name):
+            found.add(name)
+    covered = set(GENERIC_RECORD_WRITERS) | set(RECORD_WRITE_PATHS) | set(_GROUP_METHODS_THAT_SET_NO_RECORD_GROUP)
+    assert found - covered == set(), sorted(found - covered)
+    assert set(_GROUP_METHODS_THAT_SET_NO_RECORD_GROUP) <= set(dir(IGraphDBProvider))

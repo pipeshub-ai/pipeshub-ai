@@ -385,3 +385,7 @@ async def test_the_stamps_group_read_probes_by_id_before_the_partition_is_analys
 
 class _Rollback(Exception):
     pass
+
+
+async def test_a_stamp_in_a_skipped_org_clears_its_wait(pg_provider) -> None:
+    await world_of.stamp_clears_the_skipped_record(pg_provider, LOG, _strip)

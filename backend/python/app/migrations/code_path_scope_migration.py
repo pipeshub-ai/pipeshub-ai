@@ -7,7 +7,8 @@ short leaves lookups on the old path.
 Cost: the first start after the upgrade walks the code files once, by key; when nothing is pending anywhere it writes a store-wide "settled"
 marker, and every later start (and any org created later) is marked from that marker without reading a code file. Rows the backfill cannot
 fill put their org on a skipped list (one WARNING per start with the count). A skipped org is tried again only after a wait that doubles with each failed
-try (an hour, up to a week), and only at a start that has an unmarked org to fill; a pass that settles marks the skipped orgs in the same step.
+try (an hour, up to a day), at any start; a pass that settles marks the skipped orgs in the same step, and a write of the current build that stamps a key in
+the org clears its skipped record (its rows are being repaired).
 
 Rolling upgrade: the settled marker assumes writers give a row its scope as they write it. A build that predates the scope and still writes
 after the marker is set leaves code files without ``connectorId``: the path lookup also reads those (by org and path) and keeps them when their
@@ -38,9 +39,9 @@ _IDLE_PASSES = 3
 # A pass is a walk of the code files from the start. An older build that keeps writing unscoped rows gives every pass new rows to fill, so the passes of
 # one run are bounded whatever they update.
 _MAX_PASSES = 10
-# A skipped org is tried again after a wait that doubles with each failed try, so a start that finds a new org does not walk it every time.
+# A skipped org is tried again after a wait that doubles with each failed try (its own fill and check cost its own code files), up to a day.
 _RETRY_AFTER_MS = 3_600_000
-_RETRY_CAP_MS = 7 * 24 * 3_600_000
+_RETRY_CAP_MS = 24 * 3_600_000
 
 
 def _now_ms() -> int:
@@ -124,11 +125,12 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
             return await _point_exists(graph_provider, settled_key())
     settled = await settled_marker()
     if not unmarked:
-        if not settled:
-            return 0          # a skipped org alone does not start a walk: it waits for a pass that settles
-        unmarked += skipped          # the store has settled: a skipped org whose marker write failed is marked again
-        skipped = []
-        due = []
+        if not settled and not due:
+            return 0          # a skipped org alone does not start a walk; one whose wait is over is tried on its own
+        if settled:
+            unmarked += skipped          # the store has settled: a skipped org whose marker write failed is marked again
+            skipped = []
+            due = []
     # While an org is skipped the store cannot settle, so a new org gets its own fill, not another store-wide walk.
     per_org = bool(skipped) and not settled
     if per_org:
@@ -201,7 +203,10 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
                          "retryAt": _now_ms() + min(_RETRY_AFTER_MS * 2 ** (tries - 1), _RETRY_CAP_MS)}, CollectionNames.SYNC_POINTS.value)
                 raise RuntimeError("code path scope rows remain; the org stays unmarked and is tried again after a wait")
         await graph_provider.upsert_sync_point(marker_key(org_id), {"orgId": org_id, "done": True}, CollectionNames.SYNC_POINTS.value)
+        if org_id in skipped_before:          # marked: its skipped record (attempts and wait) is not needed any more
+            await graph_provider.remove_sync_point(skipped_key(org_id), CollectionNames.SYNC_POINTS.value)
     unmarked_set = set(unmarked)
+    skipped_before = set(attempts)
     failed = await for_each_org(graph_provider, "code_path_scope_mark", mark, logger, raise_on_error=True)
     logger.info("Code path scope backfill: %d row(s) updated, %d org(s) left unmarked", total, len(failed))
     return total

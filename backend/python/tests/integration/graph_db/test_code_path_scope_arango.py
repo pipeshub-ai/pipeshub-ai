@@ -321,3 +321,7 @@ async def test_one_orgs_key_page_is_served_by_the_org_and_key_index(arango) -> N
     index = next((n for n in nodes if n["type"] == "IndexNode"), None)
     assert index is not None and "EnumerateCollectionNode" not in [n["type"] for n in nodes] and "SortNode" not in [n["type"] for n in nodes], nodes
     assert [f for ix in index["indexes"] for f in ix["fields"]] == ["orgId", "_key"], index["indexes"]
+
+
+async def test_a_stamp_in_a_skipped_org_clears_its_wait(arango) -> None:
+    await world_of.stamp_clears_the_skipped_record(arango, LOG, lambda org: _strip_scope(arango, org))
