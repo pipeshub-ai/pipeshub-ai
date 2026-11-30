@@ -731,6 +731,10 @@ TRASHED_EXTERNAL_ID_PREFIX = "trashed:"
 # taken up, which a retried restore and the stranded sweep both act on.
 RESTORED_AT_FIELD = "restoredAtTimestamp"
 
+# True on an upload the stranded sweep may re-send (a restored file, a pushed record): the sweep's seek of such uploads is keyed on it, so an upload
+# that cannot be re-sent is never read. Written by the two writers that make an upload eligible (a restore, a push) and by the backfill.
+STRAND_REPUBLISH_FIELD = "strandRepublish"
+
 
 def restore_items(
     restores: list[dict[str, Any]], connector_id: str | None

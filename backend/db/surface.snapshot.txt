@@ -2403,6 +2403,9 @@ index graph.nodes_record_unsupported on graph.nodes unique=false exclusion=false
 index graph.nodes_record_virtual_rev on graph.nodes unique=false exclusion=false valid=true def=a10c3897ff0363e31ff8ae7c8069dcea
 index graph.nodes_record_vrid on graph.nodes unique=false exclusion=false valid=true def=c8f1528dde8fa54a9cf01bc2dfd49d53
 index graph.nodes_record_waiting on graph.nodes unique=false exclusion=false valid=true def=51e0db7c92298f8d7e1ba5d4279a180a
+index graph.nodes_record_waiting_deferral on graph.nodes unique=false exclusion=false valid=true def=8f7591d43ce2800beb2f3946e87b8bf5
+index graph.nodes_record_waiting_due on graph.nodes unique=false exclusion=false valid=true def=1859a739de949227f1cf7771a5a176ff
+index graph.nodes_record_waiting_upload on graph.nodes unique=false exclusion=false valid=true def=eee3f00b6fdd8470cccfa5934b1a0e57
 index graph.nodes_record_weburl on graph.nodes unique=false exclusion=false valid=true def=5230b5389a54eba9c0541e5258a1bfc6
 index graph.nodes_role_by_external on graph.nodes unique=false exclusion=false valid=true def=353135118a2dd9ecdfe83e015234d030
 index graph.nodes_stage_page on graph.nodes unique=false exclusion=false valid=true def=140fa8afcd2b00f79ba1a2852132a781

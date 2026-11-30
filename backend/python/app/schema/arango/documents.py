@@ -405,6 +405,10 @@ record_schema = {
             # be sent again, and when this run of waits began (see
             # app/modules/indexing/rate_limit_deferral.py).
             "retryNotBefore": {"type": ["number", "null"]},
+            # True while a rate-limit wait is pending (set with retryNotBefore, removed when it is acted on), and on an upload the sweep may re-send
+            # (restored or pushed): the keys of the sweep's two seeks.
+            "deferralPending": {"type": ["boolean", "null"]},
+            "strandRepublish": {"type": ["boolean", "null"]},
             "rateLimitedSince": {"type": ["number", "null"]},
             # A record handed back to the broker for a model provider's rate-limit wait: when its delayed message
             # fires. The recovery scans skip it until then (``processingStartedAt`` stays the real start).

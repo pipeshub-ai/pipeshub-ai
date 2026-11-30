@@ -71,6 +71,7 @@ from app.modules.indexing.named_entity_persist_retry import (
 )
 from app.modules.indexing.named_entity_sweep import run_named_entity_sweep_loop
 from app.modules.indexing.rate_limit_deferral import (
+    DEFERRAL_PENDING_FIELD,
     deferral_due,
     is_deferred_until_later,
 )
@@ -2401,8 +2402,9 @@ async def _republish_stranded_records(
                             record_key,
                             event_type,
                             payload,
-                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms()},
-                            undo={"lastRepublishedAt": record.get("lastRepublishedAt")},
+                            # The wait is acted on: the flag goes with the claim (retryNotBefore stays, it is the handler's own state).
+                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms(), DEFERRAL_PENDING_FIELD: None},
+                            undo={"lastRepublishedAt": record.get("lastRepublishedAt"), DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)},
                         ):
                             rate_limited_resent += 1
                     continue

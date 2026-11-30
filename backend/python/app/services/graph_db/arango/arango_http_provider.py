@@ -1044,6 +1044,12 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 # Fixed names, so that an index rebuilt after a drop is the one the hint names (an unnamed index gets a new generated name on every build). An install that
 # already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
+# The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
+_WAITING_SPLIT_INDEXES = {
+    "records_waiting_due": ["orgId", "connectorId", "indexingStatus", "queuedAtTimestamp", "_key"],
+    "records_waiting_deferral": ["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"],
+    "records_waiting_upload": ["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"],
+}
 _MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
 # Waiting this long for the purge's exclusive locks means syncs are busy; the next tick tries again.
@@ -1843,6 +1849,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             ["orgId", "connectorId", "indexingStatus", "_key"],
             name=_WAITING_PAGE_INDEX_NAME,
         )
+
+        # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
+        for name, fields in _WAITING_SPLIT_INDEXES.items():
+            await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name)
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not

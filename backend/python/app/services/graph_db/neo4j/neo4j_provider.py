@@ -1734,6 +1734,22 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.id)"
         )
 
+        # COMPOSITES: the three kinds of waiting record the stranded-record sweep seeks apart, each in the order its seek reads. The status leads the
+        # property that only a waiting record carries, so a seek reads waiting rows and no others. due: by queue time, for the age rule; deferral: the
+        # records whose rate-limit wait is pending, by when it ends; upload: the uploads the sweep may re-send (restored, pushed).
+        indexes.append(
+            "CREATE INDEX record_waiting_due IF NOT EXISTS "
+            "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.queuedAtTimestamp, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_waiting_deferral IF NOT EXISTS "
+            "FOR (n:Record) ON (n.indexingStatus, n.deferralPending, n.retryNotBefore, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_waiting_upload IF NOT EXISTS "
+            "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.strandRepublish, n.id)"
+        )
+
         # COMPOSITE: "did this connector index anything since?", asked for a
         # record about to fail on its rate-limit wait. The timestamp trails so
         # a hit and a miss are both a range seek, not a read of the connector.

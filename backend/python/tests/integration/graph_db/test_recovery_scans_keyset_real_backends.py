@@ -154,6 +154,30 @@ async def test_the_arango_stale_poll_is_an_index_seek_without_a_sort(arango_stor
     assert "IndexNode" in kinds and "SortNode" not in kinds, kinds
 
 
+# ---- the indexes of the three kinds of waiting record, and the two flags they are keyed on ---------------------------------------------------
+
+
+SPLIT_INDEXES_NEO4J = ("record_waiting_due", "record_waiting_deferral", "record_waiting_upload")
+
+
+async def test_the_split_waiting_indexes_exist_and_are_online_on_neo4j(neo4j_store: World) -> None:
+    provider = neo4j_store.provider
+    assert isinstance(provider, Neo4jProvider)
+    for name in SPLIT_INDEXES_NEO4J:
+        assert await provider._index_ready(name), f"{name} is not ONLINE"
+
+
+async def test_the_split_waiting_indexes_exist_on_arango(arango_store: World) -> None:
+    from app.services.graph_db.arango.arango_http_provider import _WAITING_SPLIT_INDEXES
+
+    client = arango_store.provider.http_client
+    session = await client._get_session()
+    async with session.get(f"{client.base_url}/_db/{client.database}/_api/index", params={"collection": CollectionNames.RECORDS.value}) as resp:
+        have = {i["name"]: i["fields"] for i in (await resp.json())["indexes"]}
+    for name, fields in _WAITING_SPLIT_INDEXES.items():
+        assert have.get(name) == fields, (name, have.get(name))
+
+
 # ---- the orphan-mapping walks are keysets -----------------------------------------------------------------------------------------
 
 

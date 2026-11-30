@@ -4384,7 +4384,8 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
 
         assert producer.send_event.await_args.kwargs["payload"]["recordId"] == "r1"
         claim = graph.update_node.await_args_list[0].args[2]
-        assert set(claim) == {"lastRepublishedAt"}, "a rate-limit wait earns no stranded back-off"
+        # No stranded back-off; the pending-wait flag goes with the claim; retryNotBefore is the handler's own state and is never written here.
+        assert set(claim) == {"lastRepublishedAt", "deferralPending"} and claim["deferralPending"] is None
         assert claim["lastRepublishedAt"] >= now
 
     @pytest.mark.asyncio
@@ -4513,7 +4514,7 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
             assert await _run_stranded(graph, producer) == 0
 
         writes = [c.args[2] for c in graph.update_node.await_args_list]
-        assert writes[1] == {"lastRepublishedAt": None}
+        assert writes[1] == {"lastRepublishedAt": None, "deferralPending": None}      # put back as the row had them (the wait stays pending)
 
     @pytest.mark.asyncio
     async def test_once_sent_it_is_an_ordinary_waiting_record(self) -> None:

@@ -131,6 +131,21 @@ async def test_a_republish_claim_on_the_page_snapshot_applies_once_and_not_again
         assert await world.provider.update_node_fields_if_match(moved, RECORDS, claim, snapshot) is False
 
 
+async def test_a_record_carries_the_two_flags_and_the_clear_removes_the_pending_one_on_any_store(world: World) -> None:
+    """The fields are accepted by each store's schema (strict on ArangoDB and PostgreSQL), read back as written, and a ``None`` removes the pending flag."""
+    store = world
+    c = store.connector("flags")
+    key = store.key("flagged")
+    await store.seed([record_doc(key, store.org, c, "QUEUED")])
+    with for_org(store.org, job="test"):
+        assert await store.provider.update_node(key, RECORDS, {"deferralPending": True, "retryNotBefore": 5, "strandRepublish": True})
+        doc = await store.provider.get_document(key, RECORDS)
+        assert doc["deferralPending"] is True and doc["strandRepublish"] is True and doc["retryNotBefore"] == 5
+        assert await store.provider.update_node_fields_if_match(key, RECORDS, {"deferralPending": None}, {"deferralPending": True})
+        doc = await store.provider.get_document(key, RECORDS)
+        assert not doc.get("deferralPending") and doc["retryNotBefore"] == 5 and doc["strandRepublish"] is True
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

@@ -49,6 +49,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
 RETRY_NOT_BEFORE_FIELD = "retryNotBefore"
+# True while a rate-limit wait is pending on the record: written with the wait, removed when it is acted on. The sweep's index of waiting-out records is keyed on it.
+DEFERRAL_PENDING_FIELD = "deferralPending"
 RATE_LIMITED_SINCE_FIELD = "rateLimitedSince"
 # A record handed back to the broker for a wait (a model provider's rate limit): the time the broker's delayed message
 # fires. The recovery scans leave the record alone until then. ``processingStartedAt`` stays the time processing really
@@ -194,6 +196,9 @@ def deferral_updates(plan: DeferralPlan, *, reason: str, record: Mapping[str, ob
         "reason": reason,
         RETRY_NOT_BEFORE_FIELD: plan.not_before_ms,
         RATE_LIMITED_SINCE_FIELD: plan.since_ms,
+        # Set with the wait and cleared when the wait is over (cleared_deferral, or the sweep's claim that re-sends the record): the sweep seeks the
+        # records that carry it, so a record whose wait was acted on is not read again.
+        DEFERRAL_PENDING_FIELD: True,
     }
     if record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value:
         updates["parsingStatus"] = ProgressStatus.NOT_STARTED.value
@@ -207,7 +212,7 @@ def is_deferred(record: Mapping[str, object]) -> bool:
 
 
 def cleared_deferral() -> dict[str, None]:
-    return {RETRY_NOT_BEFORE_FIELD: None, RATE_LIMITED_SINCE_FIELD: None}
+    return {RETRY_NOT_BEFORE_FIELD: None, RATE_LIMITED_SINCE_FIELD: None, DEFERRAL_PENDING_FIELD: None}
 
 
 def deferral_due(record: Mapping[str, object], now_ms: float) -> bool | None:
