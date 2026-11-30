@@ -29748,8 +29748,9 @@ components:
             `limit` and were left out. Narrow `entityTypes` or `namedEntityKinds`, or raise `limit`, to
             see them. Only entities the caller can access and whose names match are counted, never mere
             nearest neighbours. Only the best-ranked names past the limit are compared, within a short
-            time budget, and the signal is left out when that comparison fails or runs out of time, so
-            absent does not prove that no matching entity was left out.
+            time budget, and a comparison that fails or runs out of time can leave the signal out (the
+            other-type search may still set it), so absent does not prove that no matching entity was
+            left out.
         moreByType:
           type: object
           description: Set with `more`; at least how many entities of each type were left out.
