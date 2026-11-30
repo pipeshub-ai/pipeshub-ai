@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { setWorkspaceMismatchDetails } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
 import sinon from 'sinon'
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import {
@@ -29,6 +29,13 @@ function consentRequest(body: z.infer<typeof authorizeConsentSchema>['body']): C
     user: { userId: 'u1', orgId: 'o1', email: 'u1@example.com' },
   }
   return req as ConsentRequest
+}
+
+// The session middleware binds the signed-in person's org before these handlers run.
+function asCaller<T>(req: { user?: { orgId?: string; userId?: string } }, fn: () => T): T {
+  const orgId = req.user?.orgId
+  if (!orgId) return fn()
+  return runWithOrgContext(makeOrgContext({ orgId, userId: req.user?.userId ?? null, kind: 'user', source: 'test' }), fn)
 }
 
 function tokenRequest(body: TokenRequest): TokenHttpRequest {
@@ -68,6 +75,7 @@ describe('OAuthProviderController', () => {
       validateRedirectUriForApp: sinon.stub(),
       verifyClientCredentials: sinon.stub(),
       isGrantTypeAllowed: sinon.stub(),
+      workspaceSwitchDetails: sinon.stub().resolves(null),
     }
     mockOAuthTokenService = {
       audienceFor: sinon.stub().returns(undefined),
@@ -126,7 +134,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(400)).to.be.true
     })
 
@@ -146,7 +154,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com', fullName: 'Test User' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.json.calledOnce).to.be.true
       const response = mockRes.json.firstCall.args[0]
       expect(response.requiresConsent).to.be.true
@@ -171,7 +179,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: '507f1f77bcf86cd799439012', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
 
       expect(mockRes.json.firstCall.args[0].consentData.app.registeredBy).to.equal('Mallory')
       // Looked up in the signed-in person's org.
@@ -191,41 +199,37 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
 
       expect(mockRes.json.firstCall.args[0].consentData.app).to.not.have.property('registeredBy')
       expect(usersFind.called).to.equal(false)
     })
 
-    it('should return 403 when the app belongs to another workspace', async () => {
+    it('answers an app of another workspace exactly as an unknown client_id', async () => {
       mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
       const req = {
         query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
-      expect(mockRes.status.calledWith(403)).to.be.true
-      expect(mockRes.json.firstCall.args[0].error).to.equal('access_denied')
-      expect(mockRes.json.firstCall.args[0].org_id).to.be.undefined
-      expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.undefined
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({ error: 'invalid_client', error_description: 'Invalid client_id' })
     })
 
-    it('adds the details a build registers to the workspace-mismatch answer', async () => {
-      setWorkspaceMismatchDetails((app) => ({ org_id: app.orgId.toString() }))
-      try {
-        mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
-        const req = {
-          query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
-          user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
-        } as any
+    it('names the owning workspace only when the build says the caller may switch to it', async () => {
+      mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
+      mockOAuthAppService.workspaceSwitchDetails.resolves({ org_id: 'other-org' })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
 
-        await controller.authorize(req, mockRes, mockNext)
-        expect(mockRes.status.calledWith(403)).to.be.true
-        expect(mockRes.json.firstCall.args[0].org_id).to.equal('other-org')
-      } finally {
-        setWorkspaceMismatchDetails(() => ({}))
-      }
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
+      expect(mockOAuthAppService.workspaceSwitchDetails.calledOnceWith('cid', req.user)).to.be.true
+      expect(mockRes.status.calledWith(403)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.include({ error: 'access_denied', org_id: 'other-org' })
+      expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.undefined
     })
 
     it('should return consent data for a dynamic app from another workspace', async () => {
@@ -238,7 +242,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.true
     })
 
@@ -265,7 +269,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await realController.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
 
       const { consentData } = mockRes.json.firstCall.args[0]
       expect(consentData.scopes.map((s: any) => s.name))
@@ -295,7 +299,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await realController.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
 
       const response = mockRes.json.firstCall.args[0]
       expect(response.requiresConsent).to.be.undefined
@@ -304,7 +308,7 @@ describe('OAuthProviderController', () => {
   })
 
   describe('authorizeConsent', () => {
-    it('should return 403 and issue no code when the app belongs to another workspace', async () => {
+    it('refuses an app of another workspace as an unknown client_id and issues no code', async () => {
       mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', allowedScopes: ['org:read'] })
       const req = {
         body: {
@@ -314,9 +318,11 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
-      expect(mockRes.status.calledWith(403)).to.be.true
-      expect(mockRes.json.firstCall.args[0].error).to.equal('access_denied')
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
+      const forwarded = mockNext.firstCall.args[0]
+      expect(forwarded).to.be.instanceOf(InvalidClientError)
+      expect(forwarded.message).to.equal('Invalid client_id')
+      expect(mockRes.json.called).to.be.false
       expect(mockAuthCodeService.generateCode.called).to.be.false
     })
 
@@ -335,7 +341,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('code=auth-code-123')
       // AuthorizationCodeService / OAuthTokenService log the event; the controller adds no twin.
@@ -357,7 +363,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('code=code-for-member')
     })
@@ -375,7 +381,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('access_denied')
     })
@@ -396,7 +402,7 @@ describe('OAuthProviderController', () => {
           scope: 'org:read', state: 'state1', consent: 'granted',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.called).to.be.false
         const response = mockRes.json.firstCall.args[0]
@@ -421,7 +427,7 @@ describe('OAuthProviderController', () => {
           code_challenge: validChallenge, code_challenge_method: 'S256',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockAuthCodeService.generateCode.firstCall.args[5]).to.equal(validChallenge)
@@ -442,7 +448,7 @@ describe('OAuthProviderController', () => {
           scope: 'org:read', state: 'state1', consent: 'granted',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockRes.json.firstCall.args[0].redirectUrl).to.include('code=conf-code')
@@ -481,7 +487,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1', role: 'admin' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockNext.called).to.be.false
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
@@ -503,7 +509,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1', role: 'admin' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.called).to.be.false
         expect(mockRes.json.called).to.be.false
@@ -527,7 +533,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockAuthCodeService.generateCode.firstCall.args[4]).to.deep.equal(['org:read'])
@@ -859,7 +865,7 @@ describe('OAuthProviderController', () => {
   describe('authorize (extended)', () => {
     it('should return 400 for invalid redirect URI', async () => {
       const { InvalidRedirectUriError } = require('../../../../src/libs/errors/oauth.errors')
-      mockOAuthAppService.getAppByClientId.resolves({ name: 'App' })
+      mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1', name: 'App' })
       mockOAuthAppService.validateRedirectUriForApp.throws(new InvalidRedirectUriError('bad redirect'))
 
       const req = {
@@ -867,7 +873,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(400)).to.be.true
       const response = mockRes.json.firstCall.args[0]
       expect(response.error).to.equal('invalid_request')
@@ -888,7 +894,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('PKCE')
       expect(response.redirectUrl).to.include('state=state1')
@@ -909,7 +915,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('PKCE')
       expect(response.redirectUrl).to.not.include('state=')
@@ -933,7 +939,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('invalid_scope')
     })
@@ -955,7 +961,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com', fullName: 'Test' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.codeChallenge).to.equal('challenge')
       expect(response.codeChallengeMethod).to.equal('S256')
@@ -969,7 +975,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockNext.calledOnce).to.be.true
     })
   })
@@ -988,7 +994,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       expect(mockNext.calledOnce).to.be.true
     })
 
@@ -1007,7 +1013,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
       const args = mockAuthCodeService.generateCode.firstCall.args
       expect(args[5]).to.equal('ch')
@@ -1331,7 +1337,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
       expect(mockAuthCodeService.generateCode.firstCall.args[7]).to.deep.equal(knowledgeLimit)
     })

@@ -7,6 +7,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import express, { RequestHandler } from 'express'
 import http from 'http'
 import type { AddressInfo } from 'net'
@@ -401,9 +402,10 @@ describe('OAuthProviderController failures', function () {
   })
 
   describe('GET /authorize', () => {
+    // As the session middleware does: the user on the request and the org bound for the handler.
     const signedIn: RequestHandler = (req, _res, next) => {
       ;(req as any).user = { userId: '64b0000000000000000000a1', orgId: ORG, email: 'ada@acme.test' }
-      next()
+      runWithOrgContext(makeOrgContext({ orgId: ORG, userId: '64b0000000000000000000a1', kind: 'user', source: 'test' }), next)
     }
     const authorize = () => {
       const c = controller()

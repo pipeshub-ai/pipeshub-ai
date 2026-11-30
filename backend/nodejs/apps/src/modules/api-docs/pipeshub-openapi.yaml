@@ -33042,8 +33042,11 @@ paths:
         '400':
           description: |
             Either the query fails validation (standard error envelope, `VALIDATION_ERROR`), or the
-            client is unknown or not active (`invalid_client`) or the `redirect_uri` is not registered
-            for it (`invalid_request`). The last two use the OAuth body and are not redirected.
+            client is unknown, not active or registered by another workspace (`invalid_client`,
+            "Invalid client_id"), or the `redirect_uri` is not registered for it (`invalid_request`).
+            The last two use the OAuth body and are not redirected. A client of another workspace
+            gets the same answer as an unknown one, whatever `redirect_uri` is sent, so the answer
+            does not tell the caller that it exists.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -33054,10 +33057,13 @@ paths:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
         '403':
           description: |
-            The app belongs to a different workspace than the signed-in user.
-            Answered as JSON instead of a redirect, so the consent page can show
-            it; `error` is `access_denied`. A request without a valid session
-            never gets here: it is redirected to sign in (see `302`).
+            The app belongs to a different workspace that the signed-in person
+            can switch to, and the build is set up to say so (`error` is
+            `access_denied`, with extra fields the build adds). By default a
+            client of another workspace is answered as an unknown client
+            (`400`). Answered as JSON instead of a redirect, so the consent page
+            can show it. A request without a valid session never gets here: it
+            is redirected to sign in (see `302`).
           content:
             application/json:
               schema:
@@ -33275,8 +33281,9 @@ paths:
         '401':
           description: |
             No bearer token, an invalid or expired session, or the signed-in account has been
-            deleted (`HTTP_UNAUTHORIZED`); or the `client_id` is unknown or its app is not active
-            (`OAUTH_INVALID_CLIENT`).
+            deleted (`HTTP_UNAUTHORIZED`); or the `client_id` is unknown, its app is not active, or
+            the app belongs to another workspace (`OAUTH_INVALID_CLIENT`; another workspace's app
+            gets the same answer as an unknown `client_id`).
           content:
             application/json:
               schema:
@@ -33284,8 +33291,7 @@ paths:
         '403':
           description: |
             Bearer token is an OAuth access token or personal access token
-            rather than a user session, the caller is a service account, or the
-            app belongs to a different workspace than the signed-in user.
+            rather than a user session, or the caller is a service account.
           content:
             application/json:
               schema:
