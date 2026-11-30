@@ -247,5 +247,5 @@ class TestRc2LegacyDockerExecutor:
         cmd, _, _ = docker_executor.install_command(["p"], SandboxLanguage.PYTHON)
         assert cmd == [
             "sh", "-c",
-            f"pip install --quiet --no-cache-dir --target /deps --index-url {docker_executor._DEFAULT_PIP_INDEX_URL} p",  # pyright: ignore[reportPrivateUsage]
+            f"pip install --quiet --no-cache-dir --only-binary=:all: --target /deps --index-url {docker_executor._DEFAULT_PIP_INDEX_URL} p",  # pyright: ignore[reportPrivateUsage]
         ]
