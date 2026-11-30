@@ -347,7 +347,7 @@ async def test_the_grant_blocks_a_browse_reads_grow_by_a_fraction_of_a_block_per
 async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg_db, monkeypatch) -> None:
     """u1 holds 1,000 grants in app3, a connector u1 is not gated into. The kg grant read seeks each principal's grants in the gated connectors only (an index condition on
     principal_sk and app_sk): by the primary key it read every grant of the principal and each one's heap row for its connector, by connector every grant of the connector.
-    The database holds many organisations (the other tests'): the statistics of kg_0031 keep the planner from taking a principal for a row or two there."""
+    The test plants the table's shape itself (many principals, each granted in a handful of connectors), so the plan does not depend on rows other tests left behind."""
     from tests.support import plan_gate
     real = uow.Tx.fetch
     plans: list[Any] = []
@@ -363,12 +363,22 @@ async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg
         await p.batch_upsert_nodes([{**_rec(f"C{i:04d}", "app3"), "orgId": org} for i in range(1000)], "records")
         await p.batch_create_edges([_perm("u1", "users", f"C{i:04d}") for i in range(1000)], "permission")
     await drain_org(pg_db, org)
-    await _admin("ANALYZE kg.scope_members")
-    monkeypatch.setattr(uow.Tx, "fetch", fetch)
-    with ctx(org):
-        gate = await p.get_knowledge_hub_access_context_v2(user_key="u1", org_id=org)
-        page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=gate["grantee_ids"], gated_app_ids=gate["gated_app_ids"], granted_ids=None,
-                                                           user_key="u1", limit=50, flatten=False, start_id="app1", start_type="app")
+    # The shape of a loaded install: 50,000 grants of 500 other principals spread over the organisation's connectors. On a table this test alone filled, a connector's
+    # range or a scan would cost no more than the seek. kg keys come from a sequence that starts at 1, so the negative keys are no one u1 is or can see.
+    await _admin("INSERT INTO kg.scope_members (org_id, principal_sk, node_sk, gtype, role, app_sk) "
+                 "SELECT $1, -p, -(p * 100 + n), 'u', 'reader', a[1 + (p + n) % cardinality(a)] "
+                 "FROM (SELECT array_agg(DISTINCT app_sk) a FROM kg.scope_members WHERE org_id = $1 AND app_sk > 0) apps, generate_series(1, 500) p, generate_series(1, 100) n",
+                 org)
+    try:
+        await _admin("ANALYZE kg.scope_members")
+        monkeypatch.setattr(uow.Tx, "fetch", fetch)
+        with ctx(org):
+            gate = await p.get_knowledge_hub_access_context_v2(user_key="u1", org_id=org)
+            page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=gate["grantee_ids"], gated_app_ids=gate["gated_app_ids"],
+                                                               granted_ids=None, user_key="u1", limit=50, flatten=False, start_id="app1", start_type="app")
+    finally:
+        monkeypatch.setattr(uow.Tx, "fetch", real)
+        await _admin("DELETE FROM kg.scope_members WHERE org_id = $1 AND principal_sk < 0", org)
     assert [r["id"] for r in page["rows"]] == ["L1"] and plans
     scans = plan_gate.scans(plans[0], "scope_members")
     unkeyed = plan_gate.unkeyed(plans[0], "scope_members", r"principal_sk = .*app_sk = ")
