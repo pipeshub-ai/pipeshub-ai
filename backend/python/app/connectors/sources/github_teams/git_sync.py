@@ -326,8 +326,9 @@ class GitSync:
             base = self.c.external_client.client.get_base_url()
         if base and "api.github.com" not in base:
             web = base.split("/api/")[0].rstrip("/")
-            # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``
-            return re.sub(r"^(https?://)api\.", r"\1", web, count=1)
+            # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``.
+            # No other host is known to be the same server without its ``api.``, and the token is sent to this host.
+            return re.sub(r"^(https?://)api\.(?=[^/:]+\.ghe\.com(?:[:/]|$))", r"\1", web, count=1)
         return "https://github.com"
 
     @property

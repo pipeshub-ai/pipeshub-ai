@@ -1,4 +1,4 @@
-"""D2 source choice: pure decision table, properties, and the owed ledger."""
+"""Source choice: pure decision table, properties, and the owed ledger."""
 
 from __future__ import annotations
 
@@ -499,7 +499,7 @@ def test_a_malformed_ledger_value_counts_as_a_full_window() -> None:
     assert run(reader.sum_for_account("acct", "o1", pending_of({}))) == 700 + 5000
 
 
-# ---- round 2: D2 learns from real fetches, derived liveness, the owed reader ----------------------------------
+# ---- round 2: the source choice learns from real fetches, derived liveness, the owed reader ----------------------------------
 
 def chunk_fetch(**kw) -> FetchObservation:
     base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7}

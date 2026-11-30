@@ -170,7 +170,7 @@ async def _synced(rig: SyncRig) -> tuple[Any, str]:
     head = rig.source.head()
     assert await repos._full_sync(rig.source.repo(), head) is True
     rig.proc.complete_all()
-    repos.git._last_paths[repos.git.key_of(1)] = 1_000_000  # the process has seen a large repository: D2 prices a delta cheaper
+    repos.git._last_paths[repos.git.key_of(1)] = 1_000_000  # the process has seen a large repository: the source choice prices a delta cheaper
     return repos, head
 
 
@@ -1107,7 +1107,7 @@ async def test_delta_content_answers_stopped_when_the_stop_arrives_during_the_co
 
 
 async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review cycle 5: the listing holds no blobs, so a tree diff reports a move with an edit as a delete and an add and the record
+    """The listing holds no blobs, so a tree diff reports a move with an edit as a delete and an add and the record
     would get a new id. Compare's rename for that exact pair is applied as a rename (the id is kept); a delete and an add that
     Compare does not call a rename stay a delete and an add."""
     repos, _ = rig.repos()
@@ -1152,6 +1152,9 @@ async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig:
     ("https://api.acme.ghe.com", "https://acme.ghe.com"),
     ("https://ghe.example.com/api/v3", "https://ghe.example.com"),
     ("https://api.github.com", "https://github.com"),
+    # A server whose own name starts with ``api.`` is not a GHE.com API host: the token goes only where the admin pointed it.
+    ("https://api.git.corp.example/api/v3", "https://api.git.corp.example"),
+    ("https://api.corp.example", "https://api.corp.example"),
 ])
 async def test_the_git_host_of_each_kind_of_github_base_url(rig: SyncRig, api: str, web: str) -> None:
     """A GHE.com data-residency API base maps to its git host, not to itself."""
@@ -1171,3 +1174,17 @@ def test_compare_is_asked_for_renames_only_when_a_delete_and_an_add_look_like_on
     assert not could({"src/m2.py": "1"}, {"src/new.py": "2"}), "a delete and an add in one directory are not a rename for that"
     assert not could({"src/a.py": "1"}, {"src/a.txt": "2"}), "another extension"
     assert not could({}, {"a.py": "1"}) and not could({"a.py": "1"}, {})
+
+
+def test_the_rename_gate_costs_the_paths_not_deletes_times_adds() -> None:
+    """4,000 unrelated deletes and 4,000 unrelated adds (all in one directory, different extensions) are decided at once."""
+    import time
+
+    from app.connectors.sources.github_teams.repos import _could_be_edited_renames as could
+
+    deletes = {f"src/old_{i}.txt": "a" for i in range(4000)}
+    adds = {f"src/new_{i}.md": "b" for i in range(4000)}
+    started = time.perf_counter()
+    assert could(deletes, adds) is False
+    assert time.perf_counter() - started < 0.5
+    assert could({**deletes, "lib/readme.md": "c"}, {**adds, "doc/readme.md": "d"}) is True

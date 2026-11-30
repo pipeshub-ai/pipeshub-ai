@@ -394,7 +394,7 @@ class ContentCache:
             part = queue.pop(0)
             result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
             if result.failure is not None and result.failure.kind == "stalled" and part.shas not in retried:
-                # D3 rule b: a fetch killed at its first-byte limit or its deadline is fetched again once, with the limits
+                # A fetch killed at its first-byte limit or its deadline is fetched again once, with the limits
                 # that kill taught (``on_stall``), before its members go to REST.
                 retried.add(part.shas)
                 if self._on_stall is not None:

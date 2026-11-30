@@ -747,7 +747,7 @@ def _pack_and_object_counts(version: Path) -> tuple[int, int]:
 
 
 def test_the_listing_repository_does_not_grow_with_the_number_of_syncs(tmp_path: Path) -> None:
-    """Review cycle 5, High: every sync adds a pack to the copy it was seeded from; nothing compacted it, so 30 syncs held 30
+    """Every sync adds a pack to the copy it was seeded from; nothing compacted it, so 30 syncs held 30
     packs and every old tree for ever, and each sync's copy and fsck grew with the history. The refresh now compacts the staging copy
     once its pack count passes what the head's size warrants: the pack count stays logarithmic in the objects held and the
     objects held stay near the head's own."""

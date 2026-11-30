@@ -379,7 +379,7 @@ async def test_a_fetch_that_receives_no_byte_in_time_is_killed_at_the_first_byte
 
 
 async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_the_limit_the_kill_taught(rig: Rig) -> None:
-    """(D3 rule b): refetch once before the members go to REST. The host answers after a delay, the first attempt's limit is
+    """Refetch once before the members go to REST. The host answers after a delay, the first attempt's limit is
     below it and ``on_stall`` (what a caller learns from the kill) lifts the second above it. The three figures are scaled
     from the first byte this host showed in a run with no delay, so a loaded machine moves them together."""
     seen: list[git_spawn.FetchObservation] = []

@@ -429,7 +429,7 @@ async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig
 
 
 async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig: Rig) -> None:
-    """D2 learns from real fetches: the want factor, the time to first byte, the throughput and the gap between signs of
+    """The source choice learns from real fetches: the want factor, the time to first byte, the throughput and the gap between signs of
     life are observed, saved under the account, and a fresh process starts from them. The stall limit is derived from
     them, not a fixed 120 s."""
     repos, c = rig.repos()
@@ -605,7 +605,7 @@ def _api_tree(rig: Rig) -> SimpleNamespace:
 
 
 async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_its_calls_cost(rig: Rig) -> None:
-    """D2 prices the Trees API size walk (``use_size_walk``). Nothing observed: no saving, no walk (the other tests of
+    """The source choice prices the Trees API size walk (``use_size_walk``). Nothing observed: no saving, no walk (the other tests of
     this file assert no REST call at all). With the account's blobs seen to be small and a small disk, the chunks that
     measured sizes save outweigh the walk's calls: it runs once, and the held blobs get their sizes."""
     repos, _ = rig.repos()

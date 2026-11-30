@@ -120,16 +120,22 @@ def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> b
     whose deletes and adds are unrelated costs no extra call (a file moved and renamed and edited at once is not paired)."""
     if not deletes or not adds:
         return False
-    removed = [(d.rpartition("/")[0], d.rsplit("/", 1)[-1]) for d in deletes]
+    # Deleted paths bucketed by file name and by (directory, extension), so each added path is compared only with the
+    # deleted paths it could pair with: the cost is linear in the paths, not deletes times adds.
+    names: set[str] = set()
+    stems: dict[tuple[str, str], list[str]] = {}
+    for d in deletes:
+        d_dir, d_name = d.rpartition("/")[0], d.rsplit("/", 1)[-1]
+        d_stem, d_ext = os.path.splitext(d_name)
+        names.add(d_name)
+        stems.setdefault((d_dir, d_ext), []).append(d_stem)
     for added in adds:
         a_dir, a_name = added.rpartition("/")[0], added.rsplit("/", 1)[-1]
+        if a_name in names:
+            return True
         a_stem, a_ext = os.path.splitext(a_name)
-        for d_dir, d_name in removed:
-            if a_name == d_name:
-                return True
-            d_stem, d_ext = os.path.splitext(d_name)
-            if a_dir == d_dir and a_ext == d_ext and difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6:
-                return True
+        if any(difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6 for d_stem in stems.get((a_dir, a_ext), ())):
+            return True
     return False
 
 
@@ -748,7 +754,7 @@ class ReposSync:
             all_ok = await self._apply_code_renames(repo, renames, to_sha) and all_ok
         upserts: dict[str, str] = {**adds, **modifies}
         if upserts:
-            # Delta content as blob wants when D2 says git is cheaper; the sizes it measured go on the records.
+            # Delta content as blob wants when the source choice says git is cheaper; the sizes it measured go on the records.
             sizes = await self.git.delta_content(repo, upserts, to_sha) if git_delta is not None else None
             if sizes is STOPPED:
                 return False  # stopped between the listing and the content: the upserts are not applied

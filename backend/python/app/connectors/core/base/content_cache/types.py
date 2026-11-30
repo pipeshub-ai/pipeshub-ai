@@ -84,7 +84,7 @@ def _value(field: Any) -> Any:  # noqa: ANN401
 
 
 class Decision(Enum):
-    """Classification of a kept entry against its stored row (D1)."""
+    """Classification of a kept entry against its stored row."""
 
     PERSIST_NOW = "persist_now"
     HOLD = "hold"
