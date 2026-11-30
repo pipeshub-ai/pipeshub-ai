@@ -80,18 +80,8 @@
    "label",
    "seeks"
   ],
-  "_entity_candidate_match": [
-   "entity_match",
-   "relationship"
-  ],
   "_entity_candidate_records_cypher": [
-   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
-  ],
-  "_entity_node_match": [
-   "branches",
-   "label",
-   "labels[0]"
   ],
   "_generate_performance_indexes": [
    "', '.join(f'n.{p}' for p in props)",
@@ -209,9 +199,6 @@
    "_cypher_by_id(\"kh_og0\", \"RecordGroup\", \"$only_group\")"
   ],
   "_kh_v3_chain_top_hidden": [
-   "any_hides",
-   "nodes",
-   "scope",
    "self._kh_v3_hidden_above(\"c\", \"ct\")",
    "self._kh_v3_in_hidden_group(\"c\", \"cg\")"
   ],
@@ -329,14 +316,11 @@
    "merge_pattern"
   ],
   "_permitted_entity_records_cypher": [
-   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
   ],
   "_record_linked_entities": [
    "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
-   "fields",
-   "label",
-   "relationship"
+   "fields"
   ],
   "_replace_edges_to_cypher": [
    "from_label",
@@ -709,14 +693,6 @@
   "get_sync_point": [
    "label"
   ],
-  "get_taxonomy_entity_membership": [
-   "entity_match",
-   "relationship"
-  ],
-  "get_unreached_taxonomy_entities": [
-   "entity_match",
-   "relationship"
-  ],
   "get_uploaded_document_ids": [
    "_cypher_by_ids(\"root\", \"Record\", \"$roots\")",
    "_cypher_by_ids(\"root\", \"Record\", \"$roots\") + \"\"\" WITH root WHERE root.connectorId = $connector_id // Walked from the roots, in a subquery: with the tests on r beside the pattern, a plan scanned the connector's records and // joined them to the walk. CALL (root) { MATCH (root) (()-[c:NODE_RELATION WHERE c.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,\"\"\" + str( CONTAINMENT_MAX_DEPTH )",
@@ -746,15 +722,7 @@
    "var"
   ],
   "in_declared_scope": [
-   "bg",
-   "cb",
-   "de",
-   "des",
-   "dg",
-   "from_app(dg, tag + \"d\")",
-   "h",
-   "mg",
-   "pb"
+   "from_app(dg, tag + \"d\")"
   ],
   "increment_node_field": [
    "field"

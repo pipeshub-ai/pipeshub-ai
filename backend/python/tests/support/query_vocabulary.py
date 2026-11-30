@@ -246,8 +246,9 @@ def _writes_of(n: ast.AST) -> list[tuple[str, ast.AST | None]]:
     out: list[tuple[str, ast.AST | None]] = []
     if isinstance(n, ast.Assign):
         for t in n.targets:
-            simple = isinstance(t, ast.Name)
-            out.extend((name, n.value if simple else None) for name in _targets(t))
+            # ``a, b = value``: each name is a member of ``value``, closed when the whole is (a subscript or attribute target is a write we cannot follow)
+            plain = isinstance(t, (ast.Name, ast.Tuple, ast.List))
+            out.extend((name, n.value if plain else None) for name in _targets(t))
     elif isinstance(n, ast.AnnAssign):
         out.extend((name, n.value if isinstance(n.target, ast.Name) and n.value is not None else None) for name in _targets(n.target))
     elif isinstance(n, ast.AugAssign):
