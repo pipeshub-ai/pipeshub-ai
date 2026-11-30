@@ -173,6 +173,7 @@ def overrides_from(env: dict[str, str]) -> Overrides:
         return None
 
     direct = code = meta = par = conc = comp = None
+    tiered = True
     for word in env.get("NEO4J_server_jvm_additional", "").split():
         token = word.removeprefix("server.jvm.additional=")
         value = token.split("=", 1)[1] if "=" in token else ""
@@ -186,10 +187,12 @@ def overrides_from(env: dict[str, str]) -> Overrides:
             par = int(value)
         elif token.startswith("-XX:ConcGCThreads="):
             conc = int(value)
+        elif token == "-XX:-TieredCompilation":
+            tiered = False
         elif token.startswith("-XX:CICompilerCount="):
             comp = int(value)
     return Overrides(
-        gc_threads=par, conc_gc_threads=conc, compiler_threads=comp, code_cache=code, metaspace=meta,
+        gc_threads=par, conc_gc_threads=conc, compiler_threads=comp, tiered_compilation=tiered, code_cache=code, metaspace=meta,
         heap_initial=size("NEO4J_server_memory_heap_initial__size", "NEO4J_dbms_memory_heap_initial__size"),
         heap_max=size("NEO4J_server_memory_heap_max__size", "NEO4J_dbms_memory_heap_max__size"),
         page_cache=size("NEO4J_server_memory_pagecache_size", "NEO4J_dbms_memory_pagecache_size"),
@@ -666,3 +669,88 @@ def test_a_group_without_its_own_limit_inherits_its_ancestors(tmp_path: Path) ->
 
 def reference_unknown(root: Path) -> bool:
     return probe(root, {}, root / "meminfo", root / "proc_cgroup").determined is False
+
+
+@pytest.mark.parametrize(
+    ("limit", "env"),
+    [
+        (2048, {"NEO4J_server_memory_heap_max__size": "3G", "NEO4J_server_memory_pagecache_size": "512m"}),  # restarted 8 times in 60 s
+        (4096, {"NEO4J_server_memory_heap_max__size": "8G", "NEO4J_server_memory_pagecache_size": "1G"}),
+        (3072, {"NEO4J_server_memory_heap_max__size": "2800m", "NEO4J_server_memory_pagecache_size": "64m"}),
+        (6144, {"NEO4J_server_memory_heap_initial__size": "5g", "NEO4J_server_memory_heap_max__size": "5g", "NEO4J_server_memory_pagecache_size": "64m"}),
+    ],
+)
+def test_a_pinned_heap_the_container_cannot_hold_is_refused_not_warned(tmp_path: Path, limit: int, env: dict[str, str]) -> None:
+    """The heap is pre-touched at start. Initial heap + native + direct above the limit means the container is killed as it starts, every time."""
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    assert_same(root, env, f"{limit} {env}")
+    proc = run_wrapper(root, env)
+    assert proc.returncode == 1 and "killed as it starts" in proc.stderr and not proc.stdout, proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("limit", "env"),
+    [
+        (3072, {"NEO4J_server_memory_heap_max__size": "1G", "NEO4J_server_memory_pagecache_size": "512m"}),  # below the floor, but it fits
+        (3072, {"NEO4J_server_memory_heap_max__size": "1000m"}),
+        (4096, {"NEO4J_server_memory_heap_max__size": "2g", "NEO4J_server_memory_pagecache_size": "1g"}),  # the old default split at its old limit
+    ],
+)
+def test_a_pinned_heap_that_fits_still_starts_and_is_not_blamed_for_the_minimum(tmp_path: Path, limit: int, env: dict[str, str]) -> None:
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    assert_same(root, env, f"{limit} {env}")
+    proc = run_wrapper(root, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "needs to derive" not in proc.stderr and "the wrapper needs" not in proc.stderr  # no "below the minimum" for a split that is valid
+
+
+@pytest.mark.parametrize("heap", ["3m", "16m", "33m"])
+def test_a_pool_derived_from_a_tiny_heap_is_refused_instead_of_becoming_no_limit(tmp_path: Path, heap: str) -> None:
+    """30 % of a pinned heap under 4 MiB is 0, which Neo4j reads as "no limit"; under 34 MiB it is below Neo4j's own 10 MiB minimum."""
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    env = {"NEO4J_server_memory_heap_max__size": heap}
+    assert_same(root, env, heap)
+    assert run_wrapper(root, env).returncode == 1
+    pinned_zero = {**env, "NEO4J_dbms_memory_transaction_total_max": "0"}  # an explicit 0 is the operator's choice
+    assert_same(root, pinned_zero, f"{heap} with a pinned 0 pool")
+
+
+@pytest.mark.parametrize(("text", "percent"), [("0.1449", 14), ("0.145", 15), ("0.155", 16), (".145", 15), ("1", 100), ("0.995", 100)])
+def test_a_host_share_rounds_half_up_from_its_digits(tmp_path: Path, text: str, percent: int) -> None:
+    """float(0.145) * 100 is 14.499999999999998: the share was rounded down a whole percent (328 MiB on a 32 GiB host)."""
+    assert b.parse_share_percent(text) == percent
+    root = write(tmp_path, {"memory.max": "max"})
+    assert settings_of(run_wrapper(root, {"NEO4J_MEMORY_SHARE": text}))["limit"] == str(32768 * percent // 100)
+
+
+def test_a_child_limit_file_that_cannot_be_read_is_an_unknown_limit(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(8192 * MIB), "proc_cgroup": "0::/app\n"})
+    (root / "app").mkdir()
+    (root / "app" / "memory.max").mkdir()  # there, and not readable as a file
+    assert probe(root, {}, root / "meminfo", root / "proc_cgroup").determined is False
+    proc = run_wrapper(root)
+    assert proc.returncode == 1 and "cannot tell this container's memory limit" in proc.stderr
+
+
+def test_the_v2_probe_needs_the_memory_controller(tmp_path: Path) -> None:
+    """cgroup2 mounted without the memory controller (it belongs to a v1 hierarchy): the v1 probe must run, not an empty v2 one."""
+    root = write(tmp_path, {"cgroup.controllers": "cpu\n", "memory/memory.limit_in_bytes": str(6144 * MIB), "proc_cgroup": "0::/\n"})
+    assert settings_of(run_wrapper(root))["limit"] == "6144" == str(reference(root).limit)
+
+
+@pytest.mark.parametrize(
+    ("flags", "starts"),
+    [("-XX:CICompilerCount=1", False), ("-XX:CICompilerCount=1 -XX:-TieredCompilation", True), ("-XX:CICompilerCount=2", True)],
+)
+def test_one_compiler_thread_needs_tiered_compilation_off(tmp_path: Path, flags: str, starts: bool) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    env = {"NEO4J_server_jvm_additional": flags}
+    assert_same(root, env, flags)
+    assert (run_wrapper(root, env).returncode == 0) is starts
+
+
+@pytest.mark.parametrize("separator", [" ", "\t", "\n"])
+def test_a_flag_the_operator_pinned_is_found_whatever_separates_the_options(tmp_path: Path, separator: str) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    got = settings_of(run_wrapper(root, {"NEO4J_server_jvm_additional": f"-Dfoo=bar{separator}-XX:-ExitOnOutOfMemoryError"}))
+    assert "-XX:+ExitOnOutOfMemoryError" not in got["jvm_flags"], got["jvm_flags"]  # the opposite flag is not appended after their opt-out

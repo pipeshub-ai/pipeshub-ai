@@ -80,10 +80,14 @@ def probe(
         directory = cgroup_root / rel.lstrip("/")
         if rel.strip("/") and directory.is_dir():  # the group exists; it may have no memory.max of its own and inherit an ancestor's limit
             while directory != cgroup_root and cgroup_root in directory.parents:
-                limit = _min(limit, _limit(_read(directory / "memory.max")))
+                leaf = directory / "memory.max"
+                if leaf.exists() and _read(leaf) is None:
+                    return result(None, f"cannot read {leaf}", determined=False)  # a limit file that is there and cannot be read is unknown
+                limit = _min(limit, _limit(_read(leaf)))
                 directory = directory.parent
         return result(limit, "cgroup v2 memory.max")
-    if (cgroup_root / "cgroup.controllers").exists():
+    controllers = _read(cgroup_root / "cgroup.controllers")
+    if controllers is not None and "memory" in controllers.split():
         rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
         directory = cgroup_root / rel.lstrip("/")
         limit: int | None = None

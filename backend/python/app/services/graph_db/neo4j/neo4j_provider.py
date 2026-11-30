@@ -1067,12 +1067,6 @@ class _KhSplitUndecided(Exception):
 _BYTE_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4, "B": 1}
 
 
-def _byte_size(text: str) -> int:
-    """Neo4j's rendering of a size ("192.00MiB", "0B", "1.50GiB") in bytes."""
-    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]iB|B)?\s*", str(text))
-    return int(float(match.group(1)) * _BYTE_UNITS[match.group(2) or ""]) if match else 0
-
-
 def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     """virtualRecordId -> recordId from a ``collect([vid, rid]) AS pairs`` row,
     first seen winning. One row, not one per record: the driver builds and
@@ -9109,23 +9103,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     _ENUMERATION_ROW_BYTES: ClassVar[int] = 440  # a child of a statement's result holds about 380 bytes in the transaction (measured); a statement the store still refuses is read in smaller ones
 
     async def _transaction_cap(self) -> int:
-        """The server's per-transaction memory cap in bytes (0: none, or not readable right now).
-
-        A cap the server reports (or reports as absent) is read once. A failed read is NOT remembered: this call uses the declared
-        bounds and logs it, and the next call reads again, so one dropped connection does not fix the fallback for the provider's life."""
-        cached = self.__dict__.get("_transaction_cap_bytes")
-        if cached is None:
-            try:
-                rows = await self.client.execute_query(
-                    "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True
-                )
-                cached = _byte_size(rows[0]["value"]) if rows else 0
-            except Exception as e:  # the setting is not readable now: the declared bounds stand for this call
-                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING,
-                                        op="_transaction_cap")
-                return 0
-            self._transaction_cap_bytes = cached
-        return cached
+        """The server's per-transaction memory cap in bytes (0: none, or not readable right now): one reader, ``transaction_memory_cap``."""
+        return await self.transaction_memory_cap()
 
     async def _walk_bounds(self) -> WalkBounds:
         bounds = self._enumeration_bounds
@@ -24974,7 +24953,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")
 
     async def transaction_memory_cap(self) -> int:
-        """``db.memory.transaction.max`` in bytes (0: unlimited or not readable), read once."""
+        """``db.memory.transaction.max`` in bytes (0: none, or not readable right now).
+
+        A cap the server reports (or reports as absent) is read once. A failed read is NOT remembered: this call uses the caller's declared
+        fallback and logs it, and the next call reads again, so one dropped connection does not fix the fallback for the provider's life."""
         cached = self.__dict__.get("_transaction_cap_bytes")
         if cached is None:
             try:
@@ -24982,8 +24964,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True
                 )
                 cached = parse_byte_size(rows[0]["value"]) if rows else 0
-            except Exception:  # the setting is not readable here: the caller's fallback stands
-                cached = 0
+            except Exception as e:  # the setting is not readable now: the caller's fallback stands for this call
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="transaction_memory_cap")
+                return 0
             self._transaction_cap_bytes = cached
         return cached
 

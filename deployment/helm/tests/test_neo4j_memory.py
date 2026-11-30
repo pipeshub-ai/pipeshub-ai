@@ -144,8 +144,28 @@ class Neo4jMemory(unittest.TestCase):
         self.assertEqual(render("--set-string", "neo4j.env.NEO4J_server_jvm_additional=-Dx=y -XX:+UseStringDeduplication").returncode, 0)
 
     def test_an_operator_size_still_reaches_the_container(self) -> None:
-        rendered = render("--set-string", "neo4j.env.NEO4J_server_memory_heap_max__size=1g").stdout
-        self.assertIn("NEO4J_server_memory_heap_max__size", rendered)
+        sts = next(d for d in docs(render("--set-string", "neo4j.env.NEO4J_server_memory_heap_max__size=1g")) if d.get("kind") == "StatefulSet" and "neo4j" in d["metadata"]["name"])
+        container = next(c for c in sts["spec"]["template"]["spec"]["containers"] if "neo4j" in c["name"])
+        env = {e["name"]: e.get("value") for e in container["env"]}
+        self.assertEqual(env["NEO4J_server_memory_heap_max__size"], "1g")
+
+    def test_a_global_transaction_pool_below_ten_mib_is_refused_at_render_time_and_zero_is_not(self) -> None:
+        for bad in ("5m", "9m", "512k", "9437183"):
+            proc = render("--set-string", f"neo4j.env.NEO4J_dbms_memory_transaction_total_max={bad}")
+            self.assertNotEqual(proc.returncode, 0, bad)
+            self.assertIn("below 10 MiB", proc.stderr, bad)
+        for fine in ("0", "0B", "10m", "10MiB", "1g", "10485760"):
+            self.assertEqual(render("--set-string", f"neo4j.env.NEO4J_dbms_memory_transaction_total_max={fine}").returncode, 0, fine)
+        # the per-transaction cap has no such minimum
+        self.assertEqual(render("--set-string", "neo4j.env.NEO4J_db_memory_transaction_max=2m").returncode, 0)
+
+    def test_an_empty_java_opts_is_not_an_override_and_the_prefixed_direct_memory_flag_is_checked(self) -> None:
+        self.assertEqual(render("--set-string", "neo4j.env.JAVA_OPTS=").returncode, 0)
+        self.assertNotEqual(render("--set-string", "neo4j.env.JAVA_OPTS=-Xmx64g").returncode, 0)
+        for value in ("server.jvm.additional=-XX:MaxDirectMemorySize=1.5g", "-Dx=y\nserver.jvm.additional=-XX:MaxDirectMemorySize=1.5g"):
+            proc = render("--set-string", f"neo4j.env.NEO4J_server_jvm_additional={value}")
+            self.assertNotEqual(proc.returncode, 0, value)
+        self.assertEqual(render("--set-string", "neo4j.env.NEO4J_server_jvm_additional=server.jvm.additional=-XX:MaxDirectMemorySize=256m").returncode, 0)
 
 
 if __name__ == "__main__":

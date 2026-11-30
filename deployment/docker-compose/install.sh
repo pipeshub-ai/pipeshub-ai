@@ -620,6 +620,9 @@ get_existing_val() {
   printf '%s' "${val:-$default}"
 }
 
+# Read before anything rewrites .env (a reconfigure drops keys the installer does not manage); see the ARANGO_MEMORY_LIMIT warning below.
+ARANGO_MEMORY_LIMIT_WAS="$(get_existing_val ARANGO_MEMORY_LIMIT "")"
+
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
   local val
@@ -3633,6 +3636,12 @@ _parse_neo4j_bytes() {
   esac
   echo "$n"
 }
+
+# ARANGO_MEMORY_LIMIT used to size the ArangoDB container. The limit and the memory ArangoDB reports (ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, which
+# reads whole numbers only: 4.5G stops it) are now one literal in docker-compose.yml, so the variable is no longer read. Say so instead of ignoring it.
+if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
+  warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
+fi
 
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
 # would then restart in a loop with only a JVM error in its log. Only Neo4j

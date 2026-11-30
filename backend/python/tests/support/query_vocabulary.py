@@ -230,7 +230,7 @@ def _params(fn: ast.AST | None) -> list[str]:
     return [x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)] + ([a.vararg.arg] if a.vararg else []) + ([a.kwarg.arg] if a.kwarg else [])
 
 
-def _closed(expr: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: int = 0) -> bool:  # noqa: C901, PLR0911, PLR0912
+def _closed(expr: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: int = 0) -> bool:
     """Whether ``expr`` can only take values from a closed set, by the rules in the module docstring."""
     if expr is None or depth > _MAX_DEPTH:
         return False
@@ -317,11 +317,10 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     if args.vararg and args.vararg.arg == name or args.kwarg and args.kwarg.arg == name:
         return False
     # the default, where a call leaves the argument out
-    defaults: dict[str, ast.AST | None] = {}
-    for param, default in zip(reversed(positional), reversed(args.defaults), strict=False):
-        defaults[param] = default
-    for param, kw_default in zip((a.arg for a in args.kwonlyargs), args.kw_defaults, strict=True):
-        defaults[param] = kw_default
+    defaults: dict[str, ast.AST | None] = {
+        **dict(zip(reversed(positional), reversed(args.defaults), strict=False)),
+        **dict(zip((a.arg for a in args.kwonlyargs), args.kw_defaults, strict=True)),
+    }
     calls = _calls_of(fn.name)
     if not calls:
         return False

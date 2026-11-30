@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 from neo4j import GraphDatabase
-from neo4j.exceptions import ClientError, DriverError, ServiceUnavailable, SessionExpired
+from neo4j.exceptions import AuthError, ClientError, DriverError, Forbidden, ServiceUnavailable, SessionExpired
 
 
 def sh(*args: str) -> str:
@@ -33,15 +33,19 @@ def sh(*args: str) -> str:
 def measure(container: str, outdir: str | None = None, round_no: int = 0) -> tuple[int, int, int]:
     """(live set after a full collection in KiB, heap in KiB, bytes held by ANTLR classes in MiB)."""
     pid = sh("docker", "exec", container, "sh", "-c", "pgrep -f org.neo4j | head -1").strip()
+    if not pid.isdigit():
+        raise RuntimeError(f"no Neo4j process in {container}: the heap cannot be measured")
     sh("docker", "exec", "-u", "neo4j", container, "jcmd", pid, "GC.run")
     info = sh("docker", "exec", "-u", "neo4j", container, "jcmd", pid, "GC.heap_info")
     used = re.search(r"garbage-first heap\s+total (\d+)K, used (\d+)K", info)
+    if not used:
+        raise RuntimeError(f"jcmd GC.heap_info of {container} did not print a heap line (got {info[:120]!r}): a reading of 0 would pass the gate with no measurement")
     hist = sh("docker", "exec", "-u", "neo4j", container, "jcmd", pid, "GC.class_histogram")
     if outdir:
         with open(f"{outdir}/replay-hist-{round_no}.txt", "w", encoding="utf-8") as fh:
             fh.write("\n".join(hist.splitlines()[:80]) + "\n")
     antlr = sum(int(ln.split()[2]) for ln in hist.splitlines() if len(ln.split()) >= 4 and "antlr" in ln.split()[3])
-    return (int(used.group(2)) if used else 0), (int(used.group(1)) if used else 0), antlr // (1024 * 1024)
+    return int(used.group(2)), int(used.group(1)), antlr // (1024 * 1024)
 
 
 def pool_kib(session) -> int:  # noqa: ANN001
@@ -59,6 +63,8 @@ def replay(session, texts: list[str]) -> tuple[int, list[str]]:  # noqa: ANN001
     for text in texts:
         try:
             session.run("EXPLAIN " + text).consume()
+        except (AuthError, Forbidden) as exc:  # wrong credentials or no permission say nothing about the text: nothing was planned
+            lost.append(f"{type(exc).__name__}: {text[:80]!r}")
         except ClientError:
             refused += 1
         except (ServiceUnavailable, SessionExpired, DriverError, OSError) as exc:
@@ -82,6 +88,9 @@ def main() -> int:
                 print(f"FAIL round {r}: {len(lost)} of {len(texts)} texts were not replayed (the connection failed): {lost[:3]}", flush=True)
                 return 1
             series.append(measure(container, outdir, r))
+            if refused * 10 > len(texts):  # measured: 3 refused of 1,452 (a text that needs a parameter the planner wants); a tenth means nothing was planned
+                print(f"FAIL round {r}: the planner refused {refused} of {len(texts)} texts: the vocabulary was not replayed", flush=True)
+                return 1
             print(f"round {r}: live_kib={series[-1][0]} live={series[-1][0] // 1024}MiB antlr={series[-1][2]}MiB refused={refused}", flush=True)
         # What the rule in heap_rule.py is given: the heap and the pool of THIS store, read from it.
         print(f"SIZES heap_kib={series[-1][1]} pool_kib={pool_kib(session)}", flush=True)

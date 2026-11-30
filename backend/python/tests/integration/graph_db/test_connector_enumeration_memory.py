@@ -13,7 +13,7 @@ sizes the connector.
   Where they are paged (``small``) the walk takes about 4x the single statement timed at 8 GiB, measured: 12.5 s here against 3.3 s,
   and 14-16 s (4.26-4.29x) on a loaded host. That is a measurement, not a derived bound: each page re-reads the parent's children from the start
   of the relationship chain, so P pages cost about (P + 1) / 2 reads of the hub. PAGED_BUDGET (5x) is a regression tripwire, not a claim; a
-  cursor that does not re-expand the hub (a keyset walk) would remove the factor. The claim this slice makes: within 1.5x wherever the single statement
+  cursor that does not re-expand the hub (a keyset walk) would remove the factor. The claim: within 1.5x wherever the single statement
   fits in the same container; about 4x of it at 1M flat records in the smallest container.
 """
 

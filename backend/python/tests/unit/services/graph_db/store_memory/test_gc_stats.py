@@ -1,4 +1,4 @@
-"""the load step's GC gate (deployment/neo4j/ci/gc_stats.py) tells G1's designed fallback from thrash."""
+"""The load step's GC gate (deployment/neo4j/ci/gc_stats.py) tells G1's designed fallback from thrash."""
 
 from __future__ import annotations
 
@@ -7,13 +7,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 CI = next(p for p in Path(__file__).resolve().parents if (p / "deployment/neo4j/ci/gc_stats.py").exists()) / "deployment/neo4j/ci"
 _spec = importlib.util.spec_from_file_location("gc_stats", CI / "gc_stats.py")
 gc_stats = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 sys.modules["gc_stats"] = gc_stats
 _spec.loader.exec_module(gc_stats)  # type: ignore[union-attr]
 
-# Lines in the shape of the store's -Xlog:gc:file=...:uptime,tags output (from the round-7 run on a store aged by product texts).
+# Lines in the shape of the store's -Xlog:gc:file=...:uptime,tags output (from a run on a store aged by product texts).
 YOUNG = "[{t}s][gc] GC({n}) Pause Young (Normal) (G1 Evacuation Pause) 700M->300M(1280M) 5.0ms"
 FORCED = ["[{t}s][gc] GC({n}) Pause Full (Diagnostic Command) 568M->142M(1280M) 97.2ms",
           "[{t}s][gc] GC({n}) Pause Full (Heap Inspection Initiated GC) 142M->142M(1280M) 97.4ms"]
@@ -33,7 +35,7 @@ def test_forced_full_gcs_are_not_counted(tmp_path: Path) -> None:
 
 def test_one_full_gc_that_recovers_passes_the_recovery_gate_and_fails_the_zero_gate(tmp_path: Path) -> None:
     assert run(tmp_path, [YOUNG, RECOVERS, YOUNG], "--full-recovers-to-permille", "750") == 0
-    assert run(tmp_path, [YOUNG, RECOVERS, YOUNG], "--max-full", "0") == 1  # the round-6 gate: too strict for G1's designed fallback
+    assert run(tmp_path, [YOUNG, RECOVERS, YOUNG], "--max-full", "0") == 1  # an earlier, stricter gate: too strict for G1's designed fallback
 
 
 def test_thrash_fails_the_recovery_gate(tmp_path: Path) -> None:
@@ -183,3 +185,27 @@ def test_a_malformed_text_capture_fails_the_extraction_and_leaves_no_stale_file(
     assert out.read_text() == '"MATCH (n) RETURN n"\n'
     assert subprocess.run(["python3", "-I", "-c", code, str(bad), str(out)], check=False).returncode != 0
     assert "rm -f \"$HIST/query-texts-production-$step.jsonl\"" in SCRIPT  # the stale file is removed before every extraction
+
+
+def test_authentication_and_permission_errors_are_not_refused_texts_and_a_missing_heap_line_is_an_error() -> None:
+    from neo4j.exceptions import AuthError, Forbidden
+
+    class Session:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        def run(self, text: str) -> "Session":
+            raise self.error
+
+    replay = _replay_module().replay
+    for error in (AuthError("bad credentials"), Forbidden("no permission")):
+        refused, lost = replay(Session(error), ["a", "b"])
+        assert refused == 0 and len(lost) == 2  # nothing was planned: it is not a refusal, it fails the replay
+
+    mod = _replay_module()
+    mod.sh = lambda *args: "4242" if "pgrep" in " ".join(args) else "jcmd: no heap here"  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError, match="heap line"):
+        mod.measure("c")
+    mod.sh = lambda *args: ""  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError, match="no Neo4j process"):
+        mod.measure("c")

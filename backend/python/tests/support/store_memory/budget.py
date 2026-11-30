@@ -106,6 +106,7 @@ class Overrides:
     gc_threads: int | None = None
     conc_gc_threads: int | None = None
     compiler_threads: int | None = None
+    tiered_compilation: bool = True  # False when the operator set -XX:-TieredCompilation
     code_cache: int | None = None
     metaspace: int | None = None
 
@@ -157,7 +158,8 @@ def parse_jvm_size_mib(text: str) -> int:
 
 def parse_share_percent(text: str) -> int:
     """NEO4J_MEMORY_SHARE ("0.25") as a whole percent, half up; BudgetError unless it is above 0 and at most 1."""
-    percent = int(float(text) * 100 + 0.5) if _SHARE.fullmatch(text or "") else 0
+    # exact, from the decimal digits: float(0.145) * 100 is 14.499999999999998, not a half
+    percent = int(Fraction(text) * 100 + Fraction(1, 2)) if _SHARE.fullmatch(text or "") else 0
     if not 1 <= percent <= 100:
         raise BudgetError(f"NEO4J_MEMORY_SHARE must be above 0 and at most 1, got {text!r}")
     return percent
@@ -205,8 +207,11 @@ def _tx_pool(heap_max: int) -> int:
 
 
 def smallest_limit(cpus: int = GC_THREADS_MAX, overrides: Overrides = Overrides()) -> int:
-    """L_min in MiB on ``cpus`` CPUs: the smallest container limit whose derived heap is at least HEAP_FLOOR. From GC_THREADS_MAX
-    CPUs up the thread caps hold it constant, so the default is the worst case, the one a chart can check without knowing the node."""
+    """The FIRST limit in MiB, on ``cpus`` CPUs, whose derived heap reaches HEAP_FLOOR: not a threshold. Each rounded deduction (GC, free margin, direct
+    memory) steps up on its own multiples, so the heap can fall one MiB at a limit above this one and recover at the next (with the default
+    flags every 20th MiB, for example 3979 -> 3980), and a pin that raises a deduction can make such a dip land under the floor. A caller that
+    needs "every limit from here up works" must check the limit it has (``derive`` does). From GC_THREADS_MAX CPUs up the thread caps hold
+    it constant, so the default is the worst case, the one a chart can check without knowing the node."""
     # Start at a lower bound that cannot exceed the answer (each floored term is at least its real value minus 1), not at the floor: a
     # native-memory pin of a terabyte would otherwise walk a billion candidates.
     heap_need = -(-HEAP_FLOOR * 100 // HEAP_PERCENT_OF_AVAILABLE)
@@ -256,6 +261,8 @@ def derive(
     if not memory.determined and overrides.heap_max is not None and overrides.page_cache is not None and memory.host_bytes:
         memory = ContainerMemory(memory.host_bytes, memory.source, memory.kubernetes, memory.host_bytes)  # both sizes given: no limit needed
     limit = effective_limit_mib(memory, share_percent)
+    if overrides.compiler_threads == 1 and overrides.tiered_compilation:
+        raise BudgetError("-XX:CICompilerCount=1 needs -XX:-TieredCompilation: with tiered compilation (the default) the JVM refuses to start below 2 compiler threads")
     l_min = smallest_limit(cpus, overrides)
     warnings: list[str] = []
     # The smallest limit is about the default split. An operator who pinned the heap, the page cache or direct memory has chosen another: it is
@@ -284,8 +291,6 @@ def derive(
         if overrides.heap_max is None:  # a derived heap below the floor is refused; one the operator pinned is theirs
             raise BudgetError(f"the heap would be {heap} MiB, below the {HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit")
         warnings.append(f"the heap is {heap} MiB, below the {HEAP_FLOOR} MiB this module derives as the smallest that keeps garbage collection cheap; it was set by the operator")
-    if limit < l_min:
-        warnings.append(f"{limit} MiB is below the {l_min} MiB needed to derive a {HEAP_FLOOR} MiB heap; the sizes you set are used as given")
     if cache < PAGE_CACHE_FLOOR:
         if overrides.page_cache is None:  # a derived cache below the floor is refused; one the operator pinned is theirs (Neo4j sets no minimum)
             raise BudgetError(f"the page cache would be {cache} MiB, below {PAGE_CACHE_FLOOR} MiB: lower the heap or raise the memory limit")
@@ -298,8 +303,17 @@ def derive(
     heap_initial = overrides.heap_initial if overrides.heap_initial is not None else heap
     if heap_initial > heap:
         raise BudgetError(f"the initial heap ({heap_initial} MiB) is above the maximum heap ({heap} MiB)")
+    # The heap is pre-touched at start (initial = maximum): initial heap + native + direct must fit the limit, or the container is killed as it
+    # starts, again and again. That is certain, not a risk.
+    native = native_memory(limit, cpus, overrides)
+    if heap_initial + native + direct > limit:
+        raise BudgetError(
+            f"the initial heap {heap_initial} MiB + {native} MiB for the JVM's native memory + {direct} MiB of direct memory is "
+            f"{heap_initial + native + direct} MiB, more than the {limit} MiB limit: the container would be killed as it starts. Lower the heap "
+            "or raise the memory limit."
+        )
     tx_pool = overrides.tx_pool if overrides.tx_pool is not None else _tx_pool(heap)
-    if tx_pool != 0 and tx_pool < TX_POOL_MIN:
+    if (tx_pool < TX_POOL_MIN) and not (overrides.tx_pool == 0 and tx_pool == 0):
         raise BudgetError(f"the transaction pool is {tx_pool} MiB: Neo4j needs 0 (no limit) or at least {TX_POOL_MIN} MiB")
     tx_cap = overrides.tx_cap if overrides.tx_cap is not None else tx_pool // TX_CAP_DIVISOR
     return Budget(limit, reserve, direct, heap_initial, heap, cache, tx_pool, tx_cap, tuple(warnings), cpus)

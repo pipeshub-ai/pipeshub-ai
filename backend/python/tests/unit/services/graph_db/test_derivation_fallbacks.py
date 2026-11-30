@@ -66,7 +66,7 @@ async def test_a_failed_read_is_logged_without_the_error_text(caplog: pytest.Log
     with caplog.at_level(logging.DEBUG):
         assert await p._uncounted_chunk_size() == DEFAULT_CHUNK
     failed = [r for r in caplog.records if r.getMessage() == "graph.provider.failed"]
-    assert [r.__dict__.get("op") for r in failed] == ["_transaction_cap"]
+    assert [r.__dict__.get("op") for r in failed] == ["transaction_memory_cap"]
     assert "connection reset" not in repr([r.__dict__ for r in failed])
 
 
@@ -167,3 +167,14 @@ async def test_arango_reads_the_servers_memory_once_and_retries_a_failed_read() 
     silent.logger, silent.http_client = log, Client([None])  # type: ignore[assignment]
     assert [await silent._uncounted_chunk_size() for _ in range(4)] == [fixed] * 4
     assert silent.http_client.calls == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_both_readers_of_the_transaction_cap_share_one_cache_that_never_keeps_a_failure() -> None:
+    """``transaction_memory_cap`` (read by the code graph) and ``_transaction_cap`` (the walk and the chunk) once cached separately: whichever
+    ran first on a dropped connection fixed 0 for the other for the provider's life."""
+    p = _provider(1)
+    assert await p.transaction_memory_cap() == 0  # the first read fails: this call falls back
+    assert await p._transaction_cap() == CAP  # and the next one, by either name, reads again
+    assert await p.transaction_memory_cap() == CAP
+    assert p.client.calls == 2  # type: ignore[attr-defined]  # once it is known, neither asks again

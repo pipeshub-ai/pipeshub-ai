@@ -61,6 +61,8 @@ PY
   nmt=$(docker exec -u neo4j "$name" jcmd "$pid" VM.native_memory summary scale=MB)
   total=$(sed -n 's/^Total: reserved=[0-9]*MB, committed=\([0-9]*\)MB.*/\1/p' <<<"$nmt" | head -1)
   heap=$(sed -n 's/^-  *Java Heap (reserved=[0-9]*MB, committed=\([0-9]*\)MB).*/\1/p' <<<"$nmt" | head -1)
+  # Both readings must be numbers: an empty one would read as 0 in the arithmetic below and the check would pass without measuring anything.
+  [[ "$total" =~ ^[0-9]+$ && "$heap" =~ ^[0-9]+$ ]] || { echo "FAIL cpus=$cpus: no native memory reading (total '${total}', heap '${heap}'): jcmd VM.native_memory printed something else" >&2; rc=1; docker rm -f -v "$name" >/dev/null 2>&1; continue; }
   outside=$((total - heap))
   native=$(wrapper_field reserve "$limit" "$cpus")
   allowed=$((native - limit * 10 / 100))

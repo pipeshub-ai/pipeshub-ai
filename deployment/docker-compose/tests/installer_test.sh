@@ -1150,6 +1150,15 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
     run_installer "a lone ${only%%=*} is not compared with a default" -- --reconfigure --yes
   done
 
+  # ARANGO_MEMORY_LIMIT is no longer read: an .env that sets it hears so, and does not fail.
+  seed_env "0.6.0-slim"
+  printf 'DATA_STORE=neo4j\nARANGO_MEMORY_LIMIT=6G\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check "an .env with ARANGO_MEMORY_LIMIT is told it is no longer read" "$out" "ARANGO_MEMORY_LIMIT in .env is no longer read"
+  seed_env "0.6.0-slim"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check_exact "and one without it is not" "$(grep -c 'ARANGO_MEMORY_LIMIT' <<<"$out" || true)" "0"
+
   # ArangoDB does not read the Neo4j heap settings, so they must not block it.
   # A docker stub with no volumes keeps the host's own stacks from steering the
   # graph DB choice. Its own directory: the cases above may run the installer

@@ -1983,12 +1983,23 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- fail (printf "neo4j.resources.limits.memory %q is below the %dMi Neo4j needs: it derives its heap, page cache and transaction memory from the limit and refuses to start in less" $limit (int $minMiB)) -}}
 {{- end -}}
 {{- end -}}
+{{- $pool := toString (get $env "NEO4J_dbms_memory_transaction_total_max" | default "") -}}
+{{- if and (ne $pool "") (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) $pool) -}}
+{{- /* Neo4j 5.26 takes 0 (no limit) or at least 10 MiB for the global pool; the wrapper refuses anything else at start (the per-transaction cap has no such minimum) */ -}}
+{{- $units := dict "" 1.0 "b" 1.0 "k" 1024.0 "kb" 1024.0 "kib" 1024.0 "m" 1048576.0 "mb" 1048576.0 "mib" 1048576.0 "g" 1073741824.0 "gb" 1073741824.0 "gib" 1073741824.0 "t" 1099511627776.0 "tb" 1099511627776.0 "tib" 1099511627776.0 -}}
+{{- $poolNum := regexReplaceAll "^([0-9.]+).*$" $pool "${1}" -}}
+{{- $poolUnit := lower (regexReplaceAll "^[0-9.]+(.*)$" $pool "${1}") -}}
+{{- $poolBytes := mulf (float64 $poolNum) (get $units $poolUnit) -}}
+{{- if and (gt $poolBytes 0.0) (lt $poolBytes 10485760.0) -}}
+{{- fail (printf "neo4j.env.NEO4J_dbms_memory_transaction_total_max %q is below 10 MiB: Neo4j takes 0 (no limit) or at least 10 MiB for its global transaction pool" $pool) -}}
+{{- end -}}
+{{- end -}}
 {{- range $key := list "NEO4J_db_memory_transaction_max" "NEO4J_dbms_memory_transaction_total_max" -}}
 {{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
 {{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
 {{- end -}}
 {{- end -}}
-{{- if hasKey $env "JAVA_OPTS" -}}
+{{- if and (hasKey $env "JAVA_OPTS") (ne (toString (get $env "JAVA_OPTS")) "") -}}
 {{- fail "neo4j.env.JAVA_OPTS replaces every JVM option Neo4j builds, the heap derived from the limit included: put JVM flags in neo4j.env.NEO4J_server_jvm_additional" -}}
 {{- end -}}
 {{- range $key := list "NEO4J_server_jvm_additional" -}}
@@ -1996,7 +2007,8 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- if regexMatch "^(server\\.jvm\\.additional=)?(-X(mx|ms)|-XX:(MaxHeapSize|InitialHeapSize|MaxRAM))" $tok -}}
 {{- fail (printf "neo4j.env.%s sets %q: Neo4j appends its own -Xmx and -Xms last, so this would be ignored. Size the heap with neo4j.env.NEO4J_server_memory_heap_max__size and ..._heap_initial__size" $key $tok) -}}
 {{- end -}}
-{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $tok) (not (regexMatch "^[0-9]{1,12}[kKmMgG]?$" (trimPrefix "-XX:MaxDirectMemorySize=" $tok))) -}}
+{{- $opt := trimPrefix "server.jvm.additional=" $tok -}}
+{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $opt) (not (regexMatch "^[0-9]{1,12}[kKmMgG]?$" (trimPrefix "-XX:MaxDirectMemorySize=" $opt))) -}}
 {{- fail (printf "neo4j.env.%s: %q is not a size the JVM reads (whole numbers with k, m or g: 256m; no decimals, no iB)" $key $tok) -}}
 {{- end -}}
 {{- end -}}

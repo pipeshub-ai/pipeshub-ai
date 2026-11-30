@@ -14,6 +14,7 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -38,6 +39,9 @@ def test_no_value_is_interpolated_into_cypher_text() -> None:
 
 
 def _violations_of(source: str, tmp_path: Path) -> list[str]:
+    # the probe functions get names nothing else in the application uses: a call site is found by name, wherever it is
+    source = re.sub(r"\bf\(", "zz_probe(", re.sub(r"\bdef f\(", "def zz_probe(", source)).replace("def g(", "def zz_other(")
+    source = re.sub(r"\bg\(", "zz_other(", source)
     (tmp_path / "q.py").write_text(source)
     saved = (query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING)
     query_vocabulary.reset()
