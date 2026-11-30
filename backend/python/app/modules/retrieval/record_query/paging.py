@@ -1,9 +1,11 @@
 """Paging a record query's matched rows with a keyset cursor.
 
 A cursor names the last row of the previous page by its place in the sort
-order (``"<sortTs>:<id>"`` for newest first), so a record added, changed or
-removed between calls neither repeats a row nor skips one, and nothing is
-held between calls. It is opaque to the model: base64 of the key, tied to the
+order (``"<sortTs>:<id>"`` for newest first), so a record added or removed
+between calls neither repeats a row nor shifts the page, and nothing is held
+between calls. Each page reads the current matches: a record whose sort value
+changes between calls moves to its new place, so it can be listed again or
+passed over. It is opaque to the model: base64 of the key, tied to the
 sort it was made for. A cursor is only a place in the order, never a record
 the caller may see: a forged one starts the page somewhere else among rows
 the access check already admitted.
@@ -70,9 +72,10 @@ def decode_cursor(sort: str, cursor: str) -> SortKey:
         raise ValueError(INVALID_CURSOR)
     key = tuple(decoded[1:])
     for value, kind in zip(key, types, strict=True):
+        # An int of any size compares exactly; only a float can be infinite or NaN.
         ok = isinstance(value, str) if kind is str else (
-            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            and (kind is float or float(value).is_integer())
+            (isinstance(value, int) and not isinstance(value, bool))
+            or (isinstance(value, float) and math.isfinite(value) and (kind is float or value.is_integer()))
         )
         if not ok:
             raise ValueError(INVALID_CURSOR)

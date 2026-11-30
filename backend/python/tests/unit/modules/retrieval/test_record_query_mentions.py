@@ -86,6 +86,11 @@ def test_a_mention_is_read_as_the_named_entity_filter() -> None:
     [{"mentions": {}}],
     [{"mentions": {"kind": "invoice"}}],
     [{"mentions": {"date": {"from": "March"}}}],
+    [{"mentions": {"date": {}}}],
+    [{"mentions": {"amount": {}}}],
+    [{"mentions": {"kind": []}}],
+    [{"mentions": {"date": {"from": "2026-03-02", "to": "2026-03-01"}}}],
+    [{"mentions": {"date": {"from": 1772409600000, "to": 1772323200000}}}],
     [{"any_of": [{"mentions": {"name": "Acme"}}, {"field": "status", "in": ["OPEN"]}]}],
     [{"not": {"mentions": {"name": "Acme"}}}],
 ])

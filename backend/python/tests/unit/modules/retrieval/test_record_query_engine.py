@@ -121,6 +121,15 @@ async def test_a_record_the_user_cannot_read_is_in_no_total_group_sum_or_row(rea
     assert {r["record_id"] for r in result.rows} == {r["_key"] for r in rows[:6]}
 
 
+async def test_a_sum_says_how_many_matching_records_do_not_carry_its_field(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ravi", amount=100.0), _row(2, assignee="ravi")]
+    readable.update(r["_key"] for r in rows)
+    result = await run_record_query(FakeProvider(rows), CONTEXT, q(aggregate={"op": "sum", "field": "amount"}))
+    assert (result.total, result.value, result.value_missing) == (2, 100.0, 1)
+    every = await run_record_query(FakeProvider(rows[:1]), CONTEXT, q(aggregate={"op": "sum", "field": "amount"}))
+    assert (every.value, every.value_missing) == (100.0, 0)
+
+
 async def test_a_total_over_many_windows_is_exact_from_one_scan(readable: set[str]) -> None:
     rows = [_row(i, assignee="ravi") for i in range(1234)]
     readable.update(r["_key"] for r in rows)
@@ -173,10 +182,21 @@ async def test_a_record_added_between_pages_neither_repeats_nor_shifts_a_row(rea
     assert rest_ids == ["r002", "r001", "r000"]
 
 
-@pytest.mark.parametrize("cursor", ["3", "abc", "W10", "WyJuZXdlc3QiLDEsMl0", "x" * 600])
+@pytest.mark.parametrize("cursor", ["3", "abc", "W10", "WyJuZXdlc3QiLDEsMl0", "x" * 600,
+                                    paging.encode_cursor("newest", (1.5, "r1")),
+                                    paging.encode_cursor("amount asc", (0, float("nan"), 1, "r1"))])
 def test_a_cursor_the_tool_did_not_print_is_refused(cursor: str) -> None:
     with pytest.raises(ValueError, match="cursor"):
         q(cursor=cursor)
+
+
+def test_a_cursor_holding_a_number_too_large_for_a_float_is_still_a_cursor_reply() -> None:
+    """The validator turns only ValueError into the invalid-query reply; a float conversion would raise OverflowError."""
+    huge = paging.encode_cursor("amount asc", (0, 10**320, 0, "r1"))
+    assert len(huge) <= 512
+    assert paging.decode_cursor("amount asc", huge)[1] == 10**320
+    newest = paging.encode_cursor("newest", (10**320, "r1"))
+    assert paging.decode_cursor("newest", newest) == (10**320, "r1")
 
 
 async def test_a_forged_cursor_shows_only_records_the_user_can_read(readable: set[str]) -> None:
@@ -248,6 +268,15 @@ async def test_a_person_nested_in_any_of_is_resolved_too(readable: set[str]) -> 
     result = await run_record_query(FakeProvider(rows, nodes=RAVI_NODES), CONTEXT, q(where=[{"any_of": [
         {"person": {"ids": ["ravi-zd"]}}, {"field": "status", "in": ["CLOSED"]}]}]))
     assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
+
+
+async def test_a_person_named_as_an_entity_is_every_node_of_their_email(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ravi"), _row(2, assignee="ravi-zd"), _row(3, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    provider = FakeProvider(rows, nodes=RAVI_NODES)
+    result = await run_record_query(provider, CONTEXT, q(where=[{"entity": {"type": "person", "id": "ravi"}}]))
+    assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
+    assert provider.calls[0]["pushdown"]["people"][0]["ids"] == ["ravi", "ravi-zd"]
 
 
 async def test_an_id_of_another_org_names_no_one_here(readable: set[str]) -> None:

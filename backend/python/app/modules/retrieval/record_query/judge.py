@@ -186,12 +186,15 @@ def parse_reply(text: str, candidates: list[Candidate]) -> tuple[dict[str, Judge
         return verdicts, len(candidates)
     by_label = {f"c{n}": c for n, c in enumerate(candidates, start=1)}
     seen: set[str] = set()
+    repeated: set[str] = set()
     malformed = 0
     for entry in entries:
         label = str(entry.get("id", "")).strip().casefold() if isinstance(entry, dict) else ""
         cand = by_label.get(label)
         if cand is None or label in seen:
             malformed += 1
+            if cand is not None:
+                repeated.add(cand.record_id)
             continue
         seen.add(label)
         try:
@@ -206,6 +209,9 @@ def parse_reply(text: str, candidates: list[Candidate]) -> tuple[dict[str, Judge
             continue
         verdicts[cand.record_id] = Judgement(verdict, _clip(quote, QUOTE_CHARS) if verdict is not Verdict.UNCLEAR
                                              else "")
+    # Two answers for one candidate decide nothing, whichever came first.
+    for record_id in repeated:
+        verdicts[record_id] = Judgement(Verdict.UNCLEAR)
     return verdicts, malformed + len(candidates) - len(seen)
 
 

@@ -153,6 +153,27 @@ async def test_find_records_by_person_runs_as_find_records_and_says_it_was_merge
     assert isinstance(types, FieldCondition) and types.in_ == ["TICKET"] and query.limit == 5
 
 
+async def test_a_name_in_several_roles_is_found_by_a_readable_record_in_any_of_them(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Priya is the assignee of a readable ticket and involved in none: the old
+    roles=["assignee", "involved"] call listed the ticket, so the merged one must too."""
+    probes: list[list[str]] = []
+
+    async def offsets(graph: object, context: object, people: list, *, edge_types: list[str], **_: Any) -> list:  # noqa: ANN401
+        probes.append(list(edge_types))
+        return [0 if "ASSIGNED_TO" in edge_types else None for _ in people]
+
+    monkeypatch.setattr(people_op, "readable_person_offsets", AsyncMock(side_effect=offsets))
+    ok, text = await merged_listings.find_records_for_person(
+        _state([PRIYA]), person="Priya Nair", roles=["assignee", "involved"],
+    )
+    assert ok and "No readable records" not in text
+    (any_of,) = _ran(engine).where
+    assert [c.person.ids for c in any_of.any_of] == [["u-p"], ["u-p"]]
+    assert probes == [["ASSIGNED_TO", "INVOLVED_IN"]]
+
+
 async def test_find_records_by_entity_routes_each_entity_type_to_its_condition(engine: AsyncMock) -> None:
     state = _state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "topic", "name": "Payments"}}})
     await merged_listings.find_records_for_entity(state, entity_id="t1")
@@ -182,6 +203,41 @@ async def test_find_records_by_value_keeps_date_to_inclusive_and_its_sources(eng
     assert isinstance(mention, MentionCondition) and mention.mentions.amount is None
     assert mention.entity_filter()["mentionedDate"] == {"from": mar_1, "to": apr_1}
     assert engine.await_args.kwargs["apps"] == ["jira"]
+
+
+@pytest.mark.parametrize(("ends", "amount"), [
+    ({"amount_min": 0, "amount_max": 100}, {"from": 0, "to": 100}),
+    ({"amount_min": -500, "amount_max": 0}, {"from": -500, "to": 0}),
+    ({"amount_min": 50, "amount_max": 0}, {"from": 50}),
+    ({"amount_min": 0, "amount_max": 0, "currency": "USD"}, {"currency": "USD"}),
+])
+async def test_find_records_by_value_keeps_a_zero_end_that_bounds_the_range(
+    engine: AsyncMock, ends: dict[str, Any], amount: dict[str, Any],
+) -> None:
+    await merged_listings.find_records_for_value(_state(), **ends)
+    (mention,) = _ran(engine).where
+    assert mention.mentions.amount.model_dump(by_alias=True, exclude_none=True) == amount
+
+
+async def test_find_records_by_value_with_entity_ids_is_answered_by_the_old_tool(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = AsyncMock(return_value=(True, "Records mentioning Acme: 2"))
+    monkeypatch.setattr(merged_listings, "execute_find_records_by_value", old)
+    ok, text = await merged_listings.find_records_for_value(
+        _state(), entity_ids=["e-acme"], amount_min=0, amount_max=100, cursor="20",
+    )
+    assert ok and text.endswith("Records mentioning Acme: 2") and "takes no entity_ids" in text
+    kwargs = old.await_args.kwargs
+    assert kwargs["entity_ids"] == ["e-acme"] and kwargs["cursor"] == "20" and kwargs["amount_min"] == 0
+    engine.assert_not_awaited()
+
+
+async def test_the_call_to_use_instead_says_it_does_not_keep_the_source_restriction(engine: AsyncMock) -> None:
+    ok, text = await merged_listings.find_records_for_value(_state(), name="Acme", source_ids=["jira"])
+    assert ok and 'limited to source_ids ["jira"]' in text.splitlines()[0]
+    ok, text = await merged_listings.find_records_for_value(_state(), name="Acme", source_ids=["jira"], cursor="20")
+    assert not ok and 'limited to source_ids ["jira"]' in text
 
 
 async def test_find_records_by_value_with_a_knowledge_base_reads_it_as_a_container(engine: AsyncMock) -> None:

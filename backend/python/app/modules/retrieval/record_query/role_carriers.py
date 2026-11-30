@@ -97,6 +97,8 @@ async def _drain(work: _Backfills) -> None:
                 done = await graph.backfill_role_carriers(org_id, app_id, limit=PAGE_SIZE)
         except Exception as exc:  # the cursor is kept: a later query queues it again and it resumes there
             work.retry_at[(org_id, app_id)] = time.monotonic() + RETRY_AFTER_SECONDS
+            # A query may have queued it again while the page ran; that copy would skip the wait.
+            work.queue.pop((org_id, app_id), None)
             logger.warning("role carriers: backfill page failed app=%s (%s)", app_id, type(exc).__name__)
         else:
             if done:

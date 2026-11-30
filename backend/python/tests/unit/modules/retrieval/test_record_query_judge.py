@@ -103,11 +103,19 @@ async def test_a_malformed_reply_is_unclear(reply: str) -> None:
     assert outcome.ran and outcome.of("r0") is Verdict.UNCLEAR and outcome.malformed >= 1
 
 
-async def test_a_fenced_reply_is_read_and_a_repeated_id_keeps_the_first() -> None:
-    body = _reply({"id": "c1", "verdict": "supports", "quote": "the assignee is Ravi Shankar"},
-                  {"id": "c1", "verdict": "contradicts", "quote": "Ticket 0"})
+async def test_a_fenced_reply_is_read() -> None:
+    body = _reply({"id": "c1", "verdict": "supports", "quote": "the assignee is Ravi Shankar"})
     outcome = await judge.judge(_getter(_Model(f"```json\n{body}\n```")), CONDITIONS, _cands(1))
-    assert outcome.of("r0") is Verdict.SUPPORTS and outcome.malformed == 1
+    assert outcome.of("r0") is Verdict.SUPPORTS and outcome.malformed == 0
+
+
+@pytest.mark.parametrize("first", ["supports", "contradicts"])
+async def test_a_repeated_id_is_unclear_whichever_verdict_came_first(first: str) -> None:
+    """A decisive verdict kept from two answers could drop a candidate the model also said it supports."""
+    other = "contradicts" if first == "supports" else "supports"
+    body = _reply({"id": "c1", "verdict": first, "quote": "Ticket 0"}, {"id": "c1", "verdict": other, "quote": "Ticket 0"})
+    outcome = await judge.judge(_getter(_Model(body)), CONDITIONS, _cands(1))
+    assert outcome.of("r0") is Verdict.UNCLEAR and outcome.malformed == 1
 
 
 async def test_a_missing_verdict_is_unclear() -> None:

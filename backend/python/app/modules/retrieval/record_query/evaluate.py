@@ -138,7 +138,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return _field(cond, row)
     if isinstance(cond, PersonCondition):
         edges = set(ROLE_EDGES[cond.person.role]) if cond.person.role else set(ROLE_OF_EDGE)
-        return _person(row, edges, set(cond.person.ids or ()), recall=recall)
+        return _person(row, edges, set(cond.person.ids or ()), recall=recall, role_asked=cond.person.role is not None)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -159,7 +159,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
     if isinstance(cond, EntityCondition):
         if recall and cond.entity.type in EDGE_ENTITY_TYPES:
             if cond.entity.type == "person":
-                return _person(row, set(ROLE_OF_EDGE), {cond.entity.id}, recall=True)
+                return _person(row, set(ROLE_OF_EDGE), {cond.entity.id}, recall=True, role_asked=False)
             if any(o["id"] == cond.entity.id for o in row.get("organizations") or []):
                 return Verdict(True)
             return Verdict(None, frozenset({cond.entity.type}))
@@ -190,11 +190,13 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
 ROLE_CARRIERS = "roleCarriers"
 
 
-def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool) -> Verdict:
+def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, role_asked: bool) -> Verdict:
     in_role = [p for p in row.get("people") or [] if p["role"] in edges]
     if any(p["id"] in ids for p in in_role):
         return Verdict(True)
-    if not recall or in_role:
+    # Someone else in the asked role contradicts it; with no role asked, someone
+    # else in some role says nothing about an edge of this person that was missed.
+    if not recall or (role_asked and in_role):
         return Verdict(False)
     carried = row.get(ROLE_CARRIERS)
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
@@ -293,6 +295,8 @@ def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
 # Rows grouped by organisation that fall in no organisation, by why. Never
 # merged into a real group: an unclassified record may yet name one.
 NO_ORGANIZATION = "no_organization"
+# Rows a field, month or person grouping puts in no group: the record does not carry it.
+NO_VALUE = "no_value"
 UNASSIGNED_LABELS = {
     NO_ORGANIZATION: "(no organization)",
     NOT_CLASSIFIED: "unknown (not classified yet)",
@@ -301,11 +305,20 @@ UNASSIGNED_LABELS = {
 
 
 def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
-    """Matched rows a classification-derived grouping (organisation) puts in no
-    group: those not classified yet, those whose classification failed, and
-    those classified with no organisation, so the groups and these add up."""
-    if query.group_by is None or not query.group_by.organization:
+    """Matched rows a grouping puts in no group, so the groups and these add up.
+    By organisation: those not classified yet, those whose classification
+    failed, and those classified with no organisation. By a field, a month or
+    people in a role: those that do not carry it."""
+    by = query.group_by
+    if by is None:
         return []
+    if not by.organization:
+        lacking = [row for row in rows if not _group_keys(query, row)]
+        if not lacking:
+            return []
+        name = by.field or by.month or by.person_role or "person"
+        value, _ = aggregate_value(query, lacking) if query.aggregate.op != "count" else (None, 0)
+        return [Group(key=NO_VALUE, label=f"(no {name})", count=len(lacking), value=value)]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
@@ -321,5 +334,5 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     return out
 
 
-__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "MENTIONS", "NOT_CLASSIFIED", "NO_ORGANIZATION", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
+__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "MENTIONS", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "tally"]
