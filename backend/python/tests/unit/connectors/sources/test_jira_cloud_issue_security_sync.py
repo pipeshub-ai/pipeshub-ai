@@ -4132,19 +4132,26 @@ class TestARecordGroupOfPickedGroupsIsNeverStale:
                       .browse_fingerprint()})
         return point
 
-    async def _second_sync(self, members_by_level: dict, *, browse_unread: bool = False) -> tuple[JiraConnector, list]:
-        """A first sync writes issue 1001 under the record group of g-pick; the second reads ``members_by_level``. Returns
-        the record groups the second wrote before its first issue pass, as (external id, sorted grant ids)."""
+    async def _second_sync(
+        self, members_by_level: dict, *, browse_unread: bool = False, stored: list | None = None,
+    ) -> tuple[JiraConnector, list]:
+        """A first sync writes issue 1001 under the record group of g-pick; the second reads ``members_by_level`` (and, with
+        ``stored``, finds those saved picked groups). Returns the record groups the second wrote before its first issue pass,
+        as (external id, sorted grant ids); ``self.calls`` holds them per write."""
         c = _connector()
         point = self._point(c)
         await TestAGroupPickerMembershipChange._sync(c, point, [_users()[0]])
         assert json.loads(point["picker_groups"]) == [["10102", ["g-pick"]]]
+        if stored is not None:
+            point["picker_groups"] = json.dumps(stored)
         c.data_entities_processor.on_new_record_groups.reset_mock()
         before_walk: list = []
         fetch = c._fetch_issues_batched
 
         def first_pass(*a: object, **kw: object) -> AsyncIterator:
             if not before_walk:
+                self.calls = [[g.external_group_id for g, _ in call.args[0]]
+                              for call in c.data_entities_processor.on_new_record_groups.await_args_list]
                 before_walk.extend((g.external_group_id, sorted(p.external_id for p in grants))
                                    for call in c.data_entities_processor.on_new_record_groups.await_args_list
                                    for g, grants in call.args[0])
@@ -4179,6 +4186,18 @@ class TestARecordGroupOfPickedGroupsIsNeverStale:
     async def test_the_level_s_other_holders_reach_it_before_any_issue(self) -> None:
         _, before_walk = await self._second_sync({"10102": [*PICKER_LEVEL["10102"], {"type": "group", "value": "group-new"}]})
         assert (self.PICKER, ["g-pick", "group-new"]) in before_walk
+
+    @pytest.mark.asyncio
+    async def test_the_saved_picked_groups_are_written_in_one_write_per_level(self) -> None:
+        """Each saved (level, picked groups) was written in a write of its own before any issue, every sync: a group picker
+        that selects many combinations made as many sequential writes. Now one write per level carries them all."""
+        stored = [["10102", ["g-a"]], ["10102", ["g-b"]], ["10102", ["g-pick"]], ["10199", ["g-gone"]]]
+        _, before_walk = await self._second_sync(PICKER_LEVEL, stored=stored)
+        pickers = {picker_group_external_id(PROJECT_ID, lid, set(gids)): lid for lid, gids in stored}
+        per_write = [sorted(pickers[ext] for ext in call if ext in pickers) for call in self.calls]
+        assert sorted(w for w in per_write if w) == [["10102", "10102", "10102"], ["10199"]]
+        assert (picker_group_external_id(PROJECT_ID, "10199", {"g-gone"}), []) in before_walk, "a gone level's closes"
+        assert (self.PICKER, ["g-pick"]) in before_walk
 
     @pytest.mark.asyncio
     async def test_browse_holders_unread_leave_it_as_stored(self) -> None:

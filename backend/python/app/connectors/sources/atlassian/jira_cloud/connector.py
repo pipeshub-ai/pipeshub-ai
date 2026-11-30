@@ -5097,9 +5097,8 @@ class JiraConnector(BaseConnector):
             # Before any issue, as the level groups: a changed level's other holders reach the record groups of its picked
             # groups at once, and one of a level that no longer holds a group picker holder (or is gone, or a project whose
             # Browse no longer names people on each issue) is written with no grant, so an issue still inheriting it closes.
-            for lid, gids in stored_pickers:
-                await self._write_picker_group(project_id, project_key, security, lid, gids, self._grant_directory(
-                    {user.source_user_id: user for user in jira_users if user.source_user_id}))
+            await self._write_picker_groups(project_id, project_key, security, stored_pickers, self._grant_directory(
+                {user.source_user_id: user for user in jira_users if user.source_user_id}))
         # A changed level's issues are read again even when its group's write holds the change: a sub-task holds a copy of
         # its level's holders, and an OPEN issue a grant to a user holder who reads it alone (``_reads_alone``).
         unreadable = not readable and security.knowledge != SchemeKnowledge.NONE
@@ -5560,15 +5559,25 @@ class JiraConnector(BaseConnector):
 
     async def _write_level_groups(
         self, project_id: str, project_key: str, security: IssueSecurityContext, level_ids: list[str],
-        user_by_account_id: dict[str, AppUser], picked: set[str] | None = None,
+        user_by_account_id: dict[str, AppUser],
     ) -> None:
         """Write the record group of each level: its holders that name the same people on every
         issue, once (``level_group_grants``). A level the scheme no longer lists is written with
-        none, so its issues close at once. One write per level, whatever the number of its issues.
-        With ``picked``, the record group of the level's issues whose group pickers select those groups
-        (``picker_group_external_id``): the same holders, and those groups."""
+        none, so its issues close at once. One write per level, whatever the number of its issues."""
+        groups = await self._level_group_entries(project_id, project_key, security, [(lid, None) for lid in level_ids],
+                                                 user_by_account_id)
+        if groups:
+            await self.data_entities_processor.on_new_record_groups(groups)
+
+    async def _level_group_entries(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, levels: list[tuple[str, set[str] | None]],
+        user_by_account_id: dict[str, AppUser],
+    ) -> list[tuple[RecordGroup, list[Permission]]]:
+        """The record groups ``_write_level_groups`` writes, one per ``(level, picked)``. With ``picked``, the record group
+        of the level's issues whose group pickers select those groups (``picker_group_external_id``): the same holders, and
+        those groups."""
         groups: list[tuple[RecordGroup, list[Permission]]] = []
-        for level_id in level_ids:
+        for level_id, picked in levels:
             grants, skipped = level_group_grants(
                 security.members_by_level.get(level_id, []), project_key=project_key,
                 user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
@@ -5601,8 +5610,7 @@ class JiraConnector(BaseConnector):
                 access_rule=AccessRule.RESTRICTED,
                 access_only=True,  # its issues are listed where they are filed, not under it
             ), grants))
-        if groups:
-            await self.data_entities_processor.on_new_record_groups(groups)
+        return groups
 
     async def _ensure_level_group(
         self, project_id: str, project_key: str, security: IssueSecurityContext, level_id: str | None,
@@ -5633,31 +5641,41 @@ class JiraConnector(BaseConnector):
         self._picker_groups_used.add(record.access_group_external_id)
         if once and record.access_group_external_id in self._picker_groups_written:
             return
-        await self._write_picker_group(project_id, project_key, security, level_id, sorted(picked), user_by_account_id)
+        await self._write_picker_groups(project_id, project_key, security, [(level_id, sorted(picked))], user_by_account_id)
 
-    async def _write_picker_group(
-        self, project_id: str, project_key: str, security: IssueSecurityContext, level_id: str, group_ids: list[str],
+    async def _write_picker_groups(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, picks: list[tuple[str, list[str]]],
         user_by_account_id: dict[str, AppUser],
     ) -> None:
-        """Write the record group of a level's picked groups (``picker_group_external_id``): the level's holders that name the
-        same people on every issue and those groups, or no grant when the level no longer gives one (``_field_group_levels``)."""
-        external_id = picker_group_external_id(project_id, level_id, set(group_ids))
-        if level_id in self._field_group_levels(security):
-            await self._write_level_groups(project_id, project_key, security, [level_id], user_by_account_id,
-                                           picked=set(group_ids))
-            self._picker_groups_written[external_id] = (level_id, list(group_ids))
-            return
-        await self.data_entities_processor.on_new_record_groups([(RecordGroup(
-            id=str(uuid4()), org_id=self.data_entities_processor.org_id, external_group_id=external_id,
-            parent_external_group_id=project_id, connector_id=self.connector_id, connector_name=self.connector_name,
-            name=f"Security level: {security.level_names.get(level_id, level_id)}", group_type=RecordGroupType.PROJECT,
-            inherit_permissions=True, access_rule=AccessRule.RESTRICTED, access_only=True,
-        ), [])])
+        """Write the record group of each ``(level, picked groups)`` (``picker_group_external_id``), one write per level: the
+        level's holders that name the same people on every issue and those groups, or no grant when the level no longer
+        gives one (``_field_group_levels``)."""
+        field_levels = self._field_group_levels(security)
+        by_level: dict[str, list[list[str]]] = {}
+        for level_id, group_ids in picks:
+            by_level.setdefault(level_id, []).append(list(group_ids))
+        for level_id, picked in by_level.items():
+            if level_id in field_levels:
+                groups = await self._level_group_entries(
+                    project_id, project_key, security, [(level_id, set(gids)) for gids in picked], user_by_account_id)
+            else:
+                groups = [(RecordGroup(
+                    id=str(uuid4()), org_id=self.data_entities_processor.org_id,
+                    external_group_id=picker_group_external_id(project_id, level_id, set(gids)),
+                    parent_external_group_id=project_id, connector_id=self.connector_id, connector_name=self.connector_name,
+                    name=f"Security level: {security.level_names.get(level_id, level_id)}", group_type=RecordGroupType.PROJECT,
+                    inherit_permissions=True, access_rule=AccessRule.RESTRICTED, access_only=True,
+                ), []) for gids in picked]
+            if groups:
+                await self.data_entities_processor.on_new_record_groups(groups)
+            if level_id in field_levels:
+                for gids in picked:
+                    self._picker_groups_written[picker_group_external_id(project_id, level_id, set(gids))] = (level_id, gids)
 
     async def _save_picker_groups(
         self, project_key: str, stored: list[tuple[str, list[str]]], *, every_issue: bool, reread_levels: set[str],
     ) -> None:
-        """Save the record groups of picked groups the next sync writes before any issue (``_write_picker_group``): those
+        """Save the record groups of picked groups the next sync writes before any issue (``_write_picker_groups``): those
         written with grants this sync, less one no issue inherits now when every stored issue of its level was written. After
         a failed issue every saved one stays, so one a failed issue may still inherit is written again (or closed)."""
         keep = {(lid, tuple(gids)) for ext, (lid, gids) in self._picker_groups_written.items()

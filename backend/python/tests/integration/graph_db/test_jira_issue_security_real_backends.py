@@ -723,8 +723,8 @@ async def test_the_record_group_of_picked_groups_closes_at_once_when_its_level_s
     assert not await _mismatches(world, {"PROJ-32": {"carol"}}, {"PROJ-32": by_key["PROJ-32"]})
 
     context.members_by_level[PICKER_LEVEL] = [_user_holder("alice")]
-    await connector._write_picker_group(PROJECT_ID, PROJECT_KEY, context, PICKER_LEVEL, ["g-pick"],
-                                        {u.source_user_id: u for u in _users(world)})
+    await connector._write_picker_groups(PROJECT_ID, PROJECT_KEY, context, [(PICKER_LEVEL, ["g-pick"])],
+                                         {u.source_user_id: u for u in _users(world)})
     assert not await _mismatches(world, {"PROJ-32": set()}, {"PROJ-32": by_key["PROJ-32"]})
 
 
