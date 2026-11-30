@@ -398,17 +398,23 @@ PROVIDER_CLIENTS = {"ChatOpenAI", "AzureChatOpenAI", "ChatAnthropic", "ChatGoogl
                     "Anthropic", "acompletion", "completion"}
 
 
-def _sources(*roots: str) -> Iterator[tuple[str, ast.Module]]:
+def _sources(*roots: str, naming: str | None = None) -> Iterator[tuple[str, ast.Module]]:
+    """Each module under *roots*, parsed. With *naming*, only those whose text holds that name: a node naming it
+    has it in the source, and parsing the rest of ``app`` (76 MB of generated clients and all) took this guard past
+    the 60 s timeout on a CI runner."""
     for root in roots:
         for path in sorted((PYTHON_ROOT / root).rglob("*.py")):
+            text = path.read_text(encoding="utf-8-sig")
+            if naming is not None and naming not in text:
+                continue
             relative = path.relative_to(PYTHON_ROOT).as_posix()
-            yield relative, ast.parse(path.read_text(encoding="utf-8-sig"), filename=relative)
+            yield relative, ast.parse(text, filename=relative)
 
 
 def test_bu05_only_the_transport_builders_read_the_provider_model() -> None:
     readers = {
         name
-        for name, tree in _sources("app")
+        for name, tree in _sources("app", naming="raw_llm")
         for node in ast.walk(tree)
         if isinstance(node, ast.Attribute) and node.attr == "raw_llm"
     }
