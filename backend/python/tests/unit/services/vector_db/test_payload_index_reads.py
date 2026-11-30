@@ -74,6 +74,7 @@ def _registry(store: _Store) -> tuple[CollectionRegistry, list[float]]:
     )
     now = [0.0]
     registry._index_retry._clock = lambda: now[0]
+    registry._index_retry._jitter = 0.0  # exact times below; jitter has its own test
     registry._indexed._clock = lambda: now[0]
     return registry, now
 
@@ -272,7 +273,7 @@ async def test_each_failed_retry_doubles_the_wait() -> None:
 
 def test_the_backoff_is_capped_and_cleared_by_a_success() -> None:
     now = [0.0]
-    backoff = _IndexRetryBackoff(base_seconds=60, max_seconds=900, clock=lambda: now[0])
+    backoff = _IndexRetryBackoff(base_seconds=60, max_seconds=900, clock=lambda: now[0], jitter=0.0)
     for _ in range(10):
         backoff.failed("c")
     assert not backoff.due("c")

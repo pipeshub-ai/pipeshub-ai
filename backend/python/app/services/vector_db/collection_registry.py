@@ -22,11 +22,12 @@ uncontroversial collection-level operations.
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org, spawn_detached
+from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -73,6 +74,9 @@ _FENCE_FIELDS = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
 # failure up to the cap, so a store that keeps failing is asked a few times an hour, not on every write.
 _INDEX_RETRY_BASE_SECONDS = 60.0
 _INDEX_RETRY_MAX_SECONDS = 900.0
+# The share of each wait that is random (the wait is drawn from the top of this share down to full length), so processes
+# that failed together do not all come back at the same second.
+_INDEX_RETRY_JITTER = 0.5
 # How long a collection seen with every managed index is trusted to still have them. A collection dropped and made again
 # under the same name and width, while this process was not looking, looks the same as the one it saw; after this long
 # the next ensure reads the store again (one read; only what is missing is created).
@@ -140,10 +144,14 @@ class _IndexRetryBackoff:
         base_seconds: float = _INDEX_RETRY_BASE_SECONDS,
         max_seconds: float = _INDEX_RETRY_MAX_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        jitter: float = _INDEX_RETRY_JITTER,
+        rng: Callable[[], float] = random.random,
     ) -> None:
         self._base = base_seconds
         self._max = max_seconds
         self._clock = clock
+        self._jitter = jitter
+        self._rng = rng
         self._failures: dict[str, int] = {}
         self._next_at: dict[str, float] = {}
 
@@ -156,7 +164,9 @@ class _IndexRetryBackoff:
     def failed(self, name: str) -> None:
         count = self._failures.get(name, 0) + 1
         self._failures[name] = count
-        self._next_at[name] = self._clock() + min(self._max, self._base * 2 ** (count - 1))
+        # The exponent is capped: a long run of failures must not build a huge integer before min() clips it.
+        wait = min(self._max, self._base * 2 ** min(count - 1, 32))
+        self._next_at[name] = self._clock() + wait * (1.0 - self._jitter * self._rng())
 
     def succeeded(self, name: str) -> None:
         self._failures.pop(name, None)
@@ -228,6 +238,8 @@ class CollectionRegistry:
         self._indexed = _IndexObservations()
         self._index_retry = _IndexRetryBackoff()
         self._index_retries: dict[str, asyncio.Task[None]] = {}
+        # One payload-index ensure per collection at a time: callers that arrive while it runs wait for its outcome.
+        self._index_ensures: dict[str, asyncio.Task[None]] = {}
 
     @property
     def strategy(self) -> CollectionStrategy:
@@ -540,7 +552,28 @@ class CollectionRegistry:
         Only the missing ones: creating one that is there is a write on Qdrant that queues behind the optimizer.
         A failure leaves the collection to :class:`_IndexRetryBackoff`; a fence field not proven indexed also turns
         resuming off for it (``fence_ready``) until a later attempt proves it.
+
+        One run per collection at a time. Every writer that finds the collection unobserved (a cold start, an expired
+        observation, an invalidation) used to read the schema and create what it lacked on its own: hundreds of
+        concurrent schema reads and, while an index was missing or failing, hundreds of CreateFieldIndex updates, each
+        of which takes the collection's segment locks on Qdrant. Now the callers that arrive during a run wait for it
+        and read its outcome (``fence_ready``, the backoff, the observation) instead of repeating it.
         """
+        running = self._index_ensures.get(name)
+        if running is None:
+            running = spawn_in_request(self._run_payload_index_ensure(name, memory), name="vector-index-ensure")
+            self._index_ensures[name] = running
+            running.add_done_callback(lambda done: self._forget_index_ensure(name, done))
+        # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
+        await asyncio.shield(running)
+
+    def _forget_index_ensure(self, name: str, task: "asyncio.Task[None]") -> None:
+        if self._index_ensures.get(name) is task:
+            del self._index_ensures[name]
+        if not task.cancelled():
+            task.exception()  # read, so a run nobody awaits any more does not log "never retrieved"
+
+    async def _run_payload_index_ensure(self, name: str, memory: MemoryTier | None) -> None:
         indexes = dict(self._managed_indexes())
         wanted = frozenset(indexes)
         if self._indexed.covers(name, wanted):
