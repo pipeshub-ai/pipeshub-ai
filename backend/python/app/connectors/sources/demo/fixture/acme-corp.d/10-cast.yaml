@@ -3,14 +3,16 @@
 # one it has nothing about. Everyone and everything else of the knowledge-graph
 # test company is in acme-corp.volume.d/11-cast.yaml.
 #
-# Existing members have no `team` field (acme-corp.yaml is frozen). Group membership comes only from `people[].groups`, so existing people
-# are not members of the groups added here. That matters only for sign-in personas,
-# all of which are new people with their memberships set below.
+# Existing members have no `team` field (acme-corp.yaml is frozen). Group membership comes from `people[].groups`
+# and, for people of acme-corp.yaml, from a group's `members`: they are members of a group added here only when
+# it lists them. That matters only for sign-in personas: Alice and Bob are listed where they belong, and the new
+# personas set their memberships below.
 
 groups:
   # Open to all staff (not the contractor): the company wiki, help centre and #general.
   - id: all-staff
     name: All staff
+    members: [alice, bob]
     installer_joins: true
 
 people:

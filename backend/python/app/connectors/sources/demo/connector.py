@@ -49,6 +49,7 @@ from app.connectors.core.registry.types import CustomField
 from app.connectors.sources.demo.accounts import sync_accounts
 from app.connectors.sources.demo.fixture_loader import (
     FIXTURE_PATH,
+    check_relation_types,
     load_fixture,
     record_web_url,
     split_threads,
@@ -278,8 +279,10 @@ class DemoConnector(BaseConnector):
 
     def _load_fixture(self) -> dict[str, Any]:
         if self._fixture is None:
-            self._fixture = load_fixture(volume=self._volume)
-            self._bodies = render_bodies(self._fixture)
+            fixture = load_fixture(volume=self._volume)
+            check_relation_types(fixture, {relation.name for relation in RecordRelations})
+            self._fixture = fixture
+            self._bodies = render_bodies(fixture)
         return self._fixture
 
     async def _read_options(self) -> None:
@@ -360,9 +363,8 @@ class DemoConnector(BaseConnector):
         body = self._bodies.get(record.external_record_id)
         if body is None and not self._volume:
             # A record synced while the option was on stays readable after it is turned off.
-            if self._volume_bodies is None:
-                self._volume_bodies = render_bodies(load_fixture(volume=True))
-            body = self._volume_bodies.get(record.external_record_id)
+            await self._known_ids()
+            body = (self._volume_bodies or {}).get(record.external_record_id)
         if body is None:
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,

@@ -61,7 +61,8 @@ async def sync_accounts(
         return {}
     keys: dict[str, str] = {}
     async with store.transaction() as tx:
-        by_name = _existing_keys(await tx.get_all_orgs(is_external=True) or [], org_id)
+        # A failed read must stop the sync: read as empty, it would give every account a second organisation.
+        by_name = _existing_keys(await tx.get_all_orgs(is_external=True, raise_on_error=True) or [], org_id)
         orgs: list[Org] = []
         for group, organization in accounts:
             key = _settle_key(organization["name"], by_name, org_id)
