@@ -235,3 +235,27 @@ async def restore_autovacuum(world: World) -> None:  # noqa: F811
             await con.execute(f"ALTER TABLE graph.{r['relname']} RESET (autovacuum_enabled)")
     finally:
         await con.close()
+
+
+async def make_statistics_stale(world: World) -> None:  # noqa: F811
+    """Leave the statistics of the leaves of graph.nodes as a table that was nearly empty when it was last analyzed has them (a tuple, a page, no column statistics),
+    whatever autovacuum did meanwhile: what a bulk load leaves until the next analyze. Needs a superuser (PG_ADMIN_URL)."""
+    import asyncpg
+
+    url = os.environ.get("PG_ADMIN_URL")
+    if not url:
+        message = "PG_ADMIN_URL (a superuser) is needed to set the statistics of the table"
+        if os.environ.get("CI"):
+            pytest.fail(message)
+        pytest.skip(message)
+    con = await asyncpg.connect(url.replace("postgresql+psycopg://", "postgresql://"))
+    try:
+        await con.execute(
+            "DELETE FROM pg_statistic WHERE starelid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf)")
+        await con.execute(
+            "UPDATE pg_class SET reltuples = 1, relpages = 1 WHERE oid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf)")
+        stale = await con.fetchval(
+            "SELECT count(*) FROM pg_class WHERE oid IN (SELECT relid FROM pg_partition_tree('graph.nodes') WHERE isleaf) AND reltuples <> 1")
+        assert stale == 0, "the statistics of some leaf could not be made stale"
+    finally:
+        await con.close()
