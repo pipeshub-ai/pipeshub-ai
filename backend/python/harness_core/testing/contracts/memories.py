@@ -72,6 +72,17 @@ class MemorySourceContract:
         other = await source.propose(MemoryProposal("Works in the Paris office.", "fact", "user"))
         assert other.memory_id != first.memory_id
 
+    async def test_mem02_the_turns_proposals_are_listed_once_each(self, memory_world: MemoryWorld) -> None:
+        source = await memory_world.source([], ["user"])
+        assert list(await source.turn_proposals()) == []
+        proposal = MemoryProposal("Leads the platform team.", "fact", "user")
+        made = await source.propose(proposal)
+        _ = await source.propose(proposal)
+        listed = list(await source.turn_proposals())
+        assert [(m.memory_id, m.scope, m.kind, m.content) for m in listed] == [
+            (made.memory_id, "user", "fact", "Leads the platform team.")
+        ]
+
     async def test_a_scope_not_granted_is_refused(self, memory_world: MemoryWorld) -> None:
         source = await memory_world.source([], ["session"])
         with pytest.raises(MemoryRefused) as refused:

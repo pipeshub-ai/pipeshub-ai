@@ -2,6 +2,10 @@
 # baseline (ADR-OPS-02): no capability but those its image proves it needs, with
 # the reason beside each, no privilege gain, and memory and process limits.
 # tests/unit/harness/security/test_container_baseline.py checks it.
+# Without a name the project would take this folder's name, integration; CI and the tests address the
+# containers as docker-compose-<service>-1 (MINIO_CONTAINER in integration-tests.yml). -p still wins.
+name: docker-compose
+
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt:
@@ -27,7 +31,7 @@ services:
     # the process monitor waits up to 40 s for them before stopping Node.
     stop_grace_period: 60s
     build:
-      context: ../../
+      context: ../../../
       dockerfile: Dockerfile
       args:
         BUILDKIT_INLINE_CACHE: "1"
@@ -341,7 +345,7 @@ services:
       # Local FS connector tests write files here and the connector reads them
       # (integration-tests/connectors/local_fs). Committed, so the checkout
       # owns it and the test process can write to it.
-      - ../../integration-tests/local_fs_root:/srv/local-fs-it:ro
+      - ../../../integration-tests/local_fs_root:/srv/local-fs-it:ro
       - pipeshub_root_local:/root/.local
       # Persist the HuggingFace model cache so models pulled at runtime survive
       # container recreation instead of being re-downloaded on every restart.
@@ -355,7 +359,7 @@ services:
     # directConnection=true: the member's name, mongodb:27017, only resolves on
     # the Compose network.
     extends:
-      file: docker-compose.yml
+      file: ../docker-compose.yml
       service: mongodb
     # The base file attaches its own network; this file uses the default one.
     networks: !reset null
@@ -390,7 +394,7 @@ services:
     restart: always
     command: ["python", "/srv/server.py", "--seed", "/srv/seed", "--port", "8080", "--base-url", "http://web-fixtures:8080"]
     volumes:
-      - ../../integration-tests/web_fixtures:/srv:ro
+      - ../../../integration-tests/web_fixtures:/srv:ro
     ports:
       - "127.0.0.1:8089:8080"
     healthcheck:
@@ -421,7 +425,7 @@ services:
       CONNSIM_MEDIA_BASE_URL: http://confluence-sim-media.atlassian.net
     volumes:
       - connsim_data:/data
-      - ${CONNSIM_PACK_DIR:-./connsim-pack-not-downloaded}:/pack:ro
+      - ${CONNSIM_PACK_DIR:-../connsim-pack-not-downloaded}:/pack:ro
     ports:
       - "127.0.0.1:8101:80"
     networks:
@@ -439,7 +443,7 @@ services:
     environment: *connsim-site
     volumes:
       - connsim_data:/data
-      - ${CONNSIM_PACK_DIR:-./connsim-pack-not-downloaded}:/pack:ro
+      - ${CONNSIM_PACK_DIR:-../connsim-pack-not-downloaded}:/pack:ro
     ports:
       - "127.0.0.1:8102:80"
     networks:
@@ -467,7 +471,7 @@ services:
       CONNSIM_BUILD_TIME_MS: "1767225600000"
     volumes:
       - connsim_data:/data
-      - ${CONNSIM_PACK_DIR:-./connsim-pack-not-downloaded}:/pack:ro
+      - ${CONNSIM_PACK_DIR:-../connsim-pack-not-downloaded}:/pack:ro
     ports:
       - "127.0.0.1:8103:80"
     networks:
@@ -502,7 +506,7 @@ services:
     restart: always
     command: ["python", "/srv/server.py", "--port", "8080"]
     volumes:
-      - ../../integration-tests/mcp_fixture:/srv:ro
+      - ../../../integration-tests/mcp_fixture:/srv:ro
     ports:
       - "127.0.0.1:8097:8080"
     healthcheck:
@@ -520,7 +524,7 @@ services:
     restart: always
     command: ["python", "/srv/server.py", "--port", "8080"]
     volumes:
-      - ../../integration-tests/openapi_fixture:/srv:ro
+      - ../../../integration-tests/openapi_fixture:/srv:ro
     ports:
       - "127.0.0.1:8098:8080"
     healthcheck:
@@ -561,7 +565,7 @@ services:
       NEXTCLOUD_TRUSTED_DOMAINS: "localhost nextcloud-source"
     volumes:
       # Turns off sample files before the test user's first login.
-      - ../../integration-tests/nextcloud_source/post-installation:/docker-entrypoint-hooks.d/post-installation:ro
+      - ../../../integration-tests/nextcloud_source/post-installation:/docker-entrypoint-hooks.d/post-installation:ro
     ports:
       - "127.0.0.1:8090:80"
     healthcheck:

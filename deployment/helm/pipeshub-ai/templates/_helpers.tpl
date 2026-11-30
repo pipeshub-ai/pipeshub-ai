@@ -1624,6 +1624,18 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: PARSE_POOL_WORKERS
               value: {{ .Values.config.parsePoolWorkers | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolDir) "" }}
+            - name: INDEXING_SPOOL_DIR
+              value: {{ .Values.config.indexingSpoolDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
+            - name: INDEXING_SPOOL_THRESHOLD_BYTES
+              value: {{ .Values.config.indexingSpoolThresholdBytes | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
+            - name: INDEXING_SPOOL_BUDGET_BYTES
+              value: {{ .Values.config.indexingSpoolBudgetBytes | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY
               value: {{ .Values.config.embeddingServerMaxConcurrency | quote }}
@@ -1718,6 +1730,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: sandbox-broker-component-key
+                  optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
                   optional: true
             
             # Public endpoints

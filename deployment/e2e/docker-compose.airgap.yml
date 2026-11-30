@@ -25,6 +25,11 @@ services:
       - TELEMETRY_COLLECTION_FLAG=false
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
+      # The sparse model indexing loads, fetched before the air gap (run.sh ensure_fastembed_cache), as the app image
+      # ships it.
+      - FASTEMBED_CACHE_PATH=/e2e-fastembed
+    volumes:
+      - ${E2E_FASTEMBED_CACHE:?}:/e2e-fastembed
   pxh-fake-llm:
     ports: !reset []
   pxh-fake-saas:

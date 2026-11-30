@@ -25,7 +25,7 @@ Embeddings are a deterministic stub (no model download). Each backend is
 its own fixture, so the suite runs on whichever services are up and skips
 the rest:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \\
     up -d --wait redis-vector-it opensearch-vector-it
   docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.20
   cd backend/python && QDRANT_HOST=localhost REDIS_VECTOR_HOST=localhost OPENSEARCH_HOST=localhost \\

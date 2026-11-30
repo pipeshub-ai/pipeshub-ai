@@ -8,6 +8,7 @@ Redis. Each test gets its own key namespace, removed at the end.
 
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from typing import TYPE_CHECKING
@@ -30,10 +31,12 @@ class SimClock:
         return self.now_ms
 
     def advance(self, ms: float) -> None:
-        self.now_ms += int(ms)
+        # Rounded up: a wait is never shorter than asked. Truncation turned a due-time remainder under 1 ms into a 0 ms step,
+        # and a job waiting for it was delivered thousands of times at the same simulated instant.
+        self.now_ms += math.ceil(round(ms, 6))
 
     def advance_s(self, seconds: float) -> None:
-        self.now_ms += int(seconds * 1000)
+        self.advance(seconds * 1000)
 
 
 def _worker_index() -> int:
