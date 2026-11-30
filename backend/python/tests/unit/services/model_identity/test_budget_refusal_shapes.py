@@ -329,3 +329,26 @@ def test_langchain_own_errors_quote_model_output_and_are_not_a_refusal() -> None
     wrapper = OutputParserException("call failed")
     wrapper.__cause__ = _openai_402()
     assert is_budget_refusal(wrapper)
+
+
+def test_a_bug_raised_while_handling_the_extraction_services_budget_answer_is_not_a_refusal() -> None:
+    """The marker the service's answer carries is read through explicit causes only, like a provider's body."""
+    from app.services.extraction.client import ExtractionBudgetRefusedError
+
+    bug = None
+    try:
+        try:
+            raise ExtractionBudgetRefusedError(message="Document classification call failed: the budget is spent")
+        except Exception:
+            {}["missing"]  # a bug in the handler: the refusal is only its __context__
+    except KeyError as caught:
+        bug = caught
+    assert bug is not None and not is_budget_refusal(bug)
+
+    try:
+        try:
+            raise ExtractionBudgetRefusedError(message="x")
+        except Exception as refusal:
+            raise RuntimeError("wrapped") from refusal
+    except RuntimeError as wrapped:
+        assert is_budget_refusal(wrapped)
