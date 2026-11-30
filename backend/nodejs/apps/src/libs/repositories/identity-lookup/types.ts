@@ -37,7 +37,7 @@ export interface ResolvedClient {
 
 /**
  * The only calls allowed without an org bound, for the OAuth
- * lookups (and `adoptDevice`, which runs in the approver's org).
+ * lookups (and `adoptDevice` and `adoptAgentClaim`, which run in the approver's org).
  * Each returns at most one row and a store must fail
  * closed (throw) when a key matches more than one.
  */
@@ -66,4 +66,12 @@ export interface IdentityLookup {
    * already there, so the default does nothing.
    */
   adoptDevice(userCode: string): Promise<void>;
+  /** The org that holds an agent registration (raw claim token, any status), or null. The claim and its grant run as this org. */
+  resolveAgentClaimOrg(claimToken: string): Promise<string | null>;
+  /**
+   * Runs with the signed-in person's org bound, before their claim link is read: brings the pending, unexpired agent registration
+   * this claim link (raw attempt token) names, started for this email, into that org when it is stored in another one. With one
+   * organisation it is already there, so the default does nothing.
+   */
+  adoptAgentClaim(attemptToken: string, email: string): Promise<void>;
 }
