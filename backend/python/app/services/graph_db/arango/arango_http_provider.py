@@ -3722,7 +3722,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 raise GraphIndexNotReady("the index of the waiting records is gone: the scan is skipped for this pass") from e
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = list(rows or [])
-        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+        unmarked = [d.get("_key") for d in docs if not isinstance(d.get("waitingSince"), (int, float)) or isinstance(d.get("waitingSince"), bool)]
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, unmarked=unmarked)
 
     @override
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:

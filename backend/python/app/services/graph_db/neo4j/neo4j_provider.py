@@ -995,7 +995,7 @@ def waiting_record_page_query(hint: str, *, org_filtered: bool = False) -> str:
     {hint}
     WHERE r.connectorId = $connector_id AND r.indexingStatus = $status AND r.id > $after{" AND r.orgId = $org_id" if org_filtered else ""}
     WITH r ORDER BY r.connectorId, r.indexingStatus, r.id LIMIT $limit
-    RETURN r, r.orgId = $org_id AS own
+    RETURN r, r.orgId = $org_id AS own, r:RecordWaiting AS marked
     """
 
 
@@ -17820,7 +17820,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = [(self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value), bool(row.get("own"))) for row in rows or []]
         own = [doc for doc, mine in docs if mine]
-        return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own))
+        marked = {(row["r"].get("id")) for row in rows or [] if row.get("marked")}
+        unmarked = [doc.get("_key") for doc in own if doc.get("_key") not in marked]
+        return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own), unmarked=unmarked)
 
     @override
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:

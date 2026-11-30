@@ -95,18 +95,16 @@ async def backfill_waiting_markers(
                     logger.warning("Waiting-marker backfill could not read connector %s (%s): %s", connector_id, status, type(exc).__name__)
                     break
                 pages += 1
-                rows = [
-                    ((r.get("_key") or r.get("id")), backfill_clock(r, now_ms))
-                    for r in page
-                    if (r.get("_key") or r.get("id")) and (_number(r.get("queuedAtTimestamp")) is None or r.get("waitingSince") is None)
-                ]
+                unmarked = set(getattr(page, "unmarked", None) or ())            # rows the store says lack the marker, even with a numeric queue time
+                needs = [r for r in page if (r.get("_key") or r.get("id")) and (_number(r.get("queuedAtTimestamp")) is None or (r.get("_key") or r.get("id")) in unmarked)]
+                rows = [((r.get("_key") or r.get("id")), backfill_clock(r, now_ms)) for r in needs]
                 if rows:
                     try:
                         await graph.mark_waiting_records(org_id, rows)
                     except Exception as exc:
                         logger.warning("Waiting-marker backfill could not write connector %s (%s): %s", connector_id, status, type(exc).__name__)
                         break
-                    state.repaired_this_cycle += sum(1 for r in page if _number(r.get("queuedAtTimestamp")) is None)
+                    state.repaired_this_cycle += len(rows)
                 last = getattr(page, "last_key", None) or ((page[-1].get("_key") or page[-1].get("id")) if page else None)
                 if getattr(page, "rows_read", len(page)) < page_size or not last:
                     state.finished.add((connector_id, status))

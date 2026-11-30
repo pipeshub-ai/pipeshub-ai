@@ -10,6 +10,7 @@ property, as Neo4j's ``SET +=`` does. Every connector is live.
 from __future__ import annotations
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.services.graph_db.interface.graph_db_provider import WaitingRecordPage
 
 __all__ = ["FakeRecordGraph"]
 
@@ -85,7 +86,10 @@ class FakeRecordGraph:
              if r["connectorId"] == connector_id and r["indexingStatus"] == status and (not after_key or r["_key"] > after_key)),
             key=lambda r: r["_key"],
         )
-        return [dict(r) for r in matching[:limit]]
+        docs = [dict(r) for r in matching[:limit]]
+        # like ArangoDB: a row whose marker (waitingSince) is not a number lacks it
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1]["_key"] if docs else None,
+                                 unmarked=[d["_key"] for d in docs if not isinstance(d.get("waitingSince"), (int, float))])
 
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]]) -> int:
         written = 0
