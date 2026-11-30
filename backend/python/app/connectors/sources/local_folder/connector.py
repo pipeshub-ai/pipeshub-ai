@@ -324,6 +324,10 @@ class FolderConnector(BaseConnector):
             repo = self._repo_of(entry.rel)
             if repo is not None:      # code in a git repository is filed under the repository's own group
                 rec.external_record_group_id = self._repo_group_id(repo)
+                if rec.parent_external_record_id is None:
+                    # No folder above it to be listed under, and the repository's group is no browse row: list it in the root group too.
+                    rec.shared_with_me_record_group_ids = [self._group_id()]
+                    rec.shared_groups_complete = True
         else:
             rec = FileRecord(
                 **common, record_type=RecordType.FILE, is_file=True, extension=ext,
@@ -355,14 +359,31 @@ class FolderConnector(BaseConnector):
         self._owner_permission = owner
         await self.data_entities_processor.on_new_record_groups([(group, [owner])])
 
+    async def _access_only_repo_groups(self, group_ids: list[str]) -> set[str]:
+        """The repository groups that carry access only. A group that exists is left as it is: it becomes access only when the browse migration
+        has listed its top-level code files in the root group, and a sync that set it earlier would hide the files that sync skips as
+        unchanged, while one that cleared it would undo the migration. A group this sync creates has no earlier files, so it is access only
+        from the start."""
+        flagged: set[str] = set()
+        async with self.data_store_provider.transaction() as tx:
+            for group_id in group_ids:
+                existing = await tx.get_record_group_by_external_id(connector_id=self.connector_id, external_id=group_id)
+                if existing is None or existing.access_only:
+                    flagged.add(group_id)
+        return flagged
+
     async def _repo_groups(self, repos: tuple[str, ...]) -> None:
         """One record group per git repository, owned like the root group: its code files are what the code graph is built from."""
+        access_only = await self._access_only_repo_groups([self._repo_group_id(repo) for repo in repos])
         groups = [(RecordGroup(
             org_id=self.data_entities_processor.org_id, name=repo or self.repo_name or self.root.name or str(self.root),
             external_group_id=self._repo_group_id(repo), connector_name=self.connector_name, connector_id=self.connector_id,
             # The same single grant as the root group (the creator), so the repository is never reachable by more people. It is not a child of the
             # root group: a code repository with a parent is named after that parent.
+            # It carries the code graph's grouping only, never a browse row: its files are listed in the folder tree under the root group,
+            # so a repository does not show up as a second folder of the same name.
             group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False,
+            access_only=self._repo_group_id(repo) in access_only,
         ), [self._owner_permission]) for repo in repos]
         if groups:
             await self.data_entities_processor.on_new_record_groups(groups)
