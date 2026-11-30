@@ -266,3 +266,31 @@ async def test_the_shared_run_carries_no_requests_context() -> None:
     marker.set("first-callers-request")
     await registry._ensure_payload_indexes("records")
     assert seen == [None]
+
+
+async def test_a_caller_that_joins_after_the_first_create_gives_its_tier_to_the_rest_only() -> None:
+    """A tier that arrives mid-run goes on the creates not yet sent. The index already created keeps the store's
+    default placement and is not sent again: re-sending it with other params would rebuild it."""
+    from app.services.vector_db.models import MemoryTier
+
+    store = _Store()
+    sent = asyncio.Event()
+    release = asyncio.Event()
+    real = store.vdb.create_index.side_effect
+
+    async def create(collection_name: str, field_name: str, field_schema: dict) -> None:
+        sent.set()
+        await release.wait()
+        await real(collection_name=collection_name, field_name=field_name, field_schema=field_schema)
+
+    store.vdb.create_index.side_effect = create
+    registry, _ = _registry(store)
+    first = asyncio.ensure_future(registry._ensure_payload_indexes("records"))
+    await sent.wait()  # the run has sent its first create, without a tier
+    joined = asyncio.ensure_future(registry._ensure_payload_indexes("records", memory=MemoryTier.COLD))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, joined)
+    tiers = [c.kwargs["field_schema"].get("memory") for c in store.vdb.create_index.await_args_list]
+    assert tiers[0] is None and set(tiers[1:]) == {"cold"}
+    assert sorted(store.created) == sorted(ALL), "every index is created exactly once"
