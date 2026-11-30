@@ -21,11 +21,12 @@ uncontroversial collection-level operations.
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org, spawn_in_request
+from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -43,8 +44,9 @@ from app.services.vector_db.const.const import (
     SCOPE_KEYWORD_INDEXES,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
-from app.services.vector_db.models import CollectionConfig
+from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.precision_guard import PrecisionGuard
+from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.strategy import (
     CollectionStrategy,
     DeleteAction,
@@ -54,7 +56,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.utils import error_class
+from app.utils.error_class import log_failure
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
@@ -68,6 +70,14 @@ _FLIGHT_GENERATION_RETRIES = 3
 _SECOND_RESET_ATTEMPTS = 3
 _SECOND_RESET_WAITS = (0.2, 1.0)
 _FENCE_FIELDS = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
+# After a payload index could not be made, how long a collection waits before it is tried again: doubled on each
+# failure up to the cap, so a store that keeps failing is asked a few times an hour, not on every write.
+_INDEX_RETRY_BASE_SECONDS = 60.0
+_INDEX_RETRY_MAX_SECONDS = 900.0
+# How long a collection seen with every managed index is trusted to still have them. A collection dropped and made again
+# under the same name and width, while this process was not looking, looks the same as the one it saw; after this long
+# the next ensure reads the store again (one read; only what is missing is created).
+_INDEX_OBSERVATION_TTL_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -135,6 +145,67 @@ class _ExistenceCache:
         return entry
 
 
+class _IndexRetryBackoff:
+    """Per collection: when its payload indexes may be tried again after a failure."""
+
+    def __init__(
+        self,
+        base_seconds: float = _INDEX_RETRY_BASE_SECONDS,
+        max_seconds: float = _INDEX_RETRY_MAX_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._base = base_seconds
+        self._max = max_seconds
+        self._clock = clock
+        self._failures: dict[str, int] = {}
+        self._next_at: dict[str, float] = {}
+
+    def failing(self, name: str) -> bool:
+        return name in self._failures
+
+    def due(self, name: str) -> bool:
+        return self._clock() >= self._next_at.get(name, float("-inf"))
+
+    def failed(self, name: str) -> None:
+        count = self._failures.get(name, 0) + 1
+        self._failures[name] = count
+        self._next_at[name] = self._clock() + min(self._max, self._base * 2 ** (count - 1))
+
+    def succeeded(self, name: str) -> None:
+        self._failures.pop(name, None)
+        self._next_at.pop(name, None)
+
+
+class _IndexObservations:
+    """Per collection: the payload indexes this process saw complete, for a bounded time, and a reset count.
+
+    ``forget`` (an invalidation or a drop) moves the count on, so an ensure that started before it and finishes
+    after records nothing: it proved the indexes of a collection that is gone, not of the one now under the name.
+    """
+
+    def __init__(
+        self, ttl_seconds: float = _INDEX_OBSERVATION_TTL_SECONDS, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._seen: dict[str, tuple[frozenset[str], float]] = {}
+        self._resets: dict[str, int] = {}
+
+    def covers(self, name: str, wanted: frozenset[str]) -> bool:
+        seen = self._seen.get(name)
+        return seen is not None and self._clock() - seen[1] < self._ttl and seen[0] >= wanted
+
+    def generation(self, name: str) -> int:
+        return self._resets.get(name, 0)
+
+    def forget(self, name: str) -> None:
+        self._seen.pop(name, None)
+        self._resets[name] = self.generation(name) + 1
+
+    def record(self, name: str, fields: frozenset[str]) -> None:
+        self._seen[name] = (fields, self._clock())
+
+
 class CollectionRegistry:
     def __init__(
         self,
@@ -169,6 +240,11 @@ class CollectionRegistry:
         # Collections whose resume-fence indexes could not be created. Resuming queries
         # those fields, so it is off for them until a later ensure succeeds.
         self._fence_missing: set[str] = set()
+        # Collections whose payload indexes this process has seen complete, so the existence re-check every TTL
+        # does not ask the store again until the observation expires.
+        self._indexed = _IndexObservations()
+        self._index_retry = _IndexRetryBackoff()
+        self._index_retries: dict[str, asyncio.Task[None]] = {}
 
     @property
     def strategy(self) -> CollectionStrategy:
@@ -311,8 +387,7 @@ class CollectionRegistry:
         """
         name = self.resolve_write_collection(ctx)
         if self._existence.matches_dimension(name, embedding_size):
-            if name in self._fence_missing:
-                await self._ensure_payload_indexes(name, only=_FENCE_FIELDS)
+            self._retry_payload_indexes_later(name)
             return name
         for _ in range(_FLIGHT_GENERATION_RETRIES):
             generation = self._existence.generation
@@ -353,7 +428,7 @@ class CollectionRegistry:
             except Exception as error:
                 # The collection could not be checked again: the entry is no longer trusted, and the next caller checks for itself.
                 self._existence.forget(key[0])
-                error_class.log_failure(self._logger, "collection.refresh.failed", error, collection=key[0])
+                log_failure(self._logger, "collection.refresh.failed", error, collection=key[0])
 
         task = spawn_in_request(watch())
         self._refreshes.add(task)
@@ -369,7 +444,12 @@ class CollectionRegistry:
         existing_dim = await self._existing_dimension(name)
         if existing_dim is not None:
             self._assert_dimension(name, existing_dim, embedding_size)
-            await self._ensure_payload_indexes(name)
+            if self._index_retry.failing(name):
+                # Once an attempt has failed, the write does not wait for the next one: a store that timed out
+                # would hold every write for its whole timeout again.
+                self._retry_payload_indexes_later(name)
+            else:
+                await self._ensure_payload_indexes(name)
             await self._reconcile_lexical(name, existing_dim)
             # Manifest first, cache second: a record() that raises leaves the
             # name unmarked, so the retry re-enters here and records it. Marked
@@ -379,6 +459,8 @@ class CollectionRegistry:
             self._existence.mark(name, dimension=existing_dim)
             return name
 
+        # Absent now, so whatever this process saw indexed was another collection of the same name.
+        self._indexed.forget(name)
         await self._warn_if_over_advisory_ceiling(name)
 
         absent_at = self._pins().now()
@@ -388,7 +470,9 @@ class CollectionRegistry:
                 collection_name=name, config=config
             )
             self._logger.info("Created collection '%s'", name)
-            await self._ensure_payload_indexes(name)
+            # The tier goes only on a new collection's indexes: re-sending an index
+            # with other params rebuilds it, which belongs to an explicit reconcile.
+            await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes)
         except Exception as e:
             if "already exists" not in str(e).lower():
                 self._logger.error("Error creating collection '%s': %s", name, e)
@@ -477,28 +561,116 @@ class CollectionRegistry:
         """False while the fields a resumed embedding run filters on are not known to be indexed."""
         return name not in self._fence_missing
 
-    async def _ensure_payload_indexes(self, name: str, only: frozenset[str] | None = None) -> None:
-        indexes = PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
-        fence_failed = False
-        for field_name, schema in indexes:
-            if only is not None and field_name not in only:
+    def _retry_payload_indexes_later(self, name: str) -> None:
+        """Try a collection's missing payload indexes again in the background, once its backoff allows.
+
+        The write that triggers it goes on: until the fence fields are proven indexed, ``fence_ready`` stays False
+        and a resumed run embeds everything again, so nothing depends on this finishing first.
+        """
+        if not self._index_retry.failing(name) or not self._index_retry.due(name):
+            return
+        running = self._index_retries.get(name)
+        if running is not None and not running.done():
+            return
+        # Collection-level work that outlives the write that noticed the gap: no request's context goes with it.
+        task = spawn_detached(self._retry_payload_indexes(name), name="vector-index-retry")
+        self._index_retries[name] = task
+        task.add_done_callback(lambda done: self._forget_retry(name, done))
+
+    def _forget_retry(self, name: str, task: "asyncio.Task[None]") -> None:
+        if self._index_retries.get(name) is task:
+            del self._index_retries[name]
+
+    async def _retry_payload_indexes(self, name: str) -> None:
+        try:
+            await self._ensure_payload_indexes(name)
+        except Exception as e:
+            self._index_retry.failed(name)
+            log_failure(
+                self._logger, "vector.payload_index_retry_failed", e,
+                level=logging.WARNING, include_error_text=False, collection=name,
+            )
+
+    def _managed_indexes(self) -> tuple[tuple[str, dict], ...]:
+        return PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
+
+    async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str]:
+        """The fields the store says are already indexed; empty when it cannot tell. Raises when the store is out of
+        reach: every create after it would wait out the same timeout."""
+        try:
+            present = await self._vector_db_service.existing_payload_indexes(name, indexes)
+        except Exception as e:
+            if store_unavailable(self._vector_db_service, e) is not None:
+                raise
+            log_failure(
+                self._logger, "vector.payload_index_read_failed", e,
+                level=logging.WARNING, include_error_text=False, collection=name,
+            )
+            return frozenset()
+        # A provider that cannot tell answers None (a mocked one, a mock); either way every field is created.
+        return frozenset(present) if isinstance(present, (set, frozenset)) else frozenset()
+
+    async def _ensure_payload_indexes(self, name: str, memory: MemoryTier | None = None) -> None:
+        """Create the payload indexes the collection lacks.
+
+        Only the missing ones: creating one that is there is a write on Qdrant that queues behind the optimizer.
+        A failure leaves the collection to :class:`_IndexRetryBackoff`; a fence field not proven indexed also turns
+        resuming off for it (``fence_ready``) until a later attempt proves it.
+        """
+        indexes = dict(self._managed_indexes())
+        wanted = frozenset(indexes)
+        if self._indexed.covers(name, wanted):
+            return
+        # Taken before the first await: an invalidation or a drop meanwhile means this run's outcome (success or
+        # failure) is about a collection that is gone, so it records neither and the next ensure checks again.
+        generation = self._indexed.generation(name)
+        try:
+            done = set(await self._present_indexes(name, indexes))
+        except Exception as e:
+            log_failure(
+                self._logger, "vector.payload_index_failed", e,
+                level=logging.WARNING, include_error_text=False, collection=name, reason="store_unavailable",
+            )
+            if self._indexed.generation(name) == generation:
+                self._index_failed(name, fence=bool(wanted & _FENCE_FIELDS))
+            return
+        failed = False
+        for field_name, schema in indexes.items():
+            if field_name in done:
                 continue
             try:
                 await self._vector_db_service.create_index(
-                    collection_name=name, field_name=field_name, field_schema=schema
+                    collection_name=name,
+                    field_name=field_name,
+                    field_schema={**schema, "memory": memory.value} if memory is not None else schema,
                 )
             except Exception as e:
                 err = str(e).lower()
-                if "already exists" in err or "already exist" in err or "conflict" in err or "duplicate field" in err:
+                if not ("already exists" in err or "already exist" in err or "conflict" in err or "duplicate field" in err):
+                    failed = True
+                    log_failure(
+                        self._logger, "vector.payload_index_failed", e,
+                        level=logging.WARNING, include_error_text=False, collection=name, field=field_name,
+                    )
+                    if store_unavailable(self._vector_db_service, e) is not None:
+                        break  # every create after it would wait out the same timeout
                     continue
-                fence_failed = fence_failed or field_name in _FENCE_FIELDS
-                self._logger.warning(
-                    "Failed to create payload index %s on %s: %s", field_name, name, e
-                )
-        if fence_failed:
+            done.add(field_name)
+        if self._indexed.generation(name) != generation:
+            return
+        if failed:
+            self._index_failed(name, fence=bool((wanted & _FENCE_FIELDS) - done))
+            return
+        self._fence_missing.discard(name)
+        self._index_retry.succeeded(name)
+        self._indexed.record(name, wanted)
+
+    def _index_failed(self, name: str, *, fence: bool) -> None:
+        if fence:
             self._fence_missing.add(name)
         else:
             self._fence_missing.discard(name)
+        self._index_retry.failed(name)
 
     async def reconcile_payload_indexes(self) -> list[str]:
         """Make sure every managed collection has the payload indexes this release filters on; never raises.
@@ -563,6 +735,7 @@ class CollectionRegistry:
         exists until its TTL expires, failing every write in between.
         """
         self._existence.invalidate(name)
+        self._indexed.forget(name)
 
     # ------------------------------------------------------------------
     # Read-path resolution
@@ -713,12 +886,16 @@ class CollectionRegistry:
         # no longer claim a pin or confirm a write; the old one is retired only once the drop is confirmed.
         # A bump that cannot be written stops the drop here.
         ticket = await self._pins().epochs.begin_reset(name)
+        self._indexed.forget(name)
         try:
             await self._vector_db_service.delete_collection(name)
         except Exception as e:
             if not _is_collection_missing(e):
                 raise
             self._logger.info("Collection %s already absent", name)
+        # Again once it is gone: an ensure that ran during the delete read the old collection's indexes and may have
+        # recorded them; the replacement must be checked, and any ensure still in flight records nothing.
+        self._indexed.forget(name)
         # A second epoch after the delete returned: a batch that was accepted under the first one while the delete was running
         # (it wrote into the collection being dropped) can no longer confirm. Retried like the first; if it cannot be made, the first
         # reset is still confirmed (the drop did happen) and the error is raised, so the cleanup fails visibly and can be run

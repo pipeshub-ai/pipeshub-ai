@@ -269,12 +269,111 @@ class QuantizationType(Enum):
     - NONE  — no quantization, full float32 stored (default, backward-compatible).
     - SCALAR — INT8 scalar quantization (Qdrant scalar quantization).
     - PRODUCT — Product quantization (Qdrant PQ; higher compression, some recall loss).
-    - BINARY — Binary / 1-bit quantization (Qdrant binary quantization).
+    - BINARY — Binary quantization, 1 to 2 bits per dimension (``BinaryEncoding``).
+    - TURBO — Qdrant TurboQuant (1.18+): a random rotation, then 1 to 8 bits per dimension (``TurboBits``).
     """
     NONE = "none"
     SCALAR = "scalar"
     PRODUCT = "product"
     BINARY = "binary"
+    TURBO = "turbo"
+
+
+class BinaryEncoding(Enum):
+    """Bits per dimension of a binary-quantized vector (Qdrant 1.15+)."""
+
+    ONE_BIT = "one_bit"
+    ONE_AND_HALF_BITS = "one_and_half_bits"
+    TWO_BITS = "two_bits"
+
+
+class BinaryQueryEncoding(Enum):
+    """How the query is encoded against binary-quantized vectors (Qdrant 1.15+).
+
+    ``SCALAR8BITS`` / ``SCALAR4BITS`` score a finer query against the binary
+    points (asymmetric quantization), which recovers recall that a 1-bit query loses.
+    """
+
+    DEFAULT = "default"
+    BINARY = "binary"
+    SCALAR4BITS = "scalar4bits"
+    SCALAR8BITS = "scalar8bits"
+
+
+class TurboBits(Enum):
+    """Bits per dimension of a TurboQuant vector. ``BITS8`` needs Qdrant 1.20."""
+
+    BITS1 = "bits1"
+    BITS1_5 = "bits1_5"
+    BITS2 = "bits2"
+    BITS4 = "bits4"
+    BITS8 = "bits8"
+
+
+class MemoryTier(Enum):
+    """Where a structure's data lives while the store runs (Qdrant 1.19 ``memory``).
+
+    Data is always persisted on disk; the tier only says how it is held in RAM.
+    PINNED: process memory, never evicted (cannot be reclaimed under a cgroup limit).
+    CACHED: memory-mapped and read into the page cache at load; evictable.
+    COLD: memory-mapped and read on demand.
+    """
+
+    PINNED = "pinned"
+    CACHED = "cached"
+    COLD = "cold"
+
+
+# Bits per dimension each encoding stores: the planner compares them so it never moves to a heavier layout.
+_BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
+_TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
+_KIND_BITS = {"none": 32.0, "scalar": 8.0, "product": 8.0}
+# What Qdrant builds when no encoding is named.
+_DEFAULT_ENCODING = {"binary": "one_bit", "turbo": "bits4"}
+
+
+@dataclass(frozen=True)
+class DenseQuantization:
+    """A collection's dense-vector quantization as the store reports it: what search tunes its rescoring for
+    and what the layout autotuner reasons about."""
+
+    kind: QuantizationType
+    binary_encoding: BinaryEncoding | None = None
+    turbo_bits: TurboBits | None = None
+    memory: MemoryTier | None = None
+
+    @property
+    def encoding(self) -> str | None:
+        """The encoding or bit size as named in the store, the store's default when none was chosen."""
+        chosen = self.binary_encoding or self.turbo_bits
+        if chosen is not None:
+            return chosen.value
+        return _DEFAULT_ENCODING.get(self.kind.value)
+
+    @property
+    def bits_per_dimension(self) -> float:
+        if self.kind == QuantizationType.BINARY:
+            return _BINARY_BITS[self.encoding or "one_bit"]
+        if self.kind == QuantizationType.TURBO:
+            return _TURBO_BITS[self.encoding or "bits4"]
+        return _KIND_BITS.get(self.kind.value, 32.0)
+
+
+@dataclass
+class StorageTiers:
+    """A memory tier per structure. ``None`` leaves the structure to the legacy
+    ``on_disk_*`` / ``quantization_always_ram`` flags (and the store's default),
+    and tells ``reconcile_storage_layout`` the operator did not choose one."""
+
+    originals: MemoryTier | None = None       # full-precision dense vectors
+    quantized: MemoryTier | None = None       # the quantized copy of the dense vectors
+    hnsw: MemoryTier | None = None            # the dense HNSW graph
+    payload: MemoryTier | None = None         # stored payloads
+    payload_indexes: MemoryTier | None = None  # keyword / integer payload indexes
+    sparse_index: MemoryTier | None = None    # the sparse (lexical) inverted index
+
+    def configured(self) -> dict[str, MemoryTier]:
+        return {k: v for k, v in asdict(self).items() if v is not None}
 
 
 @dataclass
@@ -326,6 +425,39 @@ class CollectionConfig:
     # with point count (1 byte per dimension per point), so pinning it only fits
     # small collections. Operators with RAM to spare can set this True for speed.
     quantization_always_ram: bool = False
+    # CollectionConfig v2. Every field below defaults to "not chosen", which keeps
+    # the layout above unchanged; a store that cannot honour a chosen value raises
+    # at collection creation instead of ignoring it.
+    # None leaves the encoding to the store (Qdrant: one_bit / no asymmetric query).
+    binary_encoding: BinaryEncoding | None = None
+    binary_query_encoding: BinaryQueryEncoding | None = None
+    turbo_bits: TurboBits | None = None
+    tiers: StorageTiers = field(default_factory=StorageTiers)
+    # True when an operator chose ``quantization`` (and its encodings) rather than
+    # inheriting the default. ``reconcile_storage_layout`` changes an existing
+    # collection's quantization only then, and stores that ignore the default
+    # quantization refuse one that was chosen.
+    quantization_configured: bool = False
+
+    def __post_init__(self) -> None:
+        binary_chosen = self.binary_encoding is not None or self.binary_query_encoding is not None
+        if binary_chosen and self.quantization != QuantizationType.BINARY:
+            raise ValueError("binary_encoding and binary_query_encoding need quantization=binary")
+        if self.turbo_bits is not None and self.quantization != QuantizationType.TURBO:
+            raise ValueError("turbo_bits needs quantization=turbo")
+        # Qdrant rejects pinned for these two: they are always memory-mapped.
+        for name in ("originals", "payload"):
+            if getattr(self.tiers, name) == MemoryTier.PINNED:
+                raise ValueError(f"memory tier 'pinned' is not allowed for {name}; use cached or cold")
+
+    def uses_v2_storage(self) -> bool:
+        """Whether this config asks for anything a pre-v2 store layout cannot express."""
+        return bool(
+            self.tiers.configured()
+            or self.binary_encoding is not None
+            or self.binary_query_encoding is not None
+            or self.quantization == QuantizationType.TURBO
+        )
 
 
 class ScrollWindowExceededError(RuntimeError):
@@ -400,11 +532,14 @@ class CollectionMemoryFootprint:
     hnsw_bytes: int
     sparse_index_bytes: int
     payload_index_bytes: int
+    # Full-precision vectors held in the cached tier; 0 when they are only read to rescore.
+    original_vectors_bytes: int = 0
 
     @property
     def index_bytes(self) -> int:
         return (
-            self.quantized_vectors_bytes
+            self.original_vectors_bytes
+            + self.quantized_vectors_bytes
             + self.hnsw_bytes
             + self.sparse_index_bytes
             + self.payload_index_bytes
@@ -421,6 +556,7 @@ class CollectionMemoryFootprint:
             "hnswBytes": self.hnsw_bytes,
             "sparseIndexBytes": self.sparse_index_bytes,
             "payloadIndexBytes": self.payload_index_bytes,
+            "originalVectorsBytes": self.original_vectors_bytes,
         }
 
 

@@ -41,6 +41,13 @@ PAYLOAD_KEYWORD_INDEXES = (
     (ROOT_RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
 )
 
+# Indexes only the write path filters on (deletes by block, resumed-embedding cleanup, epoch and precision
+# fences); no search filters on them, so they can live on disk. Search filters on orgId, virtualRecordId
+# (scoped and permission-filtered retrieval) and the scope fields, which stay in RAM.
+WRITE_PATH_PAYLOAD_INDEX_FIELDS = frozenset({
+    BLOCK_ID_FIELD, CONTENT_REV_FIELD, EMBED_KEY_FIELD, EMBED_PRECISION_FIELD, EMBED_EPOCH_FIELD,
+})
+
 # Scope fields (permission model). Their indexes are created only while scope fields are written (see
 # `app.services.permissions.mode.scope_fields_enabled`): nothing reads them yet.
 SCOPE_KEYWORD_INDEXES = (

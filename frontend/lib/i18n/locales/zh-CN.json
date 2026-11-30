@@ -8228,6 +8228,7 @@
   },
   "memoryChip": {
     "saved": "已保存到你的记忆",
+    "waiting": "等待你审核",
     "review": "查看"
   },
   "activityPanel": {
