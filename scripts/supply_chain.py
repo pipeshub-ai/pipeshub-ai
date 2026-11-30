@@ -559,7 +559,10 @@ def check_node_locks(repo: Path) -> list[Finding]:
 # --- install commands -----------------------------------------------------------------------------------------
 
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
-_PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)\s+install\b")
+# A path-prefixed pip may be quoted (`"$VENV/bin/pip" install`): the closing quote sits before the space.
+_PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
+# A quoted pip (`"$VENV/bin/pip"`) is the command itself, not a message, so a script keeps it.
+_QUOTED_PIP = re.compile(r"[\"'][^\"']*/pip3?[\"']")
 _UV_SYNC = re.compile(r"\buv\s+sync\b")
 # Each resolves a throwaway environment from the index at run time: no lock, no hash, whatever was published last.
 _PY_ADHOC = re.compile(r"\buv\s+run\b.*\s--with(?:=|\s)|\buvx\s|\buv\s+tool\s+(?:install|run)\b|\bpipx\s+(?:install|run)\b")
@@ -597,7 +600,8 @@ def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str
             if inside:
                 keep.append((n, line))
     elif _SCRIPT_FILE.search(path.name) and not keep_quotes:
-        keep = [(n, _QUOTED.sub('""', line)) for n, line in enumerate(lines, 1)]
+        keep = [(n, _QUOTED.sub(lambda m: m[0] if _QUOTED_PIP.fullmatch(m[0]) else '""', line))
+                for n, line in enumerate(lines, 1)]
     else:
         keep = list(enumerate(lines, 1))
     out, buf, start = [], "", 0

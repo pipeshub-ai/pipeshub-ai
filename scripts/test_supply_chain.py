@@ -170,6 +170,18 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
         findings = self.assertOnly("PY-INSTALL")
         self.assertEqual(sorted(f.path for f in findings), [".github/workflows/bad.yml:4", "deploy/Dockerfile:2"])
 
+    def test_sec_sc_07_a_quoted_or_path_prefixed_pip_without_hashes_fails(self) -> None:
+        self.fx.write(".github/workflows/bad.yml", "jobs:\n  a:\n    steps:\n      - run: |\n"
+                      '          "$RUNNER_TEMP/venv/bin/pip" install -r backend/db/requirements.txt\n'
+                      "          /opt/venv/bin/pip3 install x\n"
+                      "          '$VENV/bin/python3.12' -m pip install y\n"
+                      '          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps -r r.lock\n')
+        self.fx.write("scripts/setup.sh", '"$VENV/bin/pip" install z\necho "pip install is not run here"\n')
+        findings = self.assertOnly("PY-INSTALL")
+        self.assertEqual(sorted(f.path for f in findings),
+                         [".github/workflows/bad.yml:5", ".github/workflows/bad.yml:6", ".github/workflows/bad.yml:7",
+                          "scripts/setup.sh:1"])
+
     def test_sec_sc_07_a_uv_lock_file_without_a_hash_fails(self) -> None:
         self.fx.write("integration-tests/uv.lock", textwrap.dedent(f"""\
             version = 1
