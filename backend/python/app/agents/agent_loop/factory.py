@@ -136,6 +136,7 @@ from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
     PROGRESSIVE_TOOL_NAMES,
+    RECORD_QUERY_TOOL_NAME,
     progressive_tool_name,
 )
 from app.agents.agent_loop.image_guard import with_image_cap
@@ -143,6 +144,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     SEARCH_BY_ENTITIES_TOOL_NAME,
     decide_knowledge_graph_policy,
     entity_tools_granted,
+    knowledge_graph_policy_in,
 )
 from app.agents.agent_loop.langchain_transport import LangChainTransport
 from app.agents.agent_loop.lazy_tools_wiring import (
@@ -345,7 +347,7 @@ def _transport_provider() -> str:
     "azure_direct" is accepted as a deprecated alias so existing deployments,
     compose files and load-test scripts keep working across the rename.
 
-    Read per call rather than cached so an mode can be switched by restarting the
+    Read per call rather than cached so a mode can be switched by restarting the
     service, without a rebuild.
     """
     raw = os.getenv("PIPESHUB_AGENT_TRANSPORT", LANGCHAIN_TRANSPORT).strip().lower()
@@ -441,7 +443,9 @@ def _initial_entity_tool_grant(tool_names: list[str], context: "AgentContext") -
     entityId from ``search_entities``. Only this request's listing tool is
     granted: ``find_records`` and ``find_records_by_entity`` overlap."""
     if not entity_tools_granted(context.tool_state):
-        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES]
+        # find_records reads the graph alone, and in record-query mode it is the only listing tool left.
+        kept = {RECORD_QUERY_TOOL_NAME} if knowledge_graph_policy_in(context.tool_state).record_query else set()
+        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES - kept]
     listing = progressive_tool_name(context.tool_state)
     return [n for n in tool_names if n not in PROGRESSIVE_TOOL_NAMES - {listing}]
 

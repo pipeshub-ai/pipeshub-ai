@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import ENTITY_INDEX_CACHE_KEY
 from app.agents.actions.knowledge_graph.ops.record_query import execute_find_records
+from app.agents.actions.knowledge_graph.ops.values import _range as value_range
+from app.agents.actions.knowledge_graph.ops.values import execute_find_records_by_value
 from app.modules.retrieval.entity_permissions import (
     ORGANIZATION_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
@@ -29,7 +31,12 @@ logger = logging.getLogger(__name__)
 _FIND_RECORDS = "knowledgegraph__find_records"
 _OLD_CURSOR_MSG = (
     "{old} was merged into " + _FIND_RECORDS + ", whose pages use their own cursor; this cursor cannot "
-    "continue there. Call " + _FIND_RECORDS + "(where={where}) for the first page and follow its cursor."
+    "continue there. Call " + _FIND_RECORDS + "(where={where}) for the first page and follow its cursor.{scope}"
+)
+# find_records has no source_ids: it reads every source of the conversation.
+_SOURCES_NOTE = (
+    " This call was limited to source_ids {sources}, which " + _FIND_RECORDS + " does not take; it reads every "
+    "source this conversation can, and a knowledge base is kept with {{\"field\": \"container\", \"in\": [its id]}}."
 )
 
 
@@ -43,11 +50,12 @@ async def _run(
     sources: list[str] | None = None,
 ) -> tuple[bool, str]:
     shown = json.dumps(where, separators=(",", ":"))
+    scope = _SOURCES_NOTE.format(sources=json.dumps(sources)) if sources else ""
     if cursor:
-        return False, _OLD_CURSOR_MSG.format(old=old, where=shown)
+        return False, _OLD_CURSOR_MSG.format(old=old, where=shown, scope=scope)
     logger.info("merged tool %s routed to find_records conditions=%d", old, len(where))
     ok, text = await execute_find_records(state, where=where, limit=limit, sources=sources)
-    note = f"{old} was merged into {_FIND_RECORDS}; this is its answer. Next time call {_FIND_RECORDS}(where={shown})."
+    note = f"{old} was merged into {_FIND_RECORDS}; this is its answer. Next time call {_FIND_RECORDS}(where={shown}).{scope}"
     return ok, f"{note}\n{text}"
 
 
@@ -93,15 +101,22 @@ async def find_records_for_person(
 
 
 def _range(low: float | None, high: float | None, **extra: str | None) -> dict[str, Any] | None:
-    """A range as the merged tool took it: a strict schema sends an unused one as 0 to 0."""
-    if not (low or high or any(extra.values())):
-        return None
-    return {k: v for k, v in {"from": low or None, "to": high or None, **extra}.items() if v not in (None, "")}
+    """A range with its ends as the merged tool read them (``values._range``): 0 to 0 is unused, and a 0 end
+    is kept where it bounds the range."""
+    low, high = value_range(low, high)
+    ends = {"from": low, "to": high, **extra}
+    return {k: v for k, v in ends.items() if v not in (None, "")} or None
+
+
+def _dates(low: str | int | None, high: str | int | None) -> dict[str, Any] | None:
+    """A date window; a 0 or blank end is unused, as the merged tool read it (epoch 0 is no date asked for)."""
+    ends = {"from": low or None, "to": high or None}
+    return {k: v for k, v in ends.items() if v is not None} or None
 
 
 async def find_records_for_value(
     state: ChatState, *, kinds: list[str] | None = None, name: str | None = None,
-    date_from: int | None = None, date_to: int | None = None,
+    entity_ids: list[str] | None = None, date_from: str | int | None = None, date_to: str | int | None = None,
     amount_min: float | None = None, amount_max: float | None = None, currency: str | None = None,
     quantity_min: float | None = None, quantity_max: float | None = None, dimension: str | None = None,
     percent_min: float | None = None, percent_max: float | None = None,
@@ -109,6 +124,17 @@ async def find_records_for_value(
     limit: int | None = None, cursor: str | None = None,
 ) -> tuple[bool, str]:
     old = "knowledgegraph__find_records_by_value"
+    if any(str(e).strip() for e in entity_ids or ()):
+        # A mentions condition takes no entity ids, so no find_records call is equivalent:
+        # the old tool answers, cursor included, and its continue call keeps the ids.
+        ok, text = await execute_find_records_by_value(
+            state, kinds=kinds, name=name, entity_ids=entity_ids, date_from=date_from, date_to=date_to,
+            amount_min=amount_min, amount_max=amount_max, currency=currency, quantity_min=quantity_min,
+            quantity_max=quantity_max, dimension=dimension, percent_min=percent_min, percent_max=percent_max,
+            record_types=record_types, source_ids=source_ids, cursor=cursor,
+            **({"limit": limit} if limit is not None else {}),
+        )
+        return ok, f"{old} was merged into {_FIND_RECORDS}, which takes no entity_ids; this is its own answer.\n{text}"
     mention: dict[str, Any] = {}
     if kinds:
         mention["kind"] = list(kinds)
@@ -116,7 +142,7 @@ async def find_records_for_value(
         mention["name"] = name
     # Epoch ms, date_to inclusive: a UTC midnight covers that whole day, as the tool said.
     parts = {
-        "date": _range(date_from, date_to), "amount": _range(amount_min, amount_max, currency=currency),
+        "date": _dates(date_from, date_to), "amount": _range(amount_min, amount_max, currency=currency),
         "quantity": _range(quantity_min, quantity_max, dimension=dimension),
         "percent": _range(percent_min, percent_max),
     }

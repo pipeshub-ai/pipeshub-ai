@@ -476,17 +476,23 @@ async def resolve_person_names(
     from app.agents.actions.knowledge_graph.ops import people as people_op
 
     graph, labels = state["graph_provider"], {}
+    email = (state.get("user_email") or "").strip()
+    # One name in several conditions is one person: resolved once over the edges of every
+    # role asked for it, so "assignee or involved" is not refused for lacking an involved record.
+    by_name: dict[str, list[PersonCondition]] = {}
     for cond in walk_conditions(query.where):
-        if not isinstance(cond, PersonCondition) or cond.person.ids or cond.person.name is None:
-            continue
-        asked, role = cond.person.name, cond.person.role
-        email = (state.get("user_email") or "").strip()
+        if isinstance(cond, PersonCondition) and not cond.person.ids and cond.person.name is not None:
+            by_name.setdefault(cond.person.name.casefold(), []).append(cond)
+    for conds in by_name.values():
+        asked = conds[0].person.name or ""
         if asked.casefold() in people_op.SELF_NAMES or (email and asked.strip().casefold() == email.casefold()):
-            cond.person.ids = [SELF_ID]
+            for cond in conds:
+                cond.person.ids = [SELF_ID]
             label = people_op._label(await people_op._caller(state, graph, context))
             labels[asked] = label if label.startswith("you") else f"you: {label}"
             continue
-        edges = list(ROLE_EDGES[role]) if role else list(PERSON_EDGES)
+        roles = [c.person.role for c in conds]
+        edges = list(PERSON_EDGES) if None in roles else list(dict.fromkeys(e for r in roles for e in ROLE_EDGES[r]))
         try:
             shown = await people_op.match_people(state, graph, context, asked, edge_types=edges)
         except ValueError as exc:
@@ -501,7 +507,8 @@ async def resolve_person_names(
             return people_op._no_match(state, asked, context), {}
         group = shown[0][0]
         labels[asked] = people_op._label(group)
-        cond.person.ids = [u["id"] for u in group]
+        for cond in conds:
+            cond.person.ids = [u["id"] for u in group]
     logger.debug("find_records people by name resolved=%d", len(labels))
     return None, labels
 
@@ -556,8 +563,12 @@ def render(
     kind = "approximate" if result.approximate else "exact"
     lines += result.notes
     added = registry().aggregates.get(query.aggregate.op)
-    if query.aggregate.op != "count" and result.value is not None:
-        lines.append(f"{query.aggregate.op} of {query.aggregate.field}: {_number(result.value)} ({kind})")
+    if query.aggregate.op != "count":
+        op, name = query.aggregate.op, query.aggregate.field
+        if result.value is not None:
+            lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
+        if result.value_missing:
+            lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned:

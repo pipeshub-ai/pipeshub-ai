@@ -56,9 +56,14 @@ from app.modules.retrieval.record_query.extensions import (
 )
 from app.modules.retrieval.record_query.model import (
     MAX_DESCRIBED_VALUES,
+    AllOf,
+    AnyOf,
+    Condition,
+    EntityCondition,
     ExtensionCondition,
     Group,
     MentionCondition,
+    Not,
     PersonCondition,
     RecordQuery,
     RecordQueryResult,
@@ -396,10 +401,13 @@ async def resolve_people(
     """``query`` with each person condition naming every node of the people
     its ids name (``person_identity``), and ``me`` as the user asking. Ids
     are resolved inside the user's org only; one the org does not hold stays
-    as given and matches nothing."""
-    if not any(isinstance(c, PersonCondition) for c in walk_conditions(query.where)):
+    as given and matches nothing. A person named as an entity is a person
+    condition in any role, so it names every node of that person too, as
+    ``find_records_by_entity`` does."""
+    if not any(isinstance(c, PersonCondition) or _person_entity(c) for c in walk_conditions(query.where)):
         return query
     resolved = query.model_copy(deep=True)
+    resolved.where = _person_entities_as_people(resolved.where)
     conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, PersonCondition)]
     if any(not c.person.ids for c in conditions):
         # The tool resolves names first: the engine never guesses who a name is.
@@ -424,12 +432,32 @@ async def resolve_people(
     return resolved
 
 
+def _person_entity(cond: Condition) -> bool:
+    return isinstance(cond, EntityCondition) and cond.entity.type == "person"
+
+
+def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
+    out: list[Condition] = []
+    for cond in conditions:
+        if _person_entity(cond):
+            out.append(PersonCondition(person={"ids": [cond.entity.id]}))
+        elif isinstance(cond, AllOf):
+            out.append(cond.model_copy(update={"all_of": _person_entities_as_people(cond.all_of)}))
+        elif isinstance(cond, AnyOf):
+            out.append(cond.model_copy(update={"any_of": _person_entities_as_people(cond.any_of)}))
+        elif isinstance(cond, Not):
+            out.append(cond.model_copy(update={"not_": _person_entities_as_people([cond.not_])[0]}))
+        else:
+            out.append(cond)
+    return out
+
+
 def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
-    value, _ = aggregate_value(query, matched) if query.aggregate.op != "count" else (float(len(matched)), 0)
+    value, missing = aggregate_value(query, matched) if query.aggregate.op != "count" else (float(len(matched)), 0)
     added = registry().aggregates.get(query.aggregate.op)
     shown, start, next_cursor = page(
         matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value,
@@ -441,7 +469,7 @@ def _result(
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
-        total=len(matched), approximate=approximate, value=value,
+        total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=groups(query, matched),
         unassigned=unassigned(query, matched),

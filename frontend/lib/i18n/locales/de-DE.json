@@ -7443,7 +7443,7 @@
       },
       "restricted": {
         "title": "Wer was sieht",
-        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und Alice und Bob können lesen, was ihre Teams lesen dürfen. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
+        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und jedes Beispielkonto kann lesen, was sein Team lesen darf. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
         "readers": "Können diese öffnen: {{names}}",
         "noReaders": "Keines der Beispielkonten kann diese öffnen."
       },
@@ -7452,7 +7452,7 @@
       },
       "accounts": {
         "title": "Beispielkonten zum Anmelden",
-        "description": "Melden Sie sich in einem anderen Browser als Alice oder Bob an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
+        "description": "Melden Sie sich in einem anderen Browser mit einem dieser Beispielkonten an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
         "state": {
           "checking": "Wird geprüft…",
           "active": "Kann sich anmelden",
@@ -7462,7 +7462,7 @@
         },
         "password": "Sie verwenden das Startpasswort, das bei der Installation von PipesHub gewählt wurde (PIPESHUB_DEMO_PASSWORD). PipesHub speichert es nur in verschlüsselter Form, daher kann es hier nicht angezeigt werden.",
         "lostPassword": "Hat es niemand, hilft Passwort vergessen nicht, denn .example-Adressen können keine E-Mails empfangen. Wer den Server betreibt, kann mit diesem Befehl im PipesHub-Container einen Link zum Festlegen eines neuen Passworts ausgeben:",
-        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht als Alice oder Bob anmelden.",
+        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht mit den Beispielkonten anmelden.",
         "retry": "Erneut versuchen"
       },
       "close": "Schließen"

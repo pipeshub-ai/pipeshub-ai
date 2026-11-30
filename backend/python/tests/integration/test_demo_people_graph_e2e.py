@@ -220,6 +220,10 @@ class DemoWorld:
             mentioned_organizations=frozenset(),
         )
 
+    async def account_keys(self) -> set[str]:
+        """The keys of the organisations the sync filed under this org."""
+        return {_key(o) for o in await self._nodes(CollectionNames.ORGS.value, {"parentOrgId": self.org_id})}
+
     async def destroy(self) -> None:
         with contextlib.suppress(Exception):
             orgs = await self._nodes(CollectionNames.ORGS.value, {"parentOrgId": self.org_id})
@@ -267,8 +271,11 @@ async def test_a_resync_leaves_the_same_graph(world: DemoWorld) -> None:
     await world.seed(fx)
     await world.sync()
     first = await world.read(fx)
+    accounts = await world.account_keys()
     await world.sync()
     assert await world.read(fx) == first
+    # read() names organisations by fixture id, so it would not see an account replaced by a new node of its name.
+    assert await world.account_keys() == accounts
 
 
 def _renamed(fx: dict[str, Any], container: tuple[str, str], record: tuple[str, str]) -> dict[str, Any]:

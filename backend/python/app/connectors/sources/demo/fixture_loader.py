@@ -19,18 +19,24 @@ runs it as a plain script.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
 try:
-    from app.connectors.sources.demo.systems import PERSON_FIELDS, SYSTEMS, shape_of
+    from app.connectors.sources.demo.systems import (
+        PERSON_FIELDS,
+        SYSTEMS,
+        holds_many,
+        shape_of,
+    )
 except ImportError:  # run as a script by the harness, with this folder on the path
-    from systems import PERSON_FIELDS, SYSTEMS, shape_of  # type: ignore[no-redef]
+    from systems import PERSON_FIELDS, SYSTEMS, holds_many, shape_of  # type: ignore[no-redef]
 
 FIXTURE_PATH = Path(__file__).parent / "fixture" / "acme-corp.yaml"
 MERGED_LISTS = ("people", "organizations", "groups", "containers", "threads", "records")
@@ -53,7 +59,7 @@ def load_fixture(path: Path = FIXTURE_PATH, *, volume: bool = False) -> dict[str
     """The main fixture with its extension directories merged in, validated."""
     fx = _read(path)
     for name in MERGED_LISTS:
-        fx[name] = list(fx.get(name) or [])
+        fx[name] = list(_section(fx, name, path.name))
     extensions = [f for d in extension_dirs(path, volume=volume) for f in d.glob("*.yaml")]
     names = [f.name for f in extensions]
     clashes = sorted({n for n in names if names.count(n) > 1})
@@ -62,13 +68,16 @@ def load_fixture(path: Path = FIXTURE_PATH, *, volume: bool = False) -> dict[str
         raise FixtureError(f"{', '.join(clashes)}: one file name in two extension directories")
     for extension in sorted(extensions, key=lambda f: f.name):
         _merge(fx, _read(extension), extension.name)
+    _add_group_members(fx)
     validate_fixture(fx)
     return fx
 
 
 def _read(path: Path) -> dict[str, Any]:
     with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+        data = yaml.safe_load(fh)
+    if data is None:
+        data = {}
     if not isinstance(data, dict):
         raise FixtureError(f"{path.name}: expected a mapping at the top level")
     return data
@@ -79,7 +88,37 @@ def _merge(fx: dict[str, Any], extra: Mapping[str, Any], source: str) -> None:
     if unknown:
         raise FixtureError(f"{source}: only {', '.join(MERGED_LISTS)} merge; found {', '.join(unknown)}")
     for name in MERGED_LISTS:
-        fx[name].extend(extra.get(name) or [])
+        fx[name].extend(_section(extra, name, source))
+
+
+def _section(data: Mapping[str, Any], name: str, source: str) -> list[Any]:
+    value = data.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise FixtureError(f"{source}: {name} must be a list, not {type(value).__name__}")
+    return value
+
+
+def _add_group_members(fx: dict[str, Any]) -> None:
+    """A group's ``members`` join it as if each listed the group themselves.
+
+    The main file's people are frozen, so an extension's group names the
+    existing people who belong to it here."""
+    people = {p["id"]: p for p in fx["people"]}
+    for group in fx["groups"]:
+        for pid in group.get("members", []):
+            if pid not in people:
+                raise FixtureError(f"group {group['id']}: members names unknown {pid!r}")
+            person = people[pid]
+            if group["id"] not in person.get("groups", []):
+                person["groups"] = [*person.get("groups", []), group["id"]]
+
+
+def _instant(value: object) -> datetime:
+    """A ``created`` value as an aware instant: YAML reads an unquoted one as a datetime, a quoted one as text."""
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def split_threads(fx: Mapping[str, Any]) -> tuple[list[dict], dict[str, list[dict]]]:
@@ -96,7 +135,7 @@ def split_threads(fx: Mapping[str, Any]) -> tuple[list[dict], dict[str, list[dic
         else:
             singles.append(rec)
     for messages in by_thread.values():
-        messages.sort(key=lambda m: str(m["created"]))
+        messages.sort(key=lambda m: _instant(m["created"]))
     return singles, dict(by_thread)
 
 
@@ -122,9 +161,59 @@ def validate_fixture(fx: Mapping[str, Any]) -> None:
     for container in fx.get("containers", []):
         _check_container(container, ids, orgs)
     for thread in fx.get("threads", []):
-        _check_refs(f"thread {thread['id']}", "container", [thread.get("container")], ids["containers"])
+        _check_required(f"thread {thread['id']}", "container", thread.get("container"), ids["containers"])
     for rec in fx.get("records", []):
         _check_record(rec, ids, containers)
+    _check_threads(fx, containers)
+    _check_links(fx)
+
+
+def check_relation_types(fx: Mapping[str, Any], known: Collection[str]) -> None:
+    """Fail on a relation type the graph has no name for, before a sync writes anything.
+
+    The caller passes the names: this module imports nothing from the app."""
+    for rec in fx.get("records", []):
+        for rel in rec.get("relations", []):
+            if rel.get("type") not in known:
+                raise FixtureError(f"record {rec['id']}: unknown relation type {rel.get('type')!r}")
+
+
+def _check_threads(fx: Mapping[str, Any], containers: Mapping[str, Mapping]) -> None:
+    """A thread is synced as one record in its own channel with one permission, so each of its
+    messages must be in that channel and readable by the same group."""
+    threads = {t["id"]: t for t in fx.get("threads", [])}
+    groups: dict[str, set[str]] = defaultdict(set)
+    for rec in fx.get("records", []):
+        tid = rec.get("thread")
+        if tid not in threads:
+            continue
+        channel = threads[tid]["container"]
+        if rec["container"] != channel:
+            raise FixtureError(f"record {rec['id']}: thread {tid} is in {channel}, not {rec['container']}")
+        groups[tid].add(rec.get("group") or containers[channel]["group"])
+    for tid, readers in groups.items():
+        if len(readers) > 1:
+            raise FixtureError(f"thread {tid}: its messages are readable by different groups {sorted(readers)}")
+
+
+def _check_links(fx: Mapping[str, Any]) -> None:
+    """Relations and parents point at what a sync stores: a record outside a thread, or a thread."""
+    singles, by_thread = split_threads(fx)
+    stored = {r["id"] for r in singles} | set(by_thread)
+    for rec in fx.get("records", []):
+        owner = f"record {rec['id']}"
+        targets = [("relations", rel.get("to")) for rel in rec.get("relations", [])]
+        if rec.get("parent") is not None:
+            targets.append(("parent", rec["parent"]))
+        for field, target in targets:
+            if target not in stored:
+                raise FixtureError(f"{owner}: {field} names {target!r}, which a sync does not store")
+
+
+def _check_required(owner: str, field: str, value: Any, known: set[str]) -> None:  # noqa: ANN401
+    if value is None:
+        raise FixtureError(f"{owner}: {field} is required")
+    _check_refs(owner, field, [value], known)
 
 
 def _check_unique(fx: Mapping[str, Any]) -> None:
@@ -174,7 +263,7 @@ def _check_container(container: Mapping, ids: Mapping[str, set[str]], orgs: Mapp
         raise FixtureError(f"{owner}: unknown system {container.get('system')!r}")
     if container.get("kind") not in spec.kinds:
         raise FixtureError(f"{owner}: a {container['system']} container is a {'/'.join(sorted(spec.kinds))}")
-    _check_refs(owner, "group", [container.get("group")], ids["groups"])
+    _check_required(owner, "group", container.get("group"), ids["groups"])
     _check_refs(owner, "owner", [container.get("owner")], ids["people"])
     _check_refs(owner, "organization", [container.get("organization")], ids["organizations"])
     if container["system"] == "SALESFORCE" and not orgs.get(container.get("organization"), {}).get("crm"):
@@ -183,7 +272,7 @@ def _check_container(container: Mapping, ids: Mapping[str, set[str]], orgs: Mapp
 
 def _check_record(rec: Mapping, ids: Mapping[str, set[str]], containers: Mapping[str, Mapping]) -> None:
     owner = f"record {rec['id']}"
-    _check_refs(owner, "container", [rec.get("container")], ids["containers"])
+    _check_required(owner, "container", rec.get("container"), ids["containers"])
     _check_refs(owner, "group", [rec.get("group")], ids["groups"])
     _check_refs(owner, "thread", [rec.get("thread")], ids["threads"])
     _check_refs(owner, "parent", [rec.get("parent")], ids["records"])
@@ -191,6 +280,9 @@ def _check_record(rec: Mapping, ids: Mapping[str, set[str]], containers: Mapping
     named = sorted(PERSON_FIELDS & set(rec))
     for field in named:
         value = rec[field]
+        if isinstance(value, list) != holds_many(field):
+            shape = "a list of person ids" if holds_many(field) else "one person id"
+            raise FixtureError(f"{owner}: {field} holds {shape}, not {value!r}")
         _check_refs(owner, field, value if isinstance(value, list) else [value], ids["people"])
     system = containers[rec["container"]]["system"]
     shape = shape_of(system, rec.get("type", ""))

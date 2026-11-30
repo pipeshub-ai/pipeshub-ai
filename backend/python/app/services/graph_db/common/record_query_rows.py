@@ -22,8 +22,10 @@ if TYPE_CHECKING:
 # refused, since the name is written into the query.
 PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset(str(FIELDS[name].property) for name in LIST_FIELDS)
 
-# People, organisations and links read per row: hydration runs once per
-# window row, so a record linked to thousands of others stays one bounded read.
+# People, organisations and links read per row beyond the ones the query
+# decides on (``Pushdown["facts"]``), which are read whole: hydration runs once
+# per window row, so a record linked to thousands of others stays one bounded
+# read, and the cap never hides the edge that makes a record match.
 LINKED_PER_ROW = 100
 
 # Records reach these only over edges classification writes (and organisations
@@ -186,7 +188,7 @@ def matches_nothing(pushed: Pushdown) -> bool:
     conditions on one field that share no value, or a condition naming no one."""
     if any(k in pushed and not pushed[k] for k in ("sources", "record_types", "containers")):
         return True
-    if any(not ids for ids in pushed.get("records", [])):
+    if any(not ids for key in ("records", "containers") for ids in pushed.get(key, [])):
         return True
     if "walk" in pushed and not pushed["walk"]["ids"]:
         return True

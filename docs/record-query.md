@@ -386,7 +386,10 @@ order is over the records scanned, which the approximate total says.
 sort order (`"<sortTs>:<id>"` for newest first), base64-encoded and tied to
 the sort it was made for. It is opaque to the model, which copies it back
 unchanged. The next page starts strictly after that place, so a record that
-changes or arrives between calls neither repeats a row nor shifts the page.
+arrives or goes between calls neither repeats a row nor shifts the page.
+Nothing is held between calls: each page reads the current matches, so a
+record whose sort value changes between calls moves to its new place and can
+be listed again or passed over.
 A cursor the tool did not print for this sort is refused before any database
 work. A cursor is only a place in the order: every row on every page has
 passed the access check, so a forged cursor exposes nothing.
@@ -546,8 +549,12 @@ loader registers it with `ToolRegistry.register_hidden_tool` (callable by
 exact name, in no schema list, toolset or search), and an agent saved with
 one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
-instead; an old integer cursor cannot continue there and says so. With
-record query off, every tool is as before.
+instead; an old integer cursor cannot continue there and says so. A
+`find_records_by_value` call with `entity_ids` has no equivalent query (a
+mentions condition takes no entity ids), so the old tool answers it. This is
+the classic agent loop's registry; a harness run offers `find_records` and
+answers a retired name as an unknown tool. With record query off, every tool
+is as before.
 
 ## Lazy exposure
 

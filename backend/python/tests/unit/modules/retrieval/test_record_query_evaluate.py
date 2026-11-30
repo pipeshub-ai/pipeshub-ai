@@ -45,6 +45,13 @@ def q(**kw: object) -> RecordQuery:
 # -- the model
 
 
+def test_a_number_bound_that_is_not_a_finite_number_is_refused_before_the_scan() -> None:
+    for bad in ("USD 100", "nan", "inf"):
+        with pytest.raises(ValidationError, match="bounds are numbers"):
+            q(where=[{"field": "amount", "from": bad}])
+    assert q(where=[{"field": "amount", "from": 0, "to": "100"}]).where
+
+
 def test_a_query_names_only_declared_fields_values_and_roles() -> None:
     with pytest.raises(ValidationError, match="fields: amount"):
         q(where=[{"field": "colour", "in": ["red"]}])
@@ -253,6 +260,28 @@ def test_grouping_by_organisation_never_drops_a_record_it_cannot_place() -> None
     # One organisation a record at most, so every record is in exactly one line.
     assert sum(g.count for g in real + others) == len(rows)
     assert unassigned(q(group_by={"field": "status"}), rows) == []
+
+
+@pytest.mark.parametrize("group_by", [{"field": "status"}, {"month": "resolved"}, {"person_role": "assignee"}])
+def test_a_record_without_the_grouped_value_is_reported_apart_so_groups_add_up(group_by: dict) -> None:
+    rows = [
+        _ticket("a", status="OPEN", resolved=MAR_1, people=[{"role": "ASSIGNED_TO", "id": "ravi", "name": "Ravi"}]),
+        _ticket("b", status=None),
+    ]
+    query = q(group_by=group_by)
+    real, others = groups(query, rows), unassigned(query, rows)
+    name = next(iter(group_by.values()))
+    assert [(g.key, g.label, g.count) for g in others] == [("no_value", f"(no {name})", 1)]
+    assert sum(g.count for g in real + others) == len(rows)
+
+
+def test_with_no_role_asked_another_persons_role_does_not_rule_out_a_hit_in_recall() -> None:
+    row = _ticket("a", people=[{"role": "REPORTED_BY", "id": "bob", "name": "Bob"}])
+    any_role = q(where=[{"person": {"ids": ["priya"]}}]).where
+    as_reporter = q(where=[{"person": {"role": "reporter", "ids": ["priya"]}}]).where
+    assert evaluate_all(any_role, row, recall=True).value is None
+    assert evaluate_all(as_reporter, row, recall=True).value is False
+    assert evaluate_all(any_role, row).value is False
 
 
 class TestRoleCarriers:

@@ -284,7 +284,8 @@ def _about_summary(fx: dict) -> dict:
     """What the product's "About the demo" panel says is in the fixture, counted as sync stores it."""
     containers = {c["id"]: c for c in fx["containers"]}
     threads = {t["id"]: t for t in fx.get("threads", [])}
-    labels = {system: spec.label for system, spec in SYSTEMS.items()}
+    # The product calls knowledge-base uploads Collections; the record bodies keep the system's own name.
+    labels = {system: spec.label for system, spec in SYSTEMS.items()} | {"KB": "Collections"}
     tools: dict[str, dict] = {}
     for c in fx["containers"]:
         tool = tools.setdefault(c["system"], {"name": labels[c["system"]], "places": 0, "records": 0})

@@ -41,14 +41,16 @@ async def seed(p: OrgBound) -> None:
 async def world(pg_db) -> AsyncIterator[tuple[OrgBound, OrgBound]]:
     a = OrgBound(StandInProvider(logging.getLogger("pn"), pg_db), new_org())
     b = OrgBound(StandInProvider(logging.getLogger("pn"), pg_db), new_org())
-    await seed(a)
-    await b.batch_upsert_nodes([{"_key": "only-b", "orgId": b.org, "userId": "y1", "email": "ann@x.com", "fullName": "Ann Elsewhere",
-                                 "isActive": True}], "users")
-    yield a, b
-    from app.core.org_context import OrgContext, bind
-    for p in (a, b):
-        with bind(OrgContext(p.org, None, "job", "job:test", "t")):
-            await pg_db.run(lambda tx, o=p.org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
+    try:          # a seed that fails part way still leaves nothing behind
+        await seed(a)
+        await b.batch_upsert_nodes([{"_key": "only-b", "orgId": b.org, "userId": "y1", "email": "ann@x.com", "fullName": "Ann Elsewhere",
+                                     "isActive": True}], "users")
+        yield a, b
+    finally:
+        from app.core.org_context import OrgContext, bind
+        for p in (a, b):
+            with bind(OrgContext(p.org, None, "job", "job:test", "t")):
+                await pg_db.run(lambda tx, o=p.org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
 
 
 def spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -103,7 +105,7 @@ async def test_a_full_page_of_email_mates_is_read_by_the_plain_statement(world, 
     a, _ = world
     monkeypatch.setattr("app.services.graph_db.postgres.identity._PRINCIPALS_PAGE", 0)      # a page can never be short
     sent = spy(monkeypatch)
-    assert _keys(await a.get_person_nodes(a.org, ["u-bob"])) == [("users", "u-bob")]
+    assert _keys(await a.get_person_nodes(a.org, ["u-ann"])) == [("person", "p-ann"), ("users", "u-ann"), ("users", "u-ann-zd")]
     assert sent == ["get_person_nodes", "principals_by_email", "get_person_nodes_by_email"]
 
 
@@ -111,3 +113,19 @@ async def test_the_record_query_refuses_on_postgresql(world) -> None:
     a, _ = world
     with pytest.raises(NotImplementedInPostgres):
         await a.get_record_query_rows(a.org, record_ids=["r1"], pushdown=None)
+
+
+async def test_the_asked_nodes_and_their_email_mates_are_read_in_one_snapshot(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    # An email moving between two reads would join two people into one.
+    a, _ = world
+    isolations: list[str] = []
+    real = a._p._db.run
+
+    async def run(fn, **kw) -> object:
+        isolations.append(kw.get("isolation", "read_committed"))
+        return await real(fn, **kw)
+    monkeypatch.setattr(a._p._db, "run", run)
+    sent = spy(monkeypatch)
+    assert _keys(await a.get_person_nodes(a.org, ["u-ann"])) == [("person", "p-ann"), ("users", "u-ann"), ("users", "u-ann-zd")]
+    assert sent == ["get_person_nodes", "principals_by_email"]
+    assert isolations == ["repeatable_read"]

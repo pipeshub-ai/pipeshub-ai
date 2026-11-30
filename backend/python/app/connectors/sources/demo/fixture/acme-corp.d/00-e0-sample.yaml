@@ -95,7 +95,7 @@ records:
     created: 2026-03-30T12:00:00Z
     updated: 2026-04-14T09:30:00Z
     body: |
-      Stage: Negotiation. Amount: $96,000. Close date: 2026-05-15.
+      **Stage:** Negotiation · **Amount:** $96,000 · **Close date:** 2026-05-15
 
   - id: sf-e0-vandelay-case
     container: sf-vandelay

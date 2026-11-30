@@ -235,6 +235,14 @@ class TestRecordQueryToolGrant:
         assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names
         assert SEARCH_ENTITIES_TOOL_NAME in agent.spec.tool_names
 
+    async def test_with_the_flag_find_records_is_granted_without_an_entity_store(self) -> None:
+        """It reads the graph alone, and the flag withdrew the listing tools it replaces."""
+        _context, agent, _runtime = await _create(with_store=False, record_query=True)
+
+        assert "knowledgegraph__find_records" in agent.spec.tool_names
+        assert SEARCH_ENTITIES_TOOL_NAME not in agent.spec.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names
+
     async def test_with_the_flag_the_explorer_gets_find_records_from_the_start(self) -> None:
         _context, _agent, runtime = await _create("react", record_query=True)
 

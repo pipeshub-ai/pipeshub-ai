@@ -63,7 +63,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
-    from app.modules.retrieval.record_query.pushdown import Pushdown
+    from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
@@ -26100,23 +26100,30 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     SET a.roleCarriers = coalesce(a.roleCarriers, []) + added
     """
 
+    # An app of ``$org_id``: its stamped org, or for one written before apps carried one, the org's edge to it.
+    _APP_OF_ORG = (
+        "(a.orgId = $org_id OR (a.orgId IS NULL "
+        "AND EXISTS { MATCH (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(a) }))"
+    )
+
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
         if not app_ids:
             return {}
         rows = await self.client.execute_query(
-            """
-            MATCH (a:App) WHERE a.id IN $app_ids
+            f"""
+            MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG}
             RETURN a.id AS id, a.roleCarriersComplete = true AS complete, coalesce(a.roleCarriers, []) AS carriers
             """,
-            parameters={"app_ids": list(app_ids)},
+            parameters={"app_ids": list(app_ids), "org_id": org_id},
         )
         return {r["id"]: frozenset(r["carriers"]) if r["complete"] else None for r in rows or []}
 
     async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool:
         """See :meth:`IGraphDBProvider.backfill_role_carriers`."""
         rows = await self.client.execute_query(
-            "MATCH (a:App {id: $app_id}) RETURN a.roleCarriersAfter AS after, a.roleCarriersComplete = true AS done",
-            parameters={"app_id": app_id},
+            f"MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG} "
+            "RETURN a.roleCarriersAfter AS after, a.roleCarriersComplete = true AS done",
+            parameters={"app_id": app_id, "org_id": org_id},
         )
         if not rows or rows[0]["done"]:
             return True
@@ -26136,7 +26143,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               WHERE e.edgeType IN $edges
               RETURN collect(DISTINCT r.recordType + ':' + e.edgeType) AS carriers
             }}
-            MATCH (a:App {{id: $app_id}})
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
             WITH a, carriers, size(page) < $limit AS done, last([r IN page | r.id]) AS last_id
             SET a.roleCarriers = coalesce(a.roleCarriers, []) + [c IN carriers WHERE NOT c IN coalesce(a.roleCarriers, [])],
                 a.roleCarriersAfter = CASE WHEN done THEN null ELSE last_id END,
@@ -26150,49 +26157,81 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return not rows or bool(rows[0]["done"])
 
-    _RECORD_QUERY_ROW = """_key: rec.id, recordName: rec.recordName, recordType: rec.recordType,
+    @staticmethod
+    def _record_query_linked(match: str, item: str, decides: str | None) -> str:
+        """``match`` as a list: the edges ``decides`` names whole, every other one up to the cap."""
+        capped = f"COLLECT {{ {match}{f' AND NOT ({decides})' if decides else ''} RETURN {item} LIMIT $linked_per_row }}"
+        if decides is None:
+            return capped
+        return f"COLLECT {{ {match} AND ({decides}) RETURN {item} }} + {capped}"
+
+    def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
+        """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        people_decide = []
+        if facts.get("people"):
+            params["fact_people"] = list(facts["people"])
+            people_decide.append("p.id IN $fact_people")
+        if facts.get("person_edges"):
+            params["fact_person_edges"] = list(facts["person_edges"])
+            people_decide.append("pr.edgeType IN $fact_person_edges")
+        if facts.get("all_organizations"):
+            orgs_decide: str | None = "true"
+        elif facts.get("organizations"):
+            params["fact_orgs"] = list(facts["organizations"])
+            orgs_decide = "o.id IN $fact_orgs"
+        else:
+            orgs_decide = None
+        links_decide = None
+        if facts.get("links"):
+            params["fact_links"] = list(facts["links"])
+            links_decide = "lo.id IN $fact_links"
+        people = self._record_query_linked(
+            "MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges",
+            "{role: pr.edgeType, id: p.id, name: p.fullName, email: p.email}",
+            " OR ".join(people_decide) or None,
+        )
+        organizations = self._record_query_linked(
+            "MATCH (rec)-[orl:ENTITYRELATIONS]->(o:Organization) "
+            "WHERE o.isExternal = true AND o.parentOrgId = $org_id AND orl.edgeType IN $org_edges",
+            "{id: o.id, name: o.name}",
+            orgs_decide,
+        )
+        links = self._record_query_linked(
+            "MATCH (rec)-[lk:RECORD_LINK]-(lo:Record) WHERE lo.orgId = $org_id",
+            "{id: lo.id, relation: lk.relationshipType}",
+            links_decide,
+        )
+        return f"""_key: rec.id, recordName: rec.recordName, recordType: rec.recordType,
                   connectorName: rec.connectorName, connectorId: rec.connectorId,
                   recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
                   version: rec.version, sourceAttributes: rec.sourceAttributes,
-                  ticket: head(COLLECT {
+                  ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
-                    RETURN {status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
+                    RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
                             stateCategory: t.stateCategory, type: t.type, labels: t.labels,
                             milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
-                            iterations: t.iterations, storyPoints: t.storyPoints} LIMIT 1
-                  }),
-                  project: head(COLLECT {
+                            iterations: t.iterations, storyPoints: t.storyPoints}} LIMIT 1
+                  }}),
+                  project: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pj:Project)
-                    RETURN {status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
+                    RETURN {{status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
                             progress: pj.progress, startAt: pj.startDateTimestamp,
                             targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
-                            stateCategory: pj.stateCategory} LIMIT 1
-                  }),
-                  pullRequest: head(COLLECT {
+                            stateCategory: pj.stateCategory}} LIMIT 1
+                  }}),
+                  pullRequest: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
-                    RETURN {status: pr.status, stateCategory: pr.stateCategory} LIMIT 1
-                  }),
-                  deal: head(COLLECT {
+                    RETURN {{status: pr.status, stateCategory: pr.stateCategory}} LIMIT 1
+                  }}),
+                  deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
-                    RETURN {amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed} LIMIT 1
-                  }),
-                  people: COLLECT {
-                    MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person)
-                    WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges
-                    RETURN {role: pr.edgeType, id: p.id, name: p.fullName, email: p.email} LIMIT $linked_per_row
-                  },
-                  organizations: COLLECT {
-                    MATCH (rec)-[orl:ENTITYRELATIONS]->(o:Organization)
-                    WHERE o.isExternal = true AND o.parentOrgId = $org_id AND orl.edgeType IN $org_edges
-                    RETURN {id: o.id, name: o.name} LIMIT $linked_per_row
-                  },
-                  links: COLLECT {
-                    MATCH (rec)-[lk:RECORD_LINK]-(lo:Record)
-                    WHERE lo.orgId = $org_id
-                    RETURN {id: lo.id, relation: lk.relationshipType} LIMIT $linked_per_row
-                  },
+                    RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
+                  }}),
+                  people: {people},
+                  organizations: {organizations},
+                  links: {links},
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType"""
 
@@ -26244,27 +26283,34 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             where.append("rec.connectorName IN $sources")
         for key, prop in (("created", "sourceCreatedAtTimestamp"), ("updated", "sourceLastModifiedTimestamp")):
             start, end = ([*pushed.get(key, []), None, None])[:2]
+            # A record without the date stays a candidate: the evaluator counts it unknown, never a miss.
             if start is not None:
                 params[f"{key}_start"] = int(start)
-                where.append(f"rec.{prop} >= ${key}_start")
+                where.append(f"(rec.{prop} IS NULL OR rec.{prop} >= ${key}_start)")
             if end is not None:
                 params[f"{key}_end"] = int(end)
-                where.append(f"rec.{prop} <= ${key}_end")
+                where.append(f"(rec.{prop} IS NULL OR rec.{prop} <= ${key}_end)")
         prelude, carry = "", "rec, ref"
         if "containers" in pushed:
-            params["containers"] = list(pushed["containers"])
-            # A record names only its own group; one in a nested group is found
-            # by walking down from the named ones as a selection is walked.
-            prelude = f"""
+            expanded = []
+            for i, clause in enumerate(pushed["containers"]):
+                params[f"containers_{i}"] = list(clause)
+                # A record names only its own group; one in a nested group is found
+                # by walking down from the named ones as a selection is walked.
+                prelude += f"""
             CALL {{
-              MATCH (sg:RecordGroup) WHERE sg.id IN $containers AND sg.orgId = $org_id
+              MATCH (sg:RecordGroup) WHERE sg.id IN $containers_{i} AND sg.orgId = $org_id
                 AND NOT coalesce(sg.isDeleted, false)
               MATCH (sg) ((:RecordGroup)-[cr:NODE_RELATION]->(cg:RecordGroup)
                           WHERE cr.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']
                             AND NOT coalesce(cg.isDeleted, false)){{0,{ACCESS_WALK_MAX_DEPTH}}} (g:RecordGroup)
-              RETURN collect(DISTINCT g.id) AS nested
-            }}
-            WITH ref, $containers + nested AS container_groups"""
+              RETURN $containers_{i} + collect(DISTINCT g.id) AS container_groups_{i}
+            }}"""
+                expanded.append(f"container_groups_{i}")
+            # Each container condition holds on its own: the record is under one named group of every one.
+            groups = " AND ".join(f"x IN {e}" for e in expanded[1:])
+            prelude += f"""
+            WITH ref, {expanded[0] if not groups else f"[x IN {expanded[0]} WHERE {groups}]"} AS container_groups"""
             carry += ", container_groups"
             where.append("rec.recordGroupId IN container_groups")
         for i, person in enumerate(pushed.get("people", [])):
@@ -26508,12 +26554,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 entity_params[f"ent_{i}"], entity_params[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"CASE WHEN {condition} THEN {{type: $ent_{i}_type, id: $ent_{i}}} END")
         entities = f"[x IN [{', '.join(named)}] WHERE x IS NOT NULL]" if named else "[]"
+        row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
         rows = await self.client.execute_query(
             f"""
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{self._RECORD_QUERY_ROW}, entities: {entities}}} AS row
+            RETURN {{{row}, entities: {entities}}} AS row
             """,
             parameters={
                 **entity_params,

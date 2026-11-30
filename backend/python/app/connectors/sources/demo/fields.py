@@ -64,7 +64,7 @@ _LINEAR_STATUS_TYPES = {
 }
 # Linear's health labels as the API spells them.
 _LINEAR_HEALTH = {"on track": "onTrack", "at risk": "atRisk", "off track": "offTrack"}
-# Deals write "**Amount (ARR):** $54,000"; the hand-written sample writes it unbolded.
+# Deals write "**Amount (ARR):** $54,000" and the sample "**Amount:** $96,000": the bold closes after the colon.
 _AMOUNT = re.compile(r"Amount(?: \(ARR\))?:(?:\*\*)?\s*\$([\d,]+)")
 
 

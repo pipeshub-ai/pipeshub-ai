@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import math
 from typing import Any, Union
 
 from pydantic import (
@@ -94,10 +95,13 @@ class FieldCondition(_Strict):
         elif spec.kind in _RANGE_KINDS:
             if self.in_ is not None or (self.from_ is None and self.to is None):
                 raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
-            if spec.kind is FieldKind.DATE:
-                for bound in (self.from_, self.to):
-                    if bound is not None:
-                        day_start_ms(str(bound))
+            for bound in (self.from_, self.to):
+                if bound is None:
+                    continue
+                if spec.kind is FieldKind.DATE:
+                    day_start_ms(str(bound))
+                elif not _finite(bound):
+                    raise ValueError(f"{self.field} bounds are numbers")
         else:
             raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
         return self
@@ -173,6 +177,14 @@ class _Mention(_Strict):
     percent: _Range | None = None
 
 
+def _finite(value: str | float) -> bool:
+    """Whether a number bound is a finite number; the evaluator compares it as a float."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _date_ms(value: str | int) -> int:
     return value if isinstance(value, int) else day_start_ms(value)
 
@@ -203,7 +215,11 @@ class MentionCondition(_Strict):
         for bound in (date.from_, date.to) if date else ():
             if isinstance(bound, str):
                 day_start_ms(bound)
-        entity_query_from(self.entity_filter())
+        if date and date.from_ is not None and date.to is not None and _date_ms(date.from_) >= _exclusive_end_ms(date.to):
+            raise ValueError("mentions date from must be on or before to")
+        # A condition that filters on nothing would resolve to no record and read as an exact zero.
+        if entity_query_from(self.entity_filter()) is None:
+            raise ValueError("mentions takes a kind, a name, or a bound of amount, quantity, date or percent")
         return self
 
     def entity_filter(self) -> dict[str, Any]:
@@ -528,6 +544,8 @@ class RecordQueryResult(BaseModel):
     extension_value: Any = None
     # Lines the added conditions say about what they counted (a walk's reach, a bound that stopped it).
     notes: list[str] = Field(default_factory=list)
+    # Matched records that do not carry the aggregate's field, so are not in ``value``.
+    value_missing: int = 0
     groups: list[Group] = Field(default_factory=list)
     # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
     unassigned: list[Group] = Field(default_factory=list)

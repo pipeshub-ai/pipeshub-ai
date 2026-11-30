@@ -2460,8 +2460,8 @@ records:
     **Product:** Mobile app
 
 
-    The mobile app crashes right after the splash screen on iOS 19 devices. 4 field staff cannot open it; the previous
-    app version worked.
+    The mobile app crashes right after the splash screen on Android 15 devices. 4 field staff cannot open it; the
+    previous app version worked.
 
 
     Work notes:
@@ -3614,8 +3614,8 @@ records:
   body: '**Customer:** Halden Freight · **Status:** Open · **Priority:** Low · **Product:** Mobile app
 
 
-    The mobile app crashes right after the splash screen on Android 15 devices. 3 field staff cannot open it; the
-    previous app version worked.
+    The mobile app crashes right after the splash screen on iOS 19 devices. 3 field staff cannot open it; the previous
+    app version worked.
 
 
     Work notes:
@@ -5167,7 +5167,7 @@ records:
   - type: RELATED
     to: zd-5002
   - type: RELATED
-    to: zd-5075
+    to: zd-5027
   - type: RELATED
     to: zd-5054
   mentions_orgs:
@@ -5178,7 +5178,7 @@ records:
     Freight, Tidewater Energy
 
 
-    One fault reported by 3 customers: Zendesk #5002 (Orrin Biotech), Zendesk #5075 (Halden Freight), Zendesk #5054
+    One fault reported by 3 customers: Zendesk #5002 (Orrin Biotech), Zendesk #5027 (Halden Freight), Zendesk #5054
     (Tidewater Energy). Support has reproduced it for each.
 
     '
@@ -5195,7 +5195,7 @@ records:
   - type: RELATED
     to: zd-5075
   - type: RELATED
-    to: zd-5033
+    to: zd-5040
   mentions_orgs:
   - halden
   - pelican
@@ -5203,7 +5203,7 @@ records:
     Halden Freight, Pelican Air
 
 
-    One fault reported by 2 customers: Zendesk #5075 (Halden Freight), Zendesk #5033 (Pelican Air). Support has
+    One fault reported by 2 customers: Zendesk #5075 (Halden Freight), Zendesk #5040 (Pelican Air). Support has
     reproduced it for each.
 
     '
@@ -5222,7 +5222,7 @@ records:
   - type: RELATED
     to: zd-5104
   - type: RELATED
-    to: zd-5081
+    to: zd-5102
   mentions_orgs:
   - tidewater
   - pelican
@@ -5231,14 +5231,14 @@ records:
     Energy, Pelican Air, Orrin Biotech
 
 
-    One fault reported by 3 customers: Zendesk #5028 (Tidewater Energy), Zendesk #5104 (Pelican Air), Zendesk #5081
+    One fault reported by 3 customers: Zendesk #5028 (Tidewater Energy), Zendesk #5104 (Pelican Air), Zendesk #5102
     (Orrin Biotech). Support has reproduced it for each.
 
     '
 - id: jira-int-143
   container: jira-int
   type: TICKET
-  title: 'INT-143: Pagination cursor repeats records (Pelican Air, Quarry Lane Bank, Tidewater Energy)'
+  title: 'INT-143: Pagination cursor repeats records (Pelican Air)'
   author: ama
   assignee: kofi
   created: '2026-03-25T23:45:00Z'
@@ -5247,26 +5247,19 @@ records:
   relations:
   - type: RELATED
     to: zd-5051
-  - type: RELATED
-    to: zd-5088
-  - type: RELATED
-    to: zd-5028
   mentions_orgs:
   - pelican
-  - quarry
-  - tidewater
   body: '**Status:** Done · **Resolved:** 2026-03-29 · **Priority:** High · **Product:** API · **Customer:** Pelican
-    Air, Quarry Lane Bank, Tidewater Energy
+    Air
 
 
-    One fault reported by 3 customers: Zendesk #5051 (Pelican Air), Zendesk #5088 (Quarry Lane Bank), Zendesk #5028
-    (Tidewater Energy). Support has reproduced it for each.
+    Escalated from Zendesk #5051 (Pelican Air). Support has reproduced it.
 
     '
 - id: jira-int-144
   container: jira-int
   type: TICKET
-  title: 'INT-144: Scheduled export email never arrives (Orrin Biotech, Pelican Air, Marlow Retail Group)'
+  title: 'INT-144: Scheduled export email never arrives (Orrin Biotech, Marlow Retail Group)'
   author: theo
   assignee: lin
   created: '2026-03-31T17:00:00Z'
@@ -5276,25 +5269,22 @@ records:
   - type: RELATED
     to: zd-5050
   - type: RELATED
-    to: zd-5062
-  - type: RELATED
-    to: zd-5097
+    to: zd-5042
   mentions_orgs:
   - orrin
-  - pelican
   - marlow
-  body: '**Status:** In progress · **Priority:** High · **Product:** Exports · **Customer:** Orrin Biotech, Pelican
-    Air, Marlow Retail Group
+  body: '**Status:** In progress · **Priority:** High · **Product:** Exports · **Customer:** Orrin Biotech, Marlow
+    Retail Group
 
 
-    One fault reported by 3 customers: Zendesk #5050 (Orrin Biotech), Zendesk #5062 (Pelican Air), Zendesk #5097
-    (Marlow Retail Group). Support has reproduced it for each.
+    One fault reported by 2 customers: Zendesk #5050 (Orrin Biotech), Zendesk #5042 (Marlow Retail Group). Support
+    has reproduced it for each.
 
     '
 - id: jira-int-145
   container: jira-int
   type: TICKET
-  title: 'INT-145: CSV export drops the Renewal date column (Pelican Air, Orrin Biotech)'
+  title: 'INT-145: CSV export drops the Renewal date column (Pelican Air)'
   author: mira
   assignee: lin
   created: '2026-03-12T01:15:00Z'
@@ -5303,17 +5293,13 @@ records:
   relations:
   - type: RELATED
     to: zd-5062
-  - type: RELATED
-    to: zd-5045
   mentions_orgs:
   - pelican
-  - orrin
   body: '**Status:** Done · **Resolved:** 2026-03-15 · **Priority:** High · **Product:** Exports · **Customer:**
-    Pelican Air, Orrin Biotech
+    Pelican Air
 
 
-    One fault reported by 2 customers: Zendesk #5062 (Pelican Air), Zendesk #5045 (Orrin Biotech). Support has reproduced
-    it for each.
+    Escalated from Zendesk #5062 (Pelican Air). Support has reproduced it.
 
     '
 - id: jira-int-146
@@ -5329,7 +5315,7 @@ records:
   - type: RELATED
     to: zd-5059
   - type: RELATED
-    to: zd-5037
+    to: zd-5018
   mentions_orgs:
   - marlow
   - orrin
@@ -5337,7 +5323,7 @@ records:
     Retail Group, Orrin Biotech
 
 
-    One fault reported by 2 customers: Zendesk #5059 (Marlow Retail Group), Zendesk #5037 (Orrin Biotech). Support
+    One fault reported by 2 customers: Zendesk #5059 (Marlow Retail Group), Zendesk #5018 (Orrin Biotech). Support
     has reproduced it for each.
 
     '
@@ -5354,7 +5340,7 @@ records:
   - type: RELATED
     to: zd-5063
   - type: RELATED
-    to: zd-5065
+    to: zd-5093
   - type: RELATED
     to: zd-5150
   mentions_orgs:
@@ -5365,14 +5351,14 @@ records:
     Bank, Marlow Retail Group
 
 
-    One fault reported by 3 customers: Zendesk #5063 (Orrin Biotech), Zendesk #5065 (Quarry Lane Bank), Zendesk
+    One fault reported by 3 customers: Zendesk #5063 (Orrin Biotech), Zendesk #5093 (Quarry Lane Bank), Zendesk
     #5150 (Marlow Retail Group). Support has reproduced it for each.
 
     '
 - id: jira-int-148
   container: jira-int
   type: TICKET
-  title: 'INT-148: Purchase order number missing from invoices (Pelican Air, Marlow Retail Group, Quarry Lane Bank)'
+  title: 'INT-148: Purchase order number missing from invoices (Pelican Air, Marlow Retail Group)'
   author: mira
   assignee: kofi
   created: '2026-04-07T20:15:00Z'
@@ -5383,24 +5369,21 @@ records:
     to: zd-5114
   - type: RELATED
     to: zd-5006
-  - type: RELATED
-    to: zd-5007
   mentions_orgs:
   - pelican
   - marlow
-  - quarry
   body: '**Status:** In review · **Priority:** High · **Product:** Billing · **Customer:** Pelican Air, Marlow Retail
-    Group, Quarry Lane Bank
+    Group
 
 
-    One fault reported by 3 customers: Zendesk #5114 (Pelican Air), Zendesk #5006 (Marlow Retail Group), Zendesk
-    #5007 (Quarry Lane Bank). Support has reproduced it for each.
+    One fault reported by 2 customers: Zendesk #5114 (Pelican Air), Zendesk #5006 (Marlow Retail Group). Support
+    has reproduced it for each.
 
     '
 - id: jira-int-149
   container: jira-int
   type: TICKET
-  title: 'INT-149: Card payment declined but charged (Quarry Lane Bank, Pelican Air, Marlow Retail Group)'
+  title: 'INT-149: Card payment declined but charged (Quarry Lane Bank, Marlow Retail Group)'
   author: ravi
   assignee: kofi
   created: '2026-04-08T06:15:00Z'
@@ -5410,19 +5393,16 @@ records:
   - type: RELATED
     to: zd-5098
   - type: RELATED
-    to: zd-5114
-  - type: RELATED
-    to: zd-5004
+    to: zd-5001
   mentions_orgs:
   - quarry
-  - pelican
   - marlow
   body: '**Status:** Done · **Resolved:** 2026-04-12 · **Priority:** High · **Product:** Billing · **Customer:**
-    Quarry Lane Bank, Pelican Air, Marlow Retail Group
+    Quarry Lane Bank, Marlow Retail Group
 
 
-    One fault reported by 3 customers: Zendesk #5098 (Quarry Lane Bank), Zendesk #5114 (Pelican Air), Zendesk #5004
-    (Marlow Retail Group). Support has reproduced it for each.
+    One fault reported by 2 customers: Zendesk #5098 (Quarry Lane Bank), Zendesk #5001 (Marlow Retail Group). Support
+    has reproduced it for each.
 
     '
 - id: jira-int-150
@@ -5438,7 +5418,7 @@ records:
   - type: RELATED
     to: zd-5135
   - type: RELATED
-    to: zd-5030
+    to: zd-5011
   mentions_orgs:
   - marlow
   - tidewater
@@ -5446,7 +5426,7 @@ records:
     Marlow Retail Group, Tidewater Energy
 
 
-    One fault reported by 2 customers: Zendesk #5135 (Marlow Retail Group), Zendesk #5030 (Tidewater Energy). Support
+    One fault reported by 2 customers: Zendesk #5135 (Marlow Retail Group), Zendesk #5011 (Tidewater Energy). Support
     has reproduced it for each.
 
     '
@@ -5463,9 +5443,9 @@ records:
   - type: RELATED
     to: zd-5123
   - type: RELATED
-    to: zd-5035
+    to: zd-5140
   - type: RELATED
-    to: zd-5083
+    to: zd-5011
   mentions_orgs:
   - marlow
   - halden
@@ -5474,8 +5454,8 @@ records:
     Marlow Retail Group, Halden Freight, Tidewater Energy
 
 
-    One fault reported by 3 customers: Zendesk #5123 (Marlow Retail Group), Zendesk #5035 (Halden Freight), Zendesk
-    #5083 (Tidewater Energy). Support has reproduced it for each.
+    One fault reported by 3 customers: Zendesk #5123 (Marlow Retail Group), Zendesk #5140 (Halden Freight), Zendesk
+    #5011 (Tidewater Energy). Support has reproduced it for each.
 
     '
 - id: sf-case-quarry-2001
@@ -6241,8 +6221,8 @@ records:
 
     ## Description
 
-    The mobile app crashes right after the splash screen on Android 15 devices. 3 field staff cannot open it; the
-    previous app version worked.
+    The mobile app crashes right after the splash screen on iOS 19 devices. 3 field staff cannot open it; the previous
+    app version worked.
 
 
     Raised by the account''s admin through the customer portal; mirrored in Zendesk as #5127.
