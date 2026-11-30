@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -22,9 +23,12 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "unit-test.yml"
 STEP = "Install LibreOffice"
 
-# apt-get: a network call (update, or a download) hangs; the final install (local files) succeeds.
+# apt-get: a network call (update, or a download) is logged and hangs; the final install (local files) succeeds.
 APT_GET = """#!/bin/bash
-for a in "$@"; do [ "$a" = update ] || [ "$a" = --download-only ] && exec sleep 600; done
+for a in "$@"; do
+  [ "$a" = update ] && { echo update >> "$APT_LOG"; exec sleep 600; }
+  [ "$a" = --download-only ] && { echo download >> "$APT_LOG"; exec sleep 600; }
+done
 exit 0
 """
 
@@ -56,27 +60,52 @@ def _shims(root: Path, *, lists: bool, mirror_list: bool) -> Path:
 
 
 class LibreOfficeStepTest(unittest.TestCase):
-    def _run(self, *, lists: bool, mirror_list: bool, attempt: int = 2, network: int = 3) -> tuple[float, subprocess.CompletedProcess]:
+    def _run(
+        self, *, lists: bool, mirror_list: bool, attempt: int = 2, refresh: int = 1, network: int = 3,
+    ) -> tuple[float, subprocess.CompletedProcess, list[str]]:
+        # Without GNU timeout (macOS) every bounded call fails at once and no retry path is exercised.
+        if not shutil.which("timeout"):
+            self.skipTest("needs GNU timeout, as on the Linux runner")
         step = _step()
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = _shims(Path(tmp), lists=lists, mirror_list=mirror_list)
+            log = Path(tmp) / "apt.log"
+            log.touch()
             env = {**os.environ, **{k: str(v) for k, v in step.get("env", {}).items()},
                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "ATTEMPT_SECONDS": str(attempt),
-                   "NETWORK_SECONDS": str(network), "KILL_AFTER_SECONDS": "1"}
+                   "REFRESH_SECONDS": str(refresh), "NETWORK_SECONDS": str(network), "KILL_AFTER_SECONDS": "1",
+                   "APT_LOG": str(log)}
             t0 = time.monotonic()
             # GitHub runs a step's script with `bash -e`.
             done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=120, check=False)
-            return time.monotonic() - t0, done
+            return time.monotonic() - t0, done, log.read_text(encoding="utf-8").split()
 
     def test_every_retry_path_stops_within_the_network_budget(self) -> None:
         for lists in (False, True):
             for mirror_list in (False, True):
                 with self.subTest(lists=lists, mirror_list=mirror_list):
-                    elapsed, done = self._run(lists=lists, mirror_list=mirror_list)
+                    elapsed, done, _ = self._run(lists=lists, mirror_list=mirror_list)
                     self.assertNotEqual(done.returncode, 0, done.stdout)
                     self.assertIn("::error::", done.stdout + done.stderr)
                     # the budget, plus one kill grace for the command cut at the deadline, plus process start-up
                     self.assertLess(elapsed, 3 + 1 + 1.5, (elapsed, done.stdout))
+
+    def test_a_stalled_refresh_leaves_the_retry_its_share_of_the_budget(self) -> None:
+        """A stalled download then a stalled fallback refresh must still reach the second download."""
+        _, done, calls = self._run(lists=True, mirror_list=False, attempt=2, refresh=1, network=4)
+        self.assertEqual(calls, ["download", "update", "download"], done.stdout)
+
+    def test_the_mirror_fallback_refreshes_lists_the_runner_never_got(self) -> None:
+        """No lists and a failed refresh from the runner's mirror: the retry from archive.ubuntu.com needs fresh lists."""
+        _, done, calls = self._run(lists=False, mirror_list=True, attempt=1, refresh=1, network=6)
+        self.assertEqual(calls, ["update", "download", "update", "download"], done.stdout)
+
+    def test_the_worst_retry_sequence_leaves_the_last_download_some_budget(self) -> None:
+        """Two refreshes and a download, each cut at its cap after its kill grace, must not spend the whole budget."""
+        env = _step()["env"]
+        attempt, refresh = int(env["ATTEMPT_SECONDS"]), int(env["REFRESH_SECONDS"])
+        network, kill_after = int(env["NETWORK_SECONDS"]), int(env["KILL_AFTER_SECONDS"])
+        self.assertGreater(network - 2 * (refresh + kill_after) - (attempt + kill_after), 0)
 
     def test_the_step_limit_covers_the_network_budget_and_the_install(self) -> None:
         step = _step()
