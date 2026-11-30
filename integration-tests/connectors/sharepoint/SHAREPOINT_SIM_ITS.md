@@ -83,7 +83,8 @@ suites must never share its shard.
    `SHAREPOINT_SIM_TLS_DIR=/some/dir`.
 3. Start the stack with the override. From the repository root, in a subshell so you stay there:
    `(cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.sharepoint-sim.yml up -d)`
-   (or the ArangoDB file), create the org and admin as CI does.
+   (or the ArangoDB file), create the org and admin as CI does. The stack reads `SECRET_KEY` from
+   `deployment/docker-compose/integration/.env` (copy `integration/env.template` there).
 4. Load `integration-tests/connectors/sharepoint_sim.env` into the environment, with the usual
    integration-test variables (base URL, admin login, graph database, Mongo, Redis, AI models).
 5. Run `pytest -m sharepoint_sim connectors/sharepoint` from `integration-tests`, once with

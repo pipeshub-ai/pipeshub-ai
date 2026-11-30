@@ -3,12 +3,17 @@
 The resilience tests break a dependency on purpose while the product is busy,
 so they need the same ``docker compose`` handle the workflow used to start the
 stack. By default that is the integration compose file for the graph backend
-under test, run from its own directory, which is what the workflow does:
+under test, with the same project directory the workflow's commands get:
 
     RESILIENCE_COMPOSE_FILE     compose file (default: the integration file for
-                                TEST_GRAPH_DB_TYPE under deployment/docker-compose)
+                                TEST_GRAPH_DB_TYPE under deployment/docker-compose/integration)
     RESILIENCE_COMPOSE_PROJECT  compose project name, when the stack was started
-                                with ``-p`` (default: compose's own, the file's folder)
+                                with ``-p`` (default: compose's own, the file's ``name:``)
+
+Compose fills the files' variables from this process's environment and from the
+``.env`` in the project directory (``integration/.env``, made from its
+``env.template``), as it does for the command that started the stack, so the
+values that started it also drive it from here.
 
 Anything that stops the handle from working (no docker CLI, no daemon, a
 different stack, the service not running) is a :class:`ComposeUnavailable`
