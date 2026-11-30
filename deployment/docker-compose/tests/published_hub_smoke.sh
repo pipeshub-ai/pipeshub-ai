@@ -153,6 +153,8 @@ trap cleanup EXIT
 
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
+# Files the compose file names by a relative path (the Qdrant io_uring seccomp profile): beside it, as in a checkout.
+cp -R "$(dirname "$COMPOSE_FILE_SRC")/seccomp" "$WORK/seccomp"
 chmod +x "$WORK/install.sh"
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
