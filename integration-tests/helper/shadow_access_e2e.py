@@ -23,11 +23,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import requests
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from helper.access_probe import SEARCH_LIMIT, SearchOutcome
 from helper.authenticated_identity import _authenticator, _linked_user_keys
 from helper.graph_provider_utils import wait_for_sync_completion
+from helper.indexing_wait import RECORD_INDEXING_TERMINAL
 from helper.local_auth import jwt_claims, obtain_user_session_token
 from helper.record_access import record_access_status, wait_for_record_access
 from helper.second_user import (
@@ -302,10 +303,14 @@ async def verify_listed_authenticator_has_no_link(
             )
         listed = _listed_among(session, connector_id, set(ids), "for the listed authenticator")
         assert not listed, f"the knowledge hub listed {len(listed)} of them to {session.email}: {sorted(listed)[:10]}"
-        # A miss on a record not yet indexed proves nothing: wait until search can return each one.
-        records = await _wait_until_indexed(graph_provider, connector_id, set(ids), timeout=SEARCH_SETTLE_TIMEOUT_SEC)
+        # A miss on a record not yet indexed proves nothing: wait until indexing is done with each one,
+        # then ask search for those it indexed. One it could not index (an attachment of a type it does
+        # not read, say) is in no index, so search returns it to nobody.
+        records = await _wait_until_settled(graph_provider, connector_id, set(ids), timeout=SEARCH_SETTLE_TIMEOUT_SEC)
+        indexed = [rid for rid in ids if _is_indexed(records[rid])]
+        assert indexed, f"none of the {len(ids)} records was indexed, so search was not checked"
         shared = Counter(r.get("virtualRecordId") for r in records.values())
-        for rid in ids:
+        for rid in indexed:
             record = records[rid]
             virtual_id, name = record["virtualRecordId"], (record.get("recordName") or "").strip()
             # A virtual id another record shares could come back through that record
@@ -415,23 +420,35 @@ def _creator_session(client: PipeshubClient, link: Link) -> SecondUser:
     )
 
 
-async def _wait_until_indexed(
+# Statuses indexing does not move a record on from.
+_SETTLED = RECORD_INDEXING_TERMINAL | {ProgressStatus.PASSWORD_PROTECTED.value, ProgressStatus.SKIPPED.value}
+
+
+def _is_indexed(record: dict[str, Any]) -> bool:
+    return record.get("indexingStatus") == ProgressStatus.COMPLETED.value and bool(record.get("virtualRecordId"))
+
+
+def _is_settled(record: dict[str, Any] | None) -> bool:
+    record = record or {}
+    status = record.get("indexingStatus")
+    # A completed record is searchable only once it has its virtual record id.
+    return _is_indexed(record) if status == ProgressStatus.COMPLETED.value else status in _SETTLED
+
+
+async def _wait_until_settled(
     graph_provider: GraphProviderProtocol, connector_id: str, record_ids: set[str], *, timeout: float,
 ) -> dict[str, dict[str, Any]]:
-    """The connector's live records once every one of ``record_ids`` is indexed (COMPLETED, with a
-    virtualRecordId); fails the test if any is not within ``timeout``."""
+    """The connector's live records once indexing is done with every one of ``record_ids``, whatever
+    it decided; fails the test if any is still in progress after ``timeout``."""
     deadline = time.monotonic() + timeout
     while True:
         records = await _live_records(graph_provider, connector_id)
-        pending = sorted(
-            rid for rid in record_ids
-            if (records.get(rid) or {}).get("indexingStatus") != "COMPLETED"
-            or not (records.get(rid) or {}).get("virtualRecordId")
-        )
+        pending = sorted(rid for rid in record_ids if not _is_settled(records.get(rid)))
         if not pending:
             return records
         if time.monotonic() >= deadline:
-            pytest.fail(f"{len(pending)} record(s) not indexed after {timeout}s: {pending[:10]}")
+            statuses = sorted({str((records.get(rid) or {}).get("indexingStatus")) for rid in pending})
+            pytest.fail(f"{len(pending)} record(s) still being indexed after {timeout}s ({statuses}): {pending[:10]}")
         await asyncio.sleep(SEARCH_POLL_SEC)
 
 
