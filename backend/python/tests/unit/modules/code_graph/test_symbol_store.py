@@ -148,3 +148,24 @@ async def test_the_kind_flags_of_a_spilled_index_are_the_membership_tables_of_th
             assert set(getattr(spilled, name)) == set(getattr(memory, name)), name
     finally:
         store.close()
+
+
+def test_a_sweeper_holding_the_new_lock_does_not_fail_the_build(tmp_path, monkeypatch) -> None:
+    """QA-G43-19: the owner's non-blocking lock loses a race with a sweeper once; it retries instead of raising."""
+    import fcntl
+
+    from app.modules.code_graph import symbol_store
+    real, calls = fcntl.flock, []
+
+    def flaky(fd, how):  # noqa: ANN001, ANN202
+        calls.append(how)
+        if len(calls) == 1:
+            raise BlockingIOError(11, "held by a sweeper")
+        return real(fd, how)
+
+    monkeypatch.setattr(symbol_store.fcntl, "flock", flaky)
+    store = ScratchStore(str(tmp_path), cache_bytes=2_000)
+    try:
+        assert len(calls) >= 2
+    finally:
+        store.close()

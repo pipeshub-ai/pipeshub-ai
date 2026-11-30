@@ -18,6 +18,7 @@ import secrets
 import sys
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import ItemsView, Iterator, MutableMapping, MutableSet
 from typing import Any
@@ -149,7 +150,12 @@ class ScratchStore:
             os.pwrite(reservation._fd, f"{reservation.need} {self.path}".encode(), 0)
         for _ in range(5):
             self._lock_fd = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:      # a sweeper holds it this instant (it is about to unlink it): lock a fresh one
+                os.close(self._lock_fd)
+                time.sleep(0.005)
+                continue
             if os.fstat(self._lock_fd).st_nlink:
                 break
             os.close(self._lock_fd)      # a sweep unlinked the file between creating and locking it: lock a fresh one

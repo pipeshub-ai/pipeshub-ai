@@ -58,6 +58,7 @@ REQUEST_IN_FLIGHT_MS = 60_000
 _DEFER_MS = 30 * 60_000
 _SETTLE_ATTEMPTS = 3
 _OWED_FILES_RETRY_MS = 10 * 60_000
+_OWED_FILES_RETRY_MAX_MS = 6 * 3_600_000
 
 
 class BuildOutcome(str, Enum):
@@ -123,6 +124,8 @@ class BuildState(NamedTuple):
     incremental_records: int | None = None
     # Handed out by ``begin``, one more than the last build's: a later owner of the lease always holds a higher one.
     generation: int = 0
+    # Retries of files a build left out (no readable facts), counted to space them out; reset when none is left.
+    owed_attempts: int = 0
 
 
 class PendingBuild(NamedTuple):
@@ -258,7 +261,7 @@ _STATE_FIELDS = (
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
-    "edgeBuildIncRecords", "edgeBuildGeneration",
+    "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
 )
 
 
@@ -290,6 +293,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildIncDurationMs")),
         _ms_or_none(row.get("edgeBuildIncRecords")),
         _ms_or_none(row.get("edgeBuildGeneration")) or 0,
+        _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
     )
 
 
@@ -411,16 +415,22 @@ class BuildStateStore:
         """
         owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
 
+        owed_attempts = (start.owed_attempts + 1) if owed_files else 0
+        gap_ms = min(_OWED_FILES_RETRY_MAX_MS, _OWED_FILES_RETRY_MS * 2 ** min(max(owed_attempts - 1, 0), 10))
+
         def data(now: BuildState) -> dict[str, Any]:
             out: dict[str, Any] = {
                 "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files else BuildOutcome.READY).value,
+                "edgeBuildOwedAttempts": owed_attempts,
                 "edgeBuildSelection": None,       # the build completed: its persisted selection is spent
                 # Owed until built: a request that finds nothing new would otherwise never retry them.
                 "edgeBuildPending": still_owed(now, started_at_ms, start.request_id) or bool(owed_files),
                 "edgeBuildAttempts": 0,
                 # Left-out files are retried by the reconciler later, not on the very next sweep.
-                "edgeBuildNextAttemptAt": int(time.time() * 1000) + _OWED_FILES_RETRY_MS if owed_files else None,
-                "edgeBuildLastError": None,
+                "edgeBuildNextAttemptAt": int(time.time() * 1000) + gap_ms if owed_files else None,
+                # Surfaced: which state the repo is in and when it is tried next (never a file name or a path).
+                "edgeBuildLastError": (f"{len(owed_files)} file(s) have no readable facts; attempt {owed_attempts}, "
+                                       f"next in {gap_ms // 60_000} min") if owed_files else None,
             }
             if skipped is not None:
                 out["edgeBuildSkipped"] = list(owed_files) or None

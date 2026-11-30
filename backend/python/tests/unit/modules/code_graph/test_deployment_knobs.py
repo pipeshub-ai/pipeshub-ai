@@ -49,3 +49,22 @@ def test_the_scratch_directory_resolves_to_the_data_volume_each_deployment_mount
     monkeypatch.delenv("CODE_GRAPH_SCRATCH_DIR", raising=False)
     monkeypatch.setenv("PIPESHUB_DATA_DIR", str(tmp_path))
     assert scratch_dir() == str(tmp_path / "code-graph-scratch")
+
+
+def test_every_compose_file_that_mounts_the_data_volume_sets_the_data_dir() -> None:
+    """QA-G43-20: scratch in the writable layer on the files that did not say where the volume is."""
+    import re
+    missing = []
+    for path in (ROOT / "deployment" / "docker-compose").rglob("*.yml"):
+        text = path.read_text()
+        if "pipeshub_data:/data/pipeshub" in text and not re.search(r"PIPESHUB_DATA_DIR[=:]", text):
+            missing.append(str(path.relative_to(ROOT)))
+    assert missing == []
+
+
+def test_the_helm_volume_is_sized_from_the_scratch_formula() -> None:
+    pvc = (ROOT / "deployment/helm/pipeshub-ai/templates/pvc.yaml").read_text()
+    values = (ROOT / "deployment/helm/pipeshub-ai/values.yaml").read_text()
+    assert "mul $blocks 3250" in pvc and "codeGraph" in values and "maxBlocks" in values
+    from app.modules.code_graph import bounded_build
+    assert int(bounded_build._SCRATCH_PER_BLOCK * bounded_build._DISK_HEADROOM) == 3250       # the chart's per-block bytes

@@ -114,3 +114,33 @@ async def test_a_fact_heavy_file_costs_the_reservation_plus_its_own_facts_and_no
         tracemalloc.stop()
     assert grew <= budget.reservation + 32 * MIB + 2 * one_file, (
         f"grew {grew / MIB:.0f} MiB: reservation {budget.reservation / MIB:.0f} + 32 fixed + 2 x {one_file / MIB:.0f} (the file's facts)")
+
+
+@pytest.mark.asyncio
+async def test_near_the_ceiling_small_files_are_not_split_into_steps(tmp_path, monkeypatch) -> None:
+    """QA-G43-21: RSS sits at the ceiling (the allocator keeps what it freed): the unit allowance used to fall to one byte and
+    every file, however small, went through the step path. A floor of whole small files keeps them in ordinary units."""
+    from app.modules.code_graph import partitioned_build
+    from app.modules.code_graph.symbol_store import ScratchStore
+    files = {f"m/f{k:03d}.py": f"def f{k}(x):\n    return f{(k + 1) % 216}(x)\n" for k in range(216)}
+    graph = FakeGraphProvider()
+    await project(graph, files)
+    oracle = FakeGraphProvider()
+    await project(oracle, files)
+    want = await whole_build(oracle)
+    steps: list = []
+    real = partitioned_build.giant_steps
+    monkeypatch.setattr(partitioned_build, "giant_steps", lambda *a: steps.append(1) or real(*a))
+    monkeypatch.setattr(partitioned_build, "process_rss", lambda: 10**12)        # at (far past) the ceiling
+    budget = BuildBudget(source=_Headroom(512 * MIB), share=0.5, floor_bytes=64 * MIB)
+    budget.admit(1)
+    budget.unit_fraction, budget.hard_ceiling = 0.12, True
+    store = ScratchStore(str(tmp_path), 64 * MIB)
+    try:
+        await partitioned_build.build_partitioned_edges(
+            graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph, batch_files=64,
+            partition_files=64, budget=budget, scratch=store)
+    finally:
+        store.close()
+    assert not steps, f"{len(steps)} small files were split into steps"
+    assert edge_rows(graph) == want

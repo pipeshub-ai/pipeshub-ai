@@ -455,7 +455,12 @@ persistence:
   storageClass: "" # Fill (uses global.storageClass if not set)
   accessModes:
     - ReadWriteOnce
-  size: 10Gi
+  size: 10Gi  # uploads, local state and models; the code graph's scratch is added below
+  codeGraph:
+    # Blocks of the largest repository whose code graph is built here (the Chromium tree has 4.5M). The volume grows by
+    # about 3,250 bytes per block (the build's scratch tables, 2,600 + 25 % headroom): 500000 adds 2Gi, 4500000 adds 14Gi.
+    # A build that finds less free space than it needs waits (`deferred_disk`) and never fails. 0 adds nothing.
+    maxBlocks: 500000
 
 # Node logs to stdout; the kubelet keeps it and a log collector ships it.
 # enabled also writes Node's error.log and combined.log to an emptyDir at

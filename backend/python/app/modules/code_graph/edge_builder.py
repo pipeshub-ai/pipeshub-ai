@@ -2998,7 +2998,7 @@ async def build_code_graph_edges(
     log = log or logger
     fence = fence or _no_fence
     scan_guard = {"guard": guard} if guard is not None else {}
-    guard = guard or (lambda _where: None)
+    guard = guard or (lambda *_args: None)
 
     files = await _scan_repo_files(graph_provider, org_id, record_group_id)
     repo_paths = set(files.paths.values())
@@ -3182,7 +3182,7 @@ def _resolve(builder: _Builder, index: SymbolIndex, reresolve: set[str]) -> list
 
 
 # Files whose facts are read and installed at a time: a whole repo's facts are never loaded in one call.
-_FACT_BATCH = 256
+_FACT_BATCH = 64
 
 
 async def _load_facts(
@@ -3204,6 +3204,9 @@ async def _load_facts(
     """
     unknown: set[str] = set()
     ordered = sorted(record_ids)
+    if guard is not None:
+        guard("facts begin")
+    done = 0
     for start in range(0, len(ordered), _FACT_BATCH):
         batch = ordered[start:start + _FACT_BATCH]
         loaded = await source.load(org_id, set(batch))
@@ -3229,6 +3232,9 @@ async def _load_facts(
                     index.rows[block_id] = loaded_row
             if facts.type_table:
                 index.type_table_by_record[record_id] = facts.type_table
+            done += 1
+            if guard is not None:      # per file: one fact-heavy file must not get a whole batch's memory before it is noticed
+                guard("facts", done, len(ordered))
         del loaded
         if guard is not None:
             guard("facts loaded")

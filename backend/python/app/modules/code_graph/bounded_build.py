@@ -35,6 +35,9 @@ _MEMORY_PER_BLOCK = 5_000
 # starting point: the in-process build is watched while it loads (``WorkingSetExceeded``) and handed to the bounded one
 # when it outgrows what it reserved.
 _IN_PROCESS_MARGIN = 1.2
+# The facts read so far are extrapolated once this many files are in; a projection over the reservation by this much trips.
+_PROJECT_AFTER_FILES = 32
+_PROJECTION_MARGIN = 1.25
 _SCRATCH_PER_BLOCK = 2_600
 _DISK_HEADROOM = 1.25
 # Of the reservation: a quarter is the scratch cache and a fifth one unit's state; the rest is slack, because the cache
@@ -79,23 +82,40 @@ async def build_repo_edges(
     touched = None if full_retry else touched_record_ids
     generation = ((state.generation or 0) if state is not None else 0) if generation is None else generation
     skipped = set(state.skipped) if state else set()
+    resident_base: int | None = None
     if needed <= reservation:
         # It fits: the build that has always run, at its own speed. Watched while it loads, before it writes.
         base = process_rss()
+        index_growth = [0]
 
-        def guard(where: str) -> None:
-            if process_rss() - base > reservation:
+        def guard(where: str, done: int | None = None, total: int | None = None) -> None:
+            growth = process_rss() - base
+            if where == "facts begin":
+                index_growth[0] = growth
+            if growth > reservation:
                 raise WorkingSetExceeded(f"the build outgrew its {reservation} byte reservation while {where}")
+            if done and total and done >= min(total, _PROJECT_AFTER_FILES):
+                # What the facts read so far say about all of them: a repo whose facts are heavier than its blocks
+                # are numerous is found out a few files in, not after the last.
+                projected = index_growth[0] + (growth - index_growth[0]) * total / done
+                if projected > reservation * _PROJECTION_MARGIN:
+                    raise WorkingSetExceeded(
+                        f"{done} of {total} files' facts project to {int(projected)} bytes, over the {reservation} reserved")
 
+        tripped = ""
         try:
             return await eb.build_code_graph_edges(
                 graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
                 touched_record_ids=touched, deleted_names=deleted_names, dry_run=dry_run, log=log, fence=fence,
                 prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard, generation=generation)
         except WorkingSetExceeded as exc:
-            (log or eb.logger).info("Code graph build for %s: %s; building it bounded instead", record_group_id, exc)
-            release_memory(0)
-            reservation = budget.admit(needed)
+            tripped = str(exc)
+        # Out of the except block: while it runs, the exception's traceback holds the in-process build's frames (the index,
+        # the builder, the facts), and nothing it holds can be freed.
+        (log or eb.logger).info("Code graph build for %s: %s; building it bounded instead", record_group_id, tripped)
+        release_memory(0)
+        reservation = budget.admit(needed)
+        resident_base = base
     budget.unit_fraction, budget.hard_ceiling = _UNIT_FRACTION, True
     folder = scratch_dir(directory)
     sweep_stale(folder)
@@ -112,7 +132,8 @@ async def build_repo_edges(
             graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
             batch_files=64, partition_files=64, budget=budget, scratch=store, log=log, fence=fence,
             touched_record_ids=touched, deleted_names=deleted_names, prior_selection=prior, prior_skipped=skipped,
-            persist_selection=persist_selection, costs=costs, dry_run=dry_run, generation=generation)
+            persist_selection=persist_selection, costs=costs, dry_run=dry_run, generation=generation,
+            base_rss=resident_base)
     except (sqlite3.OperationalError, OSError) as exc:
         if _disk_is_full(exc):      # the volume filled while the build wrote its tables: nothing was deleted, try again later
             raise ScratchDiskUnavailable(f"the scratch volume {folder} filled up during the build: {exc}") from exc

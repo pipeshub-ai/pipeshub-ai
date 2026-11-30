@@ -198,3 +198,72 @@ async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a
     await p.batch_upsert_node_relations([newer])
     await _bounded(p, group, blobs, generation=6)
     assert [e for e in await _docs(p, record_ids) if e.get("buildId") == "later-owner"]
+
+
+async def _in_process(p, group, blobs, touched=None, generation=5):  # noqa: ANN001, ANN202
+    return await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs,
+                                        touched_record_ids=touched, generation=generation)
+
+
+def _paths():  # noqa: ANN202
+    return {"in-process": _in_process, "bounded": _bounded}
+
+
+async def _stamps(p, record_ids):  # noqa: ANN001, ANN202
+    return {(e["_from"], e["_to"], e["relationshipType"]): (e.get("buildId"), e.get("buildGeneration")) for e in await _docs(p, record_ids)}
+
+
+@pytest.mark.parametrize("path", ["in-process", "bounded"])
+async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(pg_db, path) -> None:
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    build = _paths()[path]
+    await build(p, group, blobs, generation=6)
+    mine = await _stamps(p, record_ids)
+    assert mine
+    await build(p, group, blobs, generation=5)
+    assert await _stamps(p, record_ids) == mine
+
+
+@pytest.mark.parametrize("path", ["in-process", "bounded"])
+async def test_a_host_clock_far_ahead_keeps_no_stale_edge_and_no_stale_data(pg_db, path, monkeypatch) -> None:
+    import time
+    p, group, connector, record_ids, blobs = await _repo(pg_db)
+    build = _paths()[path]
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3600)
+    await build(p, group, blobs, generation=1)
+    monkeypatch.setattr(time, "time", real)
+    path_b = "src/shop/b.py"
+    rid = record_ids[path_b]
+    container = CodeFileParser().parse_to_blocks(
+        b"def target(x):\n    return x\n\n\ndef other(x):\n    return target(x)\n", "b.py", path_b, "python")
+    blobs.records[rid] = {"block_containers": container.model_dump(mode="json", exclude_none=True)}
+    await write_code_file_blocks_to_graph(
+        graph_provider=p, context=BlockProjectionContext(org_id=p.org, record_id=rid, record_group_id=group,
+                                                         connector_id=connector, language="python", file_path=path_b),
+        block_containers=container)
+    await build(p, group, blobs, touched={rid}, generation=2)
+    after = await _edges(p, record_ids)
+    await _in_process(p, group, blobs, generation=3)
+    assert await _edges(p, record_ids) == after
+
+
+@pytest.mark.parametrize("forced", ["in-process", "bounded"])
+async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_store(pg_db, forced, tmp_path, monkeypatch) -> None:
+    from app.modules.code_graph import bounded_build
+    from app.modules.code_graph.build_budget import BuildBudget
+
+    class Plenty:
+        def available(self) -> int:
+            return 4 << 30
+
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    if forced == "bounded":
+        monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
+        monkeypatch.setattr(bounded_build, "_CACHE_FRACTION", 1e-9)
+    await bounded_build.build_repo_edges(
+        graph_provider=p, org_id=p.org, record_group_id=group, touched_record_ids=None, deleted_names=set(), facts_source=blobs,
+        budget=BuildBudget(source=Plenty()), directory=str(tmp_path), generation=7)
+    got = await _edges(p, record_ids)
+    await _in_process(p, group, blobs, generation=8)
+    assert got and got == await _edges(p, record_ids)

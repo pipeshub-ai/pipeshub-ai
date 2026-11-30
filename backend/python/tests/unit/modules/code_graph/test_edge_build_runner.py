@@ -364,3 +364,24 @@ async def test_each_build_gets_a_higher_generation_than_the_last_and_edges_carry
     _point(graph)["edgeBuildPending"], _point(graph)["edgeBuildRequestId"] = True, "r9"
     await _run(runner, build)
     assert seen == [8, 9]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> None:
+    """QA-G43-16: left-out files are retried with a growing gap (counted, bounded), not every 10 minutes for good."""
+    runner, graph = _runner(OWED)
+    gaps = []
+    for _ in range(9):
+        build = AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-bad"], facts_missing=1))
+        _point(graph)["edgeBuildPending"], _point(graph)["edgeBuildRequestId"] = True, f"r{len(gaps)}"
+        before = int(__import__("time").time() * 1000)
+        await _run(runner, build)
+        point = _point(graph)
+        gaps.append((point["edgeBuildNextAttemptAt"] - before) // 60_000)
+    assert gaps[0] >= 10 and all(b >= a for a, b in zip(gaps, gaps[1:])), gaps
+    assert gaps[3] >= 2 * gaps[1] and gaps[-1] == gaps[-2] <= 6 * 60 + 1, gaps          # doubling, then the bound (6 h)
+    point = _point(graph)
+    assert point["edgeBuildOwedAttempts"] == 9 and "rec" not in point["edgeBuildLastError"]
+    assert "1 file" in point["edgeBuildLastError"] and "readable facts" in point["edgeBuildLastError"]
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))        # built at last: nothing owed
+    assert _point(graph)["edgeBuildOwedAttempts"] == 0 and _point(graph)["edgeBuildLastError"] is None

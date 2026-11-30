@@ -149,3 +149,84 @@ async def test_a_build_replaces_edges_written_before_generations_existed(tmp_pat
     ids = {e["buildId"] for e in graph.code_edges()}
     assert "legacy" not in ids and "later" in ids
     assert {e["buildGeneration"] for e in graph.code_edges() if e["buildId"] not in ("later",)} == {3}
+
+
+def _modules(n: int) -> dict[str, str]:
+    return {f"pkg{m}/mod.py": f"from pkg{(m + 1) % n}.mod import f0 as g\n\n" + "\n\n".join(
+        f"def f{k}(x):\n    return f{(k + 1) % 4}(x) + g(x)\n" for k in range(4)) for m in range(n)}
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bounded_build_starts(tmp_path, monkeypatch) -> None:
+    """QA-G43-17: the traceback of the tripped build held its frames (index, builder, facts) while memory was released."""
+    import tracemalloc
+
+    from app.modules.code_graph import edge_builder as eb
+    graph = FakeGraphProvider()
+    await project(graph, _modules(500))
+    loaded = [False]
+    real_load = eb._load_facts
+
+    async def load(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        out = await real_load(*a, **k)
+        loaded[0] = True
+        return out
+
+    monkeypatch.setattr(eb, "_load_facts", load)
+    monkeypatch.setattr(bounded_build, "process_rss", lambda: 10**12 if loaded[0] else 0)       # trips once the facts are in
+    held: list[int] = []
+
+    async def bounded(**_):  # noqa: ANN003
+        import gc
+        gc.collect()
+        held.append(tracemalloc.get_traced_memory()[0])
+        return EdgeBuildResult()
+
+    monkeypatch.setattr(bounded_build, "build_partitioned_edges", bounded)
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        await _build(graph, _budget(4096), tmp_path)
+    finally:
+        tracemalloc.stop()
+    assert held, "the build never fell back"
+    assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held"
+
+
+@pytest.mark.asyncio
+async def test_the_guard_trips_while_the_facts_load_not_after_the_resolution(tmp_path, monkeypatch) -> None:
+    """QA-G43-18: a fact-heavy file overshot the reservation several times before the guard looked."""
+    functions, calls = 400, 120
+    files = {"gen/huge.py": "\n\n".join(f"def h{k}(x):\n    return " + " + ".join(f"h{(k * 31 + j) % functions}(x)" for j in range(calls)) + "\n"
+                                         for k in range(functions))}
+    graph = FakeGraphProvider()
+    await project(graph, files)
+    seen: list[str] = []
+    messages: list[str] = []
+    real_load = graph.load
+
+    async def load(org_id, record_ids):  # noqa: ANN001, ANN202
+        import copy
+        return copy.deepcopy(await real_load(org_id, record_ids))        # a blob store hands out facts nobody else holds
+
+    graph.load = load
+
+    class Log:
+        def info(self, fmt, *args):  # noqa: ANN001, ANN002, ANN202
+            messages.append(fmt % args)
+
+    async def bounded(**_):  # noqa: ANN003
+        seen.append("bounded")
+        return EdgeBuildResult()
+
+    import tracemalloc
+    monkeypatch.setattr(bounded_build, "build_partitioned_edges", bounded)
+    monkeypatch.setattr(bounded_build, "process_rss", lambda: tracemalloc.get_traced_memory()[0])   # exact, not allocator-dependent
+    tracemalloc.start()
+    try:
+        await _build(graph, _budget(10), tmp_path, log=Log())          # 5 MiB reserved; the file's facts need more
+    finally:
+        tracemalloc.stop()
+    assert seen == ["bounded"]
+    assert any("facts" in m and "bounded" in m for m in messages), messages
+    assert not any("resolved" in m for m in messages), messages

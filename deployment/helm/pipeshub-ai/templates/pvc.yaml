@@ -12,7 +12,16 @@ spec:
     {{- end }}
   resources:
     requests:
-      storage: {{ .Values.persistence.size | quote }}
+      {{- /* The data volume also holds the code graph's scratch tables (PIPESHUB_DATA_DIR): about 3,250 bytes per block of the
+             largest repository built (2,600 + 25 % headroom, the build's own admission estimate), on top of `size`. */}}
+      {{- $size := .Values.persistence.size | toString }}
+      {{- $blocks := int64 (.Values.persistence.codeGraph.maxBlocks | default 0) }}
+      {{- if and (hasSuffix "Gi" $size) (gt $blocks 0) }}
+      {{- $scratchGi := div (add (mul $blocks 3250) 1073741823) 1073741824 }}
+      storage: {{ printf "%dGi" (add (atoi (trimSuffix "Gi" $size)) $scratchGi) | quote }}
+      {{- else }}
+      storage: {{ $size | quote }}
+      {{- end }}
   {{- $storageClass := .Values.persistence.storageClass | default .Values.global.storageClass }}
   {{- if $storageClass }}
   storageClassName: {{ $storageClass | quote }}

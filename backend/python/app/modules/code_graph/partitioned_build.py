@@ -80,6 +80,8 @@ def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
     return [(b, f) for r in sorted(records) for b in index.blocks_by_record.get(r, ()) for f in index.rows[b].pending_edges]
 
 
+# The least a unit may be sized to, as a share of the budget's own floor (64 MiB by default: 2 MiB of facts).
+_ALLOWANCE_FLOOR_DIVISOR = 32
 _LOAD_CHUNK = 16     # files whose facts are read at a time while a unit is filled
 
 
@@ -210,6 +212,7 @@ async def build_partitioned_edges(
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
     generation: int = 0,
+    base_rss: int | None = None,
 ) -> EdgeBuildResult:
     """Full build when ``selection`` is None, else the given records (taken once by the caller, before this runs).
 
@@ -222,7 +225,7 @@ async def build_partitioned_edges(
     gc_counts: dict[str, int] = {}
 
     sql_seen = [0]
-    base_rss = process_rss()
+    base_rss = process_rss() if base_rss is None else base_rss      # a fallback measures from before its failed in-process try
     state_factor = [float(_UNIT_STATE_FACTOR)]
 
     def phase(name: str, **fields: object) -> None:
@@ -354,7 +357,9 @@ async def build_partitioned_edges(
             # What the reservation still allows: the cache and everything else have grown the process since the start.
             room = base_rss + budget.reservation - process_rss() - int(0.05 * budget.reservation)
             state = min(state, max(room, 0))
-        return max(1, int(state / state_factor[0]))
+        # A floor of whole small files: RSS near the ceiling (the allocator keeps what it freed) must not shrink the unit to a
+        # byte, which would split every file into steps of one fact.
+        return max(budget.floor_bytes // _ALLOWANCE_FLOOR_DIVISOR, 1, int(state / state_factor[0]))
 
     async def unit_files(default: int) -> int:
         """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""

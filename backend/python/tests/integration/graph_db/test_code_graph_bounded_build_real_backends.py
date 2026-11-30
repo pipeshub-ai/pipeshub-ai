@@ -232,3 +232,79 @@ async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a
     kept = {(e["_from"], e["_to"]) for e in await _edge_docs(repo) if e.get("buildId") == "later-owner"}
     assert (newer["_from"], newer["_to"]) in kept, "an edge of a later generation was removed"
     assert {k for k in await _all_edges(repo)} >= set(mine)
+
+
+# -- both builds, on every store: the lapsed-owner protections (QA-G43-22), clock skew (QA-G43-15), the product path ---------
+
+async def _in_process(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202
+    return await build_code_graph_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs,
+        touched_record_ids=touched, generation=generation)
+
+
+PATHS = {"in-process": _in_process, "bounded": _bounded}
+
+
+async def _stamps(repo: _Repo) -> dict[tuple, tuple]:
+    return {(e["_from"], e["_to"], e["relationshipType"]): (e.get("buildId"), e.get("buildGeneration")) for e in await _edge_docs(repo)}
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(repo: _Repo, path: str) -> None:
+    """The owner of generation 5 lost its lease and its build runs on: the owner of generation 6 has finished. Its writes must
+    not replace B's edges (keep_newer) and its final pass must not remove them (the generation fence); reverting either
+    fails this test, on the build it protects."""
+    build = PATHS[path]
+    await build(repo, generation=6)
+    mine = await _stamps(repo)
+    assert mine
+    await build(repo, generation=5)
+    assert await _stamps(repo) == mine
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+async def test_a_host_clock_far_ahead_keeps_no_stale_edge_and_no_stale_data(
+        repo: _Repo, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """QA-G43-15: B1 ran on a host whose clock is an hour ahead; B2, on a right clock, builds after a file changed.
+    Edges are ordered by generation, so what B2 leaves is what a whole build leaves."""
+    from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+    from app.modules.parsers.code_parser import CodeFileParser
+    build = PATHS[path]
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3600)
+    await build(repo, generation=1)
+    monkeypatch.setattr(time, "time", real)
+    p = "src/shop/b.py"
+    rid = repo.record_ids[p]
+    container = CodeFileParser().parse_to_blocks(b"def target(x):\n    return x\n\n\ndef other(x):\n    return target(x)\n", "b.py", p, "python")
+    repo.blobs.records[rid] = {"block_containers": container.model_dump(mode="json", exclude_none=True)}
+    await write_code_file_blocks_to_graph(
+        graph_provider=repo.graph, context=BlockProjectionContext(org_id=repo.org_id, record_id=rid, record_group_id=repo.group_id,
+                                                                  connector_id=repo.connector_id, language="python", file_path=p),
+        block_containers=container)
+    await build(repo, touched={rid}, generation=2)
+    after = await _all_edges(repo)
+    await _in_process(repo, generation=3)
+    assert await _all_edges(repo) == after
+
+
+@pytest.mark.parametrize("forced", ["in-process", "bounded"])
+async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_store(
+        repo: _Repo, forced: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``build_repo_edges`` itself (dispatch, budget, scratch store, spill behind a one-entry cache) against the real store."""
+    from app.modules.code_graph import bounded_build
+    from app.modules.code_graph.build_budget import BuildBudget
+
+    class Plenty:
+        def available(self) -> int:
+            return 4 << 30
+
+    if forced == "bounded":
+        monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
+        monkeypatch.setattr(bounded_build, "_CACHE_FRACTION", 1e-9)
+    await bounded_build.build_repo_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, touched_record_ids=None,
+        deleted_names=set(), facts_source=repo.blobs, budget=BuildBudget(source=Plenty()), directory=str(tmp_path), generation=7)
+    got = await _all_edges(repo)
+    await _in_process(repo, generation=8)
+    assert got and got == await _all_edges(repo)
