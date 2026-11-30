@@ -493,6 +493,8 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:?set ARANGO_PASSWORD (SEC-D-06)}
+      # ArangoDB reports its memory from the HOST in a container; the app sizes its statements from what it reports.
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=${ARANGO_MEMORY_LIMIT:-4G}
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:
@@ -503,7 +505,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
+          memory: ${ARANGO_MEMORY_LIMIT:-4G}
           pids: 4096
 
   etcd:

@@ -581,6 +581,18 @@ class ArangoHTTPClient:
         task = spawn_detached(guard.ensure_wide("1620"), name="record-schema-widen")
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
+    async def physical_memory_bytes(self) -> int | None:
+        """The server's memory as it reports it (``GET /_admin/statistics``, ``server.physicalMemory``; it honours
+        ``ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY``); None when the server does not say."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
+                self.logger.warning("graph.provider.failed op=physical_memory_bytes http_status=%s", resp.status)
+                return None
+            value = ((await resp.json()).get("server") or {}).get("physicalMemory")
+            return int(value) if isinstance(value, int) and value > 0 else None
+
     async def list_running_transactions(self) -> list[dict[str, Any]]:
         """The stream transactions running now (``GET /_api/transaction``; per database)."""
         url = f"{self.base_url}/_db/{self.database}/_api/transaction"

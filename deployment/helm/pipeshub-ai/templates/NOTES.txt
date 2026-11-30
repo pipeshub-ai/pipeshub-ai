@@ -89,6 +89,9 @@ Redis:
 Neo4j:
   Username: {{ .Values.neo4j.auth.username }}
   Password: *** (set via --set neo4j.auth.password)
+  Memory:   the heap, page cache and transaction memory are derived from neo4j.resources.limits.memory
+            ({{ dig "limits" "memory" "unset" (.Values.neo4j.resources | default dict) }}) when the pod starts. The limit is required and must be
+            at least 3977Mi; a smaller one stops the pod with the reason, and a release with no limit is refused.
 
 {{- end }}
 

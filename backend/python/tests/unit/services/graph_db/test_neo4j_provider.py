@@ -21,6 +21,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     Neo4jProvider,
 )
 from tests.support.log_capture import failure_line
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 @pytest.fixture
@@ -3353,9 +3354,8 @@ class TestVirtualAccessAndRecordLookup:
     async def test_get_virtual_ids_for_connector_dedupes_and_passes_metadata(
         self, neo4j_provider: Neo4jProvider
     ):
-        neo4j_provider.client.execute_query = AsyncMock(
-            return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]]}]
-        )
+        walk = WalkClient([["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]])
+        neo4j_provider.client.execute_query = walk.execute_query
 
         result = await neo4j_provider._get_virtual_ids_for_connector(
             "user-1",
@@ -3369,14 +3369,16 @@ class TestVirtualAccessAndRecordLookup:
         )
 
         assert result == {"v1": "r1", "v2": "r2"}
-        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["plain"] is True
-        assert kwargs["parameters"]["userId"] == "user-1"
-        assert kwargs["parameters"]["orgId"] == "org-1"
-        assert kwargs["parameters"]["connectorId"] == "conn-1"
-        assert kwargs["parameters"]["departmentNames"] == ["Engineering"]
-        assert kwargs["parameters"]["languageNames"] == ["English"]
-        assert kwargs["parameters"]["topicNames"] == ["AI"]
+        for query, parameters, kwargs in walk.calls:
+            assert kwargs["plain"] is True
+            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+                continue
+            assert parameters["userId"] == "user-1"
+            assert parameters["orgId"] == "org-1"
+            assert parameters["connectorId"] == "conn-1"
+            assert parameters["departmentNames"] == ["Engineering"]
+            assert parameters["languageNames"] == ["English"]
+            assert parameters["topicNames"] == ["AI"]
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_follows_a_role_to_a_record(
@@ -4858,16 +4860,16 @@ class TestGetAppPermissionRoleCypher:
         """Verify Cypher contains team KB sharing logic (user→team PERMISSION + team→app PERMISSION TEAM)"""
         rpm = {"OWNER": 4, "WRITER": 3, "READER": 2, "COMMENTER": 1}
         cypher = neo4j_provider._get_app_permission_role_cypher("node", "u", rpm)
-        
+
         # Check for team KB pattern: user→team (PERMISSION USER) + team→app (PERMISSION TEAM)
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
         assert cypher_team_grant_role("team_grant", "team_member") in cypher
-        
+
         # Check for team KB role variable
         assert 'team_kb_role' in cypher
-        
+
         # Check it's in the CASE priority chain
         assert 'WHEN team_kb_role IS NOT NULL THEN team_kb_role' in cypher
 

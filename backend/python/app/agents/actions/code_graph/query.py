@@ -556,22 +556,46 @@ _ENTRY_FILES = re.compile(
     re.IGNORECASE,
 )
 _ENTRY_KINDS = {"function", "method"}
-# Uncalled functions and methods ranked at most; past it the ranking is of a prefix (in key order) and says so.
+# The bounds of entry_points, each enforced below. Uncalled functions and methods ranked at most; past it the ranking is of a
+# prefix (in key order) and says so. The connector's records are read in pages of _ENTRY_PAGE; at most _ENTRY_RECORD_LIMIT of them
+# (in key order) are ranked, and the database is asked about them _ENTRY_PAGE at a time. The keys of the records the caller cannot
+# read are kept from every record, past the limit too, and handed to the provider whole: it counts against them chunk by chunk
+# (common/uncalled_scan.py), so no statement carries a list that grows with the connector and no unreadable caller is dropped.
 _ENTRY_SCAN_LIMIT = 50000
 _ENTRY_PAGE = 5000
+_ENTRY_RECORD_LIMIT = 200000
 DEFAULT_ENTRY_LIMIT = 30
 
 
-async def _connector_records(
-    graph_provider: IGraphDBProvider, org_id: str, connector_id: str,
-) -> list[dict[str, Any]]:
-    """The connector's records (key and repo), in key order. Not only CODE_FILE ones: a source file uploaded to
-    a knowledge base is a plain file record, and is parsed all the same."""
-    rows = [_unwrap(r) for r in await graph_provider.get_nodes_by_filters(
-        collection=_RECORDS, filters={"orgId": org_id, "connectorId": connector_id},
-        return_fields=["_key", "recordGroupId"], raise_on_error=True,
-    ) or []]
-    return sorted((r for r in rows if _key_of(r)), key=_key_of)
+async def _scan_connector(
+    graph_provider: IGraphDBProvider, access: RecordAccess, org_id: str, connector_id: str,
+) -> tuple[list[dict[str, Any]], set[str], list[str], bool]:
+    """Pages through every record of the connector, in key order, ``_ENTRY_PAGE`` a time. Keeps the first
+    ``_ENTRY_RECORD_LIMIT`` (key and repo) to be ranked, and which of them the caller can read; and, from all of them, the keys the
+    caller cannot read. The last must be complete whatever the cap: a caller in an unreadable file counts for no entry point, so a
+    key missing from it would let a file the caller cannot read hide an entry point the caller can. Last: whether records were
+    left unranked. Not only CODE_FILE records: a source file uploaded to a knowledge base is a plain file record, and is parsed all
+    the same."""
+    files: list[dict[str, Any]] = []
+    readable: set[str] = set()
+    hidden: list[str] = []
+    capped = False
+    after: str | None = None
+    while True:
+        page = list(await graph_provider.get_documents_paginated(
+            collection=_RECORDS, limit=_ENTRY_PAGE, filters={"orgId": org_id, "connectorId": connector_id},
+            sort_field="_key", after_key=after, return_fields=["_key", "recordGroupId"], raise_on_error=True,
+        ) or [])
+        rows = [r for r in map(_unwrap, page) if _key_of(r)]
+        allowed = await access.readable(_key_of(r) for r in rows)
+        hidden += [_key_of(r) for r in rows if _key_of(r) not in allowed]
+        room = _ENTRY_RECORD_LIMIT - len(files)
+        kept = rows[:room]
+        files += kept
+        readable |= {_key_of(r) for r in kept if _key_of(r) in allowed}
+        capped = capped or len(rows) > room
+        if len(page) < _ENTRY_PAGE or not (after := _key_of(_unwrap(page[-1]))):
+            return files, readable, hidden, capped
 
 
 async def entry_points_impl(
@@ -598,10 +622,8 @@ async def entry_points_impl(
     # The scope first -- the repo, then what the caller may read, then source over tests -- and only then
     # the blocks: filtering a connector-wide sample afterwards ranked whatever the scan happened to read.
     access = RecordAccess(graph_provider, org_id, user_id)
-    files = await _connector_records(graph_provider, org_id, connector_id)
-    readable = await access.readable(_key_of(f) for f in files)
+    files, readable, hidden, records_capped = await _scan_connector(graph_provider, access, org_id, connector_id)
     # A caller in a file the caller cannot read does not count: it must neither hide an entry point nor show.
-    hidden = [_key_of(f) for f in files if _key_of(f) not in readable]
     if repo:
         names = await repo_names(graph_provider, org_id, (f.get("recordGroupId") for f in files))
         files = [f for f in files if _repo_matches(repo, f.get("recordGroupId"), names)]
@@ -610,21 +632,28 @@ async def entry_points_impl(
         roles = await get_record_roles(graph_provider, org_id, set(scope))
         scope = [f for f in scope if roles.get(f) != TEST_ROLE]
 
-    # "Uncalled" is decided in the database, over the whole scope.
+    # "Uncalled" is decided in the database, over the scope, _ENTRY_PAGE files at a time.
     uncalled: list[dict[str, Any]] = []
-    after: str | None = None
-    scan_capped = False
-    while scope:
-        page, after = await graph_provider.find_uncalled_blocks(
-            org_id=org_id, connector_id=connector_id, record_ids=scope, kinds=sorted(_ENTRY_KINDS),
-            relations=[RecordRelations.CALLS.value], limit=_ENTRY_PAGE, after_key=after,
-            uncounted_caller_records=hidden, raise_on_error=True,
-        )
-        uncalled += page
-        if after is None:
-            break
+    scan_capped = records_capped
+    stopped = False
+    for start in range(0, len(scope), _ENTRY_PAGE):
         if len(uncalled) >= _ENTRY_SCAN_LIMIT:
-            scan_capped = True
+            scan_capped = stopped = True
+            break
+        after: str | None = None
+        while True:
+            page, after = await graph_provider.find_uncalled_blocks(
+                org_id=org_id, connector_id=connector_id, record_ids=scope[start:start + _ENTRY_PAGE],
+                kinds=sorted(_ENTRY_KINDS), relations=[RecordRelations.CALLS.value], limit=_ENTRY_PAGE, after_key=after,
+                uncounted_caller_records=hidden, raise_on_error=True,
+            )
+            uncalled += page
+            if after is None:
+                break
+            if len(uncalled) >= _ENTRY_SCAN_LIMIT:
+                scan_capped = stopped = True
+                break
+        if stopped:
             break
     await attach_file_paths(graph_provider, org_id, uncalled)
 
@@ -655,7 +684,7 @@ async def entry_points_impl(
     }
     if scan_capped:
         out["scan_capped"] = True
-        out["note"] = (f"Only {_ENTRY_SCAN_LIMIT} uncalled symbols were ranked, so `total` is a lower bound"
-                       + ("." if repo else "; pass `repo` to rank one repository whole."))
+        out["note"] = (f"Only the first {_ENTRY_RECORD_LIMIT} files and {_ENTRY_SCAN_LIMIT} uncalled symbols were ranked, so "
+                       "`total` is a lower bound" + ("." if repo else "; pass `repo` to rank one repository whole."))
     return touched(out, uncalled)
 

@@ -1,4 +1,20 @@
 {{- if .Values.neo4j.enabled }}
+{{- /* The store sizes its heap, page cache and transactions from this limit (files/neo4j-memory-entrypoint.sh): without one it cannot, and the pod is refused. */ -}}
+{{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3952Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
+{{- include "pipeshub-ai.validateNeo4jMemory" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pipeshub-ai.fullname" . }}-neo4j-memory
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: neo4j
+data:
+  memory-entrypoint.sh: |
+    {{- .Files.Get "files/neo4j-memory-entrypoint.sh" | nindent 4 }}
+
+---
+
 apiVersion: v1
 kind: Service
 metadata:
@@ -97,6 +113,9 @@ spec:
         - name: neo4j
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.neo4j.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.neo4j.image.pullPolicy }}
+          # The image's entrypoint behind the memory wrapper (CMD is `neo4j`).
+          command: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+          args: ["neo4j"]
           ports:
             - containerPort: 7474
               name: http
@@ -135,8 +154,10 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-            {{- include "pipeshub-ai.neo4jMemoryEnv" . | nindent 12 }}
           volumeMounts:
+            - name: memory-entrypoint
+              mountPath: /pipeshub
+              readOnly: true
             - name: data
               mountPath: /data
             - name: logs
@@ -155,6 +176,11 @@ spec:
               port: 7687
             initialDelaySeconds: 60
             periodSeconds: 10
+      volumes:
+        - name: memory-entrypoint
+          configMap:
+            name: {{ include "pipeshub-ai.fullname" . }}-neo4j-memory
+            defaultMode: 0555
   volumeClaimTemplates:
     - metadata:
         name: data

@@ -1373,10 +1373,12 @@ neo4j:
       - ALL
   nodeSelector: {}
   tolerations: []
-  # The heap (half of resources.limits.memory, starting at an eighth) and page
-  # cache (a quarter) are derived from the limit: 4g heap and 2g page cache at
-  # 8Gi. Set NEO4J_server_memory_heap_max__size, ..._heap_initial__size or
-  # ..._pagecache_size here to choose one yourself.
+  # The heap, page cache, direct memory and transaction memory are derived from
+  # resources.limits.memory when the pod starts (files/neo4j-memory-entrypoint.sh):
+  # the limit is required, at least 3977Mi, and a pod without one is refused. Set
+  # NEO4J_server_memory_heap_max__size, ..._heap_initial__size, ..._pagecache_size
+  # or a -XX:MaxDirectMemorySize in JAVA_OPTS here to choose one yourself; what you
+  # leave out is derived from what remains.
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"

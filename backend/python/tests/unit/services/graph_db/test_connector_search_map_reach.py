@@ -64,12 +64,28 @@ _HIERARCHY_WALK = {
 
 
 async def _map_query(backend: str) -> str:
+    """The statement that finds the seeds (Neo4j reads the walk below them in further statements)."""
     recorder = _Recorder()
     await _MAKE[backend](recorder)._get_virtual_ids_for_connector(
         "user-1", "org-1", "conn-1", raise_on_error=True,
     )
     (query,) = recorder.queries
     return query
+
+
+async def _neo4j_walk_depth(monkeypatch: pytest.MonkeyPatch) -> int:
+    """The depth the Neo4j enumeration walks below the seeds."""
+    from app.services.graph_db.neo4j import neo4j_provider
+
+    seen: list[int] = []
+
+    async def walk(seeds, read_nodes, read_children, *, depth, bounds):  # noqa: ANN202
+        seen.append(depth)
+        return []
+
+    monkeypatch.setattr(neo4j_provider, "walk_inheritance", walk)
+    await _map_query("neo4j")
+    return seen[0]
 
 
 async def _check_text(backend: str) -> str:
@@ -83,12 +99,14 @@ async def _check_text(backend: str) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["neo4j", "arango"])
-async def test_inheritance_is_followed_as_deep_as_the_access_check_walks(backend: str) -> None:
+async def test_inheritance_is_followed_as_deep_as_the_access_check_walks(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     check_depth = max(int(d) for d in _HIERARCHY_WALK[backend].findall(await _check_text(backend)))
 
-    walks = _INHERIT_WALK[backend].findall(await _map_query(backend))
-
-    assert walks == [("0", str(ACCESS_WALK_MAX_DEPTH))], walks
+    if backend == "neo4j":
+        assert await _neo4j_walk_depth(monkeypatch) == ACCESS_WALK_MAX_DEPTH
+    else:
+        walks = _INHERIT_WALK[backend].findall(await _map_query(backend))
+        assert walks == [("0", str(ACCESS_WALK_MAX_DEPTH))], walks
     assert ACCESS_WALK_MAX_DEPTH >= check_depth
 
 
@@ -101,7 +119,7 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
         grants = re.findall(r"-\[\w*:PERMISSION\]->\((\w+)(:\w+)?\)\s+(?:WHERE|RETURN)", query)
         assert grants == [("granted", "")] * 4, grants
         assert "(granted:Record OR granted:RecordGroup) AND granted.connectorId = $connectorId" in query
-        assert "MATCH (seed)<-[:INHERIT_PERMISSIONS*" in query
+        assert "RETURN collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
     else:
         grants = re.findall(rf"FOR (\w+)(?:, \w+)? IN 1\.\.1 ANY \w+(?:\._id)? {_PERMISSION}\s+(?:FILTER|RETURN)", query)
         assert grants.count("granted") == 4, grants

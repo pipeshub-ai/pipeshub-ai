@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.support.neo4j_walk_fake import WalkClient
+
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.common.utils import (
@@ -388,8 +390,11 @@ class TestMetadataFilterLabels:
     )
     async def test_filters_use_real_taxonomy_labels(self, method, args) -> None:
         p = _provider([])
+        if method == "_get_virtual_ids_for_connector":  # the filters sit in the statements that read each level
+            walk = WalkClient()
+            p.client.execute_query = walk.execute_query
         await getattr(p, method)(*args, _ALL_METADATA_FILTERS)
-        query = _queries(p)[0]
+        query = "\n".join(walk.queries) if method == "_get_virtual_ids_for_connector" else _queries(p)[0]
         for label in (
             ":Departments)",
             ":Categories)",

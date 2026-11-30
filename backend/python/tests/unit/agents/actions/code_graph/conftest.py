@@ -148,10 +148,12 @@ class FakeGraphProvider:
                                       sort_field=None, transaction=None, *,
                                       raise_on_error=False, after_key=None,
                                       return_fields=None) -> list[dict]:
-        if collection != BLOCKS:
+        if collection not in (BLOCKS, RECORDS):
             return []
-        rows = sorted((d for d in self.blocks.values()
-                       if all(d.get(k) == v for k, v in (filters or {}).items())),
+        source = self.blocks if collection == BLOCKS else self.records
+        rows = sorted((d for d in source.values()
+                       if all(d.get(k) == v for k, v in (filters or {}).items())
+                       and (after_key is None or d["_key"] > after_key)),
                       key=lambda d: d["_key"])
         return rows[skip:skip + limit]
 

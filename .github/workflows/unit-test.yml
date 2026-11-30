@@ -29,6 +29,9 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
+      - 'deployment/neo4j/**'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'

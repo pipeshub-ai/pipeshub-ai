@@ -1,0 +1,267 @@
+"""The memory budget of the graph store, derived from the container it runs in.
+
+A pure function (no I/O): the container's memory limit and the operator's overrides in, the JVM and page-cache sizes
+out, or a ``BudgetError`` that says why the container cannot run the store. Sizes are whole MiB.
+
+    R = N(L, cpus) + 10% of L       native memory (a sum of capped terms, below), and 10% of the container left free
+    D = clamp(5% of L, 64Mi, 512Mi) direct memory (MaxDirectMemorySize)
+    A = L - R - D
+    H = min(A / 2, 31Gi)            heap, initial = max
+    P = A - H                       page cache
+    T = 30% of H                    pool of all transactions' memory
+
+``deployment/neo4j/memory-entrypoint.sh`` implements the same arithmetic in POSIX sh for the container (the image has no
+Python); ``tests/unit/services/graph_db/store_memory/test_wrapper_parity.py`` fails when the two drift apart.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+MIB = 1
+GIB = 1024 * MIB
+
+# What the JVM holds outside the heap, page cache and direct memory (QA-N1a-27: it was one number, 800 MiB, measured on one 32-CPU
+# host, where JVM memory outside the heap grew from 410 to 491 to 603 MiB at 4, 32 and 96 CPUs). It is now a sum of stated maxima,
+# each held by a JVM flag the wrapper sets, so that it cannot grow with the CPU count or with time:
+#   JVM_BASE         120  symbols, shared libraries, the JVM's own tables, NMT-free "other"
+#   CODE_CACHE       192  -XX:ReservedCodeCacheSize (the JVM default is 240; the store used about 70 after hours of suites)
+#   METASPACE        256  -XX:MaxMetaspaceSize (about 110 in use)
+#   GC               5 % of L: G1's remembered sets and card tables are about 10 % of the heap, and the heap is at most 40 % of L
+#   THREADS          4 per GC, concurrent GC and JIT compiler thread, each capped by a flag (GC 8, concurrent GC a quarter of
+#                    that, compiler 4) so a 128-CPU node costs what an 8-CPU one does
+# Then FREE_PERCENT of L stays unused (the anonymous-memory gate is 90 % of L), as before.
+JVM_BASE = 120 * MIB
+CODE_CACHE = 192 * MIB
+METASPACE = 256 * MIB
+GC_PERCENT_OF_LIMIT = 5
+THREAD_NATIVE = 4 * MIB
+GC_THREADS_MAX = 8
+COMPILER_THREADS_MAX = 4
+FREE_PERCENT = 10
+# HEAP FLOOR. The live set of the store (parsed and planned statements, one entry per distinct statement text; no 5.26 setting bounds it)
+# may fill at most 75 % of the heap: G1's time stays under the 5 % gate up to there and climbs steeply above (measured at 3977 MiB:
+# live/heap 52 % -> 1.1 % GC, 76-78 % -> 2.5-4.0 %). So heap >= live / 0.75, and the transaction pool is memory the store may be using
+# at that moment too: heap >= live / 0.75 + pool. The rule has no margin of its own (deployment/neo4j/ci/heap_rule.py, integer arithmetic).
+# The live set that matters is what PRODUCT code sends. Each nightly step records the texts product code sent during it, and the nightly
+# replays them on a fresh store at the smallest size and judges the MAXIMUM live set of the rounds: for each step and for all of them
+# together (deployment/neo4j/ci/lmin-sequence.sh, phase measure). A store that ran the suites holds their own test-only texts as well
+# (199 MiB for the production texts against 689 MiB for all of them), which the floor does not have to hold. The text set stays closed only
+# while no value is written into statement text (common/query_shape.py, tests/support/query_vocabulary.py).
+# TRANSACTION POOL is a POLICY, not a derivation: 30 % of the heap, a per-transaction cap of half of it, so two statements at the cap
+# can run side by side and a heavier one is refused (MemoryLimitExceeded) instead of ending the JVM. What the pool buys is checked, not
+# derived: the same nightly runs the pool-saturating load on the store that product texts alone have aged and gates 0 organic Full GCs.
+DIRECT_PERCENT = 5
+DIRECT_MIN = 64 * MIB
+DIRECT_MAX = 512 * MIB
+HEAP_PERCENT_OF_AVAILABLE = 50
+HEAP_CEILING = 31 * GIB  # above this the JVM loses compressed object pointers
+HEAP_FLOOR = 1280 * MIB
+TX_POOL_PERCENT_OF_HEAP = 30
+PAGE_CACHE_FLOOR = 64 * MIB
+TX_CAP_DIVISOR = 2  # one statement may take at most this share of the pool: a heavy one is refused, the store keeps running
+DEFAULT_MEMORY_SHARE_PERCENT = 25  # of the host, when the container has no limit and this is not Kubernetes
+
+# A Neo4j size: at most 12 digits and an optional unit: k, m, g or t in either case, optionally followed by iB or B, or B alone.
+# The same pattern as SIZE_PATTERN in deployment/neo4j/memory-entrypoint.sh and the Helm chart's neo4jSizePattern.
+SIZE_PATTERN = r"^[0-9]{1,12}([kKmMgGtT]([iI]?[bB])?|[bB])?$"
+SHARE_PATTERN = r"^([01]|[01]?\.[0-9]+|[01]\.[0-9]+)$"
+_SIZE = re.compile(SIZE_PATTERN)
+_SHARE = re.compile(SHARE_PATTERN)
+_UNIT_BYTES = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+
+
+class BudgetError(ValueError):
+    """The store cannot be given a safe memory budget in this container."""
+
+
+@dataclass(frozen=True)
+class ContainerMemory:
+    """What the probe found. ``limit_bytes`` is None when the container is unlimited."""
+
+    limit_bytes: int | None
+    source: str
+    kubernetes: bool = False
+    host_bytes: int | None = None
+    determined: bool = True  # False: the cgroup cannot be read, so a limit may exist (fail closed)
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """Sizes the operator set, in MiB (None = derive)."""
+
+    heap_initial: int | None = None
+    heap_max: int | None = None
+    page_cache: int | None = None
+    direct: int | None = None
+    tx_pool: int | None = None
+    tx_cap: int | None = None
+    # JVM flags the operator set that the wrapper otherwise caps: the reserve is computed from theirs.
+    gc_threads: int | None = None
+    conc_gc_threads: int | None = None
+    compiler_threads: int | None = None
+    code_cache: int | None = None
+    metaspace: int | None = None
+
+
+@dataclass(frozen=True)
+class Budget:
+    """All sizes in MiB. ``limit`` is the L the budget was derived from."""
+
+    limit: int
+    reserve: int
+    direct: int
+    heap_initial: int
+    heap_max: int
+    page_cache: int
+    tx_pool: int
+    tx_cap: int
+    warnings: tuple[str, ...] = field(default=())
+    cpus: int = 1
+
+
+def parse_size_mib(text: str) -> int:
+    """A Neo4j size ("2G", "1536m", "512M", plain bytes) in whole MiB, rounded down; BudgetError if unreadable or < 1 MiB."""
+    if not _SIZE.fullmatch(text or ""):
+        raise BudgetError(f"cannot read the memory size {text!r}: use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)")
+    digits = text.rstrip("bB").rstrip("iI")
+    unit = digits[-1].lower() if digits[-1:].isalpha() else ""
+    mib = int(digits.rstrip("kKmMgGtT")) * _UNIT_BYTES[unit] // (1024**2)
+    if mib < 1:
+        raise BudgetError(f"the memory size {text!r} is below 1 MiB")
+    return mib
+
+
+def parse_share_percent(text: str) -> int:
+    """NEO4J_MEMORY_SHARE ("0.25") as a whole percent, half up; BudgetError unless it is above 0 and at most 1."""
+    percent = int(float(text) * 100 + 0.5) if _SHARE.fullmatch(text or "") else 0
+    if not 1 <= percent <= 100:
+        raise BudgetError(f"NEO4J_MEMORY_SHARE must be above 0 and at most 1, got {text!r}")
+    return percent
+
+
+def jvm_threads(cpus: int, overrides: Overrides = Overrides()) -> tuple[int, int, int]:
+    """(parallel GC, concurrent GC, JIT compiler) threads on ``cpus`` CPUs: the wrapper's caps, or the operator's own flags."""
+    capped = max(1, min(cpus, GC_THREADS_MAX))
+    parallel = overrides.gc_threads or capped
+    concurrent = overrides.conc_gc_threads or max(1, capped // 4)  # a quarter of the capped count, whatever the operator set for GC
+    return parallel, concurrent, overrides.compiler_threads or max(2, min(cpus, COMPILER_THREADS_MAX))
+
+
+def jvm_flags(cpus: int, overrides: Overrides = Overrides()) -> tuple[str, ...]:
+    """The JVM flags that hold the native reserve to its stated maxima, in the order the wrapper adds them (an operator's own
+    flag for the same setting is kept instead)."""
+    parallel, concurrent, compiler = jvm_threads(cpus, overrides)
+    flags = (
+        (overrides.code_cache, f"-XX:ReservedCodeCacheSize={CODE_CACHE}m"),
+        (overrides.metaspace, f"-XX:MaxMetaspaceSize={METASPACE}m"),
+        (overrides.gc_threads, f"-XX:ParallelGCThreads={parallel}"),
+        (overrides.conc_gc_threads, f"-XX:ConcGCThreads={concurrent}"),
+        (overrides.compiler_threads, f"-XX:CICompilerCount={compiler}"),
+    )
+    return tuple(flag for operator, flag in flags if operator is None)
+
+
+def native_memory(limit: int, cpus: int, overrides: Overrides = Overrides()) -> int:
+    """MiB the JVM may hold outside heap, page cache and direct memory, on ``cpus`` CPUs in a container of ``limit`` MiB."""
+    code = overrides.code_cache if overrides.code_cache is not None else CODE_CACHE
+    meta = overrides.metaspace if overrides.metaspace is not None else METASPACE
+    return JVM_BASE + code + meta + limit * GC_PERCENT_OF_LIMIT // 100 + THREAD_NATIVE * sum(jvm_threads(cpus, overrides))
+
+
+def _reserve(limit: int, cpus: int, overrides: Overrides = Overrides()) -> int:
+    return native_memory(limit, cpus, overrides) + limit * FREE_PERCENT // 100
+
+
+def _direct(limit: int) -> int:
+    return min(DIRECT_MAX, max(DIRECT_MIN, limit * DIRECT_PERCENT // 100))
+
+
+def _tx_pool(heap_max: int) -> int:
+    return heap_max * TX_POOL_PERCENT_OF_HEAP // 100
+
+
+def smallest_limit(cpus: int = GC_THREADS_MAX, overrides: Overrides = Overrides()) -> int:
+    """L_min in MiB on ``cpus`` CPUs: the smallest container limit whose derived heap is at least HEAP_FLOOR. From GC_THREADS_MAX
+    CPUs up the thread caps hold it constant, so the default is the worst case, the one a chart can check without knowing the node."""
+    limit = HEAP_FLOOR
+    while _derive_default(limit, cpus, overrides)[0] < HEAP_FLOOR:
+        limit += 1
+    return limit
+
+
+def _derive_default(limit: int, cpus: int, overrides: Overrides = Overrides()) -> tuple[int, int, int, int]:
+    reserve, direct = _reserve(limit, cpus, overrides), _direct(limit)
+    available = limit - reserve - direct
+    heap = min(available * HEAP_PERCENT_OF_AVAILABLE // 100, HEAP_CEILING)
+    return heap, available - heap, reserve, direct
+
+
+def effective_limit_mib(memory: ContainerMemory, share_percent: int = DEFAULT_MEMORY_SHARE_PERCENT) -> int:
+    """L in MiB: the container's limit, or for an unlimited one outside Kubernetes a share of the host."""
+    if not memory.determined:
+        raise BudgetError(
+            f"cannot tell this container's memory limit ({memory.source}): set the heap and page cache sizes yourself"
+        )
+    if memory.limit_bytes is not None:
+        return memory.limit_bytes // (1024**2)
+    if memory.kubernetes:
+        raise BudgetError(
+            "the Neo4j pod has no memory limit: set resources.limits.memory (the store sizes its heap and page cache "
+            "from it, and an unbounded pod is killed by the node under pressure)"
+        )
+    if memory.host_bytes is None:
+        raise BudgetError("the container has no memory limit and the host memory is unknown: set a memory limit")
+    if not 1 <= share_percent <= 100:
+        raise BudgetError(f"NEO4J_MEMORY_SHARE must be between 0 and 1, got {share_percent / 100}")
+    return memory.host_bytes // (1024**2) * share_percent // 100
+
+
+def derive(
+    memory: ContainerMemory,
+    overrides: Overrides = Overrides(),
+    *,
+    share_percent: int = DEFAULT_MEMORY_SHARE_PERCENT,
+    cpus: int = GC_THREADS_MAX,
+) -> Budget:
+    """The budget for ``memory``, keeping what the operator set and deriving the rest from what remains."""
+    if not memory.determined and overrides.heap_max is not None and overrides.page_cache is not None and memory.host_bytes:
+        memory = ContainerMemory(memory.host_bytes, memory.source, memory.kubernetes, memory.host_bytes)  # both sizes given: no limit needed
+    limit = effective_limit_mib(memory, share_percent)
+    l_min = smallest_limit(cpus, overrides)
+    if limit < l_min:
+        raise BudgetError(
+            f"{limit} MiB is too small for Neo4j: it needs at least {l_min} MiB so that the heap is {HEAP_FLOOR} MiB or more "
+            f"after {_reserve(limit, cpus, overrides)} MiB for native memory and {_direct(limit)} MiB for direct memory. Raise the container's "
+            "memory limit."
+        )
+    reserve = _reserve(limit, cpus, overrides)
+    direct = overrides.direct if overrides.direct is not None else _direct(limit)
+    available = limit - reserve - direct
+    warnings: list[str] = []
+
+    if overrides.heap_max is not None and overrides.page_cache is not None:
+        heap, cache = overrides.heap_max, overrides.page_cache
+    elif overrides.heap_max is not None:
+        heap, cache = overrides.heap_max, available - overrides.heap_max
+    elif overrides.page_cache is not None:
+        heap, cache = min(available - overrides.page_cache, HEAP_CEILING), overrides.page_cache
+    else:
+        heap = min(available * HEAP_PERCENT_OF_AVAILABLE // 100, HEAP_CEILING)
+        cache = available - heap
+    if heap < HEAP_FLOOR:
+        raise BudgetError(f"the heap would be {heap} MiB, below the {HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit")
+    if cache < PAGE_CACHE_FLOOR:
+        raise BudgetError(f"the page cache would be {cache} MiB, below {PAGE_CACHE_FLOOR} MiB: lower the heap or raise the memory limit")
+    if heap + cache + reserve + direct > limit:
+        warnings.append(
+            f"heap {heap} + page cache {cache} + native {reserve} + direct {direct} MiB exceed the {limit} MiB limit: "
+            "the container can be killed for memory"
+        )
+    heap_initial = overrides.heap_initial if overrides.heap_initial is not None else heap
+    if heap_initial > heap:
+        raise BudgetError(f"the initial heap ({heap_initial} MiB) is above the maximum heap ({heap} MiB)")
+    tx_pool = overrides.tx_pool if overrides.tx_pool is not None else _tx_pool(heap)
+    tx_cap = overrides.tx_cap if overrides.tx_cap is not None else tx_pool // TX_CAP_DIVISOR
+    return Budget(limit, reserve, direct, heap_initial, heap, cache, tx_pool, tx_cap, tuple(warnings), cpus)

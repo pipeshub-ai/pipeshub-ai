@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 ORG = "org-1"
 CREATOR_ID = "creator-user-id"
@@ -91,13 +92,13 @@ class TestRetrievalCountsTheLinkedAccount:
 
     async def test_neo4j_query_iterates_the_principals_of_that_connector(self) -> None:
         provider = _neo4j()
-        provider.client.execute_query = AsyncMock(return_value=[{"pairs": [["v1", "r1"]]}])
+        walk = WalkClient([["v1", "r1"]])
+        provider.client.execute_query = walk.execute_query
 
         result = await provider._get_virtual_ids_for_connector(CREATOR_ID, ORG, "jira-1", None)
 
         assert result == {"v1": "r1"}
-        provider.client.execute_query.assert_awaited_once()
-        query = provider.client.execute_query.await_args.args[0]
+        query = walk.queries[0]  # the statement that finds the seeds reads the principals
         assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
         assert query.count("{userId: $userId}") == 1

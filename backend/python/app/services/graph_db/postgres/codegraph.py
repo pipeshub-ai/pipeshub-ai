@@ -10,13 +10,16 @@ import json
 import logging
 import re
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
+from app.services.graph_db.common.chunk_budget import POSTGRES_BYTES_PER_KEY, chunk_keys, postgres_budget_bytes
+from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
@@ -667,6 +670,19 @@ class CodeGraphMixin(PgBase):
                                              commit_sha=cf.get("commitSha") or None)
         return out
 
+    _uncounted_chunk: ClassVar[int | None] = None  # a test sets it to cut the list small
+
+    async def _uncounted_chunk_size(self) -> int:
+        """Keys of the unreadable-caller list one statement carries: the per-operation memory (``work_mem``) over the measured cost of a key."""
+        if self._uncounted_chunk is not None:
+            return self._uncounted_chunk
+        try:
+            work_mem = await self._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
+        except Exception as e:  # noqa: BLE001 - not readable: the fallback chunk is exact too, only less tuned
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_uncounted_chunk_size")
+            work_mem = None
+        return chunk_keys(postgres_budget_bytes(work_mem), POSTGRES_BYTES_PER_KEY)
+
     async def find_uncalled_blocks(self, org_id: str, connector_id: str, record_ids: list[str], kinds: list[str], relations: list[str],
                                    limit: int, after_key: str | None = None, uncounted_caller_records: list[str] | None = None,
                                    transaction: str | None = None, *, raise_on_error: bool = False) -> tuple[list[dict[str, Any]], str | None]:
@@ -674,24 +690,50 @@ class CodeGraphMixin(PgBase):
         if not record_ids:
             return [], None
         try:
-            # The caller's record: a block's recordId, or the record itself for a link that starts at one.
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.doc FROM graph.nodes b
-                WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
-                  AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
-                  AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
-                  AND NOT EXISTS (SELECT 1 FROM graph.edges e
-                    WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
-                      AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[])
-                      AND NOT coalesce(CASE WHEN e.from_coll = 'blocks' THEN (SELECT c.doc->>'recordId' FROM graph.nodes c
-                            WHERE c.org_id = $1 AND c.coll = 'blocks' AND c.id = e.from_id) ELSE e.from_id END, '') = ANY($9::text[]))
-                ORDER BY b.id COLLATE "C" LIMIT $10""", org, org_id, connector_id, kinds, record_ids, after_key, _LINK_COLLS, relations,
-                                                      uncounted_caller_records or [], limit), transaction)
+            if not uncounted_caller_records:
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.doc FROM graph.nodes b
+                    WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
+                      AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
+                      AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges e
+                        WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                          AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[]))
+                    ORDER BY b.id COLLATE "C" LIMIT $9""", org, org_id, connector_id, kinds, record_ids, after_key, _LINK_COLLS, relations, limit), transaction)
+                page = [_arango(_doc(r["doc"]), _BLOCKS) for r in rows]
+                return page, (page[-1]["_key"] if len(page) == limit else None)
+
+            # The list of callers that do not count is as large as the connector: counted chunk by chunk (common/uncalled_scan.py).
+            async def read_candidates(cursor: str | None, n: int) -> list[Candidate]:
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.id, b.doc,
+                    (SELECT count(*) FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                        AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[])) AS callers
+                    FROM graph.nodes b
+                    WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
+                      AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
+                      AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
+                    ORDER BY b.id COLLATE "C" LIMIT $9""", org, org_id, connector_id, kinds, record_ids, cursor, _LINK_COLLS, relations, n), transaction)
+                return [Candidate(r["id"], _arango(_doc(r["doc"]), _BLOCKS), int(r["callers"])) for r in rows]
+
+            async def count_callers(keys: Sequence[str], chunk: Sequence[str]) -> dict[str, int]:
+                # The caller's record: a block's recordId, or the record itself for a link that starts at one.
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.id,
+                    (SELECT count(*) FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                        AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($4::text[])
+                        AND coalesce(CASE WHEN e.from_coll = 'blocks' THEN (SELECT c.doc->>'recordId' FROM graph.nodes c
+                              WHERE c.org_id = $1 AND c.coll = 'blocks' AND c.id = e.from_id) ELSE e.from_id END, '') = ANY($5::text[])) AS n
+                    FROM graph.nodes b WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.id = ANY($2::text[])""", org, list(keys), _LINK_COLLS, relations, list(chunk)), transaction)
+                return {r["id"]: int(r["n"]) for r in rows}
+
+            page = await find_uncalled(
+                read_candidates, count_callers, uncounted_caller_records, limit=limit, after=after_key, chunk=await self._uncounted_chunk_size(),
+            )
         except Exception as e:
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="find_uncalled_blocks")
             return [], None
-        page = [_arango(_doc(r["doc"]), _BLOCKS) for r in rows]
         return page, (page[-1]["_key"] if len(page) == limit else None)
 
     # ---- blocks --------------------------------------------------------------------------------------------------

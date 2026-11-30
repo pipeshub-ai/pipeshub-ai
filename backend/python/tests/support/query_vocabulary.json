@@ -1,0 +1,1903 @@
+{
+ "../../modules/named_entities/graph_ops.py": {
+  "named_entity_neo4j_indexes": [
+   "label",
+   "rel"
+  ]
+ },
+ "entity_index_queries.py": {
+  "build_entity_index_candidate_aql": [
+   "collection",
+   "due",
+   "excluded"
+  ],
+  "build_entity_index_candidate_cypher": [
+   "due",
+   "excluded",
+   "label"
+  ],
+  "build_entity_index_source_page_aql": [
+   "newline.join(filters)",
+   "projection",
+   "spec.collection"
+  ],
+  "build_entity_index_source_page_cypher": [
+   "' AND '.join(predicates)",
+   "label",
+   "projection"
+  ]
+ },
+ "neo4j/kh_scope.py": {
+  "": [
+   "_NOT_NUMBER.format(p='n.createdAtTimestamp')",
+   "_NOT_NUMBER.format(p='n.updatedAtTimestamp')"
+  ],
+  "by_id": [
+   "imports",
+   "key",
+   "labels",
+   "v"
+  ],
+  "by_ids": [
+   "by_id(v, labels, key)",
+   "ids",
+   "key"
+  ],
+  "write": [
+   "label"
+  ]
+ },
+ "neo4j/neo4j_provider.py": {
+  "": [
+   "cypher_searchable_record('rec', 'completed')"
+  ],
+  "_build_time_range_conditions": [
+   "record_var"
+  ],
+  "_collect_connector_taxonomy_targets": [
+   "label",
+   "rel"
+  ],
+  "_copy_relationships_of_type": [
+   "rel_type"
+  ],
+  "_count_connector_blocks_and_stage_states": [
+   "label"
+  ],
+  "_count_duplicate_sync_point_keys": [
+   "label"
+  ],
+  "_cypher_hub_origin": [
+   "v"
+  ],
+  "_cypher_kh_edge_order": [
+   "ord_",
+   "v"
+  ],
+  "_cypher_kh_has_children": [
+   "'NOT coalesce(' + container + ', false)' if exact else 'true'",
+   "_cypher_read_by_app('kh_ch')",
+   "child_test",
+   "declared",
+   "filed",
+   "held('kh_bc')",
+   "hidden('kh_ch', v)",
+   "hide_arm",
+   "holds",
+   "in_scope",
+   "inherits",
+   "reached",
+   "rule",
+   "stub('kh_ch')",
+   "stub_arm",
+   "stub_kept",
+   "v"
+  ],
+  "_cypher_kh_held": [
+   "_cypher_read_by_app('kh_bg')",
+   "container",
+   "stub('kh_bg')",
+   "v"
+  ],
+  "_cypher_kh_node_state": [
+   "folders",
+   "holds",
+   "label",
+   "v"
+  ],
+  "_cypher_kh_tree_state": [
+   "_cypher_kh_edge_order('khNode')",
+   "v"
+  ],
+  "_cypher_read_by_app": [
+   "v"
+  ],
+  "_cypher_type_nodes_by_id": [
+   "i",
+   "label",
+   "rid"
+  ],
+  "_delete_all_edges_for_nodes": [
+   "label",
+   "rel_pattern",
+   "self._kh_after_edge_delete(rel_pattern, 'r', 'n', 'o', count_as='deleted_count')"
+  ],
+  "_delete_blocks_where": [
+   "condition",
+   "label"
+  ],
+  "_delete_connector_with_its_delete_handles": [
+   "app_label"
+  ],
+  "_delete_nodes_by_connector_id": [
+   "label"
+  ],
+  "_delete_nodes_by_keys": [
+   "label"
+  ],
+  "_delete_records_with_their_types": [
+   "candidates",
+   "lead",
+   "same_id"
+  ],
+  "_delete_stage_states_by_connector_id": [
+   "label"
+  ],
+  "_delete_type_docs_matching_record_keys": [
+   "label"
+  ],
+  "_delete_unlinked_taxonomy_nodes": [
+   "label",
+   "rel"
+  ],
+  "_endpoint_lookup": [
+   "alias",
+   "coalesced",
+   "i",
+   "label",
+   "parameter",
+   "seeks"
+  ],
+  "_enrich_created_by_user": [
+   "user_label"
+  ],
+  "_entity_candidate_match": [
+   "branches",
+   "entity_match",
+   "ids",
+   "pattern",
+   "relationship",
+   "self._ENTITY_ORG_SCOPE[entity_type]",
+   "self._candidate_arrow(entity_type)",
+   "types"
+  ],
+  "_entity_candidate_records_cypher": [
+   "projection",
+   "self._entity_candidate_match(entity_type)",
+   "self._entity_candidate_order"
+  ],
+  "_entity_node_match": [
+   "branches",
+   "label",
+   "labels[0]"
+  ],
+  "_external_grant_exists_cypher": [
+   "app_var",
+   "principal_var"
+  ],
+  "_fetch_existing_file_names_in_parent": [
+   "cypher_live_record('rec')"
+  ],
+  "_generate_business_key_constraints": [
+   "collection_to_label(CollectionNames.SYNC_POINTS.value)"
+  ],
+  "_generate_performance_indexes": [
+   "', '.join((f'n.{p}' for p in props))",
+   "collection_to_label(CollectionNames.ORGS.value)",
+   "digest",
+   "label",
+   "label.lower()",
+   "mapping_label",
+   "mapping_label.lower()",
+   "spec.scope_field",
+   "spec.scope_field.lower()",
+   "taxonomy_label",
+   "taxonomy_label.lower()",
+   "versions_label",
+   "versions_label.lower()"
+  ],
+  "_generate_required_field_constraints": [
+   "constraint_name",
+   "field",
+   "label"
+  ],
+  "_get_app_permission_role_cypher": [
+   "node_var",
+   "role_priority_map",
+   "user_var"
+  ],
+  "_get_documents_by_ids": [
+   "label"
+  ],
+  "_get_kb_virtual_ids": [
+   "' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'",
+   "'pair.virtualId AS virtualId, pair.recordId AS recordId' + _DATED_PAIR_COLUMNS if with_dates else 'collect([pair.virtualId, pair.recordId]) AS pairs'",
+   "_DATED_PAIR_FIELDS if with_dates else ''",
+   "_kb_edge_role_ok('kbp')",
+   "cypher_searchable_record('r')",
+   "kb_filter_clause",
+   "live_record",
+   "metadata_filter_clause",
+   "self._user_anchor('userDoc')",
+   "time_range_filter_clause"
+  ],
+  "_get_kb_virtual_ids_for_kb": [
+   "cypher_live_record('r')",
+   "cypher_searchable_record('r')"
+  ],
+  "_get_knowledge_hub_access_v3": [
+   "_cypher_grant_edge('grantee', 'kh_ge')",
+   "self._kh_gate_cypher()"
+  ],
+  "_get_record_group_permission_role_cypher": [
+   "_kb_edge_role_ok('p1')",
+   "node_var",
+   "role_priority_map",
+   "user_var"
+  ],
+  "_get_record_permission_role_cypher": [
+   "_kb_edge_role_ok('p1')",
+   "node_var",
+   "role_priority_map",
+   "user_var"
+  ],
+  "_get_taxonomy_entities_for_record_via_edge": [
+   "record_label",
+   "rel_type"
+  ],
+  "_get_virtual_ids_for_connector": [
+   "carried",
+   "cypher_live_record('r')",
+   "cypher_searchable_record('r')",
+   "matches",
+   "metadata_filter_clause",
+   "self._kh_gate_cypher(org='$orgId')",
+   "self._user_anchor('u')",
+   "time_range_filter_clause"
+  ],
+  "_initialize_departments": [
+   "dept_label"
+  ],
+  "_kb_best_role_rows": [
+   "filters"
+  ],
+  "_kh_after_edge_delete": [
+   "', '.join(node_vars)",
+   "count_as",
+   "refresh",
+   "rel_var"
+  ],
+  "_kh_gate_cypher": [
+   "_kb_edge_role_ok('gateRel')",
+   "keep",
+   "org"
+  ],
+  "_kh_held_stub": [
+   "_cypher_kh_held(v, lambda r: f'AND NOT {self._kh_placeholder(r, state=state)}', 'true')",
+   "self._kh_placeholder(r, state=state)",
+   "self._kh_placeholder(v, state=state)",
+   "v"
+  ],
+  "_kh_inherits": [
+   "child",
+   "probe"
+  ],
+  "_kh_refresh_ends": [
+   "_cypher_kh_tree_state('khEnd')",
+   "_cypher_kh_tree_state('n')"
+  ],
+  "_kh_split_admitted_by_hop": [
+   "self._kh_v3_check_hop('kh_x', 'start', 'kh_e', grant_once=probe)",
+   "self._kh_v3_reached('start', self._kh_v3_check_hop('kh_c', 'kh_p', 'kh_h', grant_once=probe), 'r', child='kh_c', parent='kh_p', rel='kh_h', hops=49)"
+  ],
+  "_kh_split_children_cypher": [
+   "_cypher_by_ids('kh_p', 'App|RecordGroup|Record', '$ids')",
+   "hint",
+   "read",
+   "self._kh_v3_hidden_above('kh_c', 'a')",
+   "self._kh_v3_in_hidden_group('kh_c', 'g')",
+   "stubs"
+  ],
+  "_kh_split_held": [
+   "_cypher_by_ids('node', 'RecordGroup', '$ids')",
+   "held",
+   "v"
+  ],
+  "_kh_split_listed": [
+   "_cypher_by_ids('kh_p', 'App|RecordGroup|Record', '[$start_id]')"
+  ],
+  "_kh_split_opens": [
+   "_cypher_by_ids('start', 'Record|RecordGroup', '$ids')",
+   "reach"
+  ],
+  "_kh_split_plain_records": [
+   "_cypher_by_ids('n', 'Record', '$ids')",
+   "folder"
+  ],
+  "_kh_split_window": [
+   "_cypher_by_id('kh_c', 'Record|RecordGroup', 'kh_wid')",
+   "_cypher_by_ids('start', 'App|RecordGroup|Record', '[$start_id]')",
+   "order",
+   "self._kh_v3_hidden_above('kh_c', 'a')",
+   "self._kh_v3_in_hidden_group('kh_c', 'g')"
+  ],
+  "_kh_stamp_unstamped_children_order": [
+   "_cypher_kh_child_ord('n')"
+  ],
+  "_kh_v2_keyset_cypher": [
+   "edge_cmp",
+   "node_var",
+   "param",
+   "value_cmp"
+  ],
+  "_kh_v2_sort_cypher": [
+   "id_dir",
+   "node_var",
+   "null_dir",
+   "value_dir",
+   "where"
+  ],
+  "_kh_v3_accessible_rows": [
+   "_cypher_by_id('t', 'Record|RecordGroup', 'kh_key')",
+   "_cypher_grant_edge('kh_g', 'kh_gp')",
+   "below_seed",
+   "from_app('kh_s', 'x')",
+   "from_app('t', 't')",
+   "hierarchy",
+   "in_declared_scope('kh_s', 'x')",
+   "in_declared_scope('t', 't')",
+   "items",
+   "seed('kh_s')",
+   "seed('t')",
+   "self._kh_v3_check_hop('t', 'kh_q', 'kh_e', grant_once=probe)",
+   "self._kh_v3_reached('kh_q', open_hop, 'sq', child='kh_cs', parent='kh_ps', rel='kh_hs', hops=49)",
+   "self._kh_v3_reached('kh_q', self._kh_v3_check_hop('kh_cq', 'kh_pq', 'kh_hq', grant_once=probe), 'q', child='kh_cq', parent='kh_pq', rel='kh_hq', hops=49)",
+   "self._kh_v3_reached('t', open_hop, 's', child='kh_cs', parent='kh_ps', rel='kh_hs')",
+   "self._kh_v3_seed_hop('kh_cs', 'kh_ps', state=False)",
+   "self._kh_v3_seed_hop('t', 'kh_q', state=False)"
+  ],
+  "_kh_v3_app_declared_scope": [
+   "hierarchy",
+   "self._kh_deleted('cb', state=state)",
+   "self._kh_deleted('dg', state=state)",
+   "self._kh_hides('dg', state=state)",
+   "self._kh_hides('pb', state=state)",
+   "self._kh_v3_hidden_above('dg', 'd')",
+   "self._kh_v3_row_from_app('dg', hop=self._kh_v3_granted_hop('kh_oc', 'kh_op', state=state, opens=_CYPHER_APP_OPENS), hierarchy=hierarchy)"
+  ],
+  "_kh_v3_chain_top_candidates": [
+   "self._kh_v3_chain_top_owns('c')"
+  ],
+  "_kh_v3_chain_top_groups": [
+   "_cypher_by_id('c', 'Record|RecordGroup', 'kh_gid')",
+   "only",
+   "self._kh_v3_chain_top_owns('c')"
+  ],
+  "_kh_v3_chain_top_groups_by_probe": [
+   "_cypher_by_id('kh_og0', 'RecordGroup', '$only_group')",
+   "self._kh_v3_chain_top_owns('c')"
+  ],
+  "_kh_v3_chain_top_hidden": [
+   "any_hides",
+   "nodes",
+   "scope",
+   "self._kh_v3_hidden_above('c', 'ct')",
+   "self._kh_v3_in_hidden_group('c', 'cg')"
+  ],
+  "_kh_v3_chain_top_owns": [
+   "v"
+  ],
+  "_kh_v3_check_hop": [
+   "h",
+   "p",
+   "self._kh_v3_granted_hop(c, p, navigation=False, grant_once=grant_once)"
+  ],
+  "_kh_v3_child_rule": [
+   "_cypher_read_by_app(c)",
+   "below_member",
+   "below_member_seeded",
+   "c",
+   "declared_p",
+   "deleted(c, state=state)",
+   "from_app",
+   "hides(p, state=state)",
+   "hop",
+   "member_of_open_app",
+   "opens",
+   "p",
+   "seed",
+   "self._kh_v3_seed_hop(c, p, state=state)",
+   "visible",
+   "walk",
+   "walk_seeded"
+  ],
+  "_kh_v3_connector_grant_scopes": [
+   "self._kh_v3_connector_grants_cypher()"
+  ],
+  "_kh_v3_connector_grants_cypher": [
+   "_cypher_grant_edge('kh_grantee', 'kh_ge')",
+   "granted.format(v='kh_b')",
+   "granted.format(v='kh_g')",
+   "granted.format(v='kh_lg')"
+  ],
+  "_kh_v3_cross_read": [
+   "_cypher_grant_edge('kh_g', 'kh_p')"
+  ],
+  "_kh_v3_cross_read_by_app": [
+   "_cypher_grant_edge('kh_g', 'kh_p')"
+  ],
+  "_kh_v3_declared_scope": [
+   "reached"
+  ],
+  "_kh_v3_frontier": [
+   "_cypher_read_by_app('kh_jv')",
+   "from_app",
+   "hierarchy",
+   "rule",
+   "self._kh_held_stub('kh_fy', state=state)",
+   "self._kh_hides(v, state=state)",
+   "self._kh_placeholder('kh_fs', state=state)",
+   "self._kh_placeholder('kh_jv', state=state)",
+   "self._kh_v3_undecided('kh_fy')",
+   "starts",
+   "v",
+   "walked"
+  ],
+  "_kh_v3_frontiers": [
+   "self._kh_v3_frontier('node', 'kh_rfa', state=state, grant_once=grant_once)",
+   "self._kh_v3_frontier('node', 'kh_rfa', state=state, grant_once=grant_once, held=True)",
+   "walked"
+  ],
+  "_kh_v3_granted_hop": [
+   "child",
+   "hide",
+   "inherits",
+   "opens",
+   "rule",
+   "self._kh_deleted(child, state=state)",
+   "self._kh_hides(parent, state=state)",
+   "self._kh_inherits(child, parent, state=state)"
+  ],
+  "_kh_v3_grants_and_chain_top_groups": [
+   "granted",
+   "only",
+   "self._kh_v3_chain_top_owns('c')",
+   "self._kh_v3_connector_grants_cypher()"
+  ],
+  "_kh_v3_hidden_above": [
+   "from_depth",
+   "hid",
+   "path",
+   "rel",
+   "v"
+  ],
+  "_kh_v3_hidden_elsewhere": [
+   "c",
+   "p",
+   "self._kh_hides('kh_q', state=state)",
+   "self._kh_v3_hidden_above('kh_q', 'q')"
+  ],
+  "_kh_v3_in_hidden_group": [
+   "cls._kh_v3_hidden_above(og, tag, from_depth=0)",
+   "og",
+   "v"
+  ],
+  "_kh_v3_name_first_scope": [
+   "_cypher_by_id('kh_n', 'Record|RecordGroup', 'kh_cid')",
+   "_cypher_read_by_app('kh_n')",
+   "below_declared('kh_n', 'b')",
+   "below_seed('kh_n', 'e')",
+   "deleted('cb', state=state)",
+   "deleted('dg', state=state)",
+   "deleted('kh_n', state=state)",
+   "from_app('dg', 'g')",
+   "from_app('kh_n', 'a')",
+   "hides('dg', state=state)",
+   "hides('pb', state=state)",
+   "hierarchy",
+   "seed('kh_n', 'c')",
+   "self._kh_v3_hidden_above('dg', 'd')"
+  ],
+  "_kh_v3_name_matches": [
+   "cypher_name_key(name)",
+   "self._kh_deleted('kh_c', state=state)"
+  ],
+  "_kh_v3_reach_pattern": [
+   "child",
+   "hierarchy",
+   "hop",
+   "parent",
+   "rel",
+   "top",
+   "v"
+  ],
+  "_kh_v3_reached": [
+   "child",
+   "hop",
+   "parent",
+   "rel"
+  ],
+  "_kh_v3_row_from_app": [
+   "Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)"
+  ],
+  "_kh_v3_seed_hop": [
+   "c",
+   "rule",
+   "self._kh_deleted(c, state=state)",
+   "self._kh_inherits(c, p, state=state)"
+  ],
+  "_kh_v3_undecided": [
+   "decided",
+   "f'AND NOT coalesce(({decided}), false)' if decided else ''",
+   "f'WITH DISTINCT kh_u AS node, app {order} LIMIT $kh_uread RETURN {{id: node.id, sortKey: sortKey, nullRank: nullRank}}' if order else f'WITH DISTINCT kh_u.id AS kh_uid ORDER BY kh_uid LIMIT {self._KH_UNDECIDED_MAX} RETURN kh_uid'",
+   "order",
+   "self._kh_v3_hidden_above(v, 'ku', from_depth=0)",
+   "self._kh_v3_in_hidden_group('kh_u', 'kv')",
+   "self._kh_v3_opens_below_hidden('kh_u', v)",
+   "v"
+  ],
+  "_metadata_filter": [
+   "label",
+   "name_property",
+   "parameter",
+   "relationship"
+  ],
+  "_move_legacy_relation_edges": [
+   "current",
+   "legacy_relationship_type"
+  ],
+  "_move_stub_edges_query": [
+   "identity_columns",
+   "identity_names",
+   "match_pattern",
+   "merge_pattern",
+   "on_match",
+   "order_by",
+   "rank.format('nr')",
+   "rank.format('props')",
+   "rank.format('r')"
+  ],
+  "_node_fields_by_id": [
+   "collection_to_label(collection)",
+   "projection"
+  ],
+  "_permitted_entity_records_cypher": [
+   "self._entity_candidate_match(entity_type)",
+   "self._entity_candidate_order",
+   "walk"
+  ],
+  "_permitted_entity_walk_cypher": [
+   "projection",
+   "record_role"
+  ],
+  "_project_agent_skills": [
+   "agent_has_skill_rel",
+   "agent_label",
+   "skill_label"
+  ],
+  "_project_agents_mcp_servers": [
+   "agent_has_mcp_server_rel",
+   "agent_label",
+   "mcp_server_has_tool_rel",
+   "mcp_server_label",
+   "tool_label"
+  ],
+  "_project_agents_toolsets_and_knowledge": [
+   "agent_has_knowledge_rel",
+   "agent_has_toolset_rel",
+   "agent_label",
+   "knowledge_label",
+   "tool_label",
+   "toolset_has_tool_rel",
+   "toolset_label"
+  ],
+  "_promote_queued_copies": [
+   "_cypher_kh_state_for('n', label, {k for node in nodes for k in node})",
+   "label"
+  ],
+  "_purge_walk_query": [
+   "hint"
+  ],
+  "_record_group_link_cypher": [
+   "group_label",
+   "record_label",
+   "relationship_type"
+  ],
+  "_record_ids_by_type_page": [
+   "hint"
+  ],
+  "_record_linked_entities": [
+   "_cypher_by_id('rec', 'Record', '$record_id')",
+   "fields",
+   "label",
+   "relationship",
+   "self._ENTITY_ORG_SCOPE[entity_type]",
+   "self._candidate_arrow(entity_type)"
+  ],
+  "_remove_duplicate_stage_states": [
+   "label"
+  ],
+  "_remove_duplicate_sync_points": [
+   "label"
+  ],
+  "_replace_edges_to_cypher": [
+   "''.join(creates)",
+   "from_label",
+   "i",
+   "member_union",
+   "relationship_type",
+   "to_label",
+   "to_node_label"
+  ],
+  "_stash_connector_delete_handles": [
+   "label"
+  ],
+  "_sweep_orphan_type_docs_for_org": [
+   "label"
+  ],
+  "_trash_batch_roots": [
+   "batch_hint",
+   "roots_hint"
+  ],
+  "_trash_list_page_query": [
+   "_trash_batch_roots(hinted=hinted)",
+   "batch_hint"
+  ],
+  "_unique_id_constraint": [
+   "label",
+   "name"
+  ],
+  "_upsert_record_with_type": [
+   "statement"
+  ],
+  "_upsert_record_with_type_cypher": [
+   "_CYPHER_RECORD_PROMOTING if promoting else _CYPHER_RECORD_INSERT_ONLY",
+   "_cypher_kh_node_state('n')",
+   "collection_to_label(collection)",
+   "edge_collection_to_relationship(CollectionNames.IS_OF_TYPE.value)",
+   "release",
+   "typed"
+  ],
+  "_user_anchor": [
+   "var"
+  ],
+  "add_taxonomy_aliases": [
+   "label"
+  ],
+  "arm": [
+   "alias",
+   "outgoing",
+   "pattern"
+  ],
+  "backfill_hierarchy": [
+   "_cypher_kh_tree_refresh(rel, 'parent', 'child')",
+   "int(batch_size)",
+   "match",
+   "write"
+  ],
+  "batch_create_edges": [
+   "'RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made' if report else 'RETURN count(r) AS created'",
+   "('WITH edge, from, to, r, isNew' if report else 'WITH from, to, r') if refresh else ''",
+   "f'ON CREATE SET r.{_EDGE_NEW} = true' if report else ''",
+   "f'WITH edge, from, to, r, coalesce(r.{_EDGE_NEW}, false) AS isNew' if report else ''",
+   "from_label",
+   "merge",
+   "refresh",
+   "relationship_type",
+   "to_label"
+  ],
+  "batch_create_entity_relations": [
+   "from_label",
+   "relationship_type",
+   "to_label"
+  ],
+  "batch_delete_edges": [
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')",
+   "to_label"
+  ],
+  "batch_update_connector_status": [
+   "label"
+  ],
+  "batch_update_nodes": [
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "label"
+  ],
+  "batch_update_team_member_roles": [
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "batch_upsert_node_relations": [
+   "'RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made' if report else 'RETURN count(r) AS upserted'",
+   "('WITH edge, from, to, r, isNew' if report else 'WITH from, to, r') if refresh else ''",
+   "endpoints",
+   "f', r.{_EDGE_NEW} = true' if report else ''",
+   "f'REMOVE r.{_EDGE_NEW}' if report else ''",
+   "f'WITH edge, from, to, r, coalesce(r.{_EDGE_NEW}, false) AS isNew' if report else ''",
+   "labels[0]",
+   "labels[1]",
+   "refresh",
+   "rel_type"
+  ],
+  "batch_upsert_nodes": [
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "label"
+  ],
+  "batch_upsert_people": [
+   "label"
+  ],
+  "batch_upsert_records": [
+   "statement"
+  ],
+  "before": [
+   "condition",
+   "undated"
+  ],
+  "below_declared": [
+   "deleted(v, state=state)",
+   "hides(mg, state=state)",
+   "mg",
+   "v"
+  ],
+  "below_seed": [
+   "c",
+   "hides(p, state=state)",
+   "hierarchy",
+   "p",
+   "r",
+   "s",
+   "seed(s, tag + 'x')",
+   "self._kh_v3_seed_hop(c, p, state=state)",
+   "v"
+  ],
+  "check_agent_permission": [
+   "agent_label",
+   "org_label",
+   "permission_rel",
+   "user_label"
+  ],
+  "check_api_toolset_in_use": [
+   "agent_label"
+  ],
+  "check_collection_has_document": [
+   "label"
+  ],
+  "check_connector_in_use": [
+   "agent_has_knowledge_rel",
+   "agent_label",
+   "knowledge_label"
+  ],
+  "check_connector_name_exists": [
+   "exclude_filter",
+   "label",
+   "rel_type"
+  ],
+  "check_connector_name_uniqueness": [
+   "label",
+   "rel_type"
+  ],
+  "check_edge_exists": [
+   "relationship_type"
+  ],
+  "check_mcp_instance_in_use": [
+   "agent_has_mcp_server_rel",
+   "agent_label",
+   "mcp_server_label"
+  ],
+  "check_toolset_instance_in_use": [
+   "agent_has_toolset_rel",
+   "agent_label",
+   "toolset_label"
+  ],
+  "claim_push_record": [
+   "apps",
+   "records"
+  ],
+  "compare_and_set_indexing_status": [
+   "label",
+   "queued_stamp",
+   "run_patch",
+   "run_with"
+  ],
+  "compare_and_set_record_fields": [
+   "_cypher_kh_node_state('n')",
+   "label",
+   "run_patch",
+   "run_with"
+  ],
+  "count_callers": [
+   "callers",
+   "label"
+  ],
+  "count_connector_instances_by_scope": [
+   "label",
+   "where_clause"
+  ],
+  "count_nodes_by_filters": [
+   "' AND '.join(conditions)",
+   "label",
+   "where_clause"
+  ],
+  "count_stale_kh_children_order": [
+   "_cypher_kh_child_ord('n')"
+  ],
+  "count_stale_kh_listing_state": [
+   "folders"
+  ],
+  "create_edges_if_absent": [
+   "'RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made' if report else 'RETURN count(r) AS matched'",
+   "f', r.{_EDGE_NEW} = true' if report else ''",
+   "f'REMOVE r.{_EDGE_NEW}' if report else ''",
+   "f'WITH edge, from, to, r {refresh}' if refresh else ''",
+   "f'WITH edge, r, coalesce(r.{_EDGE_NEW}, false) AS isNew' if report else ''",
+   "from_label",
+   "relationship_type",
+   "to_label"
+  ],
+  "create_node_if_absent": [
+   "_cypher_kh_state_for('n', label, props)",
+   "label"
+  ],
+  "create_organization_if_absent": [
+   "label"
+  ],
+  "create_taxonomy_node_if_absent": [
+   "label"
+  ],
+  "cypher_kh_stamp_all": [
+   "_cypher_kh_node_state('n')",
+   "_cypher_kh_tree_state('n')",
+   "int(batch_size)"
+  ],
+  "delete_agent_template": [
+   "permission_rel",
+   "template_label",
+   "user_label"
+  ],
+  "delete_all_edges_for_node": [
+   "node_label",
+   "relationship_type",
+   "self._kh_refresh_ends(relationship_type)"
+  ],
+  "delete_all_team_permissions": [
+   "permission_rel",
+   "team_label"
+  ],
+  "delete_edge": [
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')",
+   "to_label"
+  ],
+  "delete_edges_between_collections": [
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')",
+   "to_label"
+  ],
+  "delete_edges_by_relationship_types": [
+   "from_label",
+   "rel_type",
+   "self._kh_after_edge_delete(rel_type, 'rel', 'r', 'to', count_as='deleted_count')"
+  ],
+  "delete_edges_by_source_keys": [
+   "' AND '.join(conditions)",
+   "relationship",
+   "self._endpoint_lookup(source_keys, 'source', 'source_ids')",
+   "where_clause"
+  ],
+  "delete_edges_from": [
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')"
+  ],
+  "delete_edges_to": [
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')",
+   "to_label"
+  ],
+  "delete_edges_to_groups": [
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, 'r', 'from', 'to')"
+  ],
+  "delete_edges_touching_nodes": [
+   "label",
+   "relationship"
+  ],
+  "delete_node_if_match": [
+   "' AND '.join(conditions)",
+   "label"
+  ],
+  "delete_nodes": [
+   "label"
+  ],
+  "delete_nodes_and_edges": [
+   "label"
+  ],
+  "delete_parent_child_edge_to_record": [
+   "_cypher_kh_tree_refresh(rel_type, 'parent', 'child')",
+   "rel_type"
+  ],
+  "delete_record_entity_relations": [
+   "rel",
+   "to_label"
+  ],
+  "delete_records_and_relations": [
+   "label",
+   "record_label"
+  ],
+  "delete_team_member_edges": [
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "drop_redundant_group_edges": [
+   "_cypher_kh_tree_refresh('NODE_RELATION|INHERIT_PERMISSIONS', 'child')",
+   "int(batch_size)"
+  ],
+  "ensure_app_membership": [
+   "app_label",
+   "principal_label",
+   "relationship"
+  ],
+  "ensure_nodes": [
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "label"
+  ],
+  "ensure_taxonomy_hierarchy_edge": [
+   "collection_to_label(child_collection)",
+   "collection_to_label(parent_collection)",
+   "relationship"
+  ],
+  "filter_linked_record_ids": [
+   "belongs",
+   "collection_to_label(CollectionNames.RECORDS.value)",
+   "collection_to_label(CollectionNames.RECORD_GROUPS.value)",
+   "relations"
+  ],
+  "find_blocks_by_external_ref_prefix": [
+   "label"
+  ],
+  "find_duplicate_records": [
+   "cypher_live_record('r')"
+  ],
+  "find_folder_by_name_in_parent": [
+   "cypher_live_record('folder')"
+  ],
+  "find_legacy_taxonomy_nodes": [
+   "label",
+   "rel"
+  ],
+  "find_merged_taxonomy_nodes_with_edges": [
+   "label",
+   "rel"
+  ],
+  "find_next_queued_duplicate": [
+   "cypher_live_record('record')"
+  ],
+  "find_organizations": [
+   "label"
+  ],
+  "find_people": [
+   "label",
+   "name",
+   "parts"
+  ],
+  "find_taxonomy_nodes": [
+   "label",
+   "projection"
+  ],
+  "find_team_by_name": [
+   "team_label"
+  ],
+  "find_uncalled_blocks": [
+   "callers",
+   "label",
+   "rel_type",
+   "where"
+  ],
+  "find_users": [
+   "name",
+   "parts"
+  ],
+  "from_app": [
+   "c",
+   "declared_stop",
+   "hierarchy",
+   "hop",
+   "p",
+   "r",
+   "top",
+   "v"
+  ],
+  "get_account_type": [
+   "external_filter"
+  ],
+  "get_address_links_batch": [
+   "cypher_live_record('other')",
+   "slice_"
+  ],
+  "get_agent": [
+   "agent_label",
+   "org_label",
+   "permission_rel"
+  ],
+  "get_agents_by_model_key": [
+   "agent_label",
+   "belongs_to_rel",
+   "org_label",
+   "permission_rel",
+   "user_label"
+  ],
+  "get_agents_by_web_search_provider": [
+   "agent_label",
+   "belongs_to_rel",
+   "org_label",
+   "permission_rel",
+   "user_label"
+  ],
+  "get_all_agent_templates": [
+   "permission_rel",
+   "team_label",
+   "template_label",
+   "user_label"
+  ],
+  "get_all_agents": [
+   "agent_label",
+   "deleted_clause",
+   "org_label",
+   "permission_rel",
+   "search_clause",
+   "user_label"
+  ],
+  "get_all_documents": [
+   "label"
+  ],
+  "get_all_orgs": [
+   "external_filter"
+  ],
+  "get_connector_instances_by_scope_and_user": [
+   "label"
+  ],
+  "get_connector_instances_with_filters": [
+   "label",
+   "where_clause"
+  ],
+  "get_connector_stats": [
+   "collection_to_label(CollectionNames.STAGE_STATES.value)",
+   "linkage"
+  ],
+  "get_document": [
+   "label"
+  ],
+  "get_documents_by_status": [
+   "label"
+  ],
+  "get_documents_paginated": [
+   "label",
+   "neo4j_sort_field",
+   "order_cypher",
+   "return_expr",
+   "where_cypher"
+  ],
+  "get_edge": [
+   "from_label",
+   "relationship_type",
+   "to_label"
+  ],
+  "get_edge_rollup_by_file_prefix": [
+   "code_file_label",
+   "pattern",
+   "record_label"
+  ],
+  "get_edges_by_target_keys": [
+   "' AND '.join(conditions)",
+   "endpoint",
+   "relationship",
+   "self._endpoint_lookup(target_keys, 'target', 'target_ids')",
+   "where_clause"
+  ],
+  "get_edges_from_node": [
+   "label",
+   "rel_type"
+  ],
+  "get_edges_from_node_with_target_name": [
+   "label",
+   "rel_type"
+  ],
+  "get_edges_to_node": [
+   "label",
+   "relationship_type"
+  ],
+  "get_existing_keys": [
+   "label"
+  ],
+  "get_existing_record_keys": [
+   "label"
+  ],
+  "get_file_paths_for_records": [
+   "code_file_label",
+   "record_label"
+  ],
+  "get_filtered_connector_instances": [
+   "label",
+   "org_label",
+   "org_rel",
+   "where_clause"
+  ],
+  "get_folder_children": [
+   "folder_filter",
+   "record_filter",
+   "record_sort_field",
+   "sort_direction"
+  ],
+  "get_gated_apps": [
+   "self._kh_gate_cypher()"
+  ],
+  "get_issue_sites": [
+   "'LIMIT $limit' if limit is not None else ''",
+   "cypher_live_record('r')"
+  ],
+  "get_kb_children": [
+   "folder_filter",
+   "record_filter",
+   "record_sort_field",
+   "sort_direction"
+  ],
+  "get_kb_permissions": [
+   "' OR '.join(conditions)",
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "get_knowledge_hub_access_context_v2": [
+   "self._kh_gate_cypher()"
+  ],
+  "get_knowledge_hub_connector_grants": [
+   "self._kh_v3_connector_grants_cypher()"
+  ],
+  "get_knowledge_hub_connector_page_v3": [
+   "' khFa,' if flatten else ''",
+   "', khFa: khFa' if flatten else ''",
+   "', khProbe' if probing else ''",
+   "'CASE WHEN sentinel OR node IS NULL THEN false ELSE ' + own_from_app() + ' END' if scoped_start and (not flatten) else 'false'",
+   "'OPTIONAL MATCH' if wants_chain_tops or lists_placeholders else 'MATCH'",
+   "'WHERE sentinel OR (' + ' AND '.join(conditions) + ')' if conditions else ''",
+   "'[]' if split else by_probe(self._kh_v3_undecided('app', decided='kh_u IN allNodes', order=undecided_order))",
+   "'\\n                 CASE WHEN item IS NULL THEN false ELSE coalesce(item.fa, false) END AS khFa,' if flatten else ''",
+   "'false' if flatten else f'CASE WHEN built IS NULL OR built.hasChildren THEN false ELSE {has_child('node')} END'",
+   "'false' if flatten else f'CASE WHEN built.hasChildren THEN false ELSE {has_child('kh_node')} END'",
+   "'false' if flatten else held_by_row()",
+   "'false' if flatten else own_from_app()",
+   "'true' if flatten else opened_row()",
+   "_cypher_by_id('start', 'Record|RecordGroup', '$start_id')",
+   "_cypher_hub_type('a')",
+   "_cypher_hub_type('g')",
+   "_cypher_hub_type('p')",
+   "_cypher_read_by_app('ca')",
+   "_cypher_read_by_app('kh_sn')",
+   "_cypher_read_by_app('kh_x')",
+   "by_probe(placeholder_test('node', walked_from_app('node'), listing=True))",
+   "child_rule('ca', 'pa')",
+   "declared_stop",
+   "deleted('cb', state=state)",
+   "deleted('cl', state=state)",
+   "deleted('dg', state=state)",
+   "deleted('mb', state=state)",
+   "deleted('sd', state=state)",
+   "depth",
+   "direct_hop",
+   "enrich",
+   "filter_clause",
+   "has_children('$kh_fa', row=True)",
+   "held_by_row() if not flatten else 'false'",
+   "hides('dg', state=state)",
+   "hides('mg', state=state)",
+   "hides('pb', state=state)",
+   "hides('pc', state=state)",
+   "hierarchy",
+   "hop",
+   "listing",
+   "parent_options",
+   "placed_below_start",
+   "placed_nodes",
+   "placeholder_test('n', walked_from_app('n'), listing=True)",
+   "probe_field",
+   "probe_withs('app')",
+   "probe_withs('app, fromApp, khUndecided')",
+   "probes_of.format('ordered')",
+   "probes_of.format('page')",
+   "probes_of.format('rows')",
+   "reached_stubs('app', f'{self._kh_v3_granted_hop('kh_sn', 'app', state=state, grant_once=probe is not None and listing_by_probe, opens=app_opens)} AND {_cypher_read_by_app('kh_sn')}')",
+   "reached_stubs('start', child_rule('kh_sn', 'start'))",
+   "row",
+   "scope",
+   "self._kh_v2_sort_cypher(sort_field, sort_dir, carry=('sentinel', 'fromApp', 'khUndecided', *probe_carry), where='sentinel OR (' + keyset + ')' if keyset else '', reverse=direction == 'prev', lowered=state)",
+   "self._kh_v3_granted_hop('kh_sn', 'app', state=state, grant_once=probe is not None and listing_by_probe, opens=app_opens)",
+   "self._kh_v3_hidden_above('dg', 'd')",
+   "self._kh_v3_hidden_above('sd', 's')",
+   "self._kh_v3_hidden_above('start', 'a')",
+   "self._kh_v3_hidden_above('start', 'v')",
+   "self._kh_v3_in_hidden_group('sd', 'sm')",
+   "self._kh_v3_in_hidden_group('start', 'g')",
+   "self._kh_v3_in_hidden_group('start', 'vm')",
+   "self._kh_v3_reach_pattern('start', hop=hop, hierarchy=hierarchy, child='ca', parent='pa', rel='kh_ru', top='top')",
+   "self._kh_v3_seed_hop('cc', 'pc', state=state)",
+   "shorter",
+   "slim",
+   "sort",
+   "tail",
+   "undecided",
+   "walk_below"
+  ],
+  "get_knowledge_hub_context_permissions": [
+   "app_permission_call",
+   "context_perm_return",
+   "record_permission_call",
+   "rg_permission_call"
+  ],
+  "get_knowledge_hub_root_nodes_v2": [
+   "_cypher_read_by_app('kh_r')",
+   "children_and_role",
+   "filter_clause",
+   "ids_expr",
+   "permission_role",
+   "row",
+   "sort"
+  ],
+  "get_knowledge_hub_warm_samples": [
+   "hidden"
+  ],
+  "get_message_id_header_by_key": [
+   "label"
+  ],
+  "get_neighbors_by_relationship_types": [
+   "pattern"
+  ],
+  "get_neighbors_for_nodes_by_relationship_types": [
+   "'ORDER BY cursor' if paged else ''",
+   "'cursor, ' if paged else ''",
+   "page",
+   "pattern"
+  ],
+  "get_nodes_by_field_in": [
+   "label",
+   "neo4j_field",
+   "return_expr"
+  ],
+  "get_nodes_by_field_prefix": [
+   "' AND '.join(conditions)",
+   "label",
+   "return_expr"
+  ],
+  "get_nodes_by_filters": [
+   "' AND '.join(filter_conditions)",
+   "label",
+   "return_expr",
+   "where_clause"
+  ],
+  "get_nodes_updated_since": [
+   "' AND '.join(conditions)",
+   "label",
+   "return_expr"
+  ],
+  "get_org_apps": [
+   "where"
+  ],
+  "get_organization_record_reach": [
+   "account_rels",
+   "cypher_live_record('r')",
+   "label",
+   "rel"
+  ],
+  "get_organization_users": [
+   "belongs_to_rel",
+   "cypher_not_a_service_account('u')",
+   "kind_where",
+   "org_label",
+   "search_where",
+   "user_label"
+  ],
+  "get_page_token_db": [
+   "label",
+   "where_clause"
+  ],
+  "get_person_by_email": [
+   "label"
+  ],
+  "get_person_by_source_key": [
+   "label"
+  ],
+  "get_record_by_external_id": [
+   "cypher_record_visibility('r', visibility)"
+  ],
+  "get_record_by_external_revision_id": [
+   "cypher_record_visibility('r', visibility)"
+  ],
+  "get_record_by_path": [
+   "curr_node",
+   "i",
+   "prev_node",
+   "rel_var"
+  ],
+  "get_record_content_revs": [
+   "cypher_record_visibility('r', RecordVisibility.LIVE)",
+   "label"
+  ],
+  "get_record_group_organization": [
+   "collection_to_label(CollectionNames.ORGS.value)",
+   "collection_to_label(CollectionNames.RECORD_GROUPS.value)",
+   "edge_collection_to_relationship(CollectionNames.DEAL_OF.value)",
+   "self._ENTITY_ORG_SCOPE[KnowledgeGraphEntityType.ORGANIZATION.value]"
+  ],
+  "get_record_taxonomy_links": [
+   "record_label",
+   "relationships"
+  ],
+  "get_records_by_parent": [
+   "cypher_record_visibility('record', visibility)"
+  ],
+  "get_records_by_parent_record": [
+   "permission_block",
+   "record_permission_cypher",
+   "status_clause",
+   "user_match",
+   "user_with"
+  ],
+  "get_records_by_record_group": [
+   "record_permission_block",
+   "record_permission_cypher",
+   "rg_permission_block",
+   "rg_permission_cypher",
+   "status_clause",
+   "user_match",
+   "user_with"
+  ],
+  "get_records_by_record_ids": [
+   "_cypher_by_ids('r', 'Record', '$record_ids')",
+   "cypher_record_visibility('r', visibility)"
+  ],
+  "get_records_by_virtual_record_id": [
+   "cypher_holds_vrid('r', '$virtual_record_id')",
+   "cypher_record_visibility('r', visibility)"
+  ],
+  "get_records_by_weburls": [
+   "'true' if include_deleted else cypher_live_record('r')"
+  ],
+  "get_records_linking_to_weburls": [
+   "cypher_live_record('holder')",
+   "cypher_live_record('link')"
+  ],
+  "get_records_pending_duplicate_reconcile": [
+   "cypher_live_record('r')"
+  ],
+  "get_records_with_refresh_intent": [
+   "label"
+  ],
+  "get_related_node_field": [
+   "field_name",
+   "relationship_type",
+   "source_label",
+   "target_label"
+  ],
+  "get_revision_pointers": [
+   "after",
+   "label"
+  ],
+  "get_selection_nodes": [
+   "_cypher_by_ids('r', 'Record', '$exact_record_ids')",
+   "_cypher_by_ids('sg', 'RecordGroup', '$group_ids')",
+   "_cypher_by_ids('sr', 'Record', '$record_ids')",
+   "cypher_live_record('cr')",
+   "cypher_live_record('r')",
+   "cypher_live_record('sr')",
+   "hierarchy"
+  ],
+  "get_stage_states_with_records": [
+   "after",
+   "cypher_record_visibility('r', RecordVisibility.LIVE)",
+   "label",
+   "record_label"
+  ],
+  "get_structure_of_nodes": [
+   "label"
+  ],
+  "get_switch_pointers": [
+   "after",
+   "label"
+  ],
+  "get_sync_point": [
+   "label"
+  ],
+  "get_taxonomy_entity_membership": [
+   "entity_match",
+   "relationship",
+   "self._ENTITY_ORG_SCOPE[ref_type]",
+   "self._candidate_arrow(ref_type)"
+  ],
+  "get_team_owner_removal_info": [
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "get_team_permissions_and_owner_count": [
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "get_team_users": [
+   "cypher_not_a_service_account('member_user')",
+   "member_where",
+   "permission_rel",
+   "search_where",
+   "team_label",
+   "user_label"
+  ],
+  "get_team_with_users": [
+   "cypher_not_a_service_account('member_user')",
+   "member_where",
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "get_template": [
+   "permission_rel",
+   "team_label",
+   "template_label",
+   "user_label"
+  ],
+  "get_unreached_taxonomy_entities": [
+   "entity_match",
+   "relationship"
+  ],
+  "get_user_apps": [
+   "self._kh_gate_cypher(org='gateOrg', carry='gateOrg')"
+  ],
+  "get_user_connector_instances": [
+   "label",
+   "org_label",
+   "org_rel"
+  ],
+  "get_user_team_roles": [
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "get_user_teams": [
+   "cypher_not_a_service_account('member_user')",
+   "extra_where",
+   "member_where",
+   "permission_rel",
+   "search_where",
+   "team_label",
+   "teams_match",
+   "user_label"
+  ],
+  "get_users_by_emails": [
+   "org_filter"
+  ],
+  "get_virtual_record_ids_in_use": [
+   "cypher_holds_vrid('r', 'vrid')",
+   "cypher_record_visibility('r', visibility)"
+  ],
+  "hard_delete_agent": [
+   "agent_label",
+   "has_knowledge_rel",
+   "has_tool_rel",
+   "has_toolset_rel",
+   "knowledge_label",
+   "tool_label",
+   "toolset_label"
+  ],
+  "hard_delete_all_agents": [
+   "agent_label",
+   "has_knowledge_rel",
+   "has_tool_rel",
+   "has_toolset_rel",
+   "knowledge_label",
+   "permission_rel",
+   "tool_label",
+   "toolset_label"
+  ],
+  "has_child": [
+   "v"
+  ],
+  "has_children": [
+   "_cypher_read_by_app(v)",
+   "expr.replace('$declaredScope', 'kh_rowscope')",
+   "hierarchy",
+   "own",
+   "row_from_app",
+   "self._kh_placeholder(v, state=state)",
+   "walked_from_app(v)"
+  ],
+  "has_nodes_by_filters": [
+   "' AND '.join(conditions)",
+   "label",
+   "where_clause"
+  ],
+  "heal_taxonomy_alias_nodes": [
+   "label"
+  ],
+  "held": [
+   "(stub_filed or stub)(var) if exact else ''",
+   "_cypher_read_by_app(var)",
+   "cond",
+   "v",
+   "var"
+  ],
+  "in_declared_scope": [
+   "bg",
+   "cb",
+   "de",
+   "des",
+   "dg",
+   "from_app(dg, tag + 'd')",
+   "h",
+   "hierarchy",
+   "mg",
+   "pb",
+   "v"
+  ],
+  "increment_node_field": [
+   "field",
+   "label"
+  ],
+  "link_record_to_group": [
+   "' + '.join(removed) or '0'",
+   "''.join(parts)",
+   "_cypher_kh_tree_refresh(f'{hierarchy}|{inherits}', 'n')",
+   "belongs_to",
+   "carried",
+   "group_label",
+   "hierarchy",
+   "inherits",
+   "record_label"
+  ],
+  "list_accessible_artifacts": [
+   "sort_dir",
+   "sort_expr"
+  ],
+  "list_sync_points": [
+   "label"
+  ],
+  "list_trashed_records": [
+   "capped"
+  ],
+  "list_user_knowledge_bases": [
+   "permission_filter",
+   "self._kb_best_role_rows()",
+   "self._kb_best_role_rows(search_filter)",
+   "sort_direction",
+   "sort_field"
+  ],
+  "migrate_person_to_user": [
+   "app_rel",
+   "crm_types",
+   "entity_rel",
+   "permission_rel",
+   "person_label",
+   "user_label"
+  ],
+  "move_taxonomy_edges": [
+   "clear_merge",
+   "label",
+   "provenance",
+   "rel"
+  ],
+  "normalize_folder_mime_types": [
+   "_cypher_kh_node_state('r')",
+   "folder_mismatch",
+   "int(batch_size)"
+  ],
+  "organization_exists": [
+   "external_filter"
+  ],
+  "page": [
+   "cypher_live_record('r')",
+   "hint",
+   "projection"
+  ],
+  "placeholder_test": [
+   "by_probe(self._kh_held_stub(v, state=state))",
+   "has_child(v)",
+   "stub",
+   "stub_way(v, reached)",
+   "v"
+  ],
+  "probe": [
+   "g",
+   "p",
+   "v"
+  ],
+  "probe_withs": [
+   "by_probe(stub_way('node', 'kh_row_from_app'))",
+   "folder",
+   "has_child('node')",
+   "node_stub"
+  ],
+  "purge_trash_kept_record_groups": [
+   "empty"
+  ],
+  "purge_trashed_records": [
+   "_cypher_by_id('r', 'Record', 'key')"
+  ],
+  "reached_stubs": [
+   "_cypher_read_by_app('kh_sy')",
+   "hierarchy",
+   "ruled",
+   "self._kh_placeholder('kh_sy', state=state)",
+   "start",
+   "stubs",
+   "walked_from_app('kh_sn')"
+  ],
+  "read_candidates": [
+   "callers",
+   "label",
+   "where"
+  ],
+  "read_children": [
+   "sorted_out"
+  ],
+  "read_nodes": [
+   "sorted_out"
+  ],
+  "reap_stale_external_app_relations": [
+   "app_label",
+   "app_rel",
+   "grant_exists",
+   "person_label"
+  ],
+  "record_purge_failure": [
+   "_cypher_by_id('r', 'Record', 'key')"
+  ],
+  "remove_nodes_by_field": [
+   "field_name",
+   "label"
+  ],
+  "remove_sync_point": [
+   "label"
+  ],
+  "replace_edges_to": [
+   "statement"
+  ],
+  "replace_record_entity_relations": [
+   "''.join(creates)",
+   "from_label",
+   "i",
+   "rel",
+   "to_label"
+  ],
+  "replace_record_permissions": [
+   "_cypher_kh_tree_refresh(edge_collection_to_relationship(CollectionNames.INHERIT_PERMISSIONS.value), 'n')",
+   "collection_to_label(CollectionNames.RECORDS.value)",
+   "collection_to_label(CollectionNames.RECORD_GROUPS.value)",
+   "edge_collection_to_relationship(CollectionNames.INHERIT_PERMISSIONS.value)",
+   "statement"
+  ],
+  "reset_indexing_status_for_connector": [
+   "cypher_record_visibility('n', visibility)",
+   "exclude_clause",
+   "include_clause",
+   "label",
+   "reason_clause",
+   "run_patch",
+   "run_with",
+   "visibility_clause"
+  ],
+  "restore_records": [
+   "_cypher_kh_node_state('r')",
+   "cleared",
+   "cypher_live_record('taken')"
+  ],
+  "retag_push_record": [
+   "records"
+  ],
+  "search_nodes_by_field_terms": [
+   "' AND '.join(conditions)",
+   "_lucene_literal(str(filters['orgId']))",
+   "field_name",
+   "filter_clause",
+   "label",
+   "lucene",
+   "where_clause"
+  ],
+  "seed": [
+   "below_declared(v, tag)",
+   "deleted(v, state=state)",
+   "from_app(v, tag)",
+   "self._kh_v3_hidden_above(v, tag + 's')",
+   "self._kh_v3_in_hidden_group(v, tag + 'm')",
+   "v"
+  ],
+  "soft_delete_records": [
+   "_cypher_by_id('rec', 'Record', 'rid')",
+   "_cypher_kh_node_state('r')",
+   "cypher_live_record('rec')",
+   "cypher_live_record('v')",
+   "root_check"
+  ],
+  "split_link_edges": [
+   "_cypher_kh_tree_refresh(Neo4jRelationshipType.NODE_RELATIONS.value, 'a', 'b')",
+   "int(batch_size)",
+   "link"
+  ],
+  "stage_state_compare_and_set": [
+   "label"
+  ],
+  "stage_state_create": [
+   "label"
+  ],
+  "stage_state_get": [
+   "label"
+  ],
+  "stage_state_org_for_virtual_record": [
+   "label"
+  ],
+  "stage_states_delete_for_virtual_records": [
+   "label"
+  ],
+  "stage_states_delete_unheld_revisions": [
+   "label",
+   "record_label"
+  ],
+  "stage_states_for_revision": [
+   "label"
+  ],
+  "stage_states_stale": [
+   "label"
+  ],
+  "stage_states_unheld_revisions": [
+   "label",
+   "record_label"
+  ],
+  "stamp_external_org_parents": [
+   "label",
+   "relationships"
+  ],
+  "stamp_kh_children_order": [
+   "_cypher_kh_child_ord('n')",
+   "int(batch_size)"
+  ],
+  "store_page_token": [
+   "label"
+  ],
+  "stub_way": [
+   "below",
+   "reached",
+   "self._kh_placeholder('kh_xz', state=state)",
+   "stub",
+   "v"
+  ],
+  "transition_unsupported": [
+   "collection_to_label(CollectionNames.RECORDS.value)",
+   "cypher_live_record('n')",
+   "run_patch",
+   "run_with",
+   "stamp"
+  ],
+  "update_agent_permission": [
+   "agent_label",
+   "permission_rel",
+   "team_label",
+   "user_label"
+  ],
+  "update_agent_template": [
+   "permission_rel",
+   "template_label",
+   "user_label"
+  ],
+  "update_edge": [
+   "from_label",
+   "relationship_type",
+   "stamps",
+   "to_label"
+  ],
+  "update_indexing_status_for_record_ids": [
+   "'SET n += $fields' if fields else ''",
+   "_cypher_kh_state_for('n', label, fields or {})",
+   "label",
+   "run_patch",
+   "run_with"
+  ],
+  "update_node": [
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "label"
+  ],
+  "update_node_fields_if": [
+   "' AND '.join(clauses)",
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "j",
+   "label",
+   "unset_clause"
+  ],
+  "update_node_fields_if_match": [
+   "' AND '.join(conditions)",
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "j",
+   "label",
+   "unset_clause"
+  ],
+  "update_node_if_match": [
+   "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
+   "label"
+  ],
+  "update_nodes_fields_if_match": [
+   "_cypher_kh_state_for('n', label, {k for row in params for k in row['updates']})",
+   "label"
+  ],
+  "update_queued_duplicates_status": [
+   "cypher_live_record('record')"
+  ],
+  "update_record_fields_for_ids": [
+   "_cypher_kh_state_for('n', label, fields)",
+   "label"
+  ],
+  "update_sync_point_if": [
+   "' AND '.join(conditions)",
+   "label",
+   "where"
+  ],
+  "upsert_person_by_email": [
+   "label"
+  ],
+  "upsert_person_by_source_key": [
+   "label"
+  ],
+  "upsert_record_under_parent": [
+   "carried",
+   "collection_to_label(CollectionNames.APPS.value)",
+   "collection_to_label(CollectionNames.RECORDS.value)",
+   "cypher_live_record('parent')",
+   "relationship_type",
+   "statement"
+  ],
+  "upsert_sync_point": [
+   "label"
+  ],
+  "validate_folder_in_kb": [
+   "cypher_record_visibility('folder', visibility)"
+  ],
+  "window": [
+   "_cypher_by_id('kh_c', 'Record|RecordGroup', 'kh_wid')",
+   "_cypher_kh_child_ord('kh_u')",
+   "hint",
+   "name",
+   "self._kh_v3_hidden_above('kh_c', 'a')",
+   "self._kh_v3_in_hidden_group('kh_c', 'g')"
+  ],
+  "write_attempt_start": [
+   "_cypher_kh_state_for('n', collection_to_label(collection), updates)",
+   "collection_to_label(collection)",
+   "run_patch",
+   "run_with"
+  ]
+ },
+ "neo4j/permission_stamps.py": {
+  "": [
+   "by_ids('a', 'Record|RecordGroup', '$ids')",
+   "by_ids('n', 'Record|RecordGroup|App', '$ids')"
+  ]
+ },
+ "vector_membership_queries.py": {
+  "build_page_records_for_vector_membership_backfill_aql": [
+   "after_key_clause"
+  ],
+  "build_page_records_for_vector_membership_backfill_cypher": [
+   "after_key_clause"
+  ]
+ }
+}

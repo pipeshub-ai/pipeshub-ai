@@ -97,7 +97,8 @@ KWARGS = {"get_stage_states_with_records": {"limit": 10}, "get_record_content_re
 def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
     from app.services.graph_db.postgres.codegraph import CodeGraphMixin
     public = {n for n, f in vars(CodeGraphMixin).items() if not n.startswith("__") and callable(f)}
-    assert public - {"ensure_pipeline_schema", "_pointer_page", "_sweep_orgs", "_sweep", "_raise_failed"} == {c[0] for c in CALLS}
+    assert public - {"ensure_pipeline_schema", "_pointer_page", "_sweep_orgs", "_sweep", "_raise_failed",
+                       "_uncounted_chunk_size"}  # takes no org: it reads the server's own setting == {c[0] for c in CALLS}
 
 
 @pytest.mark.parametrize(("name", "args"), CALLS, ids=[c[0] for c in CALLS])
@@ -225,6 +226,77 @@ async def test_uncalled_blocks_are_found_in_the_database_scoped_paged_and_withou
     assert [b["_key"] for b in rest] == ["target"] and end is None
     assert await p.find_uncalled_blocks(org, "c1", [], kinds, calls, 10) == ([], None)
     assert await p.find_uncalled_blocks(_other(org), "c1", ["ra", "rb"], kinds, ["OVERRIDES"], 10) == ([], None)
+
+
+async def test_a_list_of_unreadable_callers_is_counted_in_chunks_with_the_answer_of_one_list(pg_db, monkeypatch) -> None:
+    p = bound(pg_db)
+    org = p.org
+    fn = {"orgId": org, "connectorId": "c1", "kind": "function"}
+    await p.batch_upsert_nodes([{"_key": r, "orgId": org, "connectorId": "c1"} for r in ("ra", "rb")], "records")
+    await p.batch_upsert_nodes([{"_key": "caller", "recordId": "ra", **fn}, {"_key": "target", "recordId": "rb", **fn},
+                                {"_key": "helper", "recordId": "rb", **fn}], "blocks")
+    await p.batch_upsert_node_relations([edge("caller", "target", "CALLS"), edge("target", "helper", "CALLS"),
+                                         edge("rb", "caller", "CALLS", fc="records")])
+    kinds, calls = ["function"], ["CALLS"]
+    want = {}
+    for listed in (["ra"], ["rb"], ["ra", "rb"], ["x"]):
+        page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10, uncounted_caller_records=listed)
+        want[tuple(listed)] = [b["_key"] for b in page]
+    assert len(want[("ra", "rb")]) > len(want[("x",)])
+    for chunk in (1, 2):
+        monkeypatch.setattr(p._p, "_uncounted_chunk", chunk, raising=False)
+        for listed, expected in want.items():
+            page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10, uncounted_caller_records=list(listed))
+            assert [b["_key"] for b in page] == expected, (chunk, listed)
+    monkeypatch.undo()
+    junk = [f"unreadable-{i}" for i in range(300_000)]
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["rb"], kinds, calls, 10, uncounted_caller_records=[*junk, "ra"])
+    assert [b["_key"] for b in page] == ["target"]  # the one real unreadable caller counts among 300,000 keys
+
+
+async def test_the_chunk_is_derived_from_the_servers_work_mem(pg_db) -> None:
+    """QA-N1a-38: the derivation runs (every other chunk test overrides it): work_mem over the measured 80 bytes per key."""
+    from app.services.graph_db.common.chunk_budget import postgres_budget_bytes
+
+    p = bound(pg_db)
+    work_mem = await p._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
+    assert await p._uncounted_chunk_size() == max(1000, postgres_budget_bytes(work_mem) // 80), work_mem
+
+
+async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(pg_db, monkeypatch) -> None:
+    """QA-N1a-29 on PostgreSQL: what the database RECEIVES. 5,000 listed keys, chunk 700: no statement holds a longer array."""
+    p = bound(pg_db)
+    org = p.org
+    fn = {"orgId": org, "connectorId": "c1", "kind": "function"}
+    await p.batch_upsert_nodes([{"_key": r, "orgId": org, "connectorId": "c1"} for r in ("ra", "rb")], "records")
+    await p.batch_upsert_nodes([{"_key": "caller", "recordId": "ra", **fn}, {"_key": "target", "recordId": "rb", **fn}], "blocks")
+    await p.batch_upsert_node_relations([edge("caller", "target", "CALLS")])
+    listed = [f"unreadable-{i}" for i in range(5000)] + ["ra"]
+    whole, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], ["function"], ["CALLS"], 10, uncounted_caller_records=listed)
+    assert [b["_key"] for b in whole] == ["caller", "target"]  # ra unreadable: target's only caller does not count
+    monkeypatch.setattr(p._p, "_uncounted_chunk", 700, raising=False)
+    sent: list[int] = []
+    original = p._p._q
+
+    class Recording:
+        def __init__(self, tx) -> None:
+            self.tx = tx
+
+        def __getattr__(self, name):
+            attr = getattr(self.tx, name)
+            if name not in ("fetch", "fetchval", "fetchrow", "execute"):
+                return attr
+
+            async def call(sql, *args, **kwargs):
+                sent.append(max([len(a) for a in args if isinstance(a, (list, tuple))] or [0]))
+                return await attr(sql, *args, **kwargs)
+            return call
+
+    monkeypatch.setattr(p._p, "_q", lambda fn_, *a, **k: original(lambda tx: fn_(Recording(tx)), *a, **k))
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], ["function"], ["CALLS"], 10, uncounted_caller_records=listed)
+    assert [b["_key"] for b in page] == [b["_key"] for b in whole]
+    assert max(sent) <= 700, f"a statement carried {max(sent)} keys, the chunk is 700"
+    assert sum(1 for n in sent if n >= 699) >= 7, sent
 
 
 def _other(org: str) -> str:

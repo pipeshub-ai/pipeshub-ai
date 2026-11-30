@@ -33,6 +33,7 @@ from app.services.graph_db.common.record_visibility import (
     matches_visibility,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 ARANGO_LIVE = "{v}.isDeleted != true"
 NEO4J_LIVE = "({v}.isDeleted IS NULL OR {v}.isDeleted = false)"
@@ -200,12 +201,17 @@ class TestPermissionMap:
 
     async def test_neo4j_connector_map_filters_every_path(self) -> None:
         provider = _neo4j()
+        walk = WalkClient()
+        provider.client.execute_query = walk.execute_query
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
-        (query,) = _neo4j_queries(provider)
-        paths = query.count("RETURN collect([r.virtualRecordId, r.id]) AS pairs")
-        assert paths == 1
-        assert query.count(cypher_searchable_record("r")) == paths
-        assert query.count(f"AND {cypher_live_record('r')}") == paths
+        # The walk reads the seeds and then each level with the same match, for the results without children and for those with.
+        for query in walk.queries[1:]:
+            if "UNWIND $ids" not in query:
+                continue
+            paths = query.count("WHEN d = 0 AND (") + query.count("WHEN d > 0 THEN")
+            assert paths == 2
+            assert query.count(cypher_searchable_record("r")) == paths
+            assert query.count(f"AND {cypher_live_record('r')}") == paths
 
     async def test_neo4j_kb_map_filters_every_path(self) -> None:
         provider = _neo4j()

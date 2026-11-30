@@ -1545,6 +1545,9 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-}
+      # ArangoDB sizes its caches and reports its memory from the HOST's RAM, whatever the container limit is; the app derives its
+      # per-statement budgets from what the server reports. Tell it the container's own limit (the one set below).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=${ARANGO_MEMORY_LIMIT:-4G}
     volumes:
       - arango_data:/var/lib/arangodb3
     networks:
@@ -1584,12 +1587,17 @@ services:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
-      - NEO4J_dbms_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-1G}
-      - NEO4J_dbms_memory_heap_max__size=${NEO4J_HEAP_MAX:-2G}
+      # Heap, page cache, direct memory and transaction memory are derived from the container's memory limit by
+      # ../neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-}
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
       - NEO4J_dbms_cypher_min__replan__interval=${NEO4J_MIN_REPLAN_INTERVAL:-30m}
-      - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-1G}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-}
+    entrypoint: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    command: ["neo4j"]
     volumes:
+      - ../neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
       - neo4j_data:/data
       - neo4j_logs:/logs
     networks:
@@ -1599,7 +1607,7 @@ services:
         limits:
           pids: 4096
           cpus: '4'
-          # 2G heap + 1G page cache still needs JVM/native headroom.
+          # The heap and page cache are derived from this (at least 3977M).
           memory: ${NEO4J_MEMORY_LIMIT:-4G}
         reservations:
           cpus: '2'

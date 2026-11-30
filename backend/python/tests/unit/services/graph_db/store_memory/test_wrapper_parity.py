@@ -1,0 +1,433 @@
+"""T2/T3: the container entrypoint wrapper (POSIX sh) derives exactly what the typed budget does, from the same cgroup files."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from app.services.graph_db.common.store_memory import budget as b
+from app.services.graph_db.common.store_memory.budget import (
+    BudgetError,
+    ContainerMemory,
+    Overrides,
+    derive,
+)
+from app.services.graph_db.common.store_memory.container import probe
+
+WRAPPER = next(p for p in Path(__file__).resolve().parents if (p / "deployment/neo4j/memory-entrypoint.sh").exists()) / "deployment/neo4j/memory-entrypoint.sh"
+MIB = 1024 * 1024
+
+
+def run_wrapper(root: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    full = {"PATH": os.environ["PATH"], "PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1", "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_MEMINFO": str(root / "meminfo"),
+            "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"), "PIPESHUB_NPROC": "8"}
+    full.update(env or {})
+    return subprocess.run(["/bin/sh", str(WRAPPER)], env=full, capture_output=True, text=True, check=False)
+
+
+def settings_of(proc: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in proc.stdout.splitlines())
+
+
+def write(root: Path, files: dict[str, str]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    (root / "meminfo").write_text("MemTotal:       33554432 kB\n", encoding="utf-8")
+    if not (root / "proc_cgroup").exists():
+        (root / "proc_cgroup").write_text("0::/\n", encoding="utf-8")  # a private cgroup namespace: the container's group is the mount's root
+    return root
+
+
+def reference(root: Path, overrides: Overrides = Overrides(), env: dict[str, str] | None = None) -> b.Budget:
+    return derive(probe(root, env or {}, root / "meminfo", root / "proc_cgroup"), overrides)
+
+
+def test_the_wrapper_is_executable_and_posix_clean() -> None:
+    assert os.access(WRAPPER, os.X_OK)
+    assert subprocess.run(["/bin/sh", "-n", str(WRAPPER)], check=False).returncode == 0
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.integers(min_value=256, max_value=512 * 1024), st.integers(min_value=0, max_value=MIB - 1))
+def test_same_budget_as_the_typed_module_for_any_limit(tmp_path_factory: pytest.TempPathFactory, limit: int, slack: int) -> None:
+    root = write(tmp_path_factory.mktemp("cg"), {"memory.max": str(limit * MIB + slack)})
+    proc = run_wrapper(root)
+    try:
+        want = reference(root)
+    except BudgetError as err:
+        assert proc.returncode == 1 and str(b.smallest_limit()) in proc.stderr and "too small" in str(err)
+        return
+    got = settings_of(proc)
+    assert proc.returncode == 0, proc.stderr
+    assert (int(got["limit"]), int(got["reserve"]), int(got["direct"]), int(got["heap_initial"]), int(got["heap_max"]), int(got["page_cache"]), int(got["tx_pool"])) == (
+        want.limit, want.reserve, want.direct, want.heap_initial, want.heap_max, want.page_cache, want.tx_pool)
+    assert got["l_min"] == str(b.smallest_limit())
+
+
+OVERRIDE_CASES = [
+    ({"NEO4J_server_memory_heap_max__size": "1800M"}, Overrides(heap_max=1800)),
+    ({"NEO4J_dbms_memory_heap_max__size": "1750m"}, Overrides(heap_max=1750)),
+    ({"NEO4J_server_memory_pagecache_size": "300m"}, Overrides(page_cache=300)),
+    ({"NEO4J_server_memory_heap_max__size": "1800m", "NEO4J_server_memory_pagecache_size": "200m"}, Overrides(heap_max=1800, page_cache=200)),
+    ({"NEO4J_server_memory_heap_initial__size": "512m"}, Overrides(heap_initial=512)),
+    ({"NEO4J_server_jvm_additional": "-XX:MaxDirectMemorySize=256m"}, Overrides(direct=256)),
+    ({"NEO4J_server_jvm_additional": "-XX:MaxDirectMemorySize=128m"}, Overrides(direct=128)),
+    ({"NEO4J_server_memory_heap_max__size": ""}, Overrides()),
+]
+
+
+@pytest.mark.parametrize(("env", "overrides"), OVERRIDE_CASES)
+@pytest.mark.parametrize("limit", [6144, 6144, 8192])
+def test_overrides_match_the_typed_module(tmp_path: Path, env: dict[str, str], overrides: Overrides, limit: int) -> None:
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    proc = run_wrapper(root, env)
+    want = reference(root, overrides)
+    got = settings_of(proc)
+    assert proc.returncode == 0, proc.stderr
+    assert (int(got["heap_initial"]), int(got["heap_max"]), int(got["page_cache"]), int(got["direct"])) == (want.heap_initial, want.heap_max, want.page_cache, want.direct)
+
+
+def test_an_operator_java_option_is_kept_and_the_derived_one_added(tmp_path: Path) -> None:
+    got = settings_of(run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"NEO4J_server_jvm_additional": "-Dfoo=bar"}))
+    assert got["jvm_flags"] == "-XX:MaxDirectMemorySize=307m -XX:+ExitOnOutOfMemoryError " + " ".join(b.jvm_flags(8))
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"NEO4J_server_memory_heap_max__size": "5900m"}, "page cache would be"),
+        ({"NEO4J_server_memory_heap_max__size": "lots"}, "cannot read the memory size"),
+        ({"NEO4J_server_memory_heap_initial__size": "4g"}, "initial heap"),
+    ],
+)
+def test_bad_overrides_stop_the_container_with_the_reason(tmp_path: Path, env: dict[str, str], message: str) -> None:
+    proc = run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), env)
+    assert proc.returncode == 1 and message in proc.stderr and not proc.stdout
+
+
+# T3 for the wrapper: every probe case the typed module has.
+def test_v1_limit_and_hierarchical_limit(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory/memory.limit_in_bytes": "9223372036854771712", "memory/memory.stat": f"cache 0\nhierarchical_memory_limit {6144 * MIB}\n"})
+    assert settings_of(run_wrapper(root))["limit"] == "6144" == str(reference(root).limit)
+    root2 = write(tmp_path / "b", {"memory/memory.limit_in_bytes": str(6144 * MIB)})
+    assert settings_of(run_wrapper(root2))["limit"] == "6144"
+
+
+def test_unlimited_uses_a_share_of_the_host_and_says_so(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": "max"})
+    proc = run_wrapper(root)
+    assert settings_of(proc)["limit"] == "8192" == str(reference(root).limit)  # 25% of 32 GiB
+    assert "using 25% of the host" in proc.stderr
+    assert settings_of(run_wrapper(root, {"NEO4J_MEMORY_SHARE": "0.5"}))["limit"] == "16384"
+    bad = run_wrapper(root, {"NEO4J_MEMORY_SHARE": "2"})
+    assert bad.returncode == 1 and "NEO4J_MEMORY_SHARE" in bad.stderr
+
+
+def test_unlimited_on_kubernetes_refuses_to_start(tmp_path: Path) -> None:
+    proc = run_wrapper(write(tmp_path, {"memory.max": "max"}), {"KUBERNETES_SERVICE_HOST": "10.0.0.1"})
+    assert proc.returncode == 1 and "no memory limit" in proc.stderr and not proc.stdout
+
+
+def test_a_limit_on_kubernetes_is_used(tmp_path: Path) -> None:
+    got = settings_of(run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"KUBERNETES_SERVICE_HOST": "10.0.0.1"}))
+    assert got["limit"] == "6144"
+
+
+def test_without_the_dry_run_the_stock_entrypoint_gets_the_settings(tmp_path: Path) -> None:
+    fake = tmp_path / "startup"
+    fake.mkdir()
+    # A copy of the wrapper that execs a stand-in for /startup/docker-entrypoint.sh and shows what it receives.
+    stub = fake / "docker-entrypoint.sh"
+    stub.write_text("#!/bin/sh\nenv | grep -E '^(NEO4J_|JAVA_OPTS)' | sort\necho \"jvm=$NEO4J_server_jvm_additional\"\necho \"args=$*\"\n", encoding="utf-8")
+    stub.chmod(0o755)
+    copy = tmp_path / "memory-entrypoint.sh"
+    copy.write_text(WRAPPER.read_text(encoding="utf-8").replace("/startup/docker-entrypoint.sh", str(stub)), encoding="utf-8")
+    root = write(tmp_path / "cg", {"memory.max": str(6144 * MIB)})
+    env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "NEO4J_dbms_memory_heap_max__size": "1750m", "NEO4J_AUTH": "neo4j/x"}
+    out = subprocess.run(["/bin/sh", str(copy), "neo4j"], env=env, capture_output=True, text=True, check=True).stdout
+    assert "NEO4J_server_memory_heap_max__size=1750m" in out
+    assert "NEO4J_dbms_memory_heap_max__size" not in out  # the Neo4j 4 name never reaches the image next to the 5 name
+    assert "NEO4J_server_memory_pagecache_size=2542m" in out  # 6144 - R - D - 1750 (the operator's heap stays)
+    assert "NEO4J_dbms_memory_transaction_total_max=525m" in out
+    assert "JAVA_OPTS" not in out.replace("jvm=", "")  # JAVA_OPTS would replace Neo4j's own JVM options, heap included
+    assert "NEO4J_server_jvm_additional=-XX:MaxDirectMemorySize=307m" in out and "server.jvm.additional=-XX:+ExitOnOutOfMemoryError" in out
+    assert "NEO4J_AUTH=neo4j/x" in out and "args=neo4j" in out
+
+
+# ---- the same container seen through a host cgroup namespace, an operator's transaction settings, and absurd inputs ----------
+def overrides_from(env: dict[str, str]) -> Overrides:
+    """What the wrapper reads from the environment, for the typed reference."""
+    def size(*names: str) -> int | None:
+        for name in names:
+            if env.get(name):
+                return b.parse_size_mib(env[name])
+        return None
+
+    direct = code = meta = par = conc = comp = None
+    for token in env.get("NEO4J_server_jvm_additional", "").split():
+        value = token.split("=", 1)[1] if "=" in token else ""
+        if token.startswith("-XX:MaxDirectMemorySize="):
+            direct = b.parse_size_mib(value)
+        elif token.startswith("-XX:ReservedCodeCacheSize="):
+            code = b.parse_size_mib(value)
+        elif token.startswith("-XX:MaxMetaspaceSize="):
+            meta = b.parse_size_mib(value)
+        elif token.startswith("-XX:ParallelGCThreads="):
+            par = int(value)
+        elif token.startswith("-XX:ConcGCThreads="):
+            conc = int(value)
+        elif token.startswith("-XX:CICompilerCount="):
+            comp = int(value)
+    return Overrides(
+        gc_threads=par, conc_gc_threads=conc, compiler_threads=comp, code_cache=code, metaspace=meta,
+        heap_initial=size("NEO4J_server_memory_heap_initial__size", "NEO4J_dbms_memory_heap_initial__size"),
+        heap_max=size("NEO4J_server_memory_heap_max__size", "NEO4J_dbms_memory_heap_max__size"),
+        page_cache=size("NEO4J_server_memory_pagecache_size", "NEO4J_dbms_memory_pagecache_size"),
+        direct=direct,
+        tx_pool=size("NEO4J_dbms_memory_transaction_total_max"),
+        tx_cap=size("NEO4J_db_memory_transaction_max"),
+    )
+
+
+def assert_same(root: Path, env: dict[str, str], note: str) -> None:
+    """The wrapper and the typed reference either both refuse or both derive the same sizes."""
+    proc = run_wrapper(root, env)
+    try:
+        share = b.parse_share_percent(env["NEO4J_MEMORY_SHARE"]) if env.get("NEO4J_MEMORY_SHARE") else b.DEFAULT_MEMORY_SHARE_PERCENT
+        want = derive(probe(root, env, root / "meminfo", root / "proc_cgroup"), overrides_from(env), share_percent=share)
+    except BudgetError:
+        assert proc.returncode == 1 and not proc.stdout, f"{note}: the wrapper accepted what the reference refuses: {proc.stdout!r}"
+        return
+    assert proc.returncode == 0, f"{note}: the wrapper refused what the reference derives: {proc.stderr!r}"
+    got = settings_of(proc)
+    assert (int(got["limit"]), int(got["reserve"]), int(got["direct"]), int(got["heap_initial"]), int(got["heap_max"]), int(got["page_cache"]),
+            int(got["tx_pool"]), int(got["tx_cap"])) == (want.limit, want.reserve, want.direct, want.heap_initial, want.heap_max,
+                                                            want.page_cache, want.tx_pool, want.tx_cap), note
+
+
+def test_a_host_cgroup_namespace_gives_the_same_limit_as_a_private_one(tmp_path: Path) -> None:
+    host = write(tmp_path / "h", {"cgroup.controllers": "memory\n", "system.slice/docker-x.scope/memory.max": str(6144 * MIB), "proc_cgroup": "0::/system.slice/docker-x.scope\n"})
+    private = write(tmp_path / "p", {"memory.max": str(6144 * MIB)})
+    assert settings_of(run_wrapper(host)) == settings_of(run_wrapper(private))
+    assert settings_of(run_wrapper(host))["limit"] == "6144"
+
+
+def test_a_host_cgroup_namespace_with_an_unreadable_group_refuses_unless_both_sizes_are_given(tmp_path: Path) -> None:
+    root = write(tmp_path, {"cgroup.controllers": "memory\n", "proc_cgroup": "0::/system.slice/docker-x.scope\n"})
+    proc = run_wrapper(root)
+    assert proc.returncode == 1 and "cannot tell this container's memory limit" in proc.stderr and not proc.stdout
+    sized = {"NEO4J_server_memory_heap_max__size": "1750m", "NEO4J_server_memory_pagecache_size": "1g"}
+    assert run_wrapper(root, sized).returncode == 0
+    assert_same(root, sized, "both sizes, limit unknown")
+    assert_same(root, {}, "limit unknown")
+
+
+def test_the_operators_transaction_pool_and_cap_are_kept_and_the_default_cap_is_derived(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    default = settings_of(run_wrapper(root))
+    assert int(default["tx_cap"]) == int(default["tx_pool"]) // b.TX_CAP_DIVISOR
+    kept = settings_of(run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": "300m"}))
+    assert kept["tx_pool"] == "300" and kept["tx_cap"] == str(300 // b.TX_CAP_DIVISOR)
+    both = settings_of(run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": "300m", "NEO4J_db_memory_transaction_max": "50m"}))
+    assert (both["tx_pool"], both["tx_cap"]) == ("300", "50")
+
+
+ABSURD_SIZES = ["18014398509481985g", "99999999999999999999", "9223372036854775807", "1000000000000t", "2GiB", "2gb", "1536MiB", "2GB", "1e3", "0.5g",
+                "-1g", "", " 2g", "2g ", "2 g", "0", "1", "1023", "1k", "2t", "010g", "2gi", "2kk", "3e9", "0x10", "٣g", "2G\n"]
+ABSURD_SHARES = ["0.25", "1", "0", "0.5abc", "inf", "nan", "1.5", ".5", "0.015", "1e-1", "-0.2", "", " 0.5", "0.", "1.0", "01"]
+ABSURD_LIMITS = [str(6144 * MIB), "max", str(2**62), str(2**62 - 1), str(2**63), "9223372036854771712", "99999999999999999999999", "garbage", "-1", "", "0", str(10**30)]
+
+
+@pytest.mark.parametrize("limit", ABSURD_LIMITS)
+def test_absurd_cgroup_limits_agree(tmp_path: Path, limit: str) -> None:
+    assert_same(write(tmp_path, {"memory.max": limit}), {}, f"memory.max={limit!r}")
+    assert_same(write(tmp_path / "v1", {"memory/memory.limit_in_bytes": limit, "memory/memory.stat": f"hierarchical_memory_limit {limit}\n"}), {}, f"v1 {limit!r}")
+
+
+@pytest.mark.parametrize("size", ABSURD_SIZES)
+@pytest.mark.parametrize("name", ["NEO4J_server_memory_heap_max__size", "NEO4J_server_memory_pagecache_size", "NEO4J_server_memory_heap_initial__size",
+                                  "NEO4J_dbms_memory_transaction_total_max", "NEO4J_db_memory_transaction_max"])
+def test_absurd_sizes_agree(tmp_path: Path, name: str, size: str) -> None:
+    assert_same(write(tmp_path, {"memory.max": str(8192 * MIB)}), {name: size}, f"{name}={size!r}")
+
+
+@pytest.mark.parametrize("share", ABSURD_SHARES)
+def test_absurd_shares_agree(tmp_path: Path, share: str) -> None:
+    assert_same(write(tmp_path, {"memory.max": "max"}), {"NEO4J_MEMORY_SHARE": share}, f"share {share!r}")
+
+
+def test_a_seeded_fuzz_of_everything_at_once_agrees(tmp_path: Path) -> None:
+    import random
+
+    rnd = random.Random(20261127)
+    sizes = ["512m", "1g", "2g", "2GiB", "768M", "1536m", "3g", "4096", "64m", "100k", *ABSURD_SIZES]
+    names = ["NEO4J_server_memory_heap_max__size", "NEO4J_dbms_memory_heap_max__size", "NEO4J_server_memory_pagecache_size",
+             "NEO4J_server_memory_heap_initial__size", "NEO4J_dbms_memory_transaction_total_max", "NEO4J_db_memory_transaction_max"]
+    for i in range(250):
+        root = tmp_path / f"c{i}"
+        files = {"memory.max": rnd.choice([str(rnd.choice([1024, 2048, 6144, 6144, 8192, 65536]) * MIB), *ABSURD_LIMITS])}
+        env = {name: rnd.choice(sizes) for name in rnd.sample(names, rnd.randint(0, 3))}
+        if rnd.random() < 0.3:
+            env["NEO4J_server_jvm_additional"] = f"-XX:MaxDirectMemorySize={rnd.choice(sizes)} -Dx=y"
+        if rnd.random() < 0.3:
+            env["NEO4J_MEMORY_SHARE"] = rnd.choice(ABSURD_SHARES)
+        if rnd.random() < 0.2:
+            env["KUBERNETES_SERVICE_HOST"] = "10.0.0.1"
+        assert_same(write(root, files), env, f"case {i}: {files} {env}")
+
+
+def test_a_group_that_does_not_resolve_fails_closed_in_both(tmp_path: Path) -> None:
+    root = write(tmp_path, {"cgroup.controllers": "memory\n", "system.slice/memory.max": "max", "proc_cgroup": "0::/system.slice/nope.scope\n"})
+    proc = run_wrapper(root)
+    assert proc.returncode == 1 and "cannot tell this container's memory limit" in proc.stderr and "25% of the host" not in proc.stderr
+    assert_same(root, {}, "unresolved leaf")
+
+
+def test_the_smaller_of_two_finite_limits_wins_in_the_wrapper_too(tmp_path: Path) -> None:
+    """Unequal limits, both finite and above the smallest size: v2 host namespace leaf 6g / parent 5g, and v1 either way round."""
+    host = write(tmp_path / "h", {"cgroup.controllers": "memory\n", "a/b/memory.max": str(6000 * MIB), "a/memory.max": str(5000 * MIB), "proc_cgroup": "0::/a/b\n"})
+    assert settings_of(run_wrapper(host))["limit"] == "5000"
+    assert_same(host, {}, "v2 host chain")
+    for limit, hier, want in ((6000, 5000, "5000"), (5000, 6000, "5000")):
+        v1 = write(tmp_path / f"v1-{limit}", {"memory/memory.limit_in_bytes": str(limit * MIB), "memory/memory.stat": f"hierarchical_memory_limit {hier * MIB}\n"})
+        assert settings_of(run_wrapper(v1))["limit"] == want
+        assert_same(v1, {}, f"v1 {limit}/{hier}")
+
+
+def test_cgroup_v1_with_the_hosts_hierarchy_visible_reads_the_containers_own_group(tmp_path: Path) -> None:
+    """The mount root is the host's (no limit); the container is /docker/abc below it. Sizing from the host would be QA-N1a-19."""
+    root = write(tmp_path, {"memory/memory.limit_in_bytes": str(2**63 - 4096), "memory/docker/abc/memory.limit_in_bytes": str(5000 * MIB),
+                            "proc_cgroup": "12:memory:/docker/abc\n3:cpu:/docker/abc\n"})
+    assert settings_of(run_wrapper(root))["limit"] == "5000"
+    assert_same(root, {}, "v1 host hierarchy")
+
+
+def test_java_opts_is_refused_because_it_replaces_neo4js_own_jvm_options(tmp_path: Path) -> None:
+    """JAVA_OPTS makes Neo4j's bootloader drop -Xms, -Xmx and the server.jvm.additional defaults: the derived heap never reaches the JVM."""
+    proc = run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"JAVA_OPTS": "-Dfoo=bar"})
+    assert proc.returncode == 1 and "JAVA_OPTS" in proc.stderr and "NEO4J_server_jvm_additional" in proc.stderr and not proc.stdout
+
+
+def test_an_operators_jvm_flags_come_first_and_ours_are_added_one_setting_each(tmp_path: Path) -> None:
+    got = settings_of(run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"NEO4J_server_jvm_additional": "-XX:+ExitOnOutOfMemoryError"}))
+    assert got["jvm_flags"] == "-XX:MaxDirectMemorySize=307m " + " ".join(b.jvm_flags(8))  # theirs already has the exit flag: not added twice
+
+
+def cpu_root(tmp_path: Path, cpu_max: str | None, memory: int = 8192) -> Path:
+    files = {"memory.max": str(memory * MIB)}
+    if cpu_max is not None:
+        files["cpu.max"] = cpu_max + "\n"
+    return write(tmp_path, files)
+
+
+@pytest.mark.parametrize("nproc", [1, 2, 4, 8, 16, 32, 96, 128])
+@pytest.mark.parametrize("cpu_max", [None, "max 100000", "50000 100000", "100000 100000", "250000 100000", "300000 100000", "1600000 100000", "12800000 100000"])
+def test_the_native_reserve_follows_the_cpus_the_container_may_use(tmp_path: Path, nproc: int, cpu_max: str | None) -> None:
+    """QA-N1a-27: wrapper and typed module agree on the CPU count (quota rounded up, at most nproc) and on every size and flag it changes."""
+    root = cpu_root(tmp_path, cpu_max)
+    got = settings_of(run_wrapper(root, {"PIPESHUB_NPROC": str(nproc)}))
+    quota = None if cpu_max is None or cpu_max.startswith("max") else -(-int(cpu_max.split()[0]) // 100000)
+    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+
+    cpus = probe_cpus(root, root / "proc_cgroup", nproc)
+    assert cpus == max(1, min(nproc, quota or nproc))
+    want = derive(probe(root, {}, root / "meminfo", root / "proc_cgroup"), cpus=cpus)
+    assert int(got["cpus"]) == cpus
+    assert (int(got["reserve"]), int(got["heap_max"]), int(got["page_cache"])) == (want.reserve, want.heap_max, want.page_cache)
+    assert got["jvm_flags"].split()[2:] == list(b.jvm_flags(cpus))
+    assert got["l_min"] == str(b.smallest_limit(cpus))
+
+
+def test_beyond_eight_cpus_nothing_more_is_reserved() -> None:
+    """The thread caps are what make the reserve a sum of maxima: 8, 32, 96 and 128 CPUs cost the same."""
+    assert len({b.native_memory(4096, c) for c in (8, 32, 96, 128, 4096)}) == 1
+    assert b.native_memory(4096, 1) < b.native_memory(4096, 8)
+    assert b.smallest_limit(1) < b.smallest_limit(8) == b.smallest_limit(128)
+
+
+def test_every_native_term_is_held_by_a_jvm_flag() -> None:
+    flags = " ".join(b.jvm_flags(128))
+    for term in ("ReservedCodeCacheSize=192m", "MaxMetaspaceSize=256m", "ParallelGCThreads=8", "ConcGCThreads=2", "CICompilerCount=4"):
+        assert term in flags
+    assert (b.CODE_CACHE, b.METASPACE) == (192, 256)
+
+
+def test_cpu_quota_in_the_hosts_namespace_takes_the_smallest_of_the_chain(tmp_path: Path) -> None:
+    root = write(tmp_path, {"cgroup.controllers": "cpu memory\n", "a/memory.max": str(8192 * MIB) + "\n", "a/cpu.max": "400000 100000\n",
+                            "a/b/memory.max": str(8192 * MIB) + "\n", "a/b/cpu.max": "200000 100000\n", "proc_cgroup": "0::/a/b\n"})
+    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+
+    assert probe_cpus(root, root / "proc_cgroup", 64) == 2
+    assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "2"
+
+
+def test_cpu_quota_v1(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory/memory.limit_in_bytes": str(8192 * MIB) + "\n", "cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"})
+    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+
+    assert probe_cpus(root, root / "proc_cgroup", 64) == 3
+    assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "3"
+
+
+@pytest.mark.parametrize("value", ["-Xmx64g", "-Dfoo=bar -Xms1g", "server.jvm.additional=-Xmx2g", "-XX:+Foo\n-Xmx1g"])
+def test_a_heap_flag_in_the_additional_jvm_options_is_refused_because_neo4j_overrides_it(tmp_path: Path, value: str) -> None:
+    """QA-N1a-33: Neo4j appends its own -Xmx/-Xms last, so the operator's would be ignored without a word."""
+    proc = run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"NEO4J_server_jvm_additional": value})
+    assert proc.returncode == 1 and "NEO4J_server_memory_heap_max__size" in proc.stderr and not proc.stdout
+
+
+def test_a_glob_in_the_additional_jvm_options_is_not_expanded(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    (tmp_path / "-XX:MaxDirectMemorySize=64m").write_text("x")  # what an expanded glob would pick up
+    proc = subprocess.run(["/bin/sh", str(WRAPPER)], cwd=tmp_path, capture_output=True, text=True, check=False, env={
+        "PATH": os.environ["PATH"], "PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1", "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_MEMINFO": str(root / "meminfo"),
+        "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"), "PIPESHUB_NPROC": "8", "NEO4J_server_jvm_additional": "-XX:MaxDirect*"})
+    assert proc.returncode == 0 and settings_of(proc)["direct"] == "307"  # derived (5 % of 6144), not the 64 of a file the glob matched
+
+
+OPERATOR_FLAGS = [
+    "-XX:ParallelGCThreads=16", "-XX:ParallelGCThreads=2", "-XX:ConcGCThreads=6", "-XX:CICompilerCount=12",
+    "-XX:ReservedCodeCacheSize=480m", "-XX:ReservedCodeCacheSize=96m", "-XX:MaxMetaspaceSize=512m",
+    "-XX:ParallelGCThreads=16 -XX:ReservedCodeCacheSize=480m -XX:MaxMetaspaceSize=512m",
+]
+
+
+@pytest.mark.parametrize("flags", OPERATOR_FLAGS)
+@pytest.mark.parametrize("limit", [6000, 8192])
+def test_an_operators_own_cap_is_kept_and_the_reserve_is_computed_from_it(tmp_path: Path, flags: str, limit: int) -> None:
+    """QA-N1a-43: the wrapper used to skip its own flag when the operator set one and still budget its own (smaller) maximum."""
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    env = {"NEO4J_server_jvm_additional": flags}
+    proc = run_wrapper(root, env)
+    want = derive(probe(root, env, root / "meminfo", root / "proc_cgroup"), overrides_from(env))
+    got = settings_of(proc)
+    assert proc.returncode == 0, proc.stderr
+    assert (int(got["reserve"]), int(got["heap_max"]), int(got["page_cache"])) == (want.reserve, want.heap_max, want.page_cache)
+    for token in flags.split():
+        assert token.split("=")[0] not in got["jvm_flags"]  # kept as theirs, not added a second time
+    assert got["l_min"] == str(b.smallest_limit(8, overrides_from(env)))
+
+
+def test_a_bigger_operator_cap_raises_the_reserve() -> None:
+    assert derive(ContainerMemory(8192 * MIB_BYTES, "t"), Overrides(code_cache=480)).reserve > derive(ContainerMemory(8192 * MIB_BYTES, "t")).reserve
+
+
+MIB_BYTES = 1024 * 1024
+
+
+@pytest.mark.parametrize("value", ["-XX:MaxHeapSize=2g", "-XX:InitialHeapSize=1g", "-XX:MaxRAMPercentage=50", "-XX:ParallelGCThreads=0", "-XX:ParallelGCThreads=lots", "-XX:CICompilerCount=-1"])
+def test_flags_that_cannot_work_are_refused(tmp_path: Path, value: str) -> None:
+    proc = run_wrapper(write(tmp_path, {"memory.max": str(6200 * MIB)}), {"NEO4J_server_jvm_additional": value})
+    assert proc.returncode == 1 and not proc.stdout, value
+
+
+def test_a_heap_flag_after_a_newline_is_refused_not_missed(tmp_path: Path) -> None:
+    proc = run_wrapper(write(tmp_path, {"memory.max": str(6200 * MIB)}), {"NEO4J_server_jvm_additional": "-Dx=y\nserver.jvm.additional=-Xmx1g"})
+    assert proc.returncode == 1 and "-Xmx" in proc.stderr

@@ -1,0 +1,194 @@
+name: neo4j-memory
+
+# Neo4j's memory is derived from its container (deployment/neo4j/memory-entrypoint.sh) and the big enumeration of a connector
+# is read in bounded statements. These run real Neo4j containers:
+#   settings     T4  the wrapper starts Neo4j with the derived settings (also under a host cgroup namespace); an operator's size
+#                    is kept; a container below the minimum exits with the reason.
+#   oom-control  T5  the stock fixed sizes (2G heap + 1G page cache) are OOM-killed at 3G by two memory-heavy loads; the derived
+#                    sizes survive both: running, 0 cgroup OOM kills, 0 JVM OutOfMemoryError exits, anonymous memory <= 90% of L.
+#   enumeration  T9  a 1M-record flat connector is enumerated inside the smallest container the wrapper accepts; the single
+#                    statement the walk replaced is refused there by the per-transaction cap and the server keeps answering;
+#                    cost at 1M records: within 1.5x of the single statement where the walk is not paged (8 GiB container), within
+#                    5x of it where it is (smallest container; measured 3.6x).
+#   lmin-suite       (nightly) the provider, permission and Knowledge Hub suites in sequence on ONE long-lived Neo4j at its
+#                    smallest size: after each step the suite passed, 0 OOM kills, 0 JVM OOM exits, anon <= 90 %, GC < 5 % of wall;
+#                    then, on a fresh store per step and for all steps together, the heap rule (live set of the texts product code
+#                    sent, maximum over 10 replay rounds, / 0.75 + transaction pool <= heap), and on the store aged by those texts
+#                    the pool-saturating load: every organic Full GC leaves the heap under 75 %.
+#   native-cpus  27  JVM native memory (NMT, outside the heap) within the budgeted reserve at 4, 32, 96 and 128 CPUs.
+# The wrapper's arithmetic (T1-T3) and the chunked walk (T7, T8) run in unit-test.yml and the graph integration shards.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/tests/neo4j_memory_test.sh'
+      - 'backend/python/app/services/graph_db/common/chunk_budget.py'
+      - 'backend/python/app/services/graph_db/common/query_shape.py'
+      - 'backend/python/app/services/graph_db/common/uncalled_scan.py'
+      - 'deployment/docker-compose/docker-compose*.yml'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
+      - 'backend/python/app/services/graph_db/common/store_memory/**'
+      - 'backend/python/tests/support/it_backends.py'
+      - 'scripts/assert_no_skips.py'
+      - 'backend/python/app/services/graph_db/common/inheritance_walk.py'
+      - 'backend/python/app/services/graph_db/neo4j/neo4j_provider.py'
+      - 'backend/python/tests/integration/graph_db/test_connector_enumeration_memory.py'
+      - '.github/workflows/neo4j-memory.yml'
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neo4j-memory-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: The wrapper sizes Neo4j from its container
+        run: bash deployment/docker-compose/tests/neo4j_memory_test.sh settings
+
+  oom-control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Stock sizes are OOM-killed, derived sizes survive, in both load shapes
+        env:
+          REPEATS: '2'
+        run: bash deployment/docker-compose/tests/neo4j_memory_test.sh oom
+
+  enumeration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Start Neo4j through the wrapper, in the smallest container it accepts and in an 8 GiB one
+        run: |
+          bash deployment/neo4j/ci/start-neo4j.sh small 17903 neo4j-small
+          bash deployment/neo4j/ci/start-neo4j.sh 8192 17904 neo4j-big
+
+      - name: A 1M-record flat connector is enumerated inside the small one, and within the cost budgets
+        working-directory: backend/python
+        env:
+          NEO4J_SMALL_IT_URI: bolt://localhost:17903
+          NEO4J_BIG_IT_URI: bolt://localhost:17904
+          NEO4J_IT_PASSWORD: ensure-it-pass
+        run: |
+          pytest tests/integration/graph_db/test_connector_enumeration_memory.py -m "integration and perf" \
+            --timeout=1500 --junitxml="$RUNNER_TEMP/enumeration-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/enumeration-junit.xml" --min-tests 5
+
+      - name: Neither server was killed or restarted
+        run: |
+          for c in neo4j-small neo4j-big; do
+            test "$(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' "$c")" = "false 0 true" || { docker logs "$c" | tail -50; exit 1; }
+          done
+
+  native-cpus:
+    # QA-N1a-27: the JVM's native memory stays within the reserve the wrapper budgets at 4, 32, 96 and 128 CPUs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: The Neo4j driver, from the hashed locks like every other job (SEC-SC-07)
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: NMT outside the heap against the budget, per CPU count
+        run: PYTHON=python bash deployment/neo4j/ci/native-cpus.sh neo4j-native 17972
+
+  lmin-suite:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two stores, not one: the five steps took 4 h 40 min on 32 busy cores, past what one job may run (QA-N1a-31). Each store
+        # still runs its steps in sequence on one long-lived server at the smallest size; the full single-store sequence is the
+        # manual run in the handoff, which `STEPS="gprov gperm viewer kh kh_legacy"` reproduces. The heap rule's "all" is the union of the
+        # steps of the job it runs in.
+        steps: ['gprov viewer', 'gperm kh kh_legacy']
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: ArangoDB
+        run: |
+          docker run -d --name arango-it -m 4g -p 17902:8529 -e ARANGO_ROOT_PASSWORD=ensure-it-pass -e ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=1536M arangodb:3.12.4
+          for _ in $(seq 1 60); do curl -s -o /dev/null http://localhost:17902/_api/version && break; sleep 2; done
+
+      - name: The provider, permission and Knowledge Hub suites in sequence on one small server, with the memory gate after each
+        # QA-N1a-12: a floor that held on fresh stores failed after hours of history; one store, every step, anon <= 90 %, GC < 5 %.
+        env:
+          HISTDIR: ${{ runner.temp }}
+          STEPS: ${{ matrix.steps }}
+        run: bash deployment/neo4j/ci/lmin-sequence.sh
+
+      - name: What the servers held (class histograms, heap, the replay rounds and the load's GC log)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: neo4j-lmin-heap-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/hist-*.txt
+            ${{ runner.temp }}/heap-*.txt
+            ${{ runner.temp }}/heap-after-gc-*.txt
+            ${{ runner.temp }}/query-texts-*.jsonl*
+            ${{ runner.temp }}/replay-*.txt
+            ${{ runner.temp }}/load.txt
+            ${{ runner.temp }}/gc-load.log
