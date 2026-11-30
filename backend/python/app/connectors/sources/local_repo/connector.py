@@ -21,7 +21,7 @@ from app.connectors.core.registry.connector_builder import (
     SyncStrategy,
 )
 from app.connectors.sources.local_folder import scan
-from app.connectors.sources.local_folder.connector import FolderConnector, _cfg
+from app.connectors.sources.local_folder.connector import FolderConnector, HeadUnreadable, _cfg
 from app.connectors.sources.local_repo import code_rule, store
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
@@ -112,7 +112,18 @@ class LocalRepoConnector(FolderConnector):
 
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """The shared rule (``code_rule.decide``) on the file as the sync reads it; a refusal is remembered with its reason."""
-        ok, role, why = code_rule.decide(entry.rel, lambda: self._head(entry))
+        unread: list[bool] = []
+
+        def head() -> bytes | None:
+            data = self._head(entry)
+            if data is None:
+                unread.append(True)
+            return data
+
+        ok, role, why = code_rule.decide(entry.rel, head)
+        if unread and ok:
+            # Kept only because the read failed (a look-alike name that cannot be read stays out): not a decision to record, so the sync keeps what it had.
+            raise HeadUnreadable(f"{entry.rel}: its head could not be read")
         self._excluded.pop(entry.rel, None)
         if why:
             self._excluded[entry.rel] = why

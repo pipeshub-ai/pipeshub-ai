@@ -123,6 +123,10 @@ def external_id(rel: str) -> str:
     return unicodedata.normalize("NFC", rel)
 
 
+class HeadUnreadable(OSError):
+    """The start of a file a rule needed to read could not be read: the file is neither kept nor left out, and the sync decides it again later."""
+
+
 def _mime(name: str, ext: str | None) -> str:
     if ext is None:
         return MimeTypes.PLAIN_TEXT.value
@@ -470,7 +474,21 @@ class FolderConnector(BaseConnector):
                 await flush()
         await flush()
         for e, sha in self._in_index_order(pending):
-            rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            try:
+                rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            except HeadUnreadable as exc:
+                # Not decided, so not recorded as decided: the stored state stays as it was (a record it had is kept, a new file has none)
+                # and the file is classified again at the next sync, whether or not it changed.
+                failed += 1
+                unreadable.add(e.rel)
+                self.logger.warning("Folder: cannot classify %s: %s", e.rel, exc)
+                old = prev.get(e.rel)
+                if old:
+                    manifest[e.rel] = old
+                else:
+                    manifest.pop(e.rel, None)
+                    live.discard(e.rel)
+                continue
             if rec is None:
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
                 live.discard(e.rel)
