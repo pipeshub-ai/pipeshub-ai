@@ -27256,6 +27256,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Returns:
             Dict mapping virtualRecordId -> recordId for accessible KB records
         """
+        if not org_id:      # no organisation: nothing is reachable (an empty id would match a collection that stores "")
+            return [] if with_dates else {}
         try:
             # With no explicit kb_ids (the "all accessible KBs" scenario),
             # hidden KBs (e.g. a project's linked file collection) are

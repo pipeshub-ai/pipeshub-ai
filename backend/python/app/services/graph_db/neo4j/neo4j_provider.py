@@ -9225,6 +9225,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Returns:
             Dict mapping virtualRecordId -> recordId for accessible KB records
         """
+        if not org_id:      # no organisation: nothing is reachable (an empty id would match a collection that stores "")
+            return [] if with_dates else {}
         start_time = time.time()
         try:
             metadata_filter_clause, metadata_parameters = self._metadata_filter(metadata_filters)
@@ -9335,7 +9337,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         caller already has explicit ``kb_ids`` — the intersection in
         ``_get_kb_virtual_ids_cached`` must not discard a hidden KB that the
         caller explicitly requested.
+
+        With no organisation (None or empty) it returns no ids.
         """
+        if not org_id:
+            return []
         query = """
         MATCH (userDoc:User {userId: $userId})
 
