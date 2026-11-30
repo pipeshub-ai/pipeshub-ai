@@ -517,6 +517,14 @@ From 1.19 Qdrant reads its on-disk structures through io_uring (`QDRANT__STORAGE
 runtime's default seccomp profile usually refuses the io_uring calls, and Qdrant then reads through mmap without a
 log line; under `hardened` the pod runs that default profile. To allow io_uring:
 
+> [!WARNING]
+> The chart's io_uring profiles are for nodes running **Linux 5.1 or later only**. The OCI format cannot make a rule
+> depend on the kernel version, so the profiles hold Docker's per-kernel rules as they apply from 5.1 up, including
+> `ptrace`, `process_vm_readv` and `process_vm_writev`. Docker allows these only on kernels where `ptrace` cannot
+> bypass seccomp. **The chart does not check the node's kernel.** Before you set `qdrant.ioUring.localhostProfile`,
+> make sure Qdrant can be scheduled only on 5.1+ nodes (with `qdrant.nodeSelector` on a node label, or an admission
+> policy). On an older node, keep the runtime's default profile.
+
 1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
    `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
    `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, which must run
