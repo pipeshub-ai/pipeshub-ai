@@ -721,8 +721,8 @@ async def run_agent_loop_stream(
     # end line. Same flag, so off together; the counts are kept either way.
     run_timer = RunTimer(enabled=bool(stage_timer is not None and stage_timer.enabled))
     run_timing = AgentRunTiming(run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"))
-    # Whether the run is a service-account agent's: the agent record's own flag, under either key.
-    org_wide = bool(query_info.get("is_service_account") or query_info.get("service_agent_shared_databases_only"))
+    # Whether the run is a service-account agent's: the token's flag or the agent record's (`service_agent`).
+    org_wide = bool(query_info.get("is_service_account") or query_info.get("service_agent"))
 
     try:
         # One query feeds every flag; they used to be one identical lookup each.

@@ -2586,9 +2586,18 @@ async def _write_draft(
     actor = await _build_agent_actor(
         user_context, services, is_admin=await _administers_for_a_tool_edit(request, services, patch),
     )
-    result = await _agent_service(
-        services, request, hooks=_write_hooks(request, services, body, actor.user_key),
-    ).update(actor, agent_id, patch)
+    try:
+        result = await _agent_service(
+            services, request, hooks=_write_hooks(request, services, body, actor.user_key),
+        ).update(actor, agent_id, patch)
+    except Exception:
+        # The agent's document may already be written when a later step (a toolset, knowledge, MCP
+        # server or skill) fails, so the directory still hears of the change, as it did on main.
+        try:
+            await directory_events(request).agent_changed(org_key, agent_id, get_epoch_timestamp_in_ms())
+        except Exception:
+            services["logger"].warning("agent.directory_event_failed", exc_info=True)
+        raise
     await directory_events(request).agent_changed(org_key, agent_id, get_epoch_timestamp_in_ms())
     await _sync_agent(services, org_key, agent_id)
     return services, user_context, org_key, result
