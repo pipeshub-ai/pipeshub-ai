@@ -7,6 +7,7 @@ reaches a TEXT block.
 from __future__ import annotations
 
 import base64
+import gc
 import gzip
 import logging
 import random
@@ -174,3 +175,117 @@ def test_fallbacks_are_counted_by_parser_and_extension(caplog: pytest.LogCapture
     assert after["fallbacks"].get(key, 0) - before["fallbacks"].get(key, 0) == 2
     assert after["parses"]["json"] - before["parses"].get("json", 0) == 3
     assert any("rate=" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+
+
+# ---- QA-G57-8 --------------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(300)
+async def test_a_64_mb_fallback_does_not_stall_the_event_loop() -> None:
+    import asyncio
+    import time
+
+    from app.api.routes.parsing import _parse_or_read_as_text
+
+    line = b'{"key": "value value value value", "n": 1 "oops"}\n'
+    body = line * (64 * 1024 * 1024 // len(line))
+    # The first call pays for lazy imports and model building (seconds in a cold test process); measure the second.
+    await _parse_or_read_as_text(
+        ParserRegistry(), JSONParser(), line * 10, "warm.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
+    )
+    # A full collection of this test process's large heap is a stall of its own, whatever the code under test does.
+    gc.collect()
+    gc.freeze()
+    gaps: list[float] = []
+    stop = False
+
+    async def beat() -> None:
+        last = time.monotonic()
+        while not stop:
+            await asyncio.sleep(0.01)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(beat())
+    await asyncio.sleep(0.05)
+    result = await _parse_or_read_as_text(
+        ParserRegistry(), JSONParser(), body, "big.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
+    )
+    stop = True
+    await task
+    gc.unfreeze()
+    assert result.metadata["indexed_as_text"] is True
+    assert max(gaps) < 0.1, f"longest loop gap {max(gaps):.2f}s"
+
+
+@pytest.mark.asyncio
+async def test_a_large_fallback_is_charged_to_the_parse_pool_by_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes import parsing as route
+    from app.modules.parsers import parse_pool
+
+    seen: dict[str, object] = {}
+
+    async def fake_submit(fn, *args, **kwargs):  # noqa: ANN001, ANN202
+        seen.update(kwargs)
+        return fn(*args)
+
+    monkeypatch.setattr(parse_pool, "should_offload", lambda size: True)
+    monkeypatch.setattr(parse_pool, "submit", fake_submit)
+    body = b'{"a": 1 "b": 2}\n' * 2000
+    result = await route._parse_or_read_as_text(
+        ParserRegistry(), JSONParser(), body, "a.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
+    )
+    assert result.metadata["indexed_as_text"] is True
+    assert seen["size"] == len(body) and seen["label"] == "a.json"
+
+
+# ---- QA-G57-9 --------------------------------------------------------------------------------------------------
+
+def test_a_nul_after_the_first_8k_keeps_the_typed_error() -> None:
+    body = b'{"a": 1 "b": 2}\n' * 70000 + b"\x00\x00\x00\x00" + b"tail\n" * 20
+    response = _post(_registry(), "late-nul.json", body, "json")
+    assert response.status_code == 422
+
+
+def test_no_block_of_a_fallback_holds_a_nul() -> None:
+    """PostgreSQL ``text`` columns refuse U+0000: no block text may carry one."""
+    response = _post(_registry(), "ok.json", b'{"a": 1 "b": 2}\n' * 50, "json")
+    assert response.status_code == 200
+    assert all("\x00" not in b["data"] for b in response.json()["block_container"]["blocks"])
+
+
+# ---- QA-G57-11 -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fmt", ["html", "md", "mdx", "txt"])
+def test_a_docling_content_refusal_falls_back(fmt: str) -> None:
+    from app.exceptions.indexing_exceptions import DocumentProcessingError
+
+    refusal = DocumentProcessingError("Failed to parse HTML: failure", details={"status": "failure"})
+    response = _post(_registry(**{fmt: _Raises(refusal)}), f"a.{fmt}", b"# title\nreadable text\n", fmt)
+    assert response.status_code == 200
+    assert "readable text" in _text(response)
+
+
+def test_other_document_processing_errors_are_not_content_refusals() -> None:
+    from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError, PasswordProtectedError
+
+    for exc in (PasswordProtectedError("locked"), MultimodalModelNotConfiguredError("no model")):
+        response = _post(_registry(html=_Raises(exc)), "a.html", b"<p>text</p>", "html")
+        assert response.status_code != 200
+
+
+# ---- QA-G57-12 -------------------------------------------------------------------------------------------------
+
+def test_one_stray_legacy_byte_in_a_utf8_file_is_read() -> None:
+    body = ('{"name": "naïve café", "x": 1 "broken"}\n' * 4000).encode() + b'caf\xe9\n' + b'{"more": 1 "x"}\n' * 4000
+    assert len(body) > 64 * 1024
+    response = _post(_registry(), "mixed.json", body, "json")
+    assert response.status_code == 200
+    assert "naïve café" in _text(response)
+
+
+def test_a_file_that_is_mostly_invalid_utf8_is_still_refused() -> None:
+    rnd = random.Random(7)
+    body = b'{"a": 1 "b": 2}\n' * 6000 + bytes(rnd.randrange(0x80, 0x100) for _ in range(5000))
+    assert _post(_registry(), "tail.json", body, "json").status_code == 422

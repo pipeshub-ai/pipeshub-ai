@@ -383,13 +383,33 @@ def _plain_share(text: str) -> float:
     return plain / len(text)
 
 
+def _checked(text: str, *, legacy: bool) -> str | None:
+    """*text* when it reads as text, else None.
+
+    A NUL anywhere refuses it (PostgreSQL ``text`` cannot hold U+0000, and a NUL is never in prose). Other control
+    characters and U+FFFD, together, stay under 1 % of the characters: random bytes give about 55 % (measured over 200 KB of NUL-free random bytes)
+    (every other byte is a control code or an invalid UTF-8 sequence), a text file with a few damaged bytes gives
+    a tiny fraction. Text read through a legacy 8-bit codec must also be mostly letters.
+    """
+    if "\x00" in text:
+        return None
+    if not text.strip():
+        return text
+    bad = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + text.count("\ufffd")
+    if bad > _WHOLE_FILE_CONTROL_SHARE * len(text):
+        return None
+    if legacy and _plain_share(text) < _LEGACY_PLAIN_SHARE:
+        return None  # 8-bit bytes read as Latin letters and symbols: noise, not prose
+    return text
+
+
 def decode_whole_text(content: bytes) -> str | None:
     """*content* as text, all of it, or None when it is not text.
 
     Decided over the whole file, not its first 8 KiB: the bytes must decode strictly as UTF-8 or as the one
     encoding detected for them (a byte-order mark, UTF-16 without one, a legacy code page chardet is sure of),
     and control characters must stay a small share of the text. Random bytes, a text head followed by binary,
-    and a file with NULs are refused.
+    and a file with a NUL anywhere are refused. A stray invalid byte among UTF-8 text is read as U+FFFD.
     """
     if is_binary(content):
         return None
@@ -403,14 +423,17 @@ def decode_whole_text(content: bytes) -> str | None:
                 legacy = False
             except UnicodeDecodeError:
                 if codec == "utf-8":
-                    return None  # the start read as UTF-8 and the rest does not: not one text
+                    # The start read as UTF-8 and the rest does not. A stray legacy byte (one é in Windows-1252 among
+                    # UTF-8 text) is the file's, not binary: read it with U+FFFD for the bad byte; the share check
+                    # below refuses a file where that is more than ``_WHOLE_FILE_CONTROL_SHARE`` of the text.
+                    text = body.decode("utf-8", errors="replace")
+                    return _checked(text, legacy=False)
                 text = decode_text(body)  # no encoding stood out: the decoder's usual reading (Windows-1252 and kin)
         else:
             text = body.decode(codec)
     except (UnicodeDecodeError, LookupError):
         return None
-    if not text.strip():
-        return text
+    return _checked(text, legacy=legacy)
     controls = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + text.count("�")
     if controls > _WHOLE_FILE_CONTROL_SHARE * len(text):
         return None

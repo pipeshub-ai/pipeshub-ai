@@ -489,11 +489,12 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-# Exception types libraries raise for a locked file (pypdf, msoffcrypto, pikepdf, xlrd, PyMuPDF). Only the type counts:
-# an error's text can quote a file's name or content and is no evidence.
+# Exception types libraries raise for a locked file, by module and class name (a bare name is not enough: jwt and nats
+# also have an ``InvalidKeyError``). Only the type counts: an error's text can quote a file's name or content.
 _PASSWORD_ERROR_TYPES = frozenset({
-    "FileNotDecryptedError", "WrongPasswordError", "PasswordError", "InvalidKeyError", "FileIsEncryptedError",
-    "EncryptedDocumentError",
+    "pypdf.errors.FileNotDecryptedError", "pypdf.errors.WrongPasswordError", "PyPDF2.errors.FileNotDecryptedError",
+    "PyPDF2.errors.WrongPasswordError", "pikepdf._core.PasswordError", "pikepdf.PasswordError",
+    "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
 })
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
@@ -713,7 +714,7 @@ def _file_problem(chain: list[BaseException]) -> str | None:
     text = " ".join(str(e) for e in chain).lower()
     if any(isinstance(e, MemoryError) for e in chain) or any(h in text for h in _TOO_LARGE_HINTS):
         return FILE_TOO_LARGE
-    if any(type(e).__name__ in _PASSWORD_ERROR_TYPES for e in chain):
+    if any(f"{type(e).__module__}.{type(e).__qualname__}" in _PASSWORD_ERROR_TYPES for e in chain):
         return PASSWORD_PROTECTED
     return None
 

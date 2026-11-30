@@ -118,8 +118,7 @@ class TestSpecificCauses:
         assert ue.to_user_reason(exc) == ue.EMBEDDING_NOT_CONFIGURED
 
     def test_password_protected_file(self) -> None:
-        class FileNotDecryptedError(Exception):
-            """pypdf's own type."""
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})  # noqa: N806
 
         exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
@@ -133,9 +132,7 @@ class TestSpecificCauses:
 
     def test_status_follows_the_type_not_the_text(self) -> None:
         # Only a typed error is a verdict on the file; the same words in a plain error are not.
-        class FileNotDecryptedError(Exception):
-            """pypdf's own type."""
-
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})  # noqa: N806
         typed_by_library = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("x"))
         assert ue.to_user_reason(typed_by_library) == ue.PASSWORD_PROTECTED
         assert not ue.is_password_protected(typed_by_library)
@@ -824,12 +821,25 @@ class TestPasswordIsOnlyEverATypedVerdict:
         exc = _wrapped(DocumentProcessingError(f"Failed to process document: could not read '{name}'"), ValueError(f"bad '{name}'"))
         assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
 
-    def test_a_library_error_type_still_counts(self) -> None:
-        class FileNotDecryptedError(Exception):
-            pass
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("pypdf.errors", "FileNotDecryptedError"), ("pypdf.errors", "WrongPasswordError"),
+         ("msoffcrypto.exceptions", "InvalidKeyError"), ("pikepdf._core", "PasswordError")],
+    )
+    def test_a_library_error_type_still_counts(self, module: str, name: str) -> None:
+        FileNotDecryptedError = type(name, (Exception,), {"__module__": module})  # noqa: N806
 
         exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("jwt.exceptions", "InvalidKeyError"), ("nats.js.errors", "InvalidKeyError"), ("myapp.errors", "PasswordError")],
+    )
+    def test_the_same_class_name_in_another_library_is_not_a_verdict(self, module: str, name: str) -> None:
+        other = type(name, (Exception,), {"__module__": module})
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), other("bad key"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
 
     def test_the_same_words_in_a_plain_error_do_not(self) -> None:
         exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))

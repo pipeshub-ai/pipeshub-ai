@@ -11,17 +11,30 @@ about the file and keep the answers they always had (a retry, or the worker's ve
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from app.exceptions.indexing_exceptions import IndexingError
+from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
 from app.exceptions.non_retryable import NonRetryableError
+from app.models.blocks import BlocksContainer
+from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError
 from app.modules.parsers.text.capped_text import decode_whole_text
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.transformers.block_container_validator import strip_base64_images
-from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult, ParserProvider
+from app.services.parsing.interface import (
+    ParseError,
+    ParseErrorCode,
+    ParseResult,
+    ParserProvider,
+)
+from app.services.resource_governor.kinds import ParseKind
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +80,10 @@ def is_content_rejection(exc: BaseException, *, never: tuple[type[BaseException]
     a pool stop, an out-of-memory, a store or I/O error, or an ``IndexingError`` (a record gone, a retry) does not.
     """
     for e in _chain(exc):
+        # A plain DocumentProcessingError is a reader refusing the content (Docling's "Failed to parse ..."); its
+        # subclasses (password, no model, rate limit) and every other IndexingError are verdicts or stops.
+        if type(e) is DocumentProcessingError:
+            continue
         if isinstance(e, (*_NOT_ABOUT_THE_FILE, *never)) or (isinstance(e, ParseError) and "parse_worker" in (e.details or {})):
             return False
         if isinstance(e, NonRetryableError) and not isinstance(e, ParseError):
@@ -106,19 +123,54 @@ def record_text_fallback(fmt: str, extension: str, rejection: BaseException) -> 
     )
 
 
-def read_as_text(
-    content: bytes, record_name: str, *, fmt: str, extension: str, provider: ParserProvider, rejection: BaseException,
-) -> ParseResult | None:
-    """The plain-text reading of *content*, all of it, or None when it is not text.
+def text_blocks(content: bytes) -> BlocksContainer | None:
+    """*content* as plain-text blocks, all of it, or None when it is not text.
 
-    A base64 image inside the text is replaced by a short placeholder (a TEXT block cannot hold one).
+    A base64 image inside the text is replaced by a short placeholder (a TEXT block cannot hold one). CPU-bound and
+    picklable, so it can run in a parse worker.
     """
-    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
-
     text = decode_whole_text(content)
     if text is None:
         return None
-    container = plain_text_to_blocks(strip_base64_images(text))
+    # In slices at line breaks: the image scan and the splitting are regex and C calls that hold the GIL for as long
+    # as one call takes (about 10 ms per MB), so one call over a 64 MB file would stall a loop sharing this process.
+    blocks = []
+    for piece in _line_slices(text):
+        for block in plain_text_to_blocks(strip_base64_images(piece)).blocks:
+            block.index = len(blocks)
+            blocks.append(block)
+    return BlocksContainer(blocks=blocks)
+
+
+_SLICE_CHARS = 1024 * 1024
+
+
+def _line_slices(text: str) -> Iterator[str]:
+    """*text* in pieces of about ``_SLICE_CHARS``, each ending at a line break where one is near."""
+    start, size = 0, len(text)
+    while start < size:
+        end = text.find("\n", start + _SLICE_CHARS)
+        end = size if end < 0 else end + 1
+        yield text[start:end]
+        start = end
+
+
+async def read_as_text(
+    content: bytes, record_name: str, *, fmt: str, extension: str, provider: ParserProvider, rejection: BaseException,
+) -> ParseResult | None:
+    """The plain-text reading of *content*, or None when it is not text.
+
+    Decoding, scanning and splitting a large file is CPU work: past the pool's threshold it runs in a parse worker
+    charged by the file's size (as the other text readers are), else in a thread, never on the event loop.
+    """
+    if parse_pool.should_offload(len(content)):
+        container = await parse_pool.submit(
+            text_blocks, content, label=record_name, size=len(content), kind=ParseKind.TEXT,
+        )
+    else:
+        container = await asyncio.to_thread(text_blocks, content)
+    if container is None:
+        return None
     record_text_fallback(fmt, extension, rejection)
     return ParseResult(
         block_container=container,

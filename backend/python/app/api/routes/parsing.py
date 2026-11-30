@@ -186,7 +186,7 @@ async def _parse_or_read_as_text(
         if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
             raise
         rejection = exc
-    text = read_as_text(
+    text = await read_as_text(
         content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,
     )
     if text is None:
