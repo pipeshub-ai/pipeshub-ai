@@ -50,6 +50,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.local_folder import scan
 from app.models.entities import (
     AppUser,
@@ -167,6 +168,7 @@ class FolderConnector(BaseConnector):
     CONNECTOR = Connectors.LOCAL_REPO
     FILTER_KEY = "localrepository"
     DEFAULT_IGNORES = scan.DEFAULT_IGNORES
+    _sync_incomplete = False
 
     def __init__(
         self,
@@ -318,6 +320,10 @@ class FolderConnector(BaseConnector):
             repo = self._repo_of(entry.rel)
             if repo is not None:      # code in a git repository is filed under the repository's own group
                 rec.external_record_group_id = self._repo_group_id(repo)
+                if rec.parent_external_record_id is None:
+                    # No folder above it to be listed under, and the repository's group is no browse row: list it in the root group too.
+                    rec.shared_with_me_record_group_ids = [self._group_id()]
+                    rec.shared_groups_complete = True
         else:
             rec = FileRecord(
                 **common, record_type=RecordType.FILE, is_file=True, extension=ext,
@@ -349,14 +355,31 @@ class FolderConnector(BaseConnector):
         self._owner_permission = owner
         await self.data_entities_processor.on_new_record_groups([(group, [owner])])
 
+    async def _access_only_repo_groups(self, group_ids: list[str]) -> set[str]:
+        """The repository groups that carry access only. A group that exists is left as it is: it becomes access only when the browse migration
+        has listed its top-level code files in the root group, and a sync that set it earlier would hide the files that sync skips as
+        unchanged, while one that cleared it would undo the migration. A group this sync creates has no earlier files, so it is access only
+        from the start."""
+        flagged: set[str] = set()
+        async with self.data_store_provider.transaction() as tx:
+            for group_id in group_ids:
+                existing = await tx.get_record_group_by_external_id(connector_id=self.connector_id, external_id=group_id)
+                if existing is None or existing.access_only:
+                    flagged.add(group_id)
+        return flagged
+
     async def _repo_groups(self, repos: tuple[str, ...]) -> None:
         """One record group per git repository, owned like the root group: its code files are what the code graph is built from."""
+        access_only = await self._access_only_repo_groups([self._repo_group_id(repo) for repo in repos])
         groups = [(RecordGroup(
             org_id=self.data_entities_processor.org_id, name=repo or self.repo_name or self.root.name or str(self.root),
             external_group_id=self._repo_group_id(repo), connector_name=self.connector_name, connector_id=self.connector_id,
             # The same single grant as the root group (the creator), so the repository is never reachable by more people. It is not a child of the
             # root group: a code repository with a parent is named after that parent.
+            # It carries the code graph's grouping only, never a browse row: its files are listed in the folder tree under the root group,
+            # so a repository does not show up as a second folder of the same name.
             group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False,
+            access_only=self._repo_group_id(repo) in access_only,
         ), [self._owner_permission]) for repo in repos]
         if groups:
             await self.data_entities_processor.on_new_record_groups(groups)
@@ -375,7 +398,12 @@ class FolderConnector(BaseConnector):
             raise
         return scan.sha256_fd(fd), binary
 
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full sync that could not name the records it held back for unreadable files has not read everything, so it unlinks nothing."""
+        return FullSyncCoverage(complete=not self._sync_incomplete)
+
     async def run_sync(self) -> None:
+        self._sync_incomplete = False
         try:
             await self._load_config()
         except scan.PathRefused as exc:
@@ -485,8 +513,15 @@ class FolderConnector(BaseConnector):
 
         # Every run: records for paths the walk no longer sees (old root, an earlier instance, a lost delete).
         # Paths that failed to read this run are kept, so a transient error never deletes.
-        keep = live | dirs | unreadable | {a for u in unreadable for a in _ancestors(u)} | set(undeleted)
+        held = unreadable | {a for u in unreadable for a in _ancestors(u)}
+        keep = live | dirs | held | set(undeleted)
         deleted_fail += len(await self._prune_unseen(keep, stored))
+        if stored is not None:
+            kept = [stored[x] for x in {external_id(r) for r in held} if x in stored]
+            if kept:
+                self.data_entities_processor.note_kept_records(self.connector_id, kept)
+        elif unreadable:
+            self._sync_incomplete = True
 
         self.logger.info(
             "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d credential files left out",
@@ -538,9 +573,9 @@ class FolderConnector(BaseConnector):
                 self.logger.error("Folder: could not delete record for %s", x, exc_info=True)
         return failed
 
-    async def _stored_ids(self) -> set[str] | None:
-        """External ids of every record the store holds for this connector, or None if it cannot be listed."""
-        ids: set[str] = set()
+    async def _stored_ids(self) -> dict[str, str] | None:
+        """The record id of every record the store holds for this connector by external id, or None if they cannot be listed."""
+        ids: dict[str, str] = {}
         offset = 0
         statuses = [s.value for s in ProgressStatus]
         try:
@@ -551,7 +586,8 @@ class FolderConnector(BaseConnector):
                 )
                 if not page:
                     return ids
-                ids.update(r.external_record_id for r in page)
+                for r in page:
+                    ids[r.external_record_id] = r.id
                 offset += len(page)
         except asyncio.CancelledError:
             raise
@@ -559,7 +595,7 @@ class FolderConnector(BaseConnector):
             self.logger.warning("Folder: could not list stored records; skipping reconcile", exc_info=True)
             return None
 
-    async def _prune_unseen(self, seen: set[str], stored: set[str] | None) -> list[str]:
+    async def _prune_unseen(self, seen: set[str], stored: dict[str, str] | None) -> list[str]:
         """After a first full walk, retire records the walk did not see (an earlier instance left them)."""
         seen_ids = {external_id(s) for s in seen}
         return await self._delete([x for x in (stored or ()) if x not in seen_ids])

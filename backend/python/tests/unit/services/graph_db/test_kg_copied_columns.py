@@ -29,10 +29,12 @@ TABLE = "kg.records"
 COPIED = frozenset({"rule", "model", "origin", "vrid", "external_id", "record_type"})
 LISTING = "python/app/services/graph_db/postgres/kg/listing.py"
 COUNTS = "python/app/services/graph_db/postgres/kg/counts.py"
+KB_FOLDER = "python/app/services/graph_db/postgres/kg/kb_folder.py"
 
 # (source, what): the reads that may take a copied column ("*": the whole row, or anything of the source)
 ALLOWED = {
     (LISTING, "record_type"),                                                       # the listing's filter: a connector kg serves only
+    *((KB_FOLDER, c) for c in ("record_type", "origin", "external_id")),           # a knowledge-base folder's filters and search: a connector kg serves only, its own children only
     ("python/app/services/graph_db/postgres/kg/verify.py", "*"),                    # the verify compares the whole row with the graph: what must see the difference
     ("db/versions/kg/0015_counts.sql", "*"),                                        # the counter trigger takes each changed row whole; its facet keys are read as the line above says
     # a grant's parent_held and the chain-top rows read the rule: both are read for a connector kg serves only (a row written without its rule takes the connector off the
@@ -349,7 +351,7 @@ def copied_reads(tree: exp.Expression) -> set[str]:
 # --- statements -----------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
-def reads(texts: list[str], consts: dict[str, str] | None = None) -> set[str]:
+def reads(texts: list[str], consts: dict[str, str] | None = None, unparsed: frozenset[str] = frozenset()) -> set[str]:
     """The copied columns read by the statements of one source, given as its SQL texts in order: ``{NAME}`` is the constant ``NAME``, a text that continues a statement
     (``FROM ...``, ``AND ...``) is joined to the one before it, a statement that does not parse raises :class:`Unparsed`."""
     stmts: list[str] = []
@@ -362,7 +364,13 @@ def reads(texts: list[str], consts: dict[str, str] | None = None) -> set[str]:
     found: set[str] = set()
     for s in stmts:
         if TABLE in s.lower():
-            for tree in _parse(s):
+            try:
+                trees = _parse(s)
+            except Unparsed as e:
+                if e.key in unparsed:      # named in UNPARSED: this statement alone is left out, the others of the source are still read
+                    continue
+                raise
+            for tree in trees:
                 found |= copied_reads(tree)
     return found
 
@@ -475,7 +483,7 @@ def listing_statements() -> list[str]:
                     out.append(kgl.page_sql(field_, sort_dir, direction, where, branches, kgl.class_admit("w", p, viewer)))
     p = kgl.Params([None, None, None])
     where = kgl.filters_sql(filters, p)
-    out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
+    out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):
         for field_ in ("name", "updatedAt"):
@@ -485,7 +493,9 @@ def listing_statements() -> list[str]:
                 branches = kgl.after(field_, "ASC", direction, {"nullRank": 0, "sortKey": "a" if field_ == "name" else 5, "id": "x"}, p)
                 out.append(kgl.page_sql(field_, "ASC", direction, where, branches, None, kgl.browse_scopes(links)))
         out += [kgl.children_sql(where, links), kgl.children_held_sql(where, links), kgl.browse_undecided_sql(where, "$6", "$7", links),
-                kgl.browse_count_sql(where, "$6", "$7", "$8", "$9", "$10", links)]
+                kgl.browse_count_sql(where, "$6", "$7", "$8", "$9", "$10", links),
+                kgl.browse_once_sql("name", "ASC", "next", where, None, links, ("$6", "$7", "$8"), ("$9", "$10", "$11", "$12", "$13", "$14")),
+                kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
     out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2))]
     return out
@@ -525,7 +535,14 @@ def kb_root_statements() -> list[str]:
     return [k.FOLDERS, k.RECORDS]
 
 
-RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements}
+def kb_folder_statements() -> list[str]:
+    """A knowledge-base folder over the typed graph's children: composed once, at import, from the module's seek builders."""
+    k = importlib.import_module("app.services.graph_db.postgres.kg.kb_folder")
+    return [k.FOLDER, k.FOLDERS, k.RECORDS_PAGE]
+
+
+RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
+            KB_FOLDER: kb_folder_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:
@@ -548,10 +565,8 @@ def sources() -> dict[str, tuple[list[str], list[str]]]:
 
 def _scan(src: str, texts: list[str]) -> set[str]:
     try:
-        return reads(texts)
+        return reads(texts, unparsed=frozenset(k for (s, k) in UNPARSED if s == src))
     except Unparsed as e:
-        if (src, e.key) in UNPARSED:
-            return set()
         raise AssertionError(f"{src}: a statement that names {TABLE} does not parse ({e.key!r}): make it parse, or name it in UNPARSED with the reason it reads no copied column") from e
 
 

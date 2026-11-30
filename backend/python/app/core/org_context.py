@@ -234,9 +234,9 @@ def spawn_in_request(coro: Coroutine[Any, Any, Any], *, name: str | None = None)
 
 
 # --- shadow / enforce -------------------------------------------------------
-# `shadow` (default) logs and counts an access with no context, or with one for a
-# different org, and lets it through. `enforce` fails closed. Flip per deployment
-# with ORG_CONTEXT_MODE once the shadow counters stay at zero.
+# `enforce` (default) fails closed on an access with no context, or with one for a
+# different org. `shadow` is the escape hatch: it logs and counts such an access
+# and lets it through, with a warning that the mode is on.
 
 _logger = logging.getLogger(__name__)
 VIOLATIONS = METRICS_BACKEND.counter(
@@ -248,19 +248,27 @@ SYSTEM_ORG_ID = "system"
 
 
 def validate_mode() -> bool:
-    """True in enforce mode. An unknown ``ORG_CONTEXT_MODE`` raises ValueError (never silently shadow)."""
-    mode = os.getenv("ORG_CONTEXT_MODE", "shadow").strip().lower() or "shadow"
+    """True in enforce mode (the default). An unknown ``ORG_CONTEXT_MODE`` raises ValueError (never silently shadow)."""
+    mode = os.getenv("ORG_CONTEXT_MODE", "").strip().lower() or "enforce"
     if mode not in ("shadow", "enforce"):
         raise ValueError(f"ORG_CONTEXT_MODE must be 'shadow' or 'enforce', got {mode!r}")
+    if mode == "shadow" and log_once("org_context:shadow_mode"):
+        _logger.warning("ORG_CONTEXT_MODE=shadow: an org-scoped access with no org or another org's is logged and allowed, not refused")
     return mode == "enforce"
 
 
 enforcing = validate_mode
 
 
+# Frames that wrap every store call; naming one as the caller would hide which code made the call.
+_WRAPPER_FILES = ("/app/telemetry/modules/db_metrics.py",)
+
+
 def _caller(depth: int) -> str:
     try:
         f = sys._getframe(depth)
+        while f.f_back is not None and f.f_code.co_filename.endswith(_WRAPPER_FILES):
+            f = f.f_back
         return f"{f.f_code.co_filename.rsplit('/app/', 1)[-1]}:{f.f_lineno}"
     except ValueError:
         return "?"
@@ -269,8 +277,8 @@ def _caller(depth: int) -> str:
 def ambient_org(explicit_org_id: str | None, *, site: str, caller: Callable[[], str] | str | None = None) -> str | None:
     """Check an explicit org argument against the ambient context at an org-scoped choke point.
 
-    Returns the explicit org (or the ambient one when none was given). Shadow mode
-    never raises; the first violation per (kind, site) is logged with the call site,
+    Returns the explicit org (or the ambient one when none was given). Enforce mode raises;
+    shadow mode never does; the first violation per (kind, site) is logged with the call site,
     every one is counted.
     """
     ctx = _ctx.get()
@@ -293,6 +301,13 @@ def ambient_org(explicit_org_id: str | None, *, site: str, caller: Callable[[], 
     return explicit_org_id
 
 
+def org_optional[F: Callable[..., object]](fn: F) -> F:
+    """Mark a method whose ``org_id`` only narrows what it reads: called without one it needs no ambient org, as before
+    it took one, and an empty one matches nothing; given one, :func:`instrument_org_methods` checks it like any other."""
+    fn._org_optional = True  # type: ignore[attr-defined]
+    return fn
+
+
 def instrument_org_methods(cls: type) -> None:
     """Wrap the coroutine methods `cls` defines that take an `org_id` argument with :func:`ambient_org`."""
     for name, fn in list(vars(cls).items()):
@@ -304,10 +319,13 @@ def instrument_org_methods(cls: type) -> None:
         idx = params.index("org_id")
 
         def make(fn: Callable = fn, idx: int = idx, site: str = f"{cls.__name__}.{name}") -> Callable:
+            optional = getattr(fn, "_org_optional", False)
+
             @functools.wraps(fn)
             async def wrapper(*args: object, **kwargs: object) -> object:
                 explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
-                ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
+                if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
+                    ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
                 return await fn(*args, **kwargs)
 
             wrapper._org_checked = True

@@ -147,6 +147,7 @@ import { AICommandOptions } from '../../../libs/commands/ai_service/ai.service.c
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import * as XLSX from 'xlsx';
 import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import { SESSION_ONLY_MESSAGE } from '../../../libs/middlewares/require-session-auth.middleware';
 import {
   NotificationProducer,
   EventType as NotificationEventType,
@@ -1457,6 +1458,15 @@ export class UserController {
             (await isUserOrgAdmin(id, orgId))));
       const promotingAdmin =
         updateFields.role === 'admin' && previousRole !== 'admin';
+      // The route refuses a token that grants admin; taking admin away only shows here, once
+      // the target's current role is known. Sending someone's current role stays open.
+      if (req.user.isOAuth === true) {
+        if (roleChanging || demotingAdmin) {
+          throw new ForbiddenError(SESSION_ONLY_MESSAGE);
+        }
+        // Not written back, so it cannot undo a promotion made since the read.
+        delete updateFields.role;
+      }
 
       if (demotingAdmin && (!id || !orgId)) {
         throw new BadRequestError('User or organization not found');
@@ -2706,6 +2716,9 @@ export class UserController {
           )
         : await grant();
 
+    // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
+    // meanwhile (or, on standalone Mongo, created by this invite and removed before the grant) still gets its
+    // restore/promote/new_admin line, mail and reinvited count; re-read the accounts inside the grant to fix it.
     for (const restored of restoredUsers) {
       auditUserChange('user.restore', restored._id, 'invite');
     }

@@ -39,6 +39,14 @@ RECALLED_EVENT = "x.pipeshub.memory.recalled"
 _PATH = "/memories"
 
 
+def _proposed(item: Mapping[str, JsonValue]) -> RecalledMemory:
+    """A proposal this turn made, as Node lists it: no label, since it is not settled yet."""
+    scope, kind = item.get("scope"), item.get("kind")
+    if scope not in MEMORY_SCOPES or kind not in MEMORY_KINDS:
+        raise ValueError("invalid proposal from Node")
+    return RecalledMemory(memory_id=str(item["memoryId"]), scope=scope, kind=kind, content=str(item["content"]))
+
+
 def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
     scope, kind = item.get("scope"), item.get("kind")
     label = item.get("label")
@@ -70,6 +78,32 @@ class NodeMemorySource:
         except (KeyError, TypeError, ValueError) as exc:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
             raise MemoryUnavailable("invalid recall answer from Node") from exc
+
+    async def search(self, query: str) -> Sequence[RecalledMemory]:
+        response = await self._call(
+            lambda: self._route.get(f"{_PATH}/search", params={"q": query}, operation="memory.search")
+        )
+        if response.status_code == 503:
+            raise MemoryUnavailable("memory search is not available here")
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.search")
+        try:
+            items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
+            return [_recalled(item) for item in items]
+        except (KeyError, TypeError, ValueError) as exc:
+            self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.search")
+            raise MemoryUnavailable("invalid search answer from Node") from exc
+
+    async def turn_proposals(self) -> Sequence[RecalledMemory]:
+        response = await self._call(lambda: self._route.get(_PATH, operation="memory.turn_proposals"))
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.turn_proposals")
+        try:
+            # A Node from before ADR-MEM-02 answers no ``proposed``: nothing is known to have been proposed.
+            items = cast("list[dict[str, JsonValue]]", response.json().get("proposed", []))
+            return [_proposed(item) for item in items]
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise MemoryUnavailable("invalid turn proposals from Node") from exc
 
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
         body: dict[str, JsonValue] = {"content": proposal.content, "kind": proposal.kind, "scope": proposal.scope}

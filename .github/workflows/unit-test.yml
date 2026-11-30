@@ -33,7 +33,7 @@ on:
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
       - 'deployment/process_monitor.sh'
-      - 'deployment/docker-compose/docker-compose.integration.redis-cluster.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
@@ -300,7 +300,8 @@ jobs:
 
       # -n logical: one worker per vCPU (`auto` counts physical cores). --dist
       # loadfile keeps each file's tests on one worker, so tests in a file that
-      # share module state still run together and in order. pytest-cov merges
+      # share module state still run together and in order (except the files in
+      # backend/python/tests/xdist_scopes.py, too slow for one). pytest-cov merges
       # the workers' data into COVERAGE_FILE. GitHub's 4 vCPUs are 2 cores, so
       # each of the 4 workers runs a test at about half serial speed:
       # --timeout=60 keeps pytest.ini's 30s hang guard at the same CPU budget.
@@ -740,7 +741,7 @@ jobs:
 
       - name: Start Redis Cluster
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml up -d --wait
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
 
       - name: Run Redis Cluster integration tests
         working-directory: backend/python
@@ -787,9 +788,9 @@ jobs:
       - name: Dump Redis Cluster logs
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml logs --no-color
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml logs --no-color
 
       - name: Tear down Redis Cluster
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml down -v
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml down -v

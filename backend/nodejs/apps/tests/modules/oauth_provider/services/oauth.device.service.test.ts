@@ -21,6 +21,8 @@ import { BadRequestError, NotFoundError } from '../../../../src/libs/errors/http
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { setOAuthTokenRepository, type OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex')
@@ -105,6 +107,38 @@ describe('OAuthDeviceService', () => {
     sinon.restore()
     delete process.env.PIPESHUB_ENABLE_DEVICE_GRANT
   })
+
+  // The consent page and the decision run in the signed-in person's org: the login is brought there before it is looked up.
+  for (const step of ['getConsentData', 'approve'] as const) {
+    it(`${step}: asks the lookup to bring the user code's login into the caller's org before reading it`, async () => {
+      const calls: string[] = []
+      setIdentityLookup({
+        adoptDevice: async (code: string) => {
+          calls.push(`adopt ${code}`)
+        },
+      } as unknown as IdentityLookup)
+      setOAuthTokenRepository({
+        findDeviceByUserCode: async (code: string) => {
+          calls.push(`find ${code}`)
+          return null
+        },
+      } as unknown as OAuthTokenRepository)
+      try {
+        const run =
+          step === 'approve'
+            ? service.approve('abcd-efgh', 'u1', 'org-b', 'granted')
+            : service.getConsentData('abcd-efgh')
+        await run.then(
+          () => expect.fail('an unknown code is refused'),
+          (e: unknown) => expect(e).to.be.instanceOf(NotFoundError),
+        )
+      } finally {
+        setIdentityLookup()
+        setOAuthTokenRepository()
+      }
+      expect(calls).to.deep.equal(['adopt ABCDEFGH', 'find ABCDEFGH'])
+    })
+  }
 
   it('should create a device authorization', async () => {
     sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)
@@ -422,12 +456,12 @@ describe('OAuthDeviceService', () => {
     )
     await realService.createAuthorization('pipeshub-agent', 'user:read code:write', 'http://localhost:3000')
     await realService.createAuthorization('pipeshub-agent', undefined, 'http://localhost:3000')
-    expect(create.firstCall.args[0].scopes).to.deep.equal(['user:read'])
-    expect(create.secondCall.args[0].scopes).to.deep.equal(['user:read'])
+    expect(create.firstCall.args[0]!.scopes).to.deep.equal(['user:read'])
+    expect(create.secondCall.args[0]!.scopes).to.deep.equal(['user:read'])
     // Another app keeps its own list.
     mockOAuthAppService.getAppByClientId.resolves({ ...app, allowedScopes: ['user:read', 'code:write'] })
     await realService.createAuthorization('cid', 'user:read code:write', 'http://localhost:3000')
-    expect(create.thirdCall.args[0].scopes).to.deep.equal(['user:read', 'code:write'])
+    expect(create.thirdCall.args[0]!.scopes).to.deep.equal(['user:read', 'code:write'])
   })
 
   it('should not mint a scope MCP_SCOPES dropped between creating a first-party code and its poll', async () => {
@@ -443,7 +477,7 @@ describe('OAuthDeviceService', () => {
     mockFirstPartyDeviceAppService.resolveScopes.returns(['user:read', 'code:write'])
     const create = sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)
     await realService.createAuthorization('pipeshub-agent', 'user:read code:write', 'http://localhost:3000')
-    const stored = create.firstCall.args[0].scopes
+    const stored = create.firstCall.args[0]!.scopes
     expect(stored).to.deep.equal(['user:read', 'code:write'])
 
     // The operator narrows MCP_SCOPES (and restarts) before the person approves and the agent polls.

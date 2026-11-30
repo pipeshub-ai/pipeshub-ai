@@ -6,7 +6,8 @@ import {
   listCompareBranches,
   purgeBranchArtifacts,
 } from '../controller/compare.controller';
-import { NextFunction, Router, Response } from 'express';
+import { NextFunction, RequestHandler, Router, Response } from 'express';
+import type { ClassicTurnPipelines } from '../utils/in-process-turn';
 import { prometheusChatPathMetrics } from '../../agent-harness/adapters/telemetry/chat-path-metrics';
 import { legacyTurnMetrics } from '../../agent-harness/transport/legacy-turn-metrics';
 import { scanAfterAuthentication } from '../../agent-harness/transport/pasted-secret-guard';
@@ -211,6 +212,7 @@ import {
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
@@ -1453,6 +1455,8 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/web-search-usage/:provider',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_READ),
+    // Admins only: lists every agent in the org (private ones too) for the pre-delete check.
+    userAdminCheck,
     ValidationMiddleware.validate(getWebSearchProviderUsageRequestSchema),
     getWebSearchProviderUsage(appConfig),
   );
@@ -1461,6 +1465,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/model-usage/:model_key',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_READ),
+    userAdminCheck,
     ValidationMiddleware.validate(getModelUsageRequestSchema),
     getModelUsage(appConfig),
   );
@@ -1518,4 +1523,41 @@ export function createChatSpeechRouter(container: Container): Router {
   );
 
   return router;
+}
+
+/**
+ * The chat routes' own handlers for a schedule's classic turn (ADR-SCH-02 D3): the same authentication, scope,
+ * validation, default model and handler as `POST /conversations/stream` and `POST /agents/:agentKey/conversations/stream`.
+ * Left out: what only a person's browser request has (a /command typed in the composer, client history) and the
+ * harness's own routing, since the runner already chose the classic path for this firing.
+ */
+export function createScheduledTurnPipelines(
+  container: Container,
+): ClassicTurnPipelines {
+  const authMiddleware = scanAfterAuthentication(
+    container.get<AuthMiddleware>('AuthMiddleware'),
+  );
+  const appConfig = container.get<AppConfig>('AppConfig');
+  const defaultChatModel = fillDefaultChatModel(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
+  return {
+    assistant: [
+      authMiddleware.authenticate,
+      requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
+      ValidationMiddleware.validate(enterpriseSearchStreamCreateSchema),
+      defaultChatModel,
+      legacyTurnMetrics('assistant', prometheusChatPathMetrics),
+      streamChat(appConfig),
+    ] as RequestHandler[],
+    agent: [
+      authMiddleware.authenticate,
+      requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+      ValidationMiddleware.validate(agentStreamCreateSchema),
+      legacyTurnMetrics('agent', prometheusChatPathMetrics),
+      streamAgentConversation(appConfig),
+    ] as RequestHandler[],
+  };
 }

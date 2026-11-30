@@ -982,11 +982,10 @@ class TestHardDeleteAgent:
             side_effect=[
                 [{"kid_list": ["k1", "k2"], "rel_count": 2}],  # step 1
                 [{"deleted_count": 2}],  # step 2 knowledge delete
-                [{"toolset_ids": ["ts1", "ts2"]}],  # step 3
-                [{"tid_list": ["t1", "t2"], "rel_count": 3}],  # step 4 tool rel delete
-                [{"deleted_count": 2}],  # step 5 tool delete
-                [{"rel_count": 2}],  # step 6 agent->toolset rel delete
-                [{"deleted_count": 2}],  # step 7 toolset delete
+                # steps 3-7, one statement: 2 agent->toolset rels, 2 orphaned toolsets, 2 tools only they held, 3 toolset->tool rels
+                [{"agent_rels": 2, "deleted_count": 2, "tool_count": 2, "rel_count": 3}],
+                # step 7b, one statement: 1 agent->MCP server rel, 1 orphaned server, 1 tool only it held, its 2 server->tool rels
+                [{"agent_rels": 1, "deleted_count": 1, "tool_count": 1, "rel_count": 2}],
                 [{"deleted_count": 1}],  # step 8 delete agent
             ]
         )
@@ -996,11 +995,18 @@ class TestHardDeleteAgent:
         assert result == {
             "agents_deleted": 1,
             "toolsets_deleted": 2,
-            "tools_deleted": 2,
+            "tools_deleted": 3,  # 2 toolset tools + 1 MCP tool
             "knowledge_deleted": 2,
-            "edges_deleted": 7,  # 2 + 3 + 2
+            "edges_deleted": 10,  # 2 + 3 + 2 + 1 agent->server + 2 server->tool
+            "mcp_servers_deleted": 1,
         }
-        assert neo4j_provider.client.execute_query.await_count == 8
+        assert neo4j_provider.client.execute_query.await_count == 5
+        # the agent's toolset and server links and the cleanup they lead to are one statement each: a failed cleanup keeps the
+        # links for a retry
+        steps_3_7 = neo4j_provider.client.execute_query.await_args_list[2].args[0]
+        assert "DELETE x" in steps_3_7 and "DETACH DELETE tool" in steps_3_7 and "DETACH DELETE toolset" in steps_3_7
+        step_7b = neo4j_provider.client.execute_query.await_args_list[3].args[0]
+        assert "DELETE x" in step_7b and "DETACH DELETE tool" in step_7b and "DETACH DELETE server" in step_7b
 
     @pytest.mark.asyncio
     async def test_skips_knowledge_and_toolset_branches_when_lists_empty(
@@ -1009,8 +1015,8 @@ class TestHardDeleteAgent:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[
                 [{"kid_list": [], "rel_count": 0}],  # step 1
-                [{"toolset_ids": []}],  # step 3
-                [{"rel_count": 0}],  # step 6
+                [],  # steps 3-7: no toolset
+                [],  # step 7b: no MCP server
                 [{"deleted_count": 1}],  # step 8
             ]
         )
@@ -1023,8 +1029,9 @@ class TestHardDeleteAgent:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
-        # Only steps 1, 3, 6, 8 should execute in this branch
+        # Only steps 1, 3-7 (the toolset statement), 7b (the MCP server statement), 8 should execute in this branch
         assert neo4j_provider.client.execute_query.await_count == 4
 
     @pytest.mark.asyncio
@@ -1032,8 +1039,8 @@ class TestHardDeleteAgent:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[
                 None,  # step 1
-                None,  # step 3
-                None,  # step 6
+                None,  # steps 3-7
+                None,  # step 7b
                 None,  # step 8
             ]
         )
@@ -1046,6 +1053,7 @@ class TestHardDeleteAgent:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
 
@@ -1065,6 +1073,9 @@ class TestHardDeleteAllAgents:
                 [{"tool_count": 2}],  # step 7
                 [{"rel_count": 1}],  # step 8
                 [{"toolset_count": 1}],  # step 9
+                # step 9b, one statement: 1 MCP tool with its link, 1 agent -> server link, 1 server with a link to a tool a
+                # server outside the set holds
+                [{"tool_count": 1, "server_count": 1, "rel_count": 3}],
                 [{"perm_count": 4}],  # step 10
                 [{"agent_count": 5}],  # step 11 count
                 [],  # step 11 detach delete
@@ -1076,9 +1087,10 @@ class TestHardDeleteAllAgents:
         assert result == {
             "agents_deleted": 5,
             "toolsets_deleted": 1,
-            "tools_deleted": 2,
+            "tools_deleted": 3,  # 2 toolset tools + 1 MCP tool
             "knowledge_deleted": 2,
-            "edges_deleted": 10,  # 3 + 2 + 1 + 4
+            "edges_deleted": 13,  # 3 + 2 + 1 + 1 + 1 + 1 + 4
+            "mcp_servers_deleted": 1,
         }
 
     @pytest.mark.asyncio
@@ -1089,6 +1101,7 @@ class TestHardDeleteAllAgents:
                 [{"rel_count": 0}],  # step 2
                 [{"toolset_ids": []}],  # step 4
                 [{"rel_count": 0}],  # step 8
+                [{"tool_count": 0, "server_count": 0, "rel_count": 0}],  # step 9b: no MCP server
                 [{"perm_count": 0}],  # step 10
                 [{"agent_count": 0}],  # step 11 count
                 [],  # detach delete
@@ -1103,6 +1116,7 @@ class TestHardDeleteAllAgents:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
     @pytest.mark.asyncio
@@ -1117,6 +1131,7 @@ class TestHardDeleteAllAgents:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
 
@@ -2564,15 +2579,16 @@ class TestUserAndOrganizationLookups:
             side_effect=[
                 [{"kid_list": ["k1", "k2"], "rel_count": 2}],  # step 1
                 [{"deleted_count": 1}],  # step 2 knowledge deleted only one -> warn
-                [{"toolset_ids": []}],  # step 3
-                [{"rel_count": 0}],  # step 6
+                [],  # steps 3-7: no toolset
+                [{"sid_list": [], "rel_count": 0}],  # step 7b: no MCP server
                 [{"deleted_count": 1}],  # step 8
             ]
         )
 
-        await neo4j_provider.hard_delete_agent("agent-1")
+        result = await neo4j_provider.hard_delete_agent("agent-1")
 
         assert neo4j_provider.logger.warning.called
+        assert result["agents_deleted"] == 1      # the cleanup went on to delete the agent
 
     @pytest.mark.asyncio
     async def test_returns_zero_counts_on_exception(self, neo4j_provider: Neo4jProvider):
@@ -2586,6 +2602,7 @@ class TestUserAndOrganizationLookups:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
     @pytest.mark.asyncio
@@ -5476,6 +5493,22 @@ class TestPersonMigrationAndReaper:
         p.client = AsyncMock()
         return p
 
+    def test_the_reaper_s_horizon_is_the_transaction_timeout_when_one_is_set(self, mocked, monkeypatch) -> None:
+        mocked.client._transaction_timeout = 120.0
+        monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "5")
+        assert mocked._reap_horizon_ms() == 120_000
+
+    @pytest.mark.parametrize(("env", "want"), [(None, 600_000), ("30", 30_000), ("0", 0)])
+    def test_without_a_transaction_timeout_the_reaper_s_horizon_is_the_grace_setting(self, mocked, monkeypatch, env, want) -> None:
+        """No transaction timeout must not mean never removing: a stale flagged membership keeps opening the app's org-wide grants. The
+        grace (NEO4J_REAP_HORIZON_SECONDS, default 600 s) applies instead; only setting it to 0 turns the removal off."""
+        mocked.client._transaction_timeout = 0
+        if env is None:
+            monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        else:
+            monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", env)
+        assert mocked._reap_horizon_ms() == want
+
     @staticmethod
     def _query_of(mock_client):
         return mock_client.execute_query.await_args.args[0]
@@ -5638,6 +5671,23 @@ class TestPersonMigrationAndReaper:
         assert "uar.isExternalUser = true" in self._query_of(mocked.client)
 
     @pytest.mark.asyncio
+    async def test_reaper_raises_a_conflict_so_its_caller_runs_it_again(self, mocked, monkeypatch) -> None:
+        """A deadlock or lock timeout aborted the transaction: reported as 0 (success) the caller would commit a dead one."""
+        mocked.client.execute_query.side_effect = RuntimeError("DeadlockDetected")
+        monkeypatch.setattr(mocked, "is_write_conflict", lambda e: True)
+        with pytest.raises(RuntimeError):
+            await mocked.reap_stale_external_app_relations("conn-1", transaction="t1")
+
+    @pytest.mark.asyncio
+    async def test_reaper_locks_each_edge_before_it_reads_the_flag_and_the_grant(self, mocked) -> None:
+        mocked.client.execute_query.return_value = [{"reaped_people": 0}]
+        await mocked.reap_stale_external_app_relations("conn-1")
+        q = self._query_of(mocked.client)
+        assert q.index("SET uar.matchLock = true") < q.rindex("WHERE uar.isExternalUser = true\n") < q.index("AS stale")      # the flag read again
+        assert "SET uar.isExternalUser" not in q      # the flag itself is never written
+        assert q.index("SET principal.matchLock = true") < q.index("WHERE NOT (principal)--()")
+
+    @pytest.mark.asyncio
     async def test_reaper_scopes_person_sweep_to_this_pass(self, mocked):
         """A global orphan sweep would race a Person created moments ago whose first edge
         is not committed yet."""
@@ -5789,7 +5839,9 @@ class TestPersonUpsertByEmail:
         await mocked.upsert_person_by_email(Person(email="out@x.io"))
         q = mocked.client.execute_query.await_args.args[0]
         assert "ON CREATE SET p = $props" in q
-        assert "ON MATCH SET" not in q
+        # a match only takes the node's write lock (a flag set and removed again): nothing of the person changes
+        assert "ON MATCH SET p.matchLock = true" in q and "REMOVE p.matchLock" in q
+        assert "ON MATCH SET p =" not in q and "p +=" not in q
 
     @pytest.mark.asyncio
     async def test_get_person_by_email_normalises(self, mocked):
@@ -6611,14 +6663,21 @@ class TestReplaceEdgesToStatementShape:
 
     def test_shape_rules(self, neo4j_provider: Neo4jProvider) -> None:
         statement, _ = self._build(neo4j_provider, [self._edge("u1")])
-        # Optional scan and lock, each folded back to one row; no top-level UNWIND; no collect over old edges.
-        assert statement.index("OPTIONAL MATCH (target:Group") < statement.index("OPTIONAL MATCH (source)")
+        # The target and every member, old and new, are locked in one order before the old edges are
+        # scanned: a target locked first could wait on a member another replace holds while it waits
+        # for this target.
+        lock = statement.index("ORDER BY elementId(member)")
+        assert statement.index("OPTIONAL MATCH (member:Group {id: $to_id})") < lock
+        assert lock < statement.index("OPTIONAL MATCH (source)")
         assert "matchLock" in statement
-        assert statement.count("WITH count(*) AS _") == 2
+        # Each step folds back to one row; no top-level UNWIND; no collect over old edges.
+        assert statement.count("WITH count(*) AS locked") == 1
+        assert statement.count("WITH count(*) AS _") == 1
         assert "collect(" not in statement.lower()
         first_unwind = statement.index("UNWIND")
-        assert statement.rindex("CALL {", 0, first_unwind) < first_unwind  # inside a unit subquery
-        assert "RETURN" not in statement
+        assert statement.rindex("CALL {", 0, first_unwind) < first_unwind  # inside a subquery
+        # No RETURN but the lock subquery's own: the caller appends the statement's.
+        assert statement.count("RETURN") == statement.count("RETURN member")
         assert "IN $keep" in statement
 
     @pytest.mark.asyncio

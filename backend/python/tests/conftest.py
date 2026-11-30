@@ -17,6 +17,7 @@ from hypothesis import settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.hang_dump import pytest_exception_interact  # noqa: F401  (a hook: pytest finds it by name)
+from tests.xdist_scopes import pytest_xdist_make_scheduler  # noqa: F401  (a hook: pytest finds it by name)
 
 os.environ.setdefault("SECRET_KEY", "78aa78e734a5383b62cd145ce0e7037fa5496d3b899200385dd1cc44b2f70421")
 # LiteLLM fetches its model price map from GitHub when imported unless told to use the copy it ships (H9).
@@ -157,6 +158,31 @@ settings.register_profile(
     print_blob=True,
 )
 settings.load_profile("ci")
+
+
+# Switches a test world pins for its scope (``world.deployment()``). ``monkeypatch.setenv`` inside a
+# ``patch.dict(os.environ)`` scope puts back the patched value once the patch has undone itself, and every later test
+# of the process then runs with that deployment. A module may hold such a world for all its tests (a module-scoped
+# fixture), so the check is at the module's edges: what the module found is what it must leave.
+_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fails the module that left a deployment switch changed, after putting back what it found so the tests after it
+    do not inherit it. Module-scoped and first of the autouse fixtures, so it is torn down after every fixture of the
+    module, monkeypatch's included."""
+    found = {name: os.environ.get(name) for name in _DEPLOYMENT_SWITCHES}
+    yield
+    left = {name: os.environ.get(name) for name in _DEPLOYMENT_SWITCHES if os.environ.get(name) != found[name]}
+    for name in left:
+        value = found[name]
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    if left:
+        pytest.fail(f"{request.node.nodeid} left {left} in the environment for the modules after it", pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -562,6 +588,16 @@ def _followups_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     # By import path: a test that imports the assembler only inside its body (a durable run first in its worker)
     # must still see the switch off.
     monkeypatch.setattr("app.harness.assembly.assembler.FOLLOWUP_SUGGESTIONS", False)
+
+
+@pytest.fixture(autouse=True)
+def _memory_extraction_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lasting facts a person says in passing (ADR-MEM-02) are one more model call after an answered top-level run
+    that may write user memories; scripted models script none, so tests run without it unless marked
+    ``memory_extraction``."""
+    if request.node.get_closest_marker("memory_extraction") is not None:
+        return
+    monkeypatch.setattr("app.harness.assembly.assembler.MEMORY_EXTRACTION", False)
 
 
 # The harness switch as the code reads it, kept before the session-wide patch below.

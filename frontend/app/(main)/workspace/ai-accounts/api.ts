@@ -116,7 +116,13 @@ function toCodingEngineOption(value: unknown): CodingEngineOption | null {
   if (!kind) return null;
   // The finer reason, when the server gives one, is what the page shows (`engine_profile_untrusted`, ADR-SEC-01 D7).
   const code = isObject(value.reason) ? (text(value.reason.reasonCode) ?? text(value.reason.code)) : null;
-  return { kind, available: value.available === true, reason: code === null ? null : code.toLowerCase() };
+  const version = text(value.version);
+  return {
+    kind,
+    available: value.available === true,
+    reason: code === null ? null : code.toLowerCase(),
+    ...(version ? { version } : {}),
+  };
 }
 
 export function toCodingEngineView(data: unknown): CodingEngineView {
