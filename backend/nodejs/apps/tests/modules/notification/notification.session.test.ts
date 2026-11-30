@@ -33,7 +33,8 @@ describe('notification sockets and sessions that end', () => {
     savedMode = process.env.REDIS_MODE
     process.env.REDIS_MODE = 'postgres'
     clock = sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
-    service = new NotificationService({ verifyToken: sinon.stub() } as never, createFakeRedisProvider())
+    // the Redis provider is the second argument where the service takes one
+    service = Reflect.construct(NotificationService, [{ verifyToken: sinon.stub() }, createFakeRedisProvider()]) as NotificationService
     server = http.createServer()
     service.initialize(server)
     sockets = new Map()

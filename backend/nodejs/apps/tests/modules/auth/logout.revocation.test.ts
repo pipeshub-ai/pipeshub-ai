@@ -133,7 +133,7 @@ describe('a sign-out, or any other ending of a session, revokes it at once', () 
 
   it('accepts a sign-in made after the sign-out, in the same second', async () => {
     await signOut('u1')
-    await waitUntilAfter(store[store.length - 1].createdAt.getTime())
+    await waitUntilAfter((store[store.length - 1]?.createdAt as Date).getTime())
     expect(await authenticate(access('u1'))).to.equal(undefined)
     expect(await refreshRefusal(refresh('u1'))).to.equal(undefined)
   })
