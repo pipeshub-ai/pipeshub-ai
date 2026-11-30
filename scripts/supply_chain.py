@@ -604,10 +604,10 @@ def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str
                 continue
             if inside:
                 keep.append((n, line))
-    elif _SCRIPT_FILE.search(path.name) and not keep_quotes:
-        keep = [(n, _QUOTED.sub(_keep_quoted_pip, line)) for n, line in enumerate(lines, 1)]
     else:
         keep = list(enumerate(lines, 1))
+    # Masked after the continuation join, so a quoted pip on one line still sees the `install` on the next.
+    mask = bool(_SCRIPT_FILE.search(path.name)) and not keep_quotes
     out, buf, start = [], "", 0
     for n, line in keep:
         stripped = line.strip()
@@ -619,7 +619,7 @@ def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str
             buf += stripped[:-1] + " "
             continue
         buf += stripped
-        out.append((start, buf))
+        out.append((start, _QUOTED.sub(_keep_quoted_pip, buf) if mask else buf))
         buf = ""
     return out
 
@@ -685,7 +685,8 @@ def check_install_commands(repo: Path) -> list[Finding]:
             text = cmd.strip()[:100]
             if _NPM_INSTALL.search(cmd):
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
-            if _PIP_INSTALL.search(cmd) and "--require-hashes" not in cmd:
+            # The option counts only outside quoted text: `"x/--require-hashes/pip" install` has no such option.
+            if _PIP_INSTALL.search(cmd) and "--require-hashes" not in _QUOTED.sub('""', cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",
                                       "install from a hashed lock (backend/python/requirements/install.sh, "
                                       f"or --require-hashes): {text}"), rel, cmd))

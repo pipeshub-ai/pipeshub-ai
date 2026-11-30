@@ -178,12 +178,15 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
                       '          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps -r r.lock\n')
         # A quoted pip is kept only as the command (followed by `install`); a message ending in a pip path stays masked.
         self.fx.write("scripts/setup.sh", '"$VENV/bin/pip" install z\necho "pip install is not run here"\n'
-                      '"pip" install w\necho "pip install x with /opt/venv/bin/pip"\n')
+                      '"pip" install w\necho "pip install x with /opt/venv/bin/pip"\n'
+                      # A continued quoted pip, and hash text inside a quoted argument (not an option).
+                      '"$VENV/bin/pip" \\\n    install q\npip install r "foo/--require-hashes/pip" install\n')
         self.fx.write("Makefile", "deps:\n\t'pip3' install v\n")
         findings = self.assertOnly("PY-INSTALL")
         self.assertEqual(sorted(f.path for f in findings),
                          [".github/workflows/bad.yml:5", ".github/workflows/bad.yml:6", ".github/workflows/bad.yml:7",
-                          "Makefile:2", "scripts/setup.sh:1", "scripts/setup.sh:3"])
+                          "Makefile:2", "scripts/setup.sh:1", "scripts/setup.sh:3", "scripts/setup.sh:5",
+                          "scripts/setup.sh:7"])
 
     def test_sec_sc_07_a_uv_lock_file_without_a_hash_fails(self) -> None:
         self.fx.write("integration-tests/uv.lock", textwrap.dedent(f"""\
