@@ -127,7 +127,8 @@
       "operatorStoppedEgress": "Ihr Administrator hat den Internetzugang für Coding-Sandboxes abgeschaltet, deshalb wurde diese Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut; der Assistent antwortet dann ohne die Coding-Engine.",
       "imageUntrusted": "Das Sandbox-Image dieses Agenten ist nicht mit einem Schlüssel signiert, dem dieser Server vertraut, daher wurde nichts gestartet. Wenden Sie sich an Ihren Administrator.",
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
-      "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine."
+      "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
+      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
@@ -7886,7 +7887,6 @@
         "turnOn": "Einschalten",
         "openPage": "Öffnen",
         "readGuide": "Anleitung lesen",
-        "memberNotReady": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
         "adminNotReady": "Coding-Engines sind noch nicht eingerichtet.",
         "finishSetup": "Einrichtung in den KI-Einstellungen abschließen",
         "notSetUpReason": "Noch nicht eingerichtet"

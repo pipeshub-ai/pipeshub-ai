@@ -127,7 +127,8 @@
       "operatorStoppedEgress": "Your admin turned off internet access for coding sandboxes, so this task stopped. Send your message again; the assistant will answer without the coding engine.",
       "imageUntrusted": "This agent's sandbox image isn't signed by a key this server trusts, so nothing was started. Ask your admin.",
       "outOfMemory": "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
-      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory."
+      "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
+      "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings."
     },
     "toolFailure": {
       "unavailable": "{{tool}} could not be reached.",
@@ -7886,7 +7887,6 @@
         "turnOn": "Turn on",
         "openPage": "Open",
         "readGuide": "Read the guide",
-        "memberNotReady": "Coding engines aren't set up yet. Your admin can finish setup in AI settings.",
         "adminNotReady": "Coding engines aren't set up yet.",
         "finishSetup": "Finish setup in AI settings",
         "notSetUpReason": "Not set up yet"

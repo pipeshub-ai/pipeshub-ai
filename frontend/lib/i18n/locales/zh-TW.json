@@ -212,7 +212,8 @@
       "operatorStoppedEgress": "你的管理員已關閉程式碼沙箱的網際網路存取，因此此任務已停止。請重新傳送你的訊息；助理將在不使用程式碼引擎的情況下回答。",
       "imageUntrusted": "此代理程式的沙箱映像檔未使用本伺服器信任的金鑰簽署，因此未啟動任何內容。請聯絡管理員。",
       "outOfMemory": "此任務記憶體不足，已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。",
-      "outOfMemoryLimit": "此任務記憶體不足（上限 {{limit}}），已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。"
+      "outOfMemoryLimit": "此任務記憶體不足（上限 {{limit}}），已停止。請嘗試較小的任務，或向管理員詢問程式碼引擎的記憶體。",
+      "engineNotSetUp": "程式設計引擎尚未設定。你的管理員可以在 AI 設定中完成設定。"
     },
     "toolFailure": {
       "unavailable": "無法連線 {{tool}}。",
@@ -7835,7 +7836,6 @@
         "turnOn": "開啟",
         "openPage": "開啟頁面",
         "readGuide": "閱讀指南",
-        "memberNotReady": "程式設計引擎尚未設定。你的管理員可以在 AI 設定中完成設定。",
         "adminNotReady": "程式設計引擎尚未設定。",
         "finishSetup": "在 AI 設定中完成設定",
         "notSetUpReason": "尚未設定"

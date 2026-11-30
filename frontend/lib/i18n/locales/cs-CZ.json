@@ -238,7 +238,8 @@
       "operatorStoppedEgress": "Správce vypnul přístup k internetu pro programovací sandboxy, a proto se tato úloha zastavila. Odešlete zprávu znovu; asistent odpoví bez programovacího enginu.",
       "imageUntrusted": "Image sandboxu tohoto agenta není podepsán klíčem, kterému tento server důvěřuje, takže se nic nespustilo. Obraťte se na správce.",
       "outOfMemory": "Této úloze došla paměť a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
-      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu."
+      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
+      "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI."
     },
     "toolFailure": {
       "unavailable": "{{tool}} není dostupný.",
@@ -8082,7 +8083,6 @@
         "turnOn": "Zapnout",
         "openPage": "Otevřít",
         "readGuide": "Přečíst návod",
-        "memberNotReady": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI.",
         "adminNotReady": "Programovací enginy ještě nejsou nastavené.",
         "finishSetup": "Dokončit nastavení v Nastavení AI",
         "notSetUpReason": "Zatím nenastaveno"

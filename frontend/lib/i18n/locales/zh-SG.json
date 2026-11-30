@@ -212,7 +212,8 @@
       "operatorStoppedEgress": "你的管理员已关闭编码沙箱的互联网访问，因此此任务已停止。请重新发送你的消息；助手将在不使用编码引擎的情况下回答。",
       "imageUntrusted": "此智能体的沙箱镜像未使用本服务器信任的密钥签名，因此未启动任何内容。请联系管理员。",
       "outOfMemory": "此任务内存不足，已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
-      "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。"
+      "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
+      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。"
     },
     "toolFailure": {
       "unavailable": "无法连接 {{tool}}。",
@@ -7835,7 +7836,6 @@
         "turnOn": "开启",
         "openPage": "打开",
         "readGuide": "阅读指南",
-        "memberNotReady": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。",
         "adminNotReady": "编程引擎尚未设置。",
         "finishSetup": "在 AI 设置中完成设置",
         "notSetUpReason": "尚未设置"

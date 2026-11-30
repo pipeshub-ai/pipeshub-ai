@@ -65,7 +65,7 @@ describe('coding engines turned off on the server', () => {
   it('every gated language has the texts', () => {
     for (const lng of LOCALES) {
       for (const key of [
-        'aiAccounts.codingEngine.setup.memberNotReady',
+        'chatStream.runError.engineNotSetUp',
         'aiAccounts.reasons.engine_runs_off',
         'aiAccounts.codingEngine.reasons.engine_runs_off',
         'aiAccounts.codingEngine.runsOffAdmin',

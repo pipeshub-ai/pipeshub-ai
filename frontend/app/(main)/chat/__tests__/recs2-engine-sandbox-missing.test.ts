@@ -23,7 +23,7 @@ describe('recs2: the engine sandbox add-on is not installed', () => {
   it('every gated language has the three texts', () => {
     for (const lng of LOCALES) {
       for (const key of [
-        'aiAccounts.codingEngine.setup.memberNotReady',
+        'chatStream.runError.engineNotSetUp',
         'aiAccounts.reasons.engine_sandbox_missing',
         'aiAccounts.codingEngine.reasons.engine_sandbox_missing',
       ]) {

@@ -129,7 +129,8 @@
       "operatorStoppedEgress": "Tu administrador ha desactivado el acceso a internet de los entornos aislados de código, así que esta tarea se ha detenido. Vuelve a enviar tu mensaje; el asistente responderá sin el motor de código.",
       "imageUntrusted": "La imagen de sandbox de este agente no está firmada con una clave en la que confíe este servidor, así que no se inició nada. Consulta con tu administrador.",
       "outOfMemory": "Esta tarea se quedó sin memoria y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
-      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código."
+      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
+      "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA."
     },
     "toolFailure": {
       "unavailable": "No se pudo conectar con {{tool}}.",
@@ -7984,7 +7985,6 @@
         "turnOn": "Activar",
         "openPage": "Abrir",
         "readGuide": "Leer la guía",
-        "memberNotReady": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA.",
         "adminNotReady": "Los motores de código aún no están configurados.",
         "finishSetup": "Terminar la configuración en Ajustes de IA",
         "notSetUpReason": "Aún sin configurar"

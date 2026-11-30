@@ -151,8 +151,8 @@ describe('ES-CHAT: the chat says the same sentence', () => {
     try {
       for (const lng of LOCALES) {
         await i18n.changeLanguage(lng);
-        const own = i18n.t('aiAccounts.codingEngine.setup.memberNotReady');
-        expect(i18n.exists('aiAccounts.codingEngine.setup.memberNotReady', { lng, fallbackLng: false }), lng).toBe(true);
+        const own = i18n.t('chatStream.runError.engineNotSetUp');
+        expect(i18n.exists('chatStream.runError.engineNotSetUp', { lng, fallbackLng: false }), lng).toBe(true);
         expect(codes.map((text) => text()), lng).toEqual([own, own, own, own]);
         expect(own, lng).not.toMatch(/install|HARNESS_|gVisor|\.sh/);
       }

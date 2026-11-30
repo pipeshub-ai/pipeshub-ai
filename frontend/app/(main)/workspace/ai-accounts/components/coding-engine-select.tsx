@@ -148,7 +148,7 @@ function RunsOff({ engines, audience }: { engines: readonly CodingEngineOption[]
   if (!engines.some((engine) => !engine.available && engine.reason === 'engine_runs_off')) return null;
   return (
     <Text size="1" color="gray" data-testid="engine-runs-off">
-      {t(audience === 'admin' ? 'aiAccounts.codingEngine.runsOffAdmin' : 'aiAccounts.codingEngine.setup.memberNotReady')}
+      {t(audience === 'admin' ? 'aiAccounts.codingEngine.runsOffAdmin' : 'chatStream.runError.engineNotSetUp')}
     </Text>
   );
 }
