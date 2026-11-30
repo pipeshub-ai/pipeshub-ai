@@ -15,6 +15,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from neo4j import ResultSummary
 from neo4j.exceptions import ClientError, Neo4jError
 
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
@@ -116,18 +117,33 @@ class TestAHintTheServerIgnoresIsNotSilent:
         assert await provider._execute_hinted("MATCH (n) USING INDEX n:X(a) RETURN 1", "RETURN 1", {}, None, index="ix") == [{"which": "hinted"}]
         assert "ix" not in provider._hint_indexes_missing
 
-    async def test_the_client_reports_the_codes_of_the_summary(self) -> None:
+    @staticmethod
+    def _summary(statuses: list[dict]) -> ResultSummary:
+        from neo4j.addressing import Address
+        from neo4j.api import ServerInfo
+
+        address = Address(("localhost", 7687))
+        return ResultSummary(address, True, True, {"server": ServerInfo(address, (5, 8)), "statuses": statuses})
+
+    async def test_the_client_reports_the_codes_of_the_summary_without_reading_a_deprecated_property(self) -> None:
+        import warnings
+
         from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 
-        class Note:
-            code = "Neo.ClientNotification.Schema.HintedIndexNotFound"
-
+        summary = self._summary([
+            {"gql_status": "02000", "status_description": "note: no data"},
+            {"gql_status": "01N31", "status_description": "warn: hinted index does not exist", "neo4j_code": "Neo.ClientNotification.Schema.HintedIndexNotFound",
+             "diagnostic_record": {"_severity": "WARNING", "_classification": "HINT"}},
+            {"gql_status": "01N50", "status_description": "warn: label does not exist", "neo4j_code": "Neo.ClientNotification.Statement.UnknownLabelWarning", "diagnostic_record": {"_severity": "WARNING"}},
+        ])
         result = MagicMock()
         result.data = AsyncMock(return_value=[{"a": 1}])
-        result.consume = AsyncMock(return_value=MagicMock(summary_notifications=[Note()]))
+        result.consume = AsyncMock(return_value=summary)
         notices: list[str] = []
-        assert await Neo4jClient._rows(result, plain=False, notices=notices) == [{"a": 1}]
-        assert notices == ["Neo.ClientNotification.Schema.HintedIndexNotFound"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)      # the driver warns once per read of summary_notifications
+            assert await Neo4jClient._rows(result, plain=False, notices=notices) == [{"a": 1}]
+        assert notices == ["Neo.ClientNotification.Schema.HintedIndexNotFound", "01N50"]      # the no-data status is not a notification
         result.consume.reset_mock()
         assert await Neo4jClient._rows(result, plain=False) == [{"a": 1}]
         result.consume.assert_not_awaited()      # a statement nobody asked about is not consumed twice
