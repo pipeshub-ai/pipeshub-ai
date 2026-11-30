@@ -78,7 +78,7 @@ async def test_a_trashed_record_keeps_and_restores_only_collaborators_an_existin
         await p.stash_external_memberships(["r1", "r2"])
         noted = await pg_db.run(lambda tx: tx.fetch("""SELECT from_id, doc->'keptExternal' AS kept FROM graph.edges WHERE org_id = $1 AND coll = 'permission'
             AND to_coll = 'records' AND doc ? 'keptExternal' ORDER BY from_id""", org))
-        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = 'late'", org, member))      # its edges outlive it
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = 'late'", org, member), write=True)      # its edges outlive it
         restored = await p.restore_external_memberships(["r1", "r2"])
     assert {r["from_id"]: json.loads(r["kept"]) if isinstance(r["kept"], str) else r["kept"] for r in noted} == {"g": ["users/x1"], "late": ["users/x3"]}
     assert restored == [("users", "x1", "app1")]
