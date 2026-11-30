@@ -86,6 +86,7 @@ class _Hub:
             "frontier": [{"h": "records/r1", "kids": ["k1"], "stubs": True}],
             # a stub child no walk from the App reaches, which the check is asked about (`_kh_v3_open_stubs`)
             "open_stubs": ["records/s9"],
+            "open_stubs_decided": ["records/s9"],
             "enrich_exact_stubs": [{"i": 0, "hasChildren": False}],
             # one hop of a browse's rules and the children they leave undecided, in one statement
             "step_app_undecided": [{"walked": ["records/r1"], "undecided": ["records/u1"], "stubs": True}],

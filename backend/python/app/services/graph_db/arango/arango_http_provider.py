@@ -21819,15 +21819,18 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # check about each window: no statement or check call holds more, however many placeholder children the parents have.
         window, after, opened = self._KH_OPEN_STUBS_WINDOW, "", []
         while True:
-            page = await self._kh_v3_run(
-                "open_stubs", {"kh_page": parents, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_after": after, "kh_n": window},
+            cut = await self._kh_v3_run(
+                "open_stubs", {"kh_page": parents, "app_id": app_id, "org_id": org_id, "kh_after": after, "kh_n": window},
                 transaction, hiding=hiding) or []
+            # The traversals run on this window alone: its stubs, not every stub past the cursor.
+            page = await self._kh_v3_run(
+                "open_stubs_decided", {"kh_page": cut, "app_id": app_id, "granted": row_ctx["granted"]}, transaction, hiding=hiding) if cut else []
             keys = [h.split("/", 1)[1] for h in page]
             admitted = await self._kh_v3_admitted(keys, org_id=org_id, access=access, transaction=transaction)
             opened += [h for h, k in zip(page, keys, strict=True) if k in admitted]
-            if len(page) < window:
+            if len(cut) < window:
                 return opened
-            after = keys[-1]
+            after = cut[-1].split("/", 1)[1]
 
     async def _kh_v3_frontiers(
         self, handles: list[str], app_id: str, org_id: str, row_ctx: dict[str, Any], transaction: str | None, *, hiding: bool = True,
@@ -22568,21 +22571,31 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         queries["enrich_exact_stubs"] = stubs_pass.replace("KH_OWN_PATH", _aql_row_from_app("node"))
         # The stub children of a page's parents that no walk from the App reaches (`_kh_v3_open_stubs`): the page asks the check whether it admits each as
         # the start of a browse, as opening one does.
+        # Two statements, so that the traversals run on a window and not on every stub past the cursor: the window is cut by key on what a
+        # property decides (a placeholder child of an open parent, of this App and organisation), and only the keys of the window are then asked
+        # the hidden-group and reach traversals. One statement that does both runs the traversals on every stub after the cursor before its LIMIT,
+        # S^2 / (2 x window) evaluations over the pages of S stubs.
         queries["open_stubs"] = f"""
-            LET kh_app = DOCUMENT("{apps}", @app_id)
-            LET kh_opens = {_AQL_APP_OPENS}
             FOR kh_h IN @kh_page
                 LET kh_v = DOCUMENT(kh_h)
                 FILTER kh_v != null AND kh_v.hideChildren != true
                 FOR kh_sc, kh_sce IN 1..1 OUTBOUND kh_v {relations}
                     FILTER kh_sce.relationshipType IN {_HIERARCHY_AQL} AND kh_sc.isPlaceholder == true AND kh_sc.isDeleted != true
                         AND kh_sc._key > @kh_after AND kh_sc.orgId == @org_id AND {_aql_read_by_app("kh_sc")}
-                    {f'FILTER NOT {_aql_in_hidden_group("kh_sc", "os")} AND NOT {_aql_hidden_above("kh_sc", "os", from_depth=0)}' if hiding else ""}
-                    FILTER NOT {_aql_row_from_app("kh_sc")}
                     COLLECT kh_k = kh_sc._key, kh_i = kh_sc._id
                     SORT kh_k
                     LIMIT @kh_n
                     RETURN kh_i
+            """
+        queries["open_stubs_decided"] = f"""
+            LET kh_app = DOCUMENT("{apps}", @app_id)
+            LET kh_opens = {_AQL_APP_OPENS}
+            FOR kh_i IN @kh_page
+                LET kh_sc = DOCUMENT(kh_i)
+                FILTER kh_sc != null
+                {f'FILTER NOT {_aql_in_hidden_group("kh_sc", "os")} AND NOT {_aql_hidden_above("kh_sc", "os", from_depth=0)}' if hiding else ""}
+                FILTER NOT {_aql_row_from_app("kh_sc")}
+                RETURN kh_i
             """
         # A browse sidebar's record (`_kh_v3_slim_aql`): its arrow, the page row's own test read from the record's own reach (walked only for a
         # record with a hierarchy child), and whether, where that lists nothing, the check decides it on its frontier (`_kh_v3_settle_held_arrows`).

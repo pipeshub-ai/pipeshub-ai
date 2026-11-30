@@ -126,7 +126,7 @@ async def test_a_stub_no_walk_reaches_is_a_way_in_only_where_the_check_admits_it
     found = await provider._kh_v3_open_stubs(["recordGroups/d"], "A", "org", ctx, {"access": 1}, None)
     assert found == ["records/s2"]
     assert sorted(provider._kh_v3_admitted.await_args.args[0]) == ["s1", "s2"]
-    assert provider._kh_v3_run.await_args.args[1]["kh_after"] == ""
+    assert provider._kh_v3_run.await_args_list[0].args[1]["kh_after"] == ""
     assert await provider._kh_v3_open_stubs([], "A", "org", ctx, {"access": 1}, None) == []
     assert await provider._kh_v3_open_stubs(["recordGroups/d"], "A", "org", ctx, None, None) == []
     provider._kh_v3_run = AsyncMock(return_value=[])
@@ -144,6 +144,8 @@ async def test_a_folder_with_many_placeholder_children_is_read_and_asked_about_a
     asked: list[list[str]] = []
 
     async def run(name, bind, *_a, **_k) -> list[str]:
+        if name == "open_stubs_decided":  # the traversals, on the window the first statement cut
+            return list(bind["kh_page"])
         assert name == "open_stubs" and bind["kh_n"] == 4
         return [f"records/{k}" for k in keys if k > bind["kh_after"]][:bind["kh_n"]]
 
@@ -156,6 +158,38 @@ async def test_a_folder_with_many_placeholder_children_is_read_and_asked_about_a
     found = await provider._kh_v3_open_stubs(["recordGroups/d"], "A", "org", {"granted": {}}, {"access": 1}, None)
     assert found == [f"records/{k}" for k in keys if int(k[1:]) % 2 == 0]
     assert all(len(a) <= 4 for a in asked) and [k for a in asked for k in a] == keys
+
+
+@pytest.mark.parametrize("window", [4, 50])
+async def test_paging_the_stubs_runs_the_traversal_checks_once_per_stub_not_once_per_stub_per_page(window, monkeypatch) -> None:
+    """The traversals (hidden groups, the stub's reach) are asked of the stubs of the window the key cut gave, so over S stubs they are asked of S
+    in all: linear in S. A statement that ran them on every stub past the cursor before cutting the window asked ~S^2 / (2 x window)."""
+    monkeypatch.setattr(ArangoHTTPProvider, "_KH_OPEN_STUBS_WINDOW", window)
+    cost: dict[int, tuple[int, int]] = {}
+    for stubs in (window * 4, window * 16):
+        keys = [f"s{i:05d}" for i in range(stubs)]
+        traversals = statements = 0
+
+        async def run(name, bind, *_a, **_k) -> list[str]:
+            nonlocal traversals, statements
+            statements += 1
+            if name == "open_stubs_decided":
+                traversals += len(bind["kh_page"])  # one traversal evaluation per stub handed to it
+                return list(bind["kh_page"])
+            assert name == "open_stubs"
+            return [f"records/{k}" for k in keys if k > bind["kh_after"]][:bind["kh_n"]]
+
+        async def admitted(ids, **_k) -> frozenset[str]:
+            return frozenset(ids)
+
+        provider = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+        provider._kh_v3_run, provider._kh_v3_admitted = run, admitted
+        found = await provider._kh_v3_open_stubs(["recordGroups/d"], "A", "org", {"granted": {}}, {"access": 1}, None)
+        assert found == [f"records/{k}" for k in keys]
+        cost[stubs] = (traversals, statements)
+    (small, small_n), (large, large_n) = cost[window * 4], cost[window * 16]
+    assert (small, large) == (window * 4, window * 16), cost  # each stub once
+    assert large_n <= 2 * (16 + 1) and large_n <= 4.5 * small_n, cost  # the statements grow with the pages, not with the pages squared
 
 
 async def test_a_stub_the_check_opens_is_listed_only_where_the_check_admits_a_real_child_below_it() -> None:
