@@ -27,7 +27,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
 from fastapi import Request
-from neo4j.exceptions import ClientError, TransientError
+from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -281,6 +281,8 @@ from app.services.graph_db.neo4j.neo4j_client import (
     DEFAULT_MAX_CONNECTION_LIFETIME,
     DEFAULT_MAX_CONNECTION_POOL_SIZE,
     DEFAULT_TRANSACTION_TIMEOUT,
+    LOCK_CLIENT_STOPPED,
+    TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
     is_write_conflict,
@@ -1419,6 +1421,27 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if isinstance(error, GraphMemoryLimitError):
             return False  # the memory pool refused it; the same statement is refused again
         return isinstance(error, TransientError)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """The server ended the transaction at its timeout (a ``ClientError``, so
+        not transient) and rolled it back: ``TransactionTimedOut*`` for a running
+        statement, ``LockClientStopped`` for one queued on another writer's lock.
+        Also when raised from one: a handler that went on after it fails on the
+        next statement with "Transaction failed". Only with explicit
+        transactions, as :meth:`is_transient_error`; ``retry_on_deadlock`` asks
+        with ``explicit=None``, so with NEO4J_EXPLICIT_TRANSACTIONS=false even a
+        block that asked for a real transaction is not retried (it fails safe)."""
+        if self.client is None or not self.client.opens_explicit_transaction(explicit):
+            return False
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            code = cause.code if isinstance(cause, Neo4jError) else None
+            if isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
 
     def is_write_conflict(self, error: BaseException) -> bool:
         """A deadlock or lock timeout, in either transaction mode. Other

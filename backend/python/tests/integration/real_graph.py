@@ -1,7 +1,7 @@
 """Connect the production graph providers to the integration graph stores.
 
 The backend-matrix workflow starts Neo4j and ArangoDB from
-deployment/docker-compose/docker-compose.integration.graph-db.yml and sets
+deployment/docker-compose/integration/docker-compose.integration.graph-db.yml and sets
 NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL and ARANGO_IT_PASSWORD. A local
 run exports the URL of each backend it means to use (the ports in that file are
 bolt://localhost:17687 and http://localhost:18529); an unset one is skipped.

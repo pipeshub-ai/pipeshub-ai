@@ -34,9 +34,14 @@ from app.modules.pipeline.models import (
     StageState,
     StageStatePatch,
 )
-from app.modules.pipeline.pause_budget import PauseState, Verdict
+from app.modules.pipeline.pause_budget import (
+    PauseState,
+    Verdict,
+    parked_reason,
+    shared_refusal_reason,
+)
 from app.modules.pipeline.pause_judge import PauseJudge
-from app.modules.pipeline.pause_store import PauseStoreUnavailable
+from app.modules.pipeline.pause_store import BackoffNotElapsed, PauseStoreUnavailable
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import (
     Deadline,
@@ -101,6 +106,15 @@ class StageWaitsForPrecision(StagePaused):
 
     Handed back to the queue with no delivery attempt counted. The run's claim is settled as QUEUED, so the
     redelivery claims it again. Only this message waits; the read-time check holds back new work.
+    """
+
+    pauses_consumer = False
+
+
+class StageInBackoff(StagePaused):
+    """This job's own next send is not due yet (its backoff, or a parked document's re-check).
+
+    Not a problem of the stage's dependency: only this message waits, and it holds no worker slot while it does.
     """
 
     pauses_consumer = False
@@ -330,7 +344,10 @@ class StageJobHandler:
             if refusal is not None:
                 # The budget of this revision is spent: an automatic re-dispatch must not send anything.
                 last = f" Last status: {state.reason}" if state.reason else ""
-                result = StageResult(outcome=StageOutcome.FAILED, reason=f"{refusal[1]}{last}")
+                # A record that never ran here is refused for the content's sake (the budget is shared by identical content).
+                result = StageResult(
+                    outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
+                )
             else:
                 with llm_job(job.state_key, allowance=allowance) as trace:
                     async with asyncio.timeout(stage.budget_s) as budget:
@@ -338,6 +355,10 @@ class StageJobHandler:
         except TimeoutError:
             if budget is not None and budget.expired():  # not a shorter timeout raised inside the stage
                 note(timeout_s=stage.budget_s)
+            if trace is not None and budget is not None and budget.expired():
+                # The stage's own deadline cut off a request that never answered: a hang is a failed send.
+                trace.meter.failed += trace.abandoned
+                trace.abandoned = 0
             result = StageResult(outcome=StageOutcome.RETRY, reason=f"ran past its {stage.budget_s:.0f}s budget")
         except ConnectorBeingDeleted:
             await self._commit_sends(job, run_attempt, trace)
@@ -358,7 +379,14 @@ class StageJobHandler:
             # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
             # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the
             # failed sends its model calls made before it (a request that failed, then one that answered) count here.
-            await self._commit_sends(job, run_attempt, trace)
+            committed = await self._commit_sends(
+                job, run_attempt, trace, finished=result.outcome in (StageOutcome.COMPLETED, StageOutcome.SKIPPED)
+            )
+            if result.outcome is StageOutcome.RETRY and committed is not None and trace is not None and trace.requests > 0:
+                # Failed sends in a run that retries: the next send waits the backoff too.
+                await self._pause.back_off(
+                    job, committed, retry_after_s=result.retry_after_s, latency_s=trace.failed_latency_s
+                )
         await self._apply(
             job, stage, result, fingerprint, attempt=run_attempt, was_paused=state.status is ProgressStatus.PAUSED
         )
@@ -388,8 +416,17 @@ class StageJobHandler:
         if self._pause is None or not self._pause.available:
             return None, None
         try:
-            prior = await self._pause.prior(job.state_key)
+            prior = await self._pause.prior(job)
+            # A forced run too: its claim reset the budget (due time 0), so only an early redelivery of it waits.
+            wait = await self._pause.wait_before_run(job, prior)
+            if wait is not None:
+                # The backoff has not elapsed (a redelivery, a restart or a re-dispatch came early): nothing is claimed or sent.
+                self._count(job.stage, "paused")
+                raise StageInBackoff(f"stage job {job.job_id} waits for its backoff", delay_s=wait, log_level=logging.DEBUG)
             refusal = None if job.force else await self._pause.spent(job, prior)
+            if refusal is not None:
+                # The attempt it would claim: a reset that fenced the state's older runs must not fence this refusal.
+                await self._pause.finalize(job, attempt=state.attempt + 1, gen=prior.gen if prior is not None else None)
         except PauseStoreUnavailable as exc:
             if job.force:
                 return None, None
@@ -504,25 +541,38 @@ class StageJobHandler:
                 else None
             )
             if judgement is not None and judgement.decision.verdict.is_fail:
-                # The budget is spent: a poison document, a lone job at the absolute cap, or the wall.
+                # The budget is spent: a poison document, a lone job at the send cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
+                await self._pause.finalize(job, judgement.scope, attempt=attempt, gen=judgement.decision.state.gen)
                 await self._fail(job, stage, reason, attempt=attempt)
                 return
-            if not await self._settle(job, ProgressStatus.PAUSED, attempt=attempt, reason=result.reason):
+            verdict = judgement.decision.verdict if judgement is not None else None
+            reason = result.reason
+            if verdict is Verdict.PARK or verdict is Verdict.REDRIVE:
+                reason = parked_reason(judgement.decision.state, await self._pause.limits(), result.provider_label)
+            if not await self._settle(job, ProgressStatus.PAUSED, attempt=attempt, reason=reason):
                 return
             note(stage_outcome=outcome.value)
             if judgement is not None:
                 await self._redrive_capped(judgement.scope, judgement.redrive, judgement.episode)
-            # Backs off like a retry (15 s, 1 min, 4 min, then every 5 min) so a long outage costs
-            # little, and never returns before the dependency said it might be back.
+            if judgement is not None and judgement.delay_s is not None:
+                # A send was made (or the job is parked): its next one waits for the backoff, with no worker slot held. The
+                # due time is also stored, so a redelivery before it waits too (``_budget_before_run``).
+                delay = max(clamp_retry_after(result.retry_after_s) or 0.0, judgement.delay_s)
+                raise StageInBackoff(
+                    reason or f"stage {job.stage} is paused", delay_s=delay,
+                    log_level=logging.DEBUG if was_paused else logging.WARNING,
+                )
+            # Nothing was sent (a refusal): backs off like a retry (15 s, 1 min, 4 min, then every 5 min) so a long
+            # outage costs little, and never returns before the dependency said it might be back.
             delay = max(clamp_retry_after(result.retry_after_s) or 0.0, compute_retry_backoff_seconds(attempt))
-            if judgement is not None and judgement.decision.verdict is Verdict.REDRIVE:
+            if verdict is Verdict.REDRIVE:
                 delay += judgement.jitter_s
             elif self._pause is not None:
                 delay += await self._pause.hold_jitter(result)
             # One WARNING per episode: a job that was already PAUSED and pauses again repeats what its first pause said.
             raise StagePaused(
-                result.reason or f"stage {job.stage} is paused",
+                reason or f"stage {job.stage} is paused",
                 delay_s=delay,
                 log_level=logging.DEBUG if was_paused else logging.WARNING,
             )
@@ -531,6 +581,9 @@ class StageJobHandler:
             await self._fail(job, stage, reason, attempt=attempt)
 
     async def _fail(self, job: StageJob, stage: Stage[Any], reason: str, *, attempt: int) -> None:
+        # A failure always says why: an empty or blank reason (an exception with no message) would leave a record FAILED
+        # with nothing to read.
+        reason = reason.strip() or f"stage {job.stage} failed (no further detail was reported)"
         if not await self._settle(job, ProgressStatus.FAILED, attempt=attempt, reason=reason):
             return
         note(stage_outcome="failed")
@@ -548,7 +601,7 @@ class StageJobHandler:
         raise StageFailed(reason, record_id=job.job_id)
 
     async def _reserve_sends(self, job: StageJob, stage: Stage[Any], attempt: int) -> int | None:
-        """Reserve the failed sends this run may make (what the absolute cap leaves after the committed sends and any
+        """Reserve the failed sends this run may make (what the send cap leaves after the committed sends and any
         twin run's reservation); None without a pause budget. When the store cannot be written the job is handed back
         (QUEUED, ``StagePaused``) before it sends anything; a forced run goes ahead unreserved, its calls pause on their
         own while Redis is down."""
@@ -556,6 +609,14 @@ class StageJobHandler:
             return None
         try:
             return await self._pause.reserve(job, attempt=attempt, stale_ms=int(2 * stage.budget_s * 1000))
+        except BackoffNotElapsed as early:
+            # Another record of the same content stored a later due time since this run read the budget: hand the job back
+            # without a send, the claim settled QUEUED.
+            await self._settle(job, ProgressStatus.QUEUED, attempt=attempt, reason="waiting for its backoff")
+            self._count(job.stage, "paused")
+            raise StageInBackoff(
+                f"stage job {job.job_id} waits for its backoff", delay_s=early.wait_s, log_level=logging.DEBUG
+            ) from None
         except PauseStoreUnavailable as exc:
             if job.force:
                 return None
@@ -566,18 +627,20 @@ class StageJobHandler:
                 delay_s=compute_retry_backoff_seconds(max(attempt, 1)),
             ) from None
 
-    async def _commit_sends(self, job: StageJob, attempt: int, trace: JobTrace | None) -> None:
+    async def _commit_sends(
+        self, job: StageJob, attempt: int, trace: JobTrace | None, *, finished: bool = False
+    ) -> PauseState | None:
         """Commit what a run that did not pause spent (a RETRY, a failure, a timeout, a completion) and release its
         reservation, so the next run's allowance counts it. A commit that fails leaves the reservation to go stale,
         and a stale reservation counts as fully spent."""
         if self._pause is None or not self._pause.available:
-            return
-        await self._pause.commit(job, attempt=attempt, trace=trace)
+            return None
+        return await self._pause.commit(job, attempt=attempt, trace=trace, finished=finished)
 
     async def _clear_pause(self, job: StageJob, attempt: int) -> None:
         """A COMPLETED or SKIPPED revision starts its pause budget over, unless a later attempt has written it since."""
         if self._pause is not None:
-            await self._pause.clear(job.state_key, attempt=attempt)
+            await self._pause.release(job, attempt=attempt)
 
     async def _redrive_capped(self, scope: str, state_keys: Sequence[str], episode: str = "") -> None:
         """Jobs the charged cap failed in the window of a key hold: the key was the problem, not the document. Each is
@@ -625,14 +688,14 @@ class StageJobHandler:
             if other.status in (ProgressStatus.QUEUED, ProgressStatus.PAUSED):
                 # It will run again: it must not meet its old charge count at the pre-run check. Once per episode,
                 # so a pass repeated after its redrive went out leaves the charges a new run has made.
-                await self._pause.release_charged(key, episode)
+                await self._pause.new_epoch(other.to_job(), episode)
                 return True
             if other.status is not ProgressStatus.FAILED:
                 return True
             # Still owed means the redrive has not gone out (a refused publish, or a crash after the reset), so it is
             # sent even when this episode's reset was already done. A run that has since reached its cap on its own is
             # refused by the pre-run check before it sends, so a redrive here never buys it more sends.
-            await self._pause.release_charged(key, episode)
+            await self._pause.new_epoch(other.to_job(), episode)
             with for_org(other.org_id, job="stage_hold_redrive"):
                 await self._coordinator.redrive(other.to_job().view, other.stage, priority=other.priority, force=False)
             return True

@@ -63,7 +63,7 @@ READS = frozenset("""
     get_users_by_emails get_user_connector_instances get_user_directory_groups get_user_group_by_external_id get_user_groups get_user_kb_permission
     get_user_granted_records get_user_permission_app_ids get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
     get_virtual_record_holders get_virtual_record_ids_for_record_ids get_virtual_record_ids_in_use has_nodes_by_filters
-    has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transient_error
+    has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent
     accepts_owed_copy_fields

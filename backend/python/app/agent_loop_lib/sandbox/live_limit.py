@@ -657,7 +657,14 @@ class LiveLimit:
         now = self._clock()
         if self._fresh_step(self._ledger.read(), now):
             return None
-        sample = mode.reader.read()
+        with self._ledger.reading() as mine:
+            # Another worker is reading the host for this step; or one read and stepped since the look above, which
+            # this look, after the read lock, sees. So each step reads the host once, however many workers looked.
+            if not mine or self._fresh_step(self._ledger.read(), self._clock()):
+                return None
+            return self._step(mode.reader.read(), profile)
+
+    def _step(self, sample: HostSample | None, profile: LiveProfile) -> LiveRecord | None:
         held = self._held()
         with self._ledger.transaction(STEP_LOCK_BUDGET) as txn:
             if txn is None:
