@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -256,7 +255,7 @@ class TestBuildRuntimeSkillManager:
         fake_manager.start = AsyncMock()
 
         context = SimpleNamespace(
-            graph_provider=MagicMock(), org_id="o", user_id="u", retrieval_service=MagicMock(),
+            graph_provider=MagicMock(), org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             user_info={}, agent_skills=None,
         )
         registry = MagicMock()
@@ -297,6 +296,31 @@ class TestBuildRuntimeSkillManager:
         assert build.await_args.kwargs["visibility"] == SkillVisibility.of(
             ["colleague", "colleague-key"], shared=["authors-skill"]
         )
+
+
+    @pytest.mark.asyncio
+    async def test_a_run_reads_only_the_persons_own_skills_and_its_agents(self) -> None:
+        """A skill can hold what only its writer could open: another person's run never loads it,
+        unless the agent's creator assigned it to the agent."""
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.skills.manager_factory import (
+            build_runtime_skill_manager,
+        )
+
+        context = SimpleNamespace(
+            graph_provider=MagicMock(), org_id="o", user_id="u", user_info={"_key": "key-u"},
+            retrieval_service=MagicMock(), agent_skills=["team-playbook"],
+        )
+        with patch(
+            "app.agents.agent_loop.skills.manager_factory._build_manager", new_callable=AsyncMock,
+        ) as build, patch("app.agents.agent_loop.skills.manager_factory.schedule_builtin_skill_reconcile"):
+            await build_runtime_skill_manager(context, MagicMock())
+        args, kwargs = build.call_args
+        # Stamped with the runtime's user id; read as the person by each id their skills are stamped under
+        # (the account id, the graph user key), with the agent's assigned skills shared.
+        assert args[2] == "u"
+        assert kwargs["visibility"] == SkillVisibility.of(["u", "key-u"], shared=["team-playbook"])
 
 
 class TestBuildManagerInternal:
@@ -385,7 +409,10 @@ class TestBuildManagerInternal:
 
     @pytest.mark.asyncio
     async def test_visibility_scope_passed_to_store(self) -> None:
-        from app.agents.agent_loop.skills.manager_factory import _build_manager
+        from app.agents.agent_loop.skills.manager_factory import (
+            _build_manager,
+            _reserved_skill_names,
+        )
 
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
@@ -408,8 +435,11 @@ class TestBuildManagerInternal:
             )
         args, kwargs = mock_store.call_args
         assert args == (gp, "org", "user")
-        assert kwargs["visibility"] == SkillVisibility.of(["creator-scope"])
-        assert kwargs["is_admin"] is False
+        assert kwargs == {
+            "visibility": SkillVisibility.of(["creator-scope"]), "rights": None, "provenance": None,
+            "also_visible": frozenset(), "origins": None, "own_skills": True,
+            "is_admin": False, "reserved_names": _reserved_skill_names,
+        }
 
     @pytest.mark.asyncio
     async def test_manager_start_awaited(self) -> None:

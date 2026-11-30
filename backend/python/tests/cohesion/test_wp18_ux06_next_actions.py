@@ -59,7 +59,8 @@ SERVICE_GROUPS = frozenset({"attempt_authority", "journal_rejected", "journal_pa
 # Budget ledger codes the worker meets on its own reservations; the person meets the run's budget stop instead.
 SERVICE_BUDGET_CODES = frozenset({"BUDGET_RESERVATION_MISSING", "BUDGET_RESERVATION_SETTLED", "BUDGET_SHARE_EXCEEDS_REMAINING"})
 # The agent, not the person, is told these memory refusals and carries on.
-SERVICE_MEMORY_CODES = frozenset({"MEMORY_WRITE_NOT_GRANTED", "MEMORY_REPLACE_UNKNOWN"})
+# MEMORY_FORGET_NOT_APPROVED (ADR-MEM-04) answers the worker's forget route only: the model tells the person in words.
+SERVICE_MEMORY_CODES = frozenset({"MEMORY_WRITE_NOT_GRANTED", "MEMORY_REPLACE_UNKNOWN", "MEMORY_FORGET_NOT_APPROVED"})
 
 CODE_LIKE = re.compile(r"`|_|\(|\)|\{|\}|\b[A-Z]{3,}\b|\b[a-z]+[A-Z]\w*\b")
 # Names a person reads as they are written.
