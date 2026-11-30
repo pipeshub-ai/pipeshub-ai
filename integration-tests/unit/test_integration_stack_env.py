@@ -43,3 +43,16 @@ def test_no_doc_points_a_stack_at_the_install_env_file(doc: Path) -> None:
     for line in doc.read_text(encoding="utf-8").splitlines():
         if "docker compose" in line and "docker-compose.integration." in line:
             assert not re.search(r"--env-file[ =](\./)?\.env\b", line), line
+
+
+@pytest.mark.parametrize("doc", sorted(_ROOT.glob("integration-tests/connectors/*/*.md")), ids=lambda p: p.parent.name)
+def test_a_doc_that_sends_secret_key_to_the_stack_env_says_to_match_env_local(doc: Path) -> None:
+    # A blank key stops the stack; a different one from .env.local leaves the tests' credentials undecryptable.
+    text = " ".join(doc.read_text(encoding="utf-8").split())
+    if "integration/.env" in text and "SECRET_KEY" in text:
+        assert ".env.local" in text, f"{doc.name}: say SECRET_KEY must match integration-tests/.env.local"
+
+
+def test_the_template_says_secret_key_must_match_env_local() -> None:
+    text = _TEMPLATE.read_text(encoding="utf-8")
+    assert "integration-tests/.env.local" in text and "refuse to start" in text
