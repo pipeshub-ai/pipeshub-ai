@@ -102,7 +102,14 @@ class TestFetchCallerRole:
         assert result.status is CallerRoleStatus.REJECTED
         assert result.is_admin is False
 
-    @pytest.mark.parametrize("status", [400, 403, 404, 500, 503])
+    async def test_403_a_locked_account_is_a_refusal_not_an_unknown(self):
+        """Node answers 403 for a blocked credential. That is a refusal (401 to the caller), not "could not confirm"."""
+        with _node(lambda _: httpx.Response(403, json={"message": "blocked"})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.status is CallerRoleStatus.REJECTED
+        assert result.is_admin is False
+
+    @pytest.mark.parametrize("status", [400, 404, 500, 503])
     async def test_other_statuses_fail_closed(self, status):
         with _node(lambda _: httpx.Response(status)):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
