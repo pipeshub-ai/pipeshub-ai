@@ -297,6 +297,29 @@ async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no
     assert page.get("totalCapped") and 2 <= page["total"] < len(carried)
 
 
+@pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
+async def test_a_later_page_of_a_wide_depth_bound_has_the_listings_total(pg_db, monkeypatch, wide) -> None:
+    """A depth bound too wide to carry (WITHIN_MAX 3, 129 rows within) counts its total on a later page too, from the start of the listing, as the first page does: the
+    same exact total while the listing fits COUNT_SCAN candidates, and a lower bound with ``totalCapped`` past them (``by_window``: too many classes, every window asked)."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    if wide:
+        monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+
+    async def pages() -> tuple[dict, dict]:
+        with ctx(org):
+            first = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=3, include_total=True)
+            after = {k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+            later = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=3, after=after, include_total=True)
+        return first, later
+    first, later = await pages()
+    assert first["total"] == later["total"] == 129 and later["counts"] == first["counts"] and not first.get("totalCapped") and not later.get("totalCapped")
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 40)
+    first, later = await pages()
+    assert later.get("totalCapped") and 7 <= later["total"] < 129, later["total"]
+
+
 async def test_another_organisations_connector_is_never_read(pg_db) -> None:
     p, mine, theirs = prov(pg_db), new_org(), new_org()
     await seed(p, pg_db, mine, 5)

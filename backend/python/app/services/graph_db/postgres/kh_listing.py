@@ -425,10 +425,13 @@ class KhListingMixin(PgBase):
         capped = False
         if whole and found is not None and (within is not None or sum(found.values()) <= COUNT_CAP):
             total, counts = sum(found.values()), {k: v for k, v in found.items() if v}
-        elif within is not None:
+        elif within is not None and found is not None:
             # a bound too wide to carry is counted from the windows only (a count of the connector would read it whole for a few rows): what they admitted, a lower bound
             # when they stopped before the end
-            total, counts, capped = (sum(found.values()), {k: v for k, v in found.items() if v}, True) if found is not None else (None, None, False)
+            total, counts, capped = sum(found.values()), {k: v for k, v in found.items() if v}, True
+        elif within is not None and include_total:
+            # a later page's windows start past its cursor: the total is the listing's from its start, read as a first page counts it (up to COUNT_SCAN candidates)
+            total, counts, capped = await self._kh_within_count(pbase, sort_field, order, page_where, admit_sql, within, admit if viewer is None else None, transaction)
         elif include_total:
             total, counts, capped = await self._kh_flat_exact(org, app_sk, where, base, viewer, transaction, keys) if viewer is not None else await self._kh_flat_count(org, app_sk, where, base, admit, transaction)
         # the arrow of a group or a folder: on exactly when a browse of it lists something
@@ -618,6 +621,29 @@ class KhListingMixin(PgBase):
             await self._kh_v3_name_parents(rows, org_id=org_id, apps=set(gated), access=access, listed_under=None, transaction=transaction)
             return
         await super().name_knowledge_hub_parents(rows, org_id, access, transaction=transaction)
+
+    async def _kh_within_count(self, pbase: kgl.Params, sort_field: str, order: str, where: str, admit_sql: str | None, within: str,
+                               admit: Callable[[list[str]], Awaitable[set[str]]] | None, transaction: str | None) -> tuple[int, dict[str, int], bool]:
+        """The total of a depth bound too wide to carry, from the start of its listing: the candidates within the bound that the classes (``admit_sql``) or, without them,
+        ``admit`` admit, among the first COUNT_SCAN rows of the order, by type; capped (a lower bound) when the listing goes on past them."""
+        found = {"record": 0, "folder": 0, "recordGroup": 0}
+        scanned, boundary = 0, None
+        while True:
+            p = kgl.Params(list(pbase.values))
+            p.values[2] = window = min(WINDOW_MAX, COUNT_SCAN - scanned)
+            branches = kgl.after(sort_field, order, "next", boundary, p) if boundary is not None else None
+            got = await self._kq_page(kgl.page_sql(sort_field, order, "next", where, branches, admit_sql, mark=within), tuple(p.values), transaction)
+            cand = [r for r in got if r["hit"]]
+            allowed = await admit([r["id"] for r in cand]) if admit is not None and cand else set()
+            for r in cand:
+                if r["ok"] if admit is None else r["id"] in allowed:
+                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
+            scanned += len(got)
+            if len(got) < window or scanned >= COUNT_SCAN:
+                return sum(found.values()), {k: v for k, v in found.items() if v}, len(got) >= window
+            value_col, order_col = kgl.SORTS[sort_field]
+            last = got[-1]
+            boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}
 
     def _kh_admitter(self, org: str, access: dict[str, Any], transaction: str | None, *, served: bool) -> Callable[[list[str]], Awaitable[set[str]]]:
         """The access check for a list of ids: kg first for a connector it serves, the live walk otherwise."""
