@@ -76,6 +76,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService, delete_config_confirmed
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -214,7 +215,7 @@ from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS, content_tag, if_none_match_matches, preview_pdf_pipeline
 from app.services.permissions.structure_generation import note_structure_change, store_now
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
-from app.utils.api_call import make_api_call
+from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.chat_helpers import (
     accessible_node_ids,
     keep_context_blocks_inside_connection,
@@ -568,6 +569,29 @@ async def _stream_artifact_from_storage(
         "scopes": ["storage:token"],
     }
     storage_token = await generate_jwt(config_service, jwt_payload)
+
+    mime = record.mime_type if record.mime_type else "application/octet-stream"
+
+    needs_conversion = False
+    if convert_to == MimeTypes.PDF.value:
+        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
+            record, mime_type=mime
+        )
+
+    if not needs_conversion:
+        # The file goes through in chunks: this process never holds it whole.
+        try:
+            return await relay_stored_file(
+                buffer_url, storage_token, media_type=mime,
+                headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
+            )
+        except Exception as e:
+            logger.error(
+                "Failed to fetch artifact buffer for record %s: %s",
+                record.id, str(e), exc_info=True,
+            )
+            raise _relay_failure(e) from e
+
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
     except Exception as e:
@@ -585,30 +609,37 @@ async def _stream_artifact_from_storage(
     else:
         buffer = response["data"]
 
-    mime = record.mime_type if record.mime_type else "application/octet-stream"
-
-    if convert_to == MimeTypes.PDF.value:
-        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
-            record, mime_type=mime
+    try:
+        return await convert_buffer_to_pdf_stream(
+            buffer or b"", record_name, file_extension
         )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Error converting artifact to PDF: {str(e)}", exc_info=True
+        )
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail="Failed to convert artifact to PDF",
+        ) from e
 
-        if needs_conversion:
-            try:
-                return await convert_buffer_to_pdf_stream(
-                    buffer or b"", record_name, file_extension
-                )
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(
-                    f"Error converting artifact to PDF: {str(e)}", exc_info=True
-                )
-                raise HTTPException(
-                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail="Failed to convert artifact to PDF",
-                ) from e
 
-    return Response(content=buffer or b"", media_type=mime, headers=untrusted_content_headers(mime))
+def _relay_failure(exc: BaseException) -> HTTPException:
+    """The answer for a stored file that could not be relayed: 413 for a capped type over its limit, else the usual mapping."""
+    if isinstance(exc, ResponseTooLargeError):
+        return HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail="This file is larger than the size limit for its type.",
+        )
+    return to_internal_service_error(exc)
+
+
+def _relay_cap(record: Record) -> int | None:
+    """The size a capped text type (.log, .cfg) is held to, else None: checked against Content-Length before relaying."""
+    name = getattr(record, "record_name", None) or ""
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    return file_types.TEXT_LOG_HARD_LIMIT_BYTES if file_types.is_bounded_text(extension) else None
 
 
 async def get_graph_provider(request: Request) -> IGraphDBProvider:
@@ -1704,23 +1735,18 @@ async def stream_record_internal(
                 "scopes": ["storage:token"],
             }
             token = await generate_jwt(config_service, jwt_payload)
+            # Get the correct MIME type from the record
+            mime_type = get_mime_type_from_record(record)
             try:
-                response = await make_api_call(route=buffer_url, token=token)
+                return await relay_stored_file(
+                    buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
+                )
             except Exception as e:
                 logger.error(
                     "Failed to fetch KB buffer for record %s: %s",
                     record.id, str(e), exc_info=True,
                 )
-                raise to_internal_service_error(e) from e
-            if isinstance(response["data"], dict):
-                data = response['data'].get('data')
-                buffer = bytes(data) if isinstance(data, list) else data
-            else:
-                buffer = response['data']
-
-            # Get the correct MIME type from the record
-            mime_type = get_mime_type_from_record(record)
-            return Response(content=buffer or b'', media_type=mime_type)
+                raise _relay_failure(e) from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)

@@ -16,7 +16,12 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, RecordRelations
+from app.config.constants.arangodb import (
+    CollectionNames,
+    ProgressStatus,
+    RecordRelations,
+    RecordTypes,
+)
 from app.models.entities import repo_key
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
@@ -42,6 +47,7 @@ __all__ = [
     "SymbolRef",
     "attach_file_paths",
     "get_record_roles",
+    "indexing_behind",
     "nodes_in_org",
     "repo_names",
     "resolve_symbol",
@@ -937,3 +943,26 @@ async def _record_in_connector(
         if rows:
             return record_id
     return None
+
+
+# Statuses whose record's text is meant for the index but may not be in it: on its way, or failed (its blob can be
+# stored without its chunks). Terminal ones that store no text to search (AUTO_INDEX_OFF on test and oversize
+# files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
+NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
+                                        ProgressStatus.PAUSED, ProgressStatus.FAILED))
+
+
+async def indexing_behind(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
+) -> bool:
+    """Whether a code record in scope (the connector, or ``repo``'s groups) is not indexed yet: one indexed
+    existence query. Its text is in no unit, so a miss proves nothing; any doubt is a yes."""
+    try:
+        return await graph_provider.has_nodes_by_filters(
+            collection=_RECORDS,
+            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value},
+            in_filters={"indexingStatus": NOT_INDEXED, **({"recordGroupId": sorted(groups)} if groups else {})},
+        )
+    except Exception:
+        logger.warning("the indexing status check failed", exc_info=True)
+        return True

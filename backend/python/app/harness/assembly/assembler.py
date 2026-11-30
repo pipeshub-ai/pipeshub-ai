@@ -77,6 +77,7 @@ from app.harness.assembly.loop import (
     model_name,
     run_transports,
 )
+from app.harness.assembly.memory_extraction import memory_extraction_steps
 from app.harness.assembly.model import (
     HelperMeter,
     admitted,
@@ -269,6 +270,9 @@ EnvironmentFactory = Callable[
 # Suggested next questions (UX5) come with the agent harness (CTL-5); tests that script no extra model call
 # turn them off here (tests/conftest.py).
 FOLLOWUP_SUGGESTIONS = True
+# ADR-MEM-02: the lasting facts a person says in passing, proposed after their turn; one more model call, which tests
+# that script none turn off as they turn off the suggestions (tests/conftest.py).
+MEMORY_EXTRACTION = True
 
 
 async def _content_store(claim: NodeClaim) -> PipesHubContentStore:
@@ -1017,6 +1021,19 @@ class PipesHubRuntimeAssembler:
             context_window=env.context.configured_context_window,
             context=env.context,
         )
+        # ADR-MEM-02: the lasting facts the person said in passing, proposed as their memories before settlement.
+        post_run = [
+            *post_run,
+            *(() if not MEMORY_EXTRACTION else memory_extraction_steps(
+                model.transport,
+                memory.source if memory is not None else None,
+                memory.write_scopes if memory is not None else (),
+                message=run.query,
+                child=claim.spec.run_kind == "child" or run.sub_agent is not None,
+                fired=getattr(claim, "trigger_context", None) is not None,
+                log=log,
+            )),
+        ]
         composed = _compose(
             env, run, registry, transports, sandbox.hooks, tools.catalog, skill_manager, memory, log, tools.workspace
         )

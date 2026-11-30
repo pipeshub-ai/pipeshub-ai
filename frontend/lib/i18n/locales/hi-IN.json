@@ -3627,6 +3627,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "सिमेंटिक कैशिंग से एकसमान उत्तर",
+        "description": "पहले की मिलती-जुलती खोज के नतीजों का दोबारा उपयोग करके एकसमान उत्तर और दोहराई गई खोजों में तेज़ी पाएँ। हर बार दोबारा उपयोग से पहले जाँचा जाता है कि व्यक्ति क्या देख सकता है।"
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",

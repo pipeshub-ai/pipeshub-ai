@@ -32,6 +32,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { LabsExtras } from '@/config';
 
 // ========================================
 // Local Sub-components
@@ -556,7 +557,7 @@ export default function LabsPage() {
 
         {/* ── Feature Flags Section ── */}
         {availableFlags.length > 0 && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
+          <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
             <SettingsSection
               title={t('workspace.labs.featureFlags.title', 'Feature flags')}
               description={t(
@@ -569,6 +570,9 @@ export default function LabsPage() {
             </SettingsSection>
           </Box>
         )}
+
+        {/* ── Sections an edition adds after the feature flags ── */}
+        <LabsExtras />
 
         {/* ── Vector Store Section ── */}
         {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (

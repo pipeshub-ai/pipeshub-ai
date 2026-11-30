@@ -57,6 +57,7 @@ vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean; isProfileInitialized: boolean }) => unknown) =>
     selector({ isAdmin: true, isProfileInitialized: true }),
   selectIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
+  selectRefreshedIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
@@ -116,6 +117,12 @@ vi.mock('react-i18next', async () => {
   };
 });
 
+// The edition slot the page renders after the feature flags; a stand-in shows whether the page renders it at all.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  LabsExtras: () => <div data-testid="labs-extras-slot" />,
+}));
+
 vi.mock('../api', () => ({
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
@@ -171,6 +178,15 @@ function renderPage() {
     </Theme>,
   );
 }
+
+describe('LabsPage edition slot', () => {
+  it('renders the edition sections after the feature flags', async () => {
+    renderPage();
+    const slot = await screen.findByTestId('labs-extras-slot');
+    const flags = await screen.findByTestId('labs-flags-section');
+    expect(flags.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
 
 describe('LabsPage feature flags', () => {
   it('shows regular flags and keeps advanced flags behind the accordion', async () => {

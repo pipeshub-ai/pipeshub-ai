@@ -33,7 +33,7 @@ on:
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
       - 'deployment/process_monitor.sh'
-      - 'deployment/docker-compose/docker-compose.integration.redis-cluster.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
@@ -743,7 +743,7 @@ jobs:
 
       - name: Start Redis Cluster
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml up -d --wait
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
 
       - name: Run Redis Cluster integration tests
         working-directory: backend/python
@@ -792,9 +792,9 @@ jobs:
       - name: Dump Redis Cluster logs
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml logs --no-color
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml logs --no-color
 
       - name: Tear down Redis Cluster
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml down -v
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml down -v

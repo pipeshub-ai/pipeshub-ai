@@ -3,7 +3,7 @@ writes on Neo4j 5.26 and ArangoDB 3.12. The unit tests pin query text; only
 a server shows the queries parse, page in key order, honour the scope, and
 that ArangoDB's strict app and org schemas accept the rebuild's state fields.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_entity_index_sources_real_backends.py -m integration

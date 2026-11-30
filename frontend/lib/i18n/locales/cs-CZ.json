@@ -3955,6 +3955,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Konzistentní odpovědi díky sémantické mezipaměti",
+        "description": "Opakovaně využívá výsledky dřívějšího podobného hledání pro konzistentní odpovědi a rychlejší opakovaná hledání. Každé využití se kontroluje podle toho, co smí daná osoba vidět."
+      },
       "title": "Konfigurace platformy",
       "subtitle": "Změny nastavení platformy se týkají všech uživatelů a projeví se okamžitě.",
       "manageSubtitle": "Spravujte nastavení platformy",

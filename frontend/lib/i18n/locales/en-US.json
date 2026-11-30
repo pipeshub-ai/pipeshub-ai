@@ -3819,6 +3819,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Consistent answers with semantic caching",
+        "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person is allowed to see."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",

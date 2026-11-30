@@ -3682,6 +3682,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Respuestas coherentes con caché semántica",
+        "description": "Reutiliza los resultados de una búsqueda anterior y similar para ofrecer respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",

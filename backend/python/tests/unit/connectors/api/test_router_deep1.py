@@ -1019,24 +1019,25 @@ class TestStreamRecordInternalEdgeCases:
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="storage-token") as mock_generate_jwt,
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"file-bytes"}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"file-bytes")) as relay,
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
             )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-bytes"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
+        assert relay.await_args.args[1] == "storage-token"
 
     @pytest.mark.asyncio
     async def test_knowledge_base_stream_dict_response(self):
-        """KB stream with dict data -> extracts buffer."""
+        """The KB stream relays what the storage helper answers, status and body untouched."""
         req, config_service, graph_provider = self._kb_setup()
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="token"),
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": {"data": [0x50, 0x44, 0x46]}}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"PDF")),
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS

@@ -1,7 +1,7 @@
 # 3-master, 0-replica Redis Cluster for the "redis-cluster" CI job and local
 # testing of the `IRedisConnectionProvider` cluster path (Phase 0/6, R17).
 #
-#   docker compose -f deployment/docker-compose/docker-compose.integration.redis-cluster.yml up -d
+#   docker compose -f deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml up -d
 #   cd backend/python && REDIS_MODE=cluster \
 #     REDIS_CLUSTER_ENDPOINTS=127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002 \
 #     pytest tests/integration/redis_cluster -m integration
@@ -26,6 +26,10 @@
 # any local standalone Redis dev instance; the cluster bus does not need a
 # separate published port range here since nothing outside the container
 # ever talks to it.
+# Without a name the project would take this folder's name, integration; CI and the tests address the
+# containers as docker-compose-<service>-1 (MINIO_CONTAINER in integration-tests.yml). -p still wins.
+name: docker-compose
+
 services:
   redis-cluster-it:
     image: grokzen/redis-cluster:7.0.10@sha256:f130dd8a322fc4dc595380ec94907539c341d5841de7d31e679223aec04d30f6
