@@ -391,3 +391,24 @@ def test_only_statements_on_the_graph_schema_are_graph_calls() -> None:
     assert not _on_graph("INSERT INTO queue_messages (a) VALUES ($1)")
     assert not _on_graph("SELECT 1 /* graph.nodes */ -- graph.edges")
     assert not _on_graph("SELECT 'graph.nodes'")
+
+
+def test_a_neo4j_write_that_changes_nothing_is_still_a_write() -> None:
+    """An idempotent MERGE on an existing node, or a DELETE that matches nothing, is not a read of the record it names."""
+    from types import SimpleNamespace
+
+    from app.services.graph_db.neo4j.neo4j_client import _note_summary
+
+    class Call:
+        def note_server(self, *a: object) -> None: ...
+        def note_updates(self, *, writes: bool | None, counters: object = None) -> None:
+            self.writes, self.counters = writes, counters
+
+    idle = SimpleNamespace(contains_updates=False)
+    for query_type, expected in (("w", True), ("rw", True), ("r", False), (None, False)):
+        call = Call()
+        _note_summary(call, SimpleNamespace(query_type=query_type, counters=idle), 1.0)
+        assert call.writes is expected and call.counters is None
+    changed = Call()
+    _note_summary(changed, SimpleNamespace(query_type="w", counters=SimpleNamespace(contains_updates=True, nodes_created=2)), 1.0)
+    assert changed.writes is True and changed.counters == {"nodes_created": 2}

@@ -187,8 +187,11 @@ def _note_summary(call: object, summary: Any, run_ms: float) -> None:  # noqa: A
     pool = None if available is None else max(0.0, run_ms - float(available))
     call.note_server(server, pool)
     counters = getattr(summary, "counters", None)
-    if counters is not None and counters.contains_updates:
-        call.note_updates(writes=True, counters={n: v for n in graph_call_metrics.COUNTER_NAMES if (v := getattr(counters, n, 0))})
+    # By the kind of statement the server ran, not by what it changed: an idempotent MERGE or a DELETE that matched nothing is a write too.
+    writes = getattr(summary, "query_type", None) in ("w", "rw") or bool(counters is not None and counters.contains_updates)
+    if writes:
+        changed = {n: v for n in graph_call_metrics.COUNTER_NAMES if counters is not None and (v := getattr(counters, n, 0))}
+        call.note_updates(writes=True, counters=changed or None)
     else:
         call.note_updates(writes=False)
 
