@@ -190,3 +190,23 @@ def test_generated_content(content: bytes) -> None:
 )
 def test_content_that_is_not_generated(content: bytes) -> None:
     assert is_generated_content(content) is False
+
+
+def _json_line_with_a_logo(png_bytes: int) -> bytes:
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes((i * 7 + 3) % 256 for i in range(png_bytes))).decode()
+    return ('{"ddljson":{"alt_text":"Doodle for the day","data_uri":"data:image/png;base64,' + png + '","id":1}}').encode()
+
+
+def test_a_data_file_whose_long_line_is_an_embedded_image_is_not_generated() -> None:
+    """The line length is judged without the base64 payload: a JSON reply that carries a logo is data, not a bundle."""
+    content = _json_line_with_a_logo(40_000)
+    assert len(content) > 50_000
+    assert is_generated_content(content) is False
+
+
+def test_a_minified_bundle_is_still_generated_beside_the_embedded_image_rule() -> None:
+    bundle = b"(function(){" + b"var a=1;if(a){console.log(a)}" * 4000 + b"})();"
+    assert is_generated_content(bundle) is True
+    assert is_generated_content(bundle + _json_line_with_a_logo(2_000)) is True

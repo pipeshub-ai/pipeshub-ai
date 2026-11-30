@@ -81,3 +81,23 @@ def test_a_comment_between_two_tokens_does_not_join_them() -> None:
     with pytest.raises(json.JSONDecodeError):
         _loads_allowing_comments("[1/* separator */2,]")
     assert _loads_allowing_comments("[1,/* separator */2,]") == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_line_wrapped_image_inside_a_mixed_array_is_left_out_of_the_text() -> None:
+    import base64
+    import logging
+
+    from app.modules.transformers.block_container_validator import (
+        BlockContainerValidator,
+    )
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 12).decode()
+    wrapped = "\n".join(png[i:i + 76] for i in range(0, len(png), 76))
+    body = json.dumps([1, "note", f"data:image/png;base64,\n{wrapped}", {"k": "v"}])
+    result = await JSONParser().parse(body.encode(), "mixed.json")
+    BlockContainerValidator(logger=logging.getLogger("t"), record_id="r", virtual_record_id="v", record_name="m.json").validate(
+        result.block_container
+    )
+    text = " ".join(str(b.data) for b in result.block_container.blocks)
+    assert png[:60] not in text and wrapped[:70] not in text.replace("\\n", "\n")

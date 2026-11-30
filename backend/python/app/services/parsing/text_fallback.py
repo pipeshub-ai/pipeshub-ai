@@ -11,6 +11,7 @@ about the file and keep the answers they always had (a retry, or the worker's ve
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections import Counter
@@ -22,8 +23,14 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import BlocksContainer
 from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError
-from app.modules.parsers.text.capped_text import decode_whole_text
-from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text.capped_text import (
+    decode_whole_text,
+    decode_whole_text_with_codec,
+)
+from app.modules.parsers.text.plain_text_parser import (
+    plain_text_block,
+    plain_text_windows,
+)
 from app.modules.transformers.block_container_validator import strip_base64_images
 from app.services.parsing.interface import (
     ParseError,
@@ -128,26 +135,60 @@ def record_text_fallback(fmt: str, extension: str, rejection: BaseException) -> 
     )
 
 
-def text_blocks(content: bytes) -> BlocksContainer | None:
-    """*content* as plain-text blocks, all of it, or None when it is not text.
+def text_windows(content: bytes) -> list[str] | None:
+    """*content* as the pieces plain-text blocks are made of, all of it, or None when it is not text.
 
     A base64 image inside the text is replaced by a short placeholder (a TEXT block cannot hold one). CPU-bound and
-    picklable, so it can run in a parse worker.
+    picklable, so it runs in a parse worker. It returns plain strings, not blocks: the parent unpickles a list of
+    strings in one cheap call, where thousands of block objects held its loop for 0.3 s.
     """
     text = decode_whole_text(content)
     if text is None:
         return None
     # In slices at line breaks: the image scan and the splitting are regex and C calls that hold the GIL for as long
     # as one call takes (about 10 ms per MB), so one call over a 64 MB file would stall a loop sharing this process.
-    blocks = []
+    windows: list[str] = []
     for piece in _line_slices(text):
-        for block in plain_text_to_blocks(strip_base64_images(piece)).blocks:
-            block.index = len(blocks)
-            blocks.append(block)
-    return BlocksContainer(blocks=blocks)
+        windows.extend(plain_text_windows(strip_base64_images(piece)))
+    return windows
+
+
+def text_plan(content: bytes) -> bool | None:
+    """None when *content* is not text. True when it is UTF-8 (or ASCII), so it can be cut at line breaks and each
+    piece read alone with the same result; False for any other encoding. Runs in a worker."""
+    decoded = decode_whole_text_with_codec(content)
+    return None if decoded is None else decoded[1]
+
+
+def piece_windows(piece: bytes) -> list[str]:
+    """The windows of one line-aligned piece of a UTF-8 file already known to be text. Runs in a worker."""
+    windows: list[str] = []
+    for part in _line_slices(piece.decode("utf-8", errors="replace")):
+        windows.extend(plain_text_windows(strip_base64_images(part)))
+    return windows
+
+
+def _byte_pieces(content: bytes) -> Iterator[bytes]:
+    """*content* in pieces of about ``_PIECE_BYTES``, each ending after a line break where one is near."""
+    start, size = 0, len(content)
+    while start < size:
+        end = content.find(b"\n", start + _PIECE_BYTES)
+        end = size if end < 0 else end + 1
+        yield content[start:end]
+        start = end
+
+
+def text_blocks(content: bytes) -> BlocksContainer | None:
+    """The blocks of ``text_windows`` (for a caller that wants them in one go)."""
+    windows = text_windows(content)
+    return None if windows is None else BlocksContainer(blocks=[plain_text_block(i, w) for i, w in enumerate(windows)])
 
 
 _SLICE_CHARS = 1024 * 1024
+# What one worker job returns to the parent: unpickling a result holds the parent's GIL for about 0.7 ms per MB, so a
+# 64 MB result in one piece paused its event loop for 70 ms and in pieces of 8 MB it pauses it for about 6 ms.
+_PIECE_BYTES = 8 * 1024 * 1024
+_BLOCKS_PER_TURN = 256
 
 
 def _line_slices(text: str) -> Iterator[str]:
@@ -177,6 +218,21 @@ async def read_text(content: bytes, label: str) -> str | None:
     return await _in_worker(decoded_text, content, label)
 
 
+async def _windows_of(content: bytes, label: str) -> list[str] | None:
+    """The text windows of *content*: one worker job for a small file, one per piece of a large UTF-8 one."""
+    if len(content) <= _PIECE_BYTES:
+        return await _in_worker(text_windows, content, label)
+    plan = await _in_worker(text_plan, content, label)
+    if plan is None:
+        return None
+    if not plan:
+        return await _in_worker(text_windows, content, label)
+    windows: list[str] = []
+    for piece in _byte_pieces(content):
+        windows.extend(await _in_worker(piece_windows, piece, label))
+    return windows
+
+
 async def read_as_text(
     content: bytes, record_name: str, *, fmt: str, extension: str, provider: ParserProvider, rejection: BaseException,
 ) -> ParseResult | None:
@@ -185,9 +241,15 @@ async def read_as_text(
     Decoding, scanning and splitting a file is CPU work and allocates the blocks (a collection of the generational GC
     can pause a thread of the same process for 0.3 s), so it always runs in a parse worker, never on the event loop.
     """
-    container = await _in_worker(text_blocks, content, record_name)
-    if container is None:
+    windows = await _windows_of(content, record_name)
+    if windows is None:
         return None
+    # The block objects are made here in chunks, giving the loop back between them.
+    blocks = []
+    for start in range(0, len(windows), _BLOCKS_PER_TURN):
+        blocks.extend(plain_text_block(start + i, w) for i, w in enumerate(windows[start:start + _BLOCKS_PER_TURN]))
+        await asyncio.sleep(0)
+    container = BlocksContainer(blocks=blocks)
     record_text_fallback(fmt, extension, rejection)
     return ParseResult(
         block_container=container,

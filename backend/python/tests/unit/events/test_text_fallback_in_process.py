@@ -130,34 +130,16 @@ async def test_in_process_structured_worker_stop_is_not_read_as_text() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_clean_in_process_dispatch_clears_the_note_a_fallback_left() -> None:
+async def test_another_note_is_never_cleared_by_a_clean_in_process_run() -> None:
     from app.events.events import EventProcessor  # noqa: F401
-    from app.services.parsing.text_fallback import indexed_as_text_note
     from tests.unit.events.test_orchestrator_flow import _make_event_processor
 
     ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
     ep.update_record_fields = AsyncMock(return_value=True)
-    await ep._clear_text_fallback_note({"_key": "r", "indexingNote": indexed_as_text_note("json")})
-    assert ep.update_record_fields.await_args.args[1] == {"indexingNote": None}
-    ep.update_record_fields.reset_mock()
-    await ep._clear_text_fallback_note({"_key": "r", "indexingNote": "Indexed before the 500-page limit"})
+    ep.processor.fallback_noted = set()
+    ep.stale_fallback_notes["r"] = {"_key": "r", "indexingNote": "Indexed before the 500-page limit"}
+    await ep._finish_stale_fallback_note("r", completed=True)
     ep.update_record_fields.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_in_process_html_fallback_decodes_in_the_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.parsers import parse_pool
-
-    seen: list[dict[str, object]] = []
-    real_submit = parse_pool.submit
-
-    async def spy(fn: Any, *args: object, **kwargs: object) -> object:  # noqa: ANN401
-        seen.append(dict(kwargs))
-        return await real_submit(fn, *args, **kwargs)
-
-    monkeypatch.setattr(parse_pool, "submit", spy)
-    await _run_html(b"<p>stored on your computer</p>", RuntimeError("reader failed"))
-    assert seen and seen[0]["size"] == len(b"<p>stored on your computer</p>")
 
 
 # ---- review threads --------------------------------------------------------------------------------------------

@@ -179,3 +179,9 @@ def test_the_markdown_lookup_counts_every_image_of_a_repeated_alt() -> None:
     walker = _DomWalker.__new__(_DomWalker)
     assert walker._uri_from_markdown("Logo", markdown, skip=0) is None
     assert walker._uri_from_markdown("Logo", markdown, skip=1) == PNG
+
+
+def test_the_first_srcset_candidate_may_be_a_data_uri_with_a_comma_of_its_own() -> None:
+    container = _convert(f'<img alt="pic" srcset="{PNG} 1x, data:image/png;base64,QUJD 2x">')
+    images = [b for b in container.blocks if b.type == BlockType.IMAGE]
+    assert [b.data["uri"] for b in images] == [PNG]

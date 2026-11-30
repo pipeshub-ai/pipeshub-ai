@@ -182,6 +182,8 @@ class Processor:
         self.indexing_pipeline = indexing_pipeline
         self.graph_provider = graph_provider
         self.parsers = parsers
+        # Records this run wrote a plain-text note for (read by the event processor when the run ends).
+        self.fallback_noted: set[str] = set()
         self.config_service = config_service
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
@@ -2674,6 +2676,7 @@ class Processor:
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
         record_text_fallback(extension, extension, rejection)
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
         async for event in self.process_plain_text_document(
             recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
         ):

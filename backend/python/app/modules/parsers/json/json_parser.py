@@ -427,9 +427,22 @@ class JSONParser:
         )
 
     @staticmethod
+    def _strip_images(value: Any) -> Any:  # noqa: ANN401
+        """*value* with every base64 image payload in its strings replaced by the placeholder. Done before the value is
+        serialised: ``json.dumps`` writes a line break as ``\\n``, and a payload wrapped over lines is then no longer
+        recognised as one."""
+        if isinstance(value, str):
+            return strip_base64_images(value) if "base64" in value or len(value) > 200 else value
+        if isinstance(value, list):
+            return [JSONParser._strip_images(v) for v in value]
+        if isinstance(value, dict):
+            return {k: JSONParser._strip_images(v) for k, v in value.items()}
+        return value
+
+    @staticmethod
     def _safe_dumps(value: Any) -> str:
         try:
-            return json.dumps(value, default=str, ensure_ascii=False)
+            return json.dumps(JSONParser._strip_images(value), default=str, ensure_ascii=False)
         except Exception:
             return str(value)
 

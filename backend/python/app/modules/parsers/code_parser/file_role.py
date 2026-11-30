@@ -232,9 +232,21 @@ def is_generated_content(content: bytes) -> bool:
     """
     if len(content) >= _MINIFIED_MIN_BYTES:
         lines = content.count(b"\n") + 1
-        if len(content) / lines > _MINIFIED_AVG_LINE_CHARS:
+        if len(content) / lines > _MINIFIED_AVG_LINE_CHARS and not _long_only_for_embedded_images(content, lines):
             return True
     return has_generator_header(content)
+
+
+def _long_only_for_embedded_images(content: bytes, lines: int) -> bool:
+    """True when the lines are short enough once the base64 images in them are taken out.
+
+    A data file that carries a logo or a screenshot (a doodle reply, a trace) is one long line of payload around a few
+    readable fields; it is data, not a bundle. Only a file already judged long by its shape is read this closely.
+    """
+    from app.modules.transformers.block_container_validator import strip_base64_images
+
+    stripped = strip_base64_images(content.decode("utf-8", errors="replace"))
+    return len(stripped.encode("utf-8")) / lines <= _MINIFIED_AVG_LINE_CHARS
 
 
 def has_generator_header(content: bytes) -> bool:

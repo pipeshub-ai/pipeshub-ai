@@ -278,6 +278,8 @@ class EventProcessor:
         self.logger = logger
         self.logger.info("Initializing EventProcessor")
         self.processor = processor
+        # Records whose in-process run began with a plain-text note, until the run ends.
+        self.stale_fallback_notes: dict[str, dict[str, Any]] = {}
         self.graph_provider = graph_provider
         self.config_service = config_service
         # Optional HTTP service clients (used when USE_PARSING_SERVICE=true)
@@ -698,11 +700,18 @@ class EventProcessor:
         except Exception as error:  # diagnostic only
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
-    async def _clear_text_fallback_note(self, record_doc: dict[str, Any]) -> None:
-        """Drop the note a plain-text reading left, ahead of a parse that may read the file as its type this time.
-        The in-process path writes the note itself when it falls back again."""
-        if is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
-            await self.update_record_fields(record_doc, {INDEXING_NOTE_FIELD: None})
+    async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
+        """End of an in-process run that began with a plain-text note on the record.
+
+        The note goes once the run completed and did not fall back to text again (a fallback writes its own fresh note,
+        which stays); a run that failed or timed out keeps the explanation of the copy that is still indexed."""
+        doc = self.stale_fallback_notes.pop(record_id, None)
+        noted = getattr(self.processor, "fallback_noted", None)
+        fell_back = isinstance(noted, set) and record_id in noted
+        if isinstance(noted, set):
+            noted.discard(record_id)
+        if doc is not None and completed and not fell_back and is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+            await self.update_record_fields(doc, {INDEXING_NOTE_FIELD: None})
 
     async def _persist_parsing_completed(
         self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None, note: str | None = None,
@@ -719,17 +728,22 @@ class EventProcessor:
             fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
-        if count is not None and record_id and content_rev is not None:
+        # The note, like the page count, belongs to the revision that was parsed: it is written only while the record
+        # is still on it, and a note that could not be placed there is not written at all.
+        if (count is not None or note is not None) and record_id and content_rev is not None:
             match: dict[str, Any] = {"contentRev": content_rev}
             if not store_only_active():
                 match["indexingStatus"] = ProgressStatus.IN_PROGRESS.value
-            shaped = shape_status_write({**fields, PAGE_COUNT: count})
+            conditional = {**fields, PAGE_COUNT: count} if count is not None else dict(fields)
+            shaped = shape_status_write(conditional)
             try:
                 if await self.graph_provider.update_node_if_unchanged(record_id, CollectionNames.RECORDS.value, shaped, record_doc, match):
                     record_doc.update(shaped)
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+            if note is not None:
+                fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
     async def _dispatch_pdf_binary(
@@ -2238,9 +2252,11 @@ class EventProcessor:
         """
         before = current_paid_run()
         inner = self._dispatch_event(event_data)
+        completed = False
         try:
             async for event in inner:
                 if event.event == IndexingEvent.INDEXING_COMPLETE:
+                    completed = True
                     scope = current_paid_run()
                     if scope is not None and scope is not before and scope.in_process and self.config_service is not None:
                         await complete_run(scope, self.config_service, self.logger, sweep=not store_only_active())
@@ -2253,6 +2269,9 @@ class EventProcessor:
             raise
         finally:
             await inner.aclose()
+            record_key = (event_data.get("payload") or {}).get("recordId")
+            if isinstance(record_key, str):
+                await self._finish_stale_fallback_note(record_key, completed=completed)
             # The run's parser identity belongs to this event: a context built later in the task for another record must not read it.
             parser_identity.end_run_identity()
 
@@ -2862,7 +2881,8 @@ class EventProcessor:
                 file_content = await self._redact_code_secrets(doc, record_name, file_content)
 
             route = dispatch.route if dispatch is not None else None
-            await self._clear_text_fallback_note(doc)
+            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+                self.stale_fallback_notes[record_id] = doc
             if dispatch is not None and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.

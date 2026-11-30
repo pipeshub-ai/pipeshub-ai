@@ -664,9 +664,11 @@ def _img_data_uri(img: LexborNode, caption_map: dict[str, str]) -> str | None:
             return caption_uri
     src = (attrs.get("src") or "").strip()
     if not src and attrs.get("srcset"):
-        first_part = attrs["srcset"].split(",")[0].split()
-        if first_part:
-            src = first_part[0].strip()
+        # The first candidate's URL is its first whitespace-delimited token: a ``data:`` URI holds a comma of its own
+        # (``data:image/png;base64,AAAA 2x``), which cutting at the first comma would take for the end of the candidate.
+        candidates = attrs["srcset"].split()
+        if candidates:
+            src = candidates[0].rstrip(",").strip()
     return src if _is_embedded_image(src) else None
 
 

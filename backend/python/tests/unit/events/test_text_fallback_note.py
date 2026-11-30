@@ -48,3 +48,53 @@ async def test_the_service_path_hands_the_parsers_note_to_the_status_write() -> 
         extension="json", event_type="newRecord", prev_virtual_record_id=None, file_content=b"{", content_rev="rev-a",
     )]
     assert ep._persist_parsing_completed.await_args.args[3] == NOTE
+
+
+# ---- review threads --------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_note_without_a_page_count_is_written_only_while_the_revision_is_the_parsed_one() -> None:
+    ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
+    ep.update_record_fields = AsyncMock(return_value=True)
+    ep.graph_provider.update_node_if_unchanged = AsyncMock(return_value=True)
+    doc = {"_key": "r"}
+    await ep._persist_parsing_completed(doc, None, "rev-a", NOTE)
+    ep.graph_provider.update_node_if_unchanged.assert_awaited_once()
+    args = ep.graph_provider.update_node_if_unchanged.await_args.args
+    assert args[2]["indexingNote"] == NOTE and args[4]["contentRev"] == "rev-a"
+    ep.update_record_fields.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_note_is_not_written_onto_another_revision() -> None:
+    ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
+    ep.update_record_fields = AsyncMock(return_value=True)
+    ep.graph_provider.update_node_if_unchanged = AsyncMock(return_value=False)  # the record moved to revision B
+    await ep._persist_parsing_completed({"_key": "r"}, None, "rev-a", NOTE)
+    fields = ep.update_record_fields.await_args.args[1]
+    assert "indexingNote" not in fields and fields["parsingStatus"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_the_in_process_note_survives_a_failed_run_and_is_cleared_by_a_clean_one() -> None:
+    from app.events.events import IndexingEvent  # noqa: F401
+
+    ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
+    ep.update_record_fields = AsyncMock(return_value=True)
+    doc = {"_key": "r", "indexingNote": NOTE}
+    ep.processor.fallback_noted = set()
+    ep.stale_fallback_notes["r"] = doc
+
+    await ep._finish_stale_fallback_note("r", completed=False)
+    ep.update_record_fields.assert_not_awaited()  # a run that did not complete keeps the explanation
+
+    ep.stale_fallback_notes["r"] = doc
+    await ep._finish_stale_fallback_note("r", completed=True)
+    assert ep.update_record_fields.await_args.args[1] == {"indexingNote": None}
+
+    ep.update_record_fields.reset_mock()
+    ep.stale_fallback_notes["r"] = doc
+    ep.processor.fallback_noted.add("r")  # this run fell back again and wrote a fresh note
+    await ep._finish_stale_fallback_note("r", completed=True)
+    ep.update_record_fields.assert_not_awaited()
+    assert "r" not in ep.processor.fallback_noted

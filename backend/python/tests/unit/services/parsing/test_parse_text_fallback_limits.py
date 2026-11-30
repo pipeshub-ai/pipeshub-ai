@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import gzip
 import logging
 import random
+import statistics
 import time
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,7 +29,7 @@ from app.services.parsing.text_fallback import text_fallback_stats
 from tests.support.parsing_app import build_app
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from httpx import Response
 
@@ -186,64 +188,73 @@ def test_fallbacks_are_counted_by_parser_and_extension(caplog: pytest.LogCapture
 
 # ---- QA-G57-8 / 14 ---------------------------------------------------------------------------------------------
 
-async def _ticks_during(work: Callable[[], Awaitable[object]]) -> tuple[int, float]:
-    """How many 1 ms heartbeats the loop got while *work* ran, and for how long (seconds)."""
-    count = 0
+async def _heartbeat_gaps(work: Callable[[], Awaitable[object]]) -> list[float]:
+    """The intervals between 1 ms heartbeats of the loop while *work* ran."""
+    gaps: list[float] = []
     running = True
 
     async def heartbeat() -> None:
-        nonlocal count
+        last = time.monotonic()
         while running:
             await asyncio.sleep(0.001)
-            count += 1
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
 
     beat = asyncio.create_task(heartbeat())
     await asyncio.sleep(0.01)
-    count = 0
-    started = time.monotonic()
+    gaps.clear()
     try:
         await work()
     finally:
         running = False
-        elapsed = time.monotonic() - started
         await beat
-    return count, elapsed
+    return gaps
+
+
+@pytest.fixture
+def real_parse_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The parse service's pool of one real worker process, as the parsing service runs it."""
+    from types import SimpleNamespace
+
+    from app.modules.parsers import parse_pool
+
+    monkeypatch.setenv(parse_pool.WORKERS_ENV, "1")
+    governor = MagicMock()
+    governor.ceilings = SimpleNamespace(heavy=4)
+    parse_pool.set_resource_governor(governor)
+    try:
+        yield
+    finally:
+        parse_pool.shutdown_parse_pool()
+        parse_pool.set_resource_governor(None)
 
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(300)
-async def test_a_64_mb_fallback_in_a_worker_process_leaves_the_event_loop_free(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loop gets at least half the heartbeats it gets idle for as long: counts, so a busy host moves both. The
-    work runs in another process, as the parsing service's pool runs it; without a governor the pool would use a
-    thread of this process, where the collections of its large heap pause the loop whatever the code does."""
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
-
-    from app.modules.parsers import parse_pool
+async def test_a_64_mb_fallback_in_the_real_parse_pool_leaves_the_event_loop_free(real_parse_pool: None) -> None:
+    """While a 64 MB file is read in the pool, the loop keeps nearly all the heartbeats it gets idle and no interval
+    is long next to an idle loop's typical one. Both come from this run, so a busy host moves them together. A pause
+    of the parent (unpickling thousands of blocks, a collection of its heap) shows in the longest interval."""
     from app.services.parsing.text_fallback import read_as_text
 
     line = b'{"key": "value value value value", "n": 1 "oops"}\n'
     body = line * (64 * 1024 * 1024 // len(line))
-    executor = ProcessPoolExecutor(1, mp_context=get_context("spawn"))
-
-    async def in_another_process(fn: Callable[..., Any], *args: object, **kwargs: object) -> object:
-        return await asyncio.get_running_loop().run_in_executor(executor, fn, *args)
-
-    monkeypatch.setattr(parse_pool, "submit", in_another_process)
-    await in_another_process(len, b"start the worker")
 
     async def read() -> None:
         result = await read_as_text(
             body, "big.json", fmt="json", extension="json", provider=ParserProvider.DEFAULT, rejection=ValueError("x"),
         )
-        assert result is not None and result.metadata["indexed_as_text"] is True
+        assert result is not None and len(result.block_container.blocks) > 10_000
 
-    try:
-        ticks, elapsed = await _ticks_during(read)
-    finally:
-        executor.shutdown(wait=True, cancel_futures=True)
-    idle, _ = await _ticks_during(lambda: asyncio.sleep(elapsed))
-    assert ticks >= 0.5 * idle, f"{ticks} heartbeats while reading, {idle} idle for as long"
+    await read_as_text(
+        line * 20, "warm.json", fmt="json", extension="json", provider=ParserProvider.DEFAULT, rejection=ValueError("x"),
+    )
+    gc.collect()  # start from a collected heap, as a service that has run a while is, without freezing anything
+    gaps = await _heartbeat_gaps(read)
+    idle = await _heartbeat_gaps(lambda: asyncio.sleep(sum(gaps)))
+    typical = statistics.median(idle)
+    assert max(gaps) < 90 * typical, f"longest interval {max(gaps) / typical:.0f} times an idle loop's typical one"
 
 
 def test_the_text_is_cut_in_slices_so_no_single_call_sees_the_whole_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,3 +368,23 @@ def test_a_few_stray_bytes_in_a_large_text_file_are_read() -> None:
     response = _post(_registry(), "big-stray.json", body, "json")
     assert response.status_code == 200
     assert _text(response).count("\ufffd") == 3
+
+
+def test_a_large_file_is_read_in_pieces_that_equal_the_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.parsing import text_fallback
+
+    body = ('{"a": 1 "b": "café ' + "x" * 60 + '"}\n').encode() * 4000
+    assert text_fallback.text_plan(body) is True
+    monkeypatch.setattr(text_fallback, "_PIECE_BYTES", 50_000)
+    whole = text_fallback.text_windows(body)
+    cut = [w for piece in text_fallback._byte_pieces(body) for w in text_fallback.piece_windows(piece)]
+    # Windows end at a piece's last line instead of continuing into the next piece's first: the text is the same.
+    assert "".join(cut).replace("\n", "") == "".join(whole).replace("\n", "")
+    assert len(cut) > 1 and all(len(w) <= 4000 for w in cut)
+
+
+def test_other_encodings_are_not_cut_into_pieces() -> None:
+    from app.services.parsing import text_fallback
+
+    assert text_fallback.text_plan(('{"a": 1 "b"}\n' * 200).encode("utf-16-le")) is False
+    assert text_fallback.text_plan(bytes(range(1, 256)) * 20) is None
