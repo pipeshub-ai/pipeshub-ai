@@ -29,7 +29,8 @@
 #   postgres      — PostgreSQL + PgBouncer (opt-in; the app uses it only with docker-compose.postgres-docstore.yml or
 #                   docker-compose.postgres-only.yml, see ./postgres/README.md)
 #   postgres-migrate — the schema migration job (needs the `postgres` profile too)
-#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md)
+#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md;
+#                   install.sh adds it wherever PostgreSQL runs, PIPESHUB_PG_METRICS=off leaves it out)
 #   search-searxng — SearXNG metasearch (then add SearXNG at http://searxng:8080 under
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
@@ -1060,6 +1061,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
+        restart: true
     networks:
       - pipeshub
     healthcheck:
@@ -1102,7 +1105,7 @@ services:
     networks:
       - pipeshub
 
-  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (opt-in, together with `postgres`). Both exporters log in
+  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (with `postgres`; install.sh turns it on). Both exporters log in
   # as pipeshub_monitor, a member of pg_monitor and nothing else (no privilege on any table of ours), which the postgres service creates
   # when PG_MONITOR_PASSWORD is set; with it empty they cannot log in. Scrape http://<host>:9187/metrics (server: connections, locks,
   # long transactions, replication and WAL, dead rows, autovacuum, wraparound) and :9127/metrics (pooler: client waits, pool use).
