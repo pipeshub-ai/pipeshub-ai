@@ -160,6 +160,7 @@
       "engineUnavailable": "此代理的编程引擎目前无法在此部署上运行。请联系你的管理员。",
       "engineProfileUntrusted": "此代理的编程引擎未针对此部署签名，因此无法在此运行。请联系你的管理员。",
       "engineSandboxMissing": "编程引擎需要沙盒插件，此部署未安装。请联系你的管理员。",
+      "engineRunsOff": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "configUnavailable": "暂时无法加载你所在组织的设置，因此没有启动任何操作。请稍后重新发送消息。",
       "placement": "此智能体无法为你的组织在此服务器上运行。请联系管理员。",
       "accountMissing": "此代理的模型账户在这里尚未设置。请让你的管理员在 AI 模型中为此引擎设置一个模型，然后再发送。",
@@ -3084,7 +3085,8 @@
         "aiAccounts": "AI 账户",
         "schedules": "计划任务",
         "memories": "记忆",
-        "aiSettings": "AI 设置"
+        "aiSettings": "AI 设置",
+        "agentActivity": "智能体活动"
       }
     },
     "actions": {
@@ -3538,6 +3540,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "语义缓存带来一致的答案",
+        "description": "复用先前相似搜索的结果，使答案保持一致，重复搜索更快。每次复用都会按该用户有权查看的内容进行检查。"
+      },
       "title": "平台配置",
       "subtitle": "平台设置的更改将影响所有用户并立即生效。",
       "manageSubtitle": "管理平台设置",
@@ -3963,7 +3969,8 @@
             "time_limit": "已达到时间限制；下次同步将继续",
             "stalled": "网站停止响应；下次同步将继续",
             "rate_limited": "网站一再要求减少请求；下次同步将继续",
-            "start_not_recorded": "同步无法保存其开始记录，因此未运行；下次同步将重试"
+            "start_not_recorded": "同步无法保存其开始记录，因此未运行；下次同步将重试",
+            "graph_busy": "数据库过于繁忙，未能保存所有项目；下次同步将重试"
           },
           "pagesSaved": "已保存 {{count}} 个页面",
           "failed": "{{count}} 个页面失败",
@@ -6083,6 +6090,29 @@
         "write": "先询问用户",
         "destructive": "除非智能体的操作规则允许，否则会被阻止"
       }
+    },
+    "agentActivity": {
+      "title": "智能体活动",
+      "subtitle": "此工作区中使用个人访问 token、OAuth 应用 token 和服务 token 发起的调用，按时间从新到旧排列。成功的读取调用按分钟合并。已登录的控制台发起的调用不会被记录，条目保留 30 天。",
+      "filterKind": "token 类型",
+      "filterStatus": "状态",
+      "allKinds": "所有 token 类型",
+      "allStatuses": "所有状态",
+      "kindPat": "个人访问 token",
+      "kindOauth": "OAuth 应用",
+      "kindDelegated": "服务 token",
+      "columnUser": "用户",
+      "columnToken": "token",
+      "columnRequest": "请求",
+      "columnStatus": "状态",
+      "columnTime": "时间",
+      "scopeDenied": "缺少权限范围",
+      "rolledUp": "{{calls}} 次调用",
+      "loadMore": "加载更多",
+      "retry": "重试",
+      "loadError": "无法加载智能体活动。",
+      "emptyTitle": "暂无调用",
+      "emptyDescription": "使用访问 token 发起的调用会显示在这里。"
     }
   },
   "filePreview": {
@@ -6114,7 +6144,7 @@
     "createdBy": "创建者",
     "agentNamePlaceholder": "例如：支持机器人",
     "serviceAgentBadge": "服务智能体",
-    "serviceAgentBadgeTooltip": "此服务智能体使用自己的工具集凭据。它以创建者的权限检索知识，因此所有使用者看到的结果都来自创建者有权阅读的内容。",
+    "serviceAgentBadgeTooltip": "此服务智能体使用自己的工具集凭据。它以所绑定服务账号的权限检索知识，未绑定时则以创建者的权限检索，因此所有使用者看到的结果都相同。",
     "convertToServiceAgentTooltip": "永久性操作：智能体级别的工具集、与整个组织共享，并以创建者的权限检索知识。无法撤销。",
     "convertToServiceAgentTooltipNewAgent": "将此智能体创建为服务智能体：智能体级别的工具集、与整个组织共享，并以您的权限检索知识。",
     "convertToServiceAgentTooltipNoOrg": "永久性操作：智能体级别的工具集，并以创建者的权限检索知识。请使用「共享」按钮来控制谁可以访问。无法撤销。",
@@ -6314,6 +6344,8 @@
     "notAuthenticatedReason": "未通过身份验证",
     "manageAgentCredentialsTooltip": "管理此工具集的智能体凭据",
     "setAgentCredentialsTooltip": "设置此工具集的智能体凭据",
+    "setAgentMcpCredentialsTooltip": "设置此 MCP 服务器的智能体凭据",
+    "manageAgentMcpCredentialsTooltip": "管理此 MCP 服务器的智能体凭据",
     "notConfiguredTooltip": "未配置（仅在注册表中列出）",
     "configureToolsetTooltip": "配置工具集",
     "authenticateToolsetTooltip": "对此工具集进行身份验证",
@@ -7738,6 +7770,7 @@
       "engine_unavailable": "此部署中未安装该编程引擎。",
       "engine_profile_untrusted": "该引擎的配置文件未针对此部署签名。",
       "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装。",
+      "engine_runs_off": "此服务器上的编程引擎已关闭。",
       "engine_profile_widening": "你的组织不允许这样做。"
     },
     "agent": {
@@ -7776,12 +7809,16 @@
         "engine_unavailable": "此部署中未安装",
         "engine_profile_untrusted": "配置文件未针对此部署签名",
         "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装",
+        "engine_runs_off": "此服务器上的编程引擎已关闭",
         "offering_not_permitted": "此安装类型下，使用你组织的模型时不可用",
         "engine_profile_widening": "你的组织已不再允许",
         "engine_isolation_unavailable": "此服务器需要 gVisor 沙箱运行时",
         "engine_group_required": "您的组织中只有部分群组可以使用"
       },
       "notInstalledHow": "此服务器未安装 {{engine}}，因此暂时无法选择。这不是一项设置：运行您的 PipesHub 服务器的人员使用 {{command}} 安装后，即可在此处选择。",
+      "notInstalledClaudeCode": "{{engine}} 未安装在此服务器上，因此暂时无法选择。需要 Claude Code {{version}}，用你自己的 claude 可执行文件构建——参见 {{command}}。",
+      "runsOffAdmin": "此服务器上的编程引擎已关闭。在 Docker Compose 上，运行 ./install.sh --enable-engines。否则，设置 HARNESS_ENGINE_RUNS=true（.env）并重启。",
+      "runsOffMember": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "isolation": {
         "required": "编码引擎需要此服务器上的 gVisor 沙箱运行时 —",
         "guide": "安装指南",
@@ -8217,6 +8254,7 @@
   },
   "memoryChip": {
     "saved": "已保存到你的记忆",
+    "waiting": "等待你审核",
     "review": "查看"
   },
   "activityPanel": {

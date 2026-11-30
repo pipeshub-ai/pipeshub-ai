@@ -49,12 +49,27 @@ import {
 } from './engine-eligibility';
 import {
   engineExecutorAbsent,
+  guardedFeatureState,
   type WorkerFeatureAvailability,
 } from './worker-feature-availability';
+import { ENGINE_FEATURE } from '../domain/worker-compat';
+import { orgHarnessLabsFlag } from '../config';
+import {
+  deriveSetup,
+  type CodingEngineSetup,
+  type SetupReadings,
+  type SetupState,
+} from './engine-setup';
 
-/** What a picker and an admission say when engines have no sandbox on this deployment (Helm today, recs2). */
+/** What a picker and an admission say when the broker reports no engine sandbox here (Helm today, recs2). */
 export const ENGINE_SANDBOX_MISSING_MESSAGE =
   'Coding engines need the sandbox add-on, not installed on this deployment';
+/**
+ * What a picker and an admission say when live workers prove none runs engines (`HARNESS_ENGINE_RUNS` off, or the
+ * broker was unreachable when the worker started): the sandbox may well be installed, so the fix is the switch.
+ */
+export const ENGINE_RUNS_OFF_MESSAGE =
+  'Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app';
 
 /**
  * What a picker and a refusal say when an engine's image is there but its profile is signed by no key this
@@ -66,6 +81,18 @@ export const ENGINE_PROFILE_UNTRUSTED_MESSAGE =
 /** Not a setting anyone can change in the app: the server has no image for it, which its operator builds. */
 export const ENGINE_NOT_INSTALLED_MESSAGE =
   "This coding engine isn't installed on this server. It isn't a setting: whoever runs the server installs it with deployment/sandbox-images/engine-build.sh and the engine's name";
+
+/**
+ * Claude Code's image cannot be pulled: it is built from the admin's own `claude` binary at the release's version,
+ * so the message names that version (from the release profiles) and the script that builds it.
+ */
+export function engineNotInstalledMessage(engine: {
+  kind: string;
+  version: string;
+}): string {
+  if (engine.kind !== 'claude_code') return ENGINE_NOT_INSTALLED_MESSAGE;
+  return `This coding engine isn't installed on this server. Needs Claude Code ${engine.version}, built from your own claude binary — see deployment/sandbox-images/claude-code/build.sh`;
+}
 
 /** What the coding-engine pickers show (the `CodingEngineView` contract). */
 export type { CodingEngineView };
@@ -107,10 +134,27 @@ export interface CodingEngineServiceOptions {
   groupAccess?: GroupAccess;
   /**
    * The workers' sightings: when live workers prove none runs engines (`executor_engine`; no broker, or
-   * `HARNESS_ENGINE_RUNS` off), every engine is greyed `ENGINE_SANDBOX_MISSING`, as admission withholds it. Before any
+   * `HARNESS_ENGINE_RUNS` off), every engine is greyed `ENGINE_RUNS_OFF`, as admission withholds it. Before any
    * worker is seen nothing is greyed (ADR-CAP-01 D2). Absent: not consulted.
    */
   engineWorkers?: Pick<WorkerFeatureAvailability, 'live'>;
+  /** ENGINE-SETUP: the org's Labs Agent harness switch; null when it cannot be read. Unset: the recorded reader. */
+  labs?: (orgId: string) => Promise<boolean | null>;
+}
+
+/** What `view` adds on request: `setup` for this viewer (ENGINE-SETUP), and whether to ask the broker anew first. */
+export interface CodingEngineViewOptions {
+  setup?: { admin: boolean };
+  /** Drop the broker's remembered answer first (`AVAILABILITY_TTL_MS`), so this view reads it now. */
+  fresh?: boolean;
+}
+
+/** The broker's health as the setup checks read it; null fields: it did not say. */
+interface BrokerReadings {
+  sandboxMissing: boolean | null;
+  unavailable: ReadonlySet<string> | null;
+  untrusted: ReadonlySet<string>;
+  modes: ReadonlySet<string> | null;
 }
 
 type Refusal = Error | null;
@@ -154,13 +198,7 @@ export class CodingEngineService {
       this.knownMissing(),
       this.untrustedProfiles(),
     ]);
-    const listed = allowed.filter(
-      (p) =>
-        !isAcpKind(p.engine.kind) ||
-        untrusted.has(engineRef(p.engine)) ||
-        (missing !== null && !missing.has(engineRef(p.engine))),
-    );
-    return listed.map((profile) => {
+    return listedOf(allowed, missing, untrusted).map((profile) => {
       const kind = profile.engine.kind;
       const refusal = refusals.get(kind) ?? null;
       const name = RELEASE_ENGINE_NAMES[kind];
@@ -170,12 +208,20 @@ export class CodingEngineService {
         ...(refusal === null
           ? { available: true }
           : { available: false, reason: reasonOf(refusal) }),
+        ...(notInstalled(refusal, profile)
+          ? { version: profile.engine.version }
+          : {}),
       };
     });
   }
 
-  async view(orgId: string, userId: string): Promise<CodingEngineView> {
-    const [engines, stored, vendorSignIn, belowFloor, syscallFilter] =
+  async view(
+    orgId: string,
+    userId: string,
+    options: CodingEngineViewOptions = {},
+  ): Promise<CodingEngineView> {
+    if (options.fresh === true) this.forgetAvailability();
+    const [engines, stored, vendorSignIn, belowFloor, syscallFilter, setup] =
       await Promise.all([
         this.engines(orgId).then((listed) =>
           this.forPerson(orgId, userId, listed),
@@ -184,6 +230,7 @@ export class CodingEngineService {
         this.options.access.signInsCarried(),
         this.runsBelowGvisor(),
         this.gvisorSyscallFilter(),
+        options.setup === undefined ? null : this.setup(orgId, options.setup),
       ]);
     return {
       engines,
@@ -193,7 +240,122 @@ export class CodingEngineService {
       vendorSignIn,
       choice: stored.user ?? ORG_DEFAULT_CHOICE,
       autoRoute: stored.orgAutoRoute !== false,
+      ...(setup !== null ? { setup } : {}),
     };
+  }
+
+  /** Drops the broker's remembered answer, so the next read asks it again (an admin's re-check). */
+  forgetAvailability(): void {
+    this.options.availability?.forget?.();
+  }
+
+  /**
+   * ENGINE-SETUP: every check coding engines need for the org, from the sources the picker reads, each `ok`,
+   * `action_needed` or `unknown` where its source could not be read. The org's engines, not one person's: groups do
+   * not narrow them. Only an admin's answer names server commands.
+   */
+  async setup(
+    orgId: string,
+    viewer: { admin: boolean },
+  ): Promise<CodingEngineSetup> {
+    const allowed = this.allowed(await this.ceiling(orgId));
+    const [broker, engineRuns, labs] = await Promise.all([
+      this.brokerReadings(),
+      this.engineRunsState(),
+      (this.options.labs ?? orgHarnessLabsFlag)(orgId).catch(() => null),
+    ]);
+    // Every engine the ceiling allows, not the picker's list: an ACP engine the picker leaves out because it is not
+    // installed, or because the broker cannot be asked, is one whose images check is action_needed or unknown here.
+    // So an empty list means the ceiling allows none.
+    const models = await this.modelStates(orgId, allowed);
+    const engines: SetupReadings['engines'] = allowed.map((profile) => {
+      const ref = engineRef(profile.engine);
+      const modes = broker?.modes ?? null;
+      const unavailable = broker?.unavailable ?? null;
+      return {
+        kind: profile.engine.kind,
+        isolation:
+          modes === null
+            ? 'unknown'
+            : offersFloor(modes, profile.isolationMin)
+              ? 'ok'
+              : 'action_needed',
+        images:
+          unavailable === null
+            ? 'unknown'
+            : unavailable.has(ref) || broker?.untrusted.has(ref) === true
+              ? 'action_needed'
+              : 'ok',
+        models: models.get(profile.engine.kind) ?? 'unknown',
+      };
+    });
+    return deriveSetup(
+      {
+        sandboxMissing: broker?.sandboxMissing ?? null,
+        engineRuns,
+        labs,
+        engines,
+      },
+      viewer,
+    );
+  }
+
+  /** One read of the broker for the setup checks; null when it is not configured or could not be asked. */
+  private async brokerReadings(): Promise<BrokerReadings | null> {
+    const availability = this.options.availability;
+    if (availability === undefined) return null;
+    try {
+      const [sandboxMissing, unavailable, untrusted, modes] = await Promise.all(
+        [
+          availability.sandboxMissing?.() ?? Promise.resolve(null),
+          availability.unavailable(),
+          availability.untrusted?.() ?? Promise.resolve(null),
+          availability.modes?.() ?? Promise.resolve(null),
+        ],
+      );
+      // A broker that said nothing about engines (no endpoint configured) has not shown an engine sandbox either.
+      const said = unavailable !== null || modes !== null;
+      return {
+        sandboxMissing:
+          sandboxMissing === true ? true : said ? sandboxMissing : null,
+        unavailable,
+        untrusted: untrusted ?? new Set(),
+        modes,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether a live worker runs engines; unknown before any worker is seen or while the sightings cannot be read. */
+  private async engineRunsState(): Promise<SetupReadings['engineRuns']> {
+    const workers = this.options.engineWorkers;
+    if (workers === undefined) return 'unknown';
+    try {
+      return await guardedFeatureState(workers, ENGINE_FEATURE);
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /** Each engine's model-access state; every engine unknown when the models or vendor rules cannot be read. */
+  private async modelStates(
+    orgId: string,
+    profiles: readonly PinnedEngineProfile[],
+  ): Promise<Map<string, SetupState>> {
+    const kinds = profiles.map((p) => p.engine.kind);
+    if (kinds.length === 0) return new Map();
+    try {
+      const refusals = await this.options.access.engineRefusals(orgId, kinds);
+      return new Map(
+        kinds.map((kind) => [
+          kind,
+          (refusals.get(kind) ?? null) === null ? 'ok' : 'action_needed',
+        ]),
+      );
+    } catch {
+      return new Map(kinds.map((kind) => [kind, 'unknown']));
+    }
   }
 
   /** G-41: a person outside the groups the org lets use `kind` cannot choose it (`ENGINE_GROUP_REQUIRED`). */
@@ -616,17 +778,19 @@ export class CodingEngineService {
   }
 
   /**
-   * Why each engine cannot run here: no engine sandbox on this deployment first (Helm today), then no image, then
-   * no sandbox runtime at its isolation floor, then model access.
+   * Why each engine cannot run here: no engine sandbox on this deployment first (Helm today), then engine runs off
+   * on every live worker, then no image, then no sandbox runtime at its isolation floor, then model access.
+   * Admission asks the same, in the same order (`PolicySteps.unavailable`).
    */
   private async refusals(
     orgId: string,
     profiles: readonly PinnedEngineProfile[],
   ): Promise<Map<string, Refusal>> {
     const kinds = profiles.map((p) => p.engine.kind);
-    const [sandboxMissing, missing, untrusted, modes, access] =
+    const [sandboxMissing, runsOff, missing, untrusted, modes, access] =
       await Promise.all([
         this.sandboxMissing(),
+        engineExecutorAbsent(this.options.engineWorkers),
         this.missingImages(),
         this.untrustedProfiles(),
         this.offeredModes(),
@@ -641,6 +805,12 @@ export class CodingEngineService {
           ENGINE_SANDBOX_MISSING_MESSAGE,
         );
       }
+      if (runsOff) {
+        return new HarnessConflictError(
+          'ENGINE_RUNS_OFF',
+          ENGINE_RUNS_OFF_MESSAGE,
+        );
+      }
       if (untrusted.has(engineRef(profile.engine))) {
         return new HarnessConflictError(
           'ENGINE_UNAVAILABLE',
@@ -651,7 +821,7 @@ export class CodingEngineService {
       if (missing.has(engineRef(profile.engine))) {
         return new HarnessConflictError(
           'ENGINE_UNAVAILABLE',
-          ENGINE_NOT_INSTALLED_MESSAGE,
+          engineNotInstalledMessage(profile.engine),
         );
       }
       if (modes !== null && !offersFloor(modes, profile.isolationMin)) {
@@ -725,16 +895,30 @@ export class CodingEngineService {
     }
   }
 
-  /**
-   * Whether engines have no sandbox here: the broker says so (Helm today), or live workers prove none runs engines
-   * (a deployment without the broker answers no health, so its silence alone proves nothing). Unknown is no.
-   */
+  /** Whether the broker says engines have no sandbox here (Helm today). A broker that cannot be asked: no. */
   private async sandboxMissing(): Promise<boolean> {
-    const reported = await (
+    return (
       this.options.availability?.sandboxMissing?.() ?? Promise.resolve(false)
     ).catch(() => false);
-    return reported || (await engineExecutorAbsent(this.options.engineWorkers));
   }
+}
+
+/**
+ * The engines the picker lists: every native one the ceiling allows, and an ACP one only where the broker says it is
+ * installed, or that its profile is there but untrusted (greyed so an admin sees what to fix). Not installed, or
+ * while the broker cannot be asked, an ACP engine is no choice to grey out but absent.
+ */
+function listedOf(
+  allowed: readonly PinnedEngineProfile[],
+  missing: ReadonlySet<string> | null,
+  untrusted: ReadonlySet<string>,
+): PinnedEngineProfile[] {
+  return allowed.filter(
+    (p) =>
+      !isAcpKind(p.engine.kind) ||
+      untrusted.has(engineRef(p.engine)) ||
+      (missing !== null && !missing.has(engineRef(p.engine))),
+  );
 }
 
 /** A refusal as a picker shows it: its catalogue code, and its finer reason when it has one. */
@@ -748,6 +932,15 @@ function reasonOf(refusal: Exclude<Refusal, null>): {
     code: codeOf(refusal),
     ...(reasonCode !== undefined ? { reasonCode } : {}),
   };
+}
+
+/** The engine was refused because the server has no image for it, so the picker can say which version to build. */
+function notInstalled(refusal: Refusal, profile: PinnedEngineProfile): boolean {
+  return (
+    refusal instanceof HarnessConflictError &&
+    refusal.code === 'ENGINE_UNAVAILABLE' &&
+    refusal.message === engineNotInstalledMessage(profile.engine)
+  );
 }
 
 /** The catalogue code of a refusal, as the wire names it without its prefix. */

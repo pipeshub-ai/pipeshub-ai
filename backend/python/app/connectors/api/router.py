@@ -76,6 +76,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService, delete_config_confirmed
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -132,7 +133,13 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.services.rate_budget import account_scope
-from app.connectors.core.base.error.stream_errors import not_downloadable, to_internal_service_error, to_stream_error
+from app.connectors.core.base.error.stream_errors import (
+    connection_failure,
+    not_downloadable,
+    outage_status_for,
+    to_internal_service_error,
+    to_stream_error,
+)
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthProvider,
     OAuthStateError,
@@ -208,7 +215,7 @@ from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS, content_tag, if_none_match_matches, preview_pdf_pipeline
 from app.services.permissions.structure_generation import note_structure_change, store_now
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
-from app.utils.api_call import make_api_call
+from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.chat_helpers import (
     accessible_node_ids,
     keep_context_blocks_inside_connection,
@@ -541,6 +548,29 @@ async def _stream_artifact_from_storage(
         "scopes": ["storage:token"],
     }
     storage_token = await generate_jwt(config_service, jwt_payload)
+
+    mime = record.mime_type if record.mime_type else "application/octet-stream"
+
+    needs_conversion = False
+    if convert_to == MimeTypes.PDF.value:
+        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
+            record, mime_type=mime
+        )
+
+    if not needs_conversion:
+        # The file goes through in chunks: this process never holds it whole.
+        try:
+            return await relay_stored_file(
+                buffer_url, storage_token, media_type=mime,
+                headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
+            )
+        except Exception as e:
+            logger.error(
+                "Failed to fetch artifact buffer for record %s: %s",
+                record.id, str(e), exc_info=True,
+            )
+            raise _relay_failure(e) from e
+
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
     except Exception as e:
@@ -558,30 +588,37 @@ async def _stream_artifact_from_storage(
     else:
         buffer = response["data"]
 
-    mime = record.mime_type if record.mime_type else "application/octet-stream"
-
-    if convert_to == MimeTypes.PDF.value:
-        needs_conversion, record_name, file_extension = get_pdf_conversion_info(
-            record, mime_type=mime
+    try:
+        return await convert_buffer_to_pdf_stream(
+            buffer or b"", record_name, file_extension
         )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Error converting artifact to PDF: {str(e)}", exc_info=True
+        )
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail="Failed to convert artifact to PDF",
+        ) from e
 
-        if needs_conversion:
-            try:
-                return await convert_buffer_to_pdf_stream(
-                    buffer or b"", record_name, file_extension
-                )
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(
-                    f"Error converting artifact to PDF: {str(e)}", exc_info=True
-                )
-                raise HTTPException(
-                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail="Failed to convert artifact to PDF",
-                ) from e
 
-    return Response(content=buffer or b"", media_type=mime, headers=untrusted_content_headers(mime))
+def _relay_failure(exc: BaseException) -> HTTPException:
+    """The answer for a stored file that could not be relayed: 413 for a capped type over its limit, else the usual mapping."""
+    if isinstance(exc, ResponseTooLargeError):
+        return HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail="This file is larger than the size limit for its type.",
+        )
+    return to_internal_service_error(exc)
+
+
+def _relay_cap(record: Record) -> int | None:
+    """The size a capped text type (.log, .cfg) is held to, else None: checked against Content-Length before relaying."""
+    name = getattr(record, "record_name", None) or ""
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    return file_types.TEXT_LOG_HARD_LIMIT_BYTES if file_types.is_bounded_text(extension) else None
 
 
 async def get_graph_provider(request: Request) -> IGraphDBProvider:
@@ -1755,23 +1792,18 @@ async def stream_record_internal(
                 "scopes": ["storage:token"],
             }
             token = await generate_jwt(config_service, jwt_payload)
+            # Get the correct MIME type from the record
+            mime_type = get_mime_type_from_record(record)
             try:
-                response = await make_api_call(route=buffer_url, token=token)
+                return await relay_stored_file(
+                    buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
+                )
             except Exception as e:
                 logger.error(
                     "Failed to fetch KB buffer for record %s: %s",
                     record.id, str(e), exc_info=True,
                 )
-                raise to_internal_service_error(e) from e
-            if isinstance(response["data"], dict):
-                data = response['data'].get('data')
-                buffer = bytes(data) if isinstance(data, list) else data
-            else:
-                buffer = response['data']
-
-            # Get the correct MIME type from the record
-            mime_type = get_mime_type_from_record(record)
-            return Response(content=buffer or b'', media_type=mime_type)
+                raise _relay_failure(e) from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
@@ -1782,17 +1814,24 @@ async def stream_record_internal(
             )
 
         connector_registry: ConnectorRegistry = request.app.state.connector_registry
-        connector_obj = await _get_streaming_connector(
-            container=container,
-            connector_id=connector_id,
-            connector_instance=connector_instance,
-            connector_registry=connector_registry,
-            graph_provider=graph_provider,
-            user_id=token_user_id or "",
-            org_id=effective_org_id,
-            is_admin=True,
-            logger=logger,
-        )
+        try:
+            connector_obj = await _get_streaming_connector(
+                container=container,
+                connector_id=connector_id,
+                connector_instance=connector_instance,
+                connector_registry=connector_registry,
+                graph_provider=graph_provider,
+                user_id=token_user_id or "",
+                org_id=effective_org_id,
+                is_admin=True,
+                logger=logger,
+            )
+        except HTTPException as e:
+            # A connector that cannot start refuses every record, not this one: the indexer fails a 403 for good
+            # but retries a 409 (as for a reconnect), so restoring the account's access recovers the record.
+            if e.status_code != HttpStatusCode.FORBIDDEN.value:
+                raise
+            raise HTTPException(HttpStatusCode.CONFLICT.value, e.detail, headers=e.headers) from e
 
         with streaming_for_indexing(), account_scope(getattr(connector_obj, "rate_budget", None)):
             return await _invoke_connector_stream(
@@ -8449,6 +8488,16 @@ async def get_filter_field_options(
                 search=search,
                 cursor=cursor,
             )
+        except HTTPException:
+            raise
+        except Exception as e:
+            mapped = (isinstance(e, ConnectorInitError) and outage_status_for(e)) or connection_failure(
+                e, connector=connector.display_name
+            )
+            if mapped is None:
+                raise
+            _log_mapped_failure(logger, "connector.filter_options_failed", e, mapped, connector_id=connector_id)
+            raise mapped from e
         finally:
             if scope_paths:
                 with contextlib.suppress(AttributeError):
@@ -8466,7 +8515,7 @@ async def get_filter_field_options(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting filter field options for {filter_key}: {e}", exc_info=True)
+        log_failure(logger, "connector.filter_options_failed", e, connector_id=connector_id, filter_key=filter_key)
 
         # Raise as HTTP 500 for proper error tracking and monitoring
         raise HTTPException(
@@ -8780,6 +8829,29 @@ async def _ensure_connector_initialized(
         )
 
 
+def _raise_setup_failure(
+    error: Exception, connector: BaseConnector, logger: logging.Logger, connector_id: str
+) -> None:
+    """Raise the answer for a connector that failed to start, or return when it has none (a bug)."""
+    if isinstance(error, ConnectorInitError):
+        message = str(error)  # user-written message
+        answer = outage_status_for(error) or HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=message)
+        _log_mapped_failure(logger, "connector.init_failed", error, answer, connector_id=connector_id)
+        raise answer from error
+    mapped = connection_failure(error, connector=connector.display_name)
+    if mapped is not None:
+        _log_mapped_failure(logger, "connector.init_failed", error, mapped, connector_id=connector_id)
+        raise mapped from error
+
+
+def _log_mapped_failure(
+    logger: logging.Logger, event: str, error: BaseException, answer: HTTPException, **fields: object
+) -> None:
+    """The failure line for a mapped answer, classed as answered: a 403 the source marked as its rate limit is a 429."""
+    rate_limited = answer.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value
+    log_failure(logger, event, error, error_class="rate_limited" if rate_limited else None, **fields)
+
+
 async def _build_and_store_connector(
     container: ConnectorAppContainer,
     connector_id: str,
@@ -8872,21 +8944,11 @@ async def _build_and_store_connector(
         logger.info(f"Calling init() for connector {connector_id}")
         try:
             is_initialized = await connector.init()
-        except ConnectorInitError as init_error:
-            # Connector surfaced a specific, actionable reason (e.g. multi-site OAuth
-            # ambiguity). Show it to the user instead of the generic message.
-            error_msg = str(init_error)  # user-written message
-            log_failure(logger, "connector.init_failed", init_error, connector_id=connector_id)
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=error_msg
-            ) from init_error
-        except Exception:
+        except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
+            _raise_setup_failure(init_error, connector, logger, connector_id)
             raise
 
         if not is_initialized:
@@ -8914,24 +8976,16 @@ async def _build_and_store_connector(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail=error_msg
                 )
-        except ConnectorInitError as init_error:
-            error_msg = str(init_error)  # user-written message
-            logger.error(f"❌ {error_msg}")
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=error_msg
-            ) from init_error
         except HTTPException:
             raise
         except Exception as test_error:
-            logger.error(
-                "❌ Connection test failed for connector %s", connector_id, exc_info=True
-            )
             # Cleanup on failure
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
+            _raise_setup_failure(test_error, connector, logger, connector_id)
+            logger.error(
+                "❌ Connection test failed for connector %s", connector_id, exc_info=True
+            )
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail=action_failed("connect to this connector")

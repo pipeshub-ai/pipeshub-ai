@@ -75,6 +75,7 @@
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Ask your admin.",
       "engineProfileUntrusted": "This agent's coding engine isn't signed for this deployment, so it can't run here. Ask your admin.",
       "engineSandboxMissing": "Coding engines need the sandbox add-on, which isn't installed on this deployment. Ask your admin.",
+      "engineRunsOff": "Coding engines aren't set up on this server yet. Ask your admin.",
       "configUnavailable": "Your organisation's settings couldn't be loaded just now, so nothing was started. Send your message again in a moment.",
       "placement": "This agent can't run on this server for your organisation. Ask your admin.",
       "accountMissing": "This agent's model account isn't set up here. Ask your admin to set up a model for this engine under AI Models, then send again.",
@@ -2923,7 +2924,8 @@
         "aiAccounts": "AI accounts",
         "schedules": "Schedules",
         "memories": "Memories",
-        "aiSettings": "AI settings"
+        "aiSettings": "AI settings",
+        "agentActivity": "Agent activity"
       }
     },
     "actions": {
@@ -3373,6 +3375,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Consistent answers with semantic caching",
+        "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person is allowed to see."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3799,7 +3805,8 @@
             "time_limit": "Reached its time limit; the next sync carries on",
             "stalled": "The site stopped answering; the next sync carries on",
             "rate_limited": "The site kept asking for fewer requests; the next sync carries on",
-            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again"
+            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again",
+            "graph_busy": "The database was too busy to save every item; the next sync tries again"
           },
           "pagesSaved": "{{count}} pages saved",
           "failed": "{{count}} pages failed",
@@ -6034,6 +6041,29 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
+    },
+    "agentActivity": {
+      "title": "Agent activity",
+      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
+      "filterKind": "Token type",
+      "filterStatus": "Status",
+      "allKinds": "All token types",
+      "allStatuses": "All statuses",
+      "kindPat": "Personal access token",
+      "kindOauth": "OAuth app",
+      "kindDelegated": "Service token",
+      "columnUser": "User",
+      "columnToken": "Token",
+      "columnRequest": "Request",
+      "columnStatus": "Status",
+      "columnTime": "Time",
+      "scopeDenied": "Missing scope",
+      "rolledUp": "{{calls}} calls",
+      "loadMore": "Load more",
+      "retry": "Retry",
+      "loadError": "Agent activity could not be loaded.",
+      "emptyTitle": "No calls yet",
+      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {
@@ -6065,7 +6095,7 @@
     "createdBy": "Created by",
     "agentNamePlaceholder": "e.g. Support bot",
     "serviceAgentBadge": "Service agent",
-    "serviceAgentBadgeTooltip": "This service agent has its own toolset credentials. It searches knowledge with its creator's access, so everyone who uses it sees results from what the creator can read.",
+    "serviceAgentBadgeTooltip": "This service agent uses its own toolset credentials. It searches knowledge with the access of the service account it's bound to, or its creator's access if it isn't bound, so everyone who uses it sees the same results.",
     "convertToServiceAgentTooltip": "Permanent: agent-level toolsets, shared with your whole organisation, and knowledge searched with the creator's access. Cannot be undone.",
     "convertToServiceAgentTooltipNewAgent": "Creates this agent as a service agent: agent-level toolsets, shared with your whole organisation, and knowledge searched with your access.",
     "convertToServiceAgentTooltipNoOrg": "Permanent: agent-level toolsets and knowledge searched with the creator's access. Use the Share button to control who can access it. Cannot be undone.",
@@ -6218,6 +6248,8 @@
     "notAuthenticatedReason": "not authenticated",
     "manageAgentCredentialsTooltip": "Manage agent credentials for this toolset",
     "setAgentCredentialsTooltip": "Set agent credentials for this toolset",
+    "setAgentMcpCredentialsTooltip": "Set agent credentials for this MCP server",
+    "manageAgentMcpCredentialsTooltip": "Manage agent credentials for this MCP server",
     "notConfiguredTooltip": "Not configured (registry listing only)",
     "configureToolsetTooltip": "Configure toolset",
     "authenticateToolsetTooltip": "Authenticate this toolset",
@@ -6234,10 +6266,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(unnamed)",
     "svcAcctKnowledgeTitle": "Knowledge sources",
-    "svcAcctKnowledgeNote1": "Only knowledge sources you connect in the builder are used—not your entire workspace. Search and responses use your permissions as the person who saved this agent.",
+    "svcAcctKnowledgeNote1": "Only knowledge sources you connect in the builder are used, not your entire workspace. Search and responses use your permissions as the person who saved this agent.",
     "svcAcctKnowledgeNote2": "Users in your organisation may see answers drawn from content you can access in those sources, even when they would not normally have access to that content themselves.",
     "svcAcctToolsetsTitle": "Toolsets use the agent’s credentials",
-    "svcAcctToolsetsNote1": "This agent keeps its own credentials for each toolset on the flow. When someone chats with the agent, tool calls run on behalf of the agent using those stored credentials—not each visitor’s personal toolset sign-in. Use the key icon in the left palette to connect or refresh credentials for each toolset after you finish here.",
+    "svcAcctToolsetsNote1": "This agent keeps its own credentials for each toolset on the flow. When someone chats with the agent, tool calls run on behalf of the agent using those stored credentials, not each visitor’s personal toolset sign-in. Use the key icon in the left palette to connect or refresh credentials for each toolset after you finish here.",
     "svcAcctToolsetsNote2Convert": "Before you convert, remove any toolset nodes on the canvas that still use per-user sign-in. Add them back afterward and store credentials for this agent using the key icon.",
     "svcAcctOrgTitle": "Organisation-wide access",
     "svcAcctOrgDesc": "Anyone in your organisation can find, open, and run this agent. There is no separate private copy.",
@@ -7789,6 +7821,7 @@
       "engine_unavailable": "This coding engine is not installed on this server.",
       "engine_profile_untrusted": "This engine's profile isn't signed for this deployment.",
       "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment.",
+      "engine_runs_off": "Coding engines are turned off on this server.",
       "engine_profile_widening": "Your organization does not allow this."
     },
     "agent": {
@@ -7827,12 +7860,16 @@
         "engine_unavailable": "Not installed on this server",
         "engine_profile_untrusted": "Profile not signed for this deployment",
         "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment",
+        "engine_runs_off": "Coding engines are turned off on this server",
         "offering_not_permitted": "Not available in this kind of installation with your organization's models",
         "engine_profile_widening": "No longer allowed by your organization",
         "engine_isolation_unavailable": "Needs the gVisor sandbox runtime on this server",
         "engine_group_required": "Only some groups in your organization can use it"
       },
       "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
+      "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
+      "runsOffAdmin": "Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
+      "runsOffMember": "Coding engines aren't set up on this server yet. Ask your admin.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
         "guide": "install guide",
@@ -8269,6 +8306,7 @@
   },
   "memoryChip": {
     "saved": "Saved to your memories",
+    "waiting": "Waiting for your review",
     "review": "Review"
   },
   "activityPanel": {

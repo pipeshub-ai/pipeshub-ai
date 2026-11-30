@@ -74,7 +74,8 @@
       "historyTooLarge": "Diese Unterhaltung ist zu lang, um fortgesetzt zu werden. Starten Sie einen neuen Chat, um weiterzumachen.",
       "engineUnavailable": "Die Programmier-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "engineProfileUntrusted": "Die Programmier-Engine dieses Agenten ist für diese Bereitstellung nicht signiert und kann hier nicht laufen. Wenden Sie sich an Ihren Administrator.",
-      "engineSandboxMissing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist. Wende dich an deinen Admin.",
+      "engineSandboxMissing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist. Wenden Sie sich an Ihren Administrator.",
+      "engineRunsOff": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
       "configUnavailable": "Die Einstellungen Ihrer Organisation konnten gerade nicht geladen werden, daher wurde nichts gestartet. Senden Sie Ihre Nachricht gleich noch einmal.",
       "placement": "Dieser Agent kann auf diesem Server für Ihre Organisation nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "accountMissing": "Das Modellkonto dieses Agenten ist hier nicht eingerichtet. Bitten Sie Ihren Admin, unter KI-Modelle ein Modell für diese Engine einzurichten, und senden Sie dann erneut.",
@@ -2928,7 +2929,8 @@
         "aiAccounts": "KI-Konten",
         "schedules": "Zeitpläne",
         "memories": "Erinnerungen",
-        "aiSettings": "KI-Einstellungen"
+        "aiSettings": "KI-Einstellungen",
+        "agentActivity": "Agentenaktivität"
       }
     },
     "actions": {
@@ -3382,6 +3384,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Konsistente Antworten durch semantisches Caching",
+        "description": "Nutzt die Ergebnisse einer früheren, ähnlichen Suche für konsistente Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen die Berechtigungen der Person geprüft."
+      },
       "title": "Plattformkonfiguration",
       "subtitle": "Änderungen an den Plattformeinstellungen betreffen alle Benutzer und werden sofort wirksam.",
       "manageSubtitle": "Plattformeinstellungen verwalten",
@@ -3808,7 +3814,8 @@
             "time_limit": "Zeitlimit erreicht; die nächste Synchronisierung macht weiter",
             "stalled": "Die Website antwortete nicht mehr; die nächste Synchronisierung macht weiter",
             "rate_limited": "Die Website bat wiederholt um weniger Anfragen; die nächste Synchronisierung macht weiter",
-            "start_not_recorded": "Die Synchronisierung konnte ihren Start nicht speichern und lief daher nicht; die nächste Synchronisierung versucht es erneut"
+            "start_not_recorded": "Die Synchronisierung konnte ihren Start nicht speichern und lief daher nicht; die nächste Synchronisierung versucht es erneut",
+            "graph_busy": "Die Datenbank war zu ausgelastet, um alle Einträge zu speichern; die nächste Synchronisierung versucht es erneut"
           },
           "pagesSaved": "{{count}} Seiten gespeichert",
           "failed": "{{count}} Seiten fehlgeschlagen",
@@ -6034,6 +6041,29 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
+    },
+    "agentActivity": {
+      "title": "Agentenaktivität",
+      "subtitle": "Aufrufe in diesem Arbeitsbereich mit persönlichen Zugriffstoken, OAuth-App-Token und Diensttoken, die neuesten zuerst. Erfolgreiche Lesezugriffe werden pro Minute zusammengefasst. Aufrufe aus dem angemeldeten Dashboard werden nicht erfasst, und Einträge werden 30 Tage lang aufbewahrt.",
+      "filterKind": "Tokentyp",
+      "filterStatus": "Status",
+      "allKinds": "Alle Tokentypen",
+      "allStatuses": "Alle Status",
+      "kindPat": "Persönliches Zugriffstoken",
+      "kindOauth": "OAuth-App",
+      "kindDelegated": "Diensttoken",
+      "columnUser": "Benutzer",
+      "columnToken": "Token",
+      "columnRequest": "Anfrage",
+      "columnStatus": "Status",
+      "columnTime": "Zeit",
+      "scopeDenied": "Fehlender Scope",
+      "rolledUp": "{{calls}} Aufrufe",
+      "loadMore": "Mehr laden",
+      "retry": "Erneut versuchen",
+      "loadError": "Die Agentenaktivität konnte nicht geladen werden.",
+      "emptyTitle": "Noch keine Aufrufe",
+      "emptyDescription": "Hier erscheinen Aufrufe, die mit Zugriffstoken gemacht wurden."
     }
   },
   "filePreview": {
@@ -6065,7 +6095,7 @@
     "createdBy": "Erstellt von",
     "agentNamePlaceholder": "z.B. Support-Bot, Forschungsassistent",
     "serviceAgentBadge": "Service-Agent",
-    "serviceAgentBadgeTooltip": "Dieser Service-Agent nutzt eigene Toolset-Anmeldedaten. Er durchsucht Wissen mit dem Zugriff seines Erstellers, sodass alle Nutzer nur Ergebnisse aus dem sehen, was der Ersteller lesen darf.",
+    "serviceAgentBadgeTooltip": "Dieser Service-Agent nutzt eigene Toolset-Anmeldedaten. Er durchsucht Wissen mit dem Zugriff des Dienstkontos, an das er gebunden ist, oder mit dem Zugriff seines Erstellers, wenn er nicht gebunden ist, sodass alle Nutzer dieselben Ergebnisse sehen.",
     "convertToServiceAgentTooltip": "Dauerhaft: agentbezogene Toolsets, für die gesamte Organisation freigegeben, und Wissenssuche mit dem Zugriff des Erstellers. Kann nicht rückgängig gemacht werden.",
     "convertToServiceAgentTooltipNewAgent": "Erstellt diesen Agenten als Service-Agent: agentbezogene Toolsets, für die gesamte Organisation freigegeben, und Wissenssuche mit Ihrem Zugriff.",
     "convertToServiceAgentTooltipNoOrg": "Dauerhaft: agentbezogene Toolsets und Wissenssuche mit dem Zugriff des Erstellers. Verwenden Sie die Teilen-Schaltfläche, um den Zugriff zu steuern. Kann nicht rückgängig gemacht werden.",
@@ -6216,6 +6246,8 @@
     "notAuthenticatedReason": "nicht authentifiziert",
     "manageAgentCredentialsTooltip": "Agenten-Anmeldedaten für dieses Toolset verwalten",
     "setAgentCredentialsTooltip": "Agenten-Anmeldedaten für dieses Toolset festlegen",
+    "setAgentMcpCredentialsTooltip": "Agenten-Anmeldedaten für diesen MCP-Server festlegen",
+    "manageAgentMcpCredentialsTooltip": "Agenten-Anmeldedaten für diesen MCP-Server verwalten",
     "notConfiguredTooltip": "Nicht konfiguriert (nur Registry-Eintrag)",
     "configureToolsetTooltip": "Toolset konfigurieren",
     "authenticateToolsetTooltip": "Dieses Toolset authentifizieren",
@@ -6232,10 +6264,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(unbenannt)",
     "svcAcctKnowledgeTitle": "Wissensquellen",
-    "svcAcctKnowledgeNote1": "Verwendet werden nur Wissensquellen, die Sie im Builder anbinden—nicht der gesamte Arbeitsbereich. Suche und Antworten nutzen Ihre Berechtigungen als Person, die diesen Agenten gespeichert hat.",
-    "svcAcctKnowledgeNote2": "Benutzer in Ihrer Organisation können Antworten sehen, die aus Inhalten stammen, auf die Sie in diesen Quellen Zugriff haben—auch wenn sie auf diese Inhalte selbst sonst keine Berechtigung hätten.",
+    "svcAcctKnowledgeNote1": "Verwendet werden nur Wissensquellen, die Sie im Builder anbinden, nicht der gesamte Arbeitsbereich. Suche und Antworten nutzen Ihre Berechtigungen als Person, die diesen Agenten gespeichert hat.",
+    "svcAcctKnowledgeNote2": "Benutzer in Ihrer Organisation können Antworten sehen, die aus Inhalten stammen, auf die Sie in diesen Quellen Zugriff haben, auch wenn sie auf diese Inhalte selbst sonst keine Berechtigung hätten.",
     "svcAcctToolsetsTitle": "Toolsets nutzen die Anmeldedaten des Agenten",
-    "svcAcctToolsetsNote1": "Dieser Agent speichert eigene Anmeldedaten für jedes Toolset im Ablauf. Wenn jemand mit dem Agenten chattet, laufen Toolset-Aufrufe im Namen des Agenten mit diesen gespeicherten Anmeldedaten—nicht mit der persönlichen Toolset-Anmeldung des jeweiligen Besuchers. Nutzen Sie das Schlüssel-Symbol in der linken Palette, um für jedes Toolset nach Abschluss hier Anmeldedaten zu verbinden oder zu aktualisieren.",
+    "svcAcctToolsetsNote1": "Dieser Agent speichert eigene Anmeldedaten für jedes Toolset im Ablauf. Wenn jemand mit dem Agenten chattet, laufen Toolset-Aufrufe im Namen des Agenten mit diesen gespeicherten Anmeldedaten, nicht mit der persönlichen Toolset-Anmeldung des jeweiligen Besuchers. Nutzen Sie das Schlüssel-Symbol in der linken Palette, um für jedes Toolset nach Abschluss hier Anmeldedaten zu verbinden oder zu aktualisieren.",
     "svcAcctToolsetsNote2Convert": "Entfernen Sie vor der Umwandlung alle Toolset-Knoten auf der Arbeitsfläche, die noch eine Anmeldung pro Benutzer nutzen. Fügen Sie sie danach wieder hinzu und legen Sie die Anmeldedaten für diesen Agenten mit dem Schlüssel-Symbol fest.",
     "svcAcctOrgTitle": "Zugriff in der Organisation",
     "svcAcctOrgDesc": "Jede Person in Ihrer Organisation kann den Agenten finden, öffnen und ausführen. Es gibt keine separate private Kopie.",
@@ -7789,6 +7821,7 @@
       "engine_unavailable": "Diese Coding-Engine ist in dieser Bereitstellung nicht installiert.",
       "engine_profile_untrusted": "Das Profil dieser Engine ist für diese Bereitstellung nicht signiert.",
       "engine_sandbox_missing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist.",
+      "engine_runs_off": "Coding-Engines sind auf diesem Server ausgeschaltet.",
       "engine_profile_widening": "Ihre Organisation erlaubt das nicht."
     },
     "agent": {
@@ -7827,12 +7860,16 @@
         "engine_unavailable": "In dieser Bereitstellung nicht installiert",
         "engine_profile_untrusted": "Profil für diese Bereitstellung nicht signiert",
         "engine_sandbox_missing": "Coding-Engines brauchen das Sandbox-Add-on, in dieser Installation nicht installiert",
+        "engine_runs_off": "Coding-Engines sind auf diesem Server ausgeschaltet",
         "offering_not_permitted": "In dieser Installationsart mit den Modellen Ihrer Organisation nicht verfügbar",
         "engine_profile_widening": "Von Ihrer Organisation nicht mehr erlaubt",
         "engine_isolation_unavailable": "Benötigt die gVisor-Sandbox-Laufzeit auf diesem Server",
         "engine_group_required": "Nur einige Gruppen Ihrer Organisation können sie nutzen"
       },
       "notInstalledHow": "{{engine}} ist auf diesem Server nicht installiert und kann daher noch nicht gewählt werden. Das ist keine Einstellung: Wer Ihren PipesHub-Server betreibt, installiert es mit {{command}}; danach kann es hier gewählt werden.",
+      "notInstalledClaudeCode": "{{engine}} ist auf diesem Server nicht installiert und kann deshalb noch nicht gewählt werden. Benötigt wird Claude Code {{version}}, gebaut aus Ihrem eigenen claude-Binary – siehe {{command}}.",
+      "runsOffAdmin": "Coding-Engines sind auf diesem Server ausgeschaltet. Führen Sie unter Docker Compose ./install.sh --enable-engines aus. Andernfalls setzen Sie HARNESS_ENGINE_RUNS=true in .env und starten Sie die App neu.",
+      "runsOffMember": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
       "isolation": {
         "required": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server —",
         "guide": "Installationsanleitung",
@@ -8269,6 +8306,7 @@
   },
   "memoryChip": {
     "saved": "In Ihren Erinnerungen gespeichert",
+    "waiting": "Wartet auf deine Prüfung",
     "review": "Prüfen"
   },
   "activityPanel": {

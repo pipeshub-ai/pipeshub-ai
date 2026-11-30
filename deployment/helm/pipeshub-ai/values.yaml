@@ -51,6 +51,7 @@ secretManagement:
       secretKeyNext: ""  # Only while SECRET_KEY is rotated (see secretKeyNext below)
       secretKeyPrevious: ""
       sandboxBrokerComponentKey: ""  # ADR-KEY-02: the sandbox broker's own key (config.sandboxMode=broker)
+      sandboxBrokerComponentKeyPrevious: ""  # Only while that key is rotated (see sandboxBrokerComponentKeyPrevious below)
       dockerProxyBrokerToken: ""  # R38IDENT-FU-1: the broker's credential at the docker-proxy sidecar
       dockerProxyToken: ""  # SEC-A-04: the app's credential at the docker-proxy sidecar (config.sandboxMode=docker)
       mongodbUsername: ""
@@ -551,6 +552,16 @@ config:
   # with a shell in this pod; with sandbox.dind.enabled=true that extends to
   # root on the node. Catalog and remote (HTTP) MCP servers work either way.
   mcpAllowCustomStdio: false
+  # Remote MCP servers (mcpAllowPrivateNetworkUrls) and API toolsets
+  # (apiToolsetsAllowPrivateNetworkUrls) an org admin adds may use private (RFC1918,
+  # ULA, CGNAT) addresses while the app sees "true", its default. Set false to refuse
+  # those addresses. This does not block a cluster service on a public address: use a
+  # NetworkPolicy egress rule where org admins must not reach anything in the cluster.
+  # Left null, the chart passes nothing,
+  # so a value from extraEnvFrom still applies. Loopback, link-local and cloud metadata
+  # are always blocked.
+  mcpAllowPrivateNetworkUrls: null
+  apiToolsetsAllowPrivateNetworkUrls: null
   # Which coding sandbox `run_code` executes in. Unset, the service turns
   # code execution off; it is pinned here so a chart install is isolated.
   #
@@ -646,6 +657,9 @@ config:
   governorHeavyParseWorkingSetGb: ""  # (1.5) RAM assumed per in-flight heavy parse
   governorBaselineMemoryMb: ""        # process baseline excluded from pressure
   parsePoolWorkers: ""  # (derived from the CPU limit) worker processes for large text, code and CSV parses
+  indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
+  indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
+  indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
@@ -921,6 +935,11 @@ secretKeyAsFile: true
 # chart generates one and keeps it across upgrades. With existingSecrets or externalSecrets, put it in the app secret
 # as sandbox-broker-component-key (openssl rand -base64 32).
 sandboxBrokerComponentKey: ""
+# Only while sandboxBrokerComponentKey is rotated (docs/agent-harness-v2/guides/runbooks.md "Rotating a component
+# key"): the key it replaced. The app re-seals the broker's document from it and keeps its Redis user until this is
+# cleared; the broker itself holds only the new key. With existingSecrets or externalSecrets, put it in the app secret
+# as sandbox-broker-component-key-previous instead.
+sandboxBrokerComponentKeyPrevious: ""
 # The Docker API policy proxy's callers' credentials (R38IDENT-FU-1, SEC-A-04): the sandbox broker's at the proxy in its
 # pod, and the app's at the proxy in the app pod with config.sandboxMode=docker. Empty, the chart generates each once and
 # keeps it across upgrades. With existingSecrets or externalSecrets, put them in the app secret as
@@ -1009,6 +1028,8 @@ mongodb:
     enabled: false
 
 redis:
+  # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
+  # A managed Redis (MemoryDB, ElastiCache) must run engine 6.2 or later as well.
   # Set to false (with redis.external.enabled=true, or redis.builtin.enabled=true)
   # to skip deploying the bundled Bitnami subchart entirely. Wired via
   # `condition: redis.enabled` in Chart.yaml, so this must stay a plain boolean
@@ -1198,6 +1219,36 @@ celery:
 # strategy would not resolve. Use the embedding-rebuild procedure instead.
 vectorDb:
   collectionStrategy: single
+  # Storage layout, traffic and self-correction, passed to the app and parsing pods under the
+  # environment name on the right. Empty leaves the variable unset, so the code's default applies;
+  # the values each takes are in docs/deployment/qdrant-search-tuning.md (layout, oversampling),
+  # docs/deployment/vector-storage-autotune.md (autotune) and docs/indexing-service.md (lanes).
+  # A layout setting applies to collections created after it is set, and makes the layout the
+  # operator's: the autotuner then only reports.
+  storagePreset: ""        # VECTOR_STORAGE_PRESET: default, balanced, low_memory
+  quantization: ""         # VECTOR_QUANTIZATION: none, scalar, product, binary, turbo
+  binaryEncoding: ""       # VECTOR_BINARY_ENCODING
+  binaryQueryEncoding: ""  # VECTOR_BINARY_QUERY_ENCODING
+  turboBits: ""            # VECTOR_TURBO_BITS
+  memory:                  # VECTOR_MEMORY_<STRUCTURE>: pinned, cached, cold (Qdrant 1.19+)
+    originals: ""
+    quantized: ""
+    hnsw: ""
+    payload: ""
+    payloadIndexes: ""
+    sparseIndex: ""
+  autotune:
+    mode: ""               # VECTOR_STORAGE_AUTOTUNE: auto (code default), plan, off
+    allowLossy: ""         # VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY
+    minIntervalSeconds: "" # VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S
+  # VECTOR_STORAGE_RECONCILE_ENABLED: "true" moves existing collections toward the layout above, one rebuild of
+  # every segment per change; off by default (docs/deployment/upgrading-vector-storage.md, "Going back").
+  reconcileEnabled: ""
+  memoryCheckIntervalSeconds: ""  # VECTOR_DB_MEMORY_CHECK_INTERVAL_S
+  indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
+  searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
+  slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  qdrantOversampling: ""   # QDRANT_OVERSAMPLING
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
@@ -1285,9 +1336,36 @@ qdrant:
   orderedStartup: false
   image:
     repository: qdrant/qdrant
-    tag: v1.15.5-unprivileged
-    digest: "sha256:48c12634a17d8d54f4e3fb95c2b081668039e6e4517ebba57be1882109199ae7"
+    tag: v1.20.2-unprivileged
+    digest: "sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277"
     pullPolicy: IfNotPresent
+  # The qdrant-storage-guard init container refuses an image older than the release that last opened a pod's
+  # volume, or more than one minor newer (README "Upgrading Qdrant"). A volume with collections and no record
+  # predates it and is taken to be Qdrant 1.15; set the release that last opened it here if that was a later one.
+  # On `helm upgrade` the chart also reads the running StatefulSet's Qdrant image and refuses to render an
+  # image more than one minor newer, or any minor older, naming the next step. checkRunningImage: false turns
+  # that off; the init container still checks every volume. `helm template` and GitOps renders cannot read
+  # the cluster and skip it.
+  storageGuard:
+    unmarkedVersion: ""
+    checkRunningImage: true
+  # The readiness probe runs the storage guard's --record-opened. On Qdrant 1.16 it also scans the volume for RocksDB
+  # data until it has recorded the move off it; a probe killed by its timeout before the scan ends never becomes ready,
+  # so the timeout covers the scan of a large volume. Once recorded, the probe reads its records only.
+  readinessProbe:
+    timeoutSeconds: 30
+  # io_uring for Qdrant's on-disk reads (Qdrant 1.19+). The container runtime's default seccomp profile
+  # usually refuses the io_uring syscalls, and Qdrant then reads through mmap without saying so. Name a
+  # Localhost seccomp profile that allows them, for example qdrant-io-uring.json after copying this chart's
+  # seccomp/qdrant-io-uring-amd64.json or seccomp/qdrant-io-uring-arm64.json (the node's architecture, in
+  # the OCI format the runtime reads; not Compose's Docker-format file) into the kubelet's seccomp root
+  # (/var/lib/kubelet/seccomp/) on every node Qdrant may run on; the Qdrant container then runs under it.
+  # A node without the file cannot start the pod. Empty keeps the pod's profile (README "Qdrant and io_uring").
+  # WARNING: the profile is for Linux 5.1 or later only. It allows ptrace and process_vm_*, as Docker's does from
+  # 5.1 up, and the chart does not check the node's kernel. Pin Qdrant to 5.1+ nodes (qdrant.nodeSelector or an
+  # admission policy) before setting this; on an older node keep the runtime's default profile.
+  ioUring:
+    localhostProfile: ""
   persistence:
     enabled: true
     accessModes:
@@ -1312,6 +1390,11 @@ qdrant:
     QDRANT__SERVICE__GRPC_PORT: "6334"
     QDRANT__SERVICE__HTTP_PORT: "6333"
     QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "2"  # match cpu limit; 0 would spawn one per host CPU
+    # Qdrant 1.19+ reads cold (on-disk) structures with io_uring; older images ignore the key,
+    # and an empty or unknown value stops Qdrant 1.20 at start. Where the pod's seccomp profile
+    # refuses io_uring (RuntimeDefault under `hardened` usually does), Qdrant falls back to mmap
+    # without a log line; qdrant.ioUring below allows it: docs/deployment/vector-db-sizing.md#disk-and-io_uring.
+    QDRANT__STORAGE__PERFORMANCE__IO_URING: "auto"
     QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER: "8"
     QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"  # KB, not points: memory-map any segment over 10 MB
     QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "256"
@@ -1320,7 +1403,8 @@ qdrant:
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
   # earlier root-running image did, so files that image wrote stay writable.
-  # A non-empty map is yours and is used as given.
+  # A non-empty map is yours and is used as given. For io_uring set qdrant.ioUring.localhostProfile
+  # rather than a seccompProfile here: it keeps the settings above.
   podSecurityContext: {}
   securityContext: {}
   nodeSelector: {}

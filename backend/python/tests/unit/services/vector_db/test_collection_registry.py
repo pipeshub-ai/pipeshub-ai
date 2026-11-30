@@ -791,9 +791,22 @@ class TestFenceReady:
 
     @pytest.mark.asyncio
     async def test_not_ready_when_a_fence_index_failed_and_ready_after_a_later_success(self) -> None:
+        import asyncio
+
         fail = [True]
         vdb = self._vdb(fail)
+        made: set[str] = set()
+        create = vdb.create_index.side_effect
+
+        async def create_and_note(collection_name, field_name, field_schema) -> None:
+            await create(collection_name, field_name, field_schema)
+            made.add(field_name)
+
+        vdb.create_index.side_effect = create_and_note
+        vdb.existing_payload_indexes = AsyncMock(side_effect=lambda name, fields: frozenset(made & set(fields)))
         registry = _make_registry(vector_db_service=vdb)
+        now = [0.0]
+        registry._index_retry._clock = lambda: now[0]
         ctx = RecordContext(org_id="org-1")
 
         await registry.ensure_collection(ctx, embedding_size=8)
@@ -801,7 +814,11 @@ class TestFenceReady:
 
         fail[0] = False
         vdb.create_index.reset_mock()
-        await registry.ensure_collection(ctx, embedding_size=8)  # the collection is cached; only the fence is retried
+        await registry.ensure_collection(ctx, embedding_size=8)  # inside the backoff: not tried again
+        assert vdb.create_index.await_count == 0 and not registry._index_retries
+        now[0] = 61.0
+        await registry.ensure_collection(ctx, embedding_size=8)  # due: retried beside the write, only what is missing
+        await asyncio.gather(*list(registry._index_retries.values()))
         assert registry.fence_ready("records") is True
         assert {c.kwargs["field_name"] for c in vdb.create_index.await_args_list} == {
             "metadata.contentRev", "metadata.embedKey",

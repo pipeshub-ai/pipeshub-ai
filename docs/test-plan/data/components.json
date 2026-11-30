@@ -381,6 +381,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/descriptor-pins.test.ts",
         "backend/python/tests/unit/harness/assembly/test_descriptor_pins.py",
         "backend/python/tests/unit/harness/test_pinned_run_spec.py",
+        "backend/python/tests/unit/harness/test_schedule_time_zone.py",
         "backend/python/tests/cohesion/test_c9_runspec_v3.py",
         "backend/python/tests/unit/agents/test_run_definition*.py",
         "backend/nodejs/apps/tests/modules/control-plane/**pinner*",
@@ -694,6 +695,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/session-route-scopes.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing-shadow.test.ts",
@@ -1938,6 +1940,9 @@
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/turn-memories-controller.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts",
         "backend/python/harness_core/memories/**",
@@ -1951,9 +1956,13 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
+        "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
+        "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*"
       ]
     },
@@ -2638,6 +2647,8 @@
         "backend/python/harness_core/testing/contracts/model_accounts.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/model-prices-release.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/coding-engine-service.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/engine-setup.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/engine-readiness-route.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/coding-engines.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/coding-engines.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/coding-engine-preferences/mongo.ts",
@@ -2670,6 +2681,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/engpick-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/engine-setup*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/coding-engine-preferences*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/coding-engine-preferences-contract.ts",
         "backend/python/tests/unit/harness_core/access/**",
@@ -2786,6 +2798,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/adr-ui-03-admin-list-names.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sch01-schedule-from-chat.test.ts",
         "backend/python/tests/unit/harness/test_sch01_schedule_from_chat.py",
+        "backend/python/tests/unit/harness/test_schedule_time_zone.py",
         "backend/nodejs/apps/tests/modules/agent-harness/sch02-schedules-without-harness.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sch03-managing-schedules.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sch03-internal-route-limits.test.ts",

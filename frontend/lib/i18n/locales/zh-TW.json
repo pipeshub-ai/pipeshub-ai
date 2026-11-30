@@ -160,6 +160,7 @@
       "engineUnavailable": "此代理的程式設計引擎目前無法在此部署上執行。請聯絡你的管理員。",
       "engineProfileUntrusted": "此代理的程式設計引擎未針對此部署簽署，因此無法在此執行。請聯絡你的管理員。",
       "engineSandboxMissing": "程式設計引擎需要沙箱附加元件，此部署未安裝。請聯絡你的管理員。",
+      "engineRunsOff": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "configUnavailable": "暫時無法載入你所屬組織的設定，因此沒有啟動任何操作。請稍後重新傳送訊息。",
       "placement": "此代理程式無法為你的組織在此伺服器上執行。請聯絡管理員。",
       "accountMissing": "此代理的模型帳戶在這裡尚未設定。請讓你的管理員在 AI 模型中為此引擎設定一個模型，然後再傳送。",
@@ -3084,7 +3085,8 @@
         "aiAccounts": "AI 帳戶",
         "schedules": "排程",
         "memories": "記憶",
-        "aiSettings": "AI 設定"
+        "aiSettings": "AI 設定",
+        "agentActivity": "代理程式活動"
       }
     },
     "actions": {
@@ -3538,6 +3540,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "語意快取帶來一致的答案",
+        "description": "重複使用先前相似搜尋的結果，讓答案保持一致，重複搜尋更快。每次重複使用都會依該使用者有權檢視的內容進行檢查。"
+      },
       "title": "平台設定",
       "subtitle": "平台設定的變更會影響所有使用者並立即生效。",
       "manageSubtitle": "管理平台設定",
@@ -3963,7 +3969,8 @@
             "time_limit": "已達到時間限制；下次同步將繼續",
             "stalled": "網站停止回應；下次同步將繼續",
             "rate_limited": "網站一再要求減少請求；下次同步將繼續",
-            "start_not_recorded": "同步無法儲存其開始記錄，因此未執行；下次同步將重試"
+            "start_not_recorded": "同步無法儲存其開始記錄，因此未執行；下次同步將重試",
+            "graph_busy": "資料庫過於繁忙，未能儲存所有項目；下次同步將重試"
           },
           "pagesSaved": "已儲存 {{count}} 個頁面",
           "failed": "{{count}} 個頁面失敗",
@@ -6083,6 +6090,29 @@
         "write": "先詢問使用者",
         "destructive": "除非代理程式的動作規則允許，否則會被封鎖"
       }
+    },
+    "agentActivity": {
+      "title": "代理程式活動",
+      "subtitle": "此工作區中使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫，依時間由新到舊排列。成功的讀取呼叫會按分鐘合併。已登入的控制台發出的呼叫不會被記錄，項目保留 30 天。",
+      "filterKind": "權杖類型",
+      "filterStatus": "狀態",
+      "allKinds": "所有權杖類型",
+      "allStatuses": "所有狀態",
+      "kindPat": "個人存取權杖",
+      "kindOauth": "OAuth 應用程式",
+      "kindDelegated": "服務權杖",
+      "columnUser": "使用者",
+      "columnToken": "權杖",
+      "columnRequest": "請求",
+      "columnStatus": "狀態",
+      "columnTime": "時間",
+      "scopeDenied": "缺少權限範圍",
+      "rolledUp": "{{calls}} 次呼叫",
+      "loadMore": "載入更多",
+      "retry": "重試",
+      "loadError": "無法載入代理程式活動。",
+      "emptyTitle": "尚無呼叫",
+      "emptyDescription": "使用存取權杖發出的呼叫會顯示在這裡。"
     }
   },
   "filePreview": {
@@ -6114,7 +6144,7 @@
     "createdBy": "建立者",
     "agentNamePlaceholder": "例如：客服機器人",
     "serviceAgentBadge": "服務代理",
-    "serviceAgentBadgeTooltip": "此服務代理使用自己的工具組憑證。它以建立者的權限檢索知識，因此所有使用者看到的結果都來自建立者有權閱讀的內容。",
+    "serviceAgentBadgeTooltip": "此服務代理使用自己的工具組憑證。它以所綁定服務帳戶的權限檢索知識，未綁定時則以建立者的權限檢索，因此所有使用者看到的結果都相同。",
     "convertToServiceAgentTooltip": "永久性操作：代理層級的工具組、與整個組織共用，並以建立者的權限檢索知識。無法復原。",
     "convertToServiceAgentTooltipNewAgent": "將此代理建立為服務代理：代理層級的工具組、與整個組織共用，並以您的權限檢索知識。",
     "convertToServiceAgentTooltipNoOrg": "永久性操作：代理層級的工具組，並以建立者的權限檢索知識。請使用「分享」按鈕控制誰可以存取。無法復原。",
@@ -6314,6 +6344,8 @@
     "notAuthenticatedReason": "尚未驗證",
     "manageAgentCredentialsTooltip": "管理此工具組的代理憑證",
     "setAgentCredentialsTooltip": "設定此工具組的代理憑證",
+    "setAgentMcpCredentialsTooltip": "設定此 MCP 伺服器的代理憑證",
+    "manageAgentMcpCredentialsTooltip": "管理此 MCP 伺服器的代理憑證",
     "notConfiguredTooltip": "尚未設定（僅為登錄清單項目）",
     "configureToolsetTooltip": "設定工具組",
     "authenticateToolsetTooltip": "驗證此工具組",
@@ -7738,6 +7770,7 @@
       "engine_unavailable": "此部署中未安裝該程式設計引擎。",
       "engine_profile_untrusted": "此引擎的設定檔未針對此部署簽署。",
       "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝。",
+      "engine_runs_off": "此伺服器上的程式設計引擎已關閉。",
       "engine_profile_widening": "你的組織不允許這樣做。"
     },
     "agent": {
@@ -7776,12 +7809,16 @@
         "engine_unavailable": "此部署中未安裝",
         "engine_profile_untrusted": "設定檔未針對此部署簽署",
         "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝",
+        "engine_runs_off": "此伺服器上的程式設計引擎已關閉",
         "offering_not_permitted": "此安裝類型下，使用你組織的模型時無法使用",
         "engine_profile_widening": "你的組織已不再允許",
         "engine_isolation_unavailable": "此伺服器需要 gVisor 沙箱執行環境",
         "engine_group_required": "您的組織中只有部分群組可以使用"
       },
       "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
+      "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
+      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。在 Docker Compose 上，執行 ./install.sh --enable-engines。否則，設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
+      "runsOffMember": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
         "guide": "安裝指南",
@@ -8217,6 +8254,7 @@
   },
   "memoryChip": {
     "saved": "已儲存到你的記憶",
+    "waiting": "等待你審核",
     "review": "檢視"
   },
   "activityPanel": {

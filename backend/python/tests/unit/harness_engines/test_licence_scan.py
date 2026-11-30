@@ -685,3 +685,18 @@ def test_ls22_the_debian_scan_refuses_a_kind_it_does_not_know() -> None:
 
     done = subprocess.run(["sh", str(DEBIAN_SCAN), "opencode"], capture_output=True, text=True, check=False, timeout=30)
     assert done.returncode == 2 and "not a Debian engine image" in done.stderr
+
+
+def test_ls12_the_github_api_gets_the_token_and_no_other_host_does() -> None:
+    env = {"GITHUB_TOKEN": " test-token "}
+    api = scan.http_request("https://api.github.com/repos/sst/opencode/releases/tags/v1.0.0", env)
+    assert "Authorization" not in api.headers, "a redirect must not carry the token"
+    assert api.unredirected_hdrs == {"Authorization": "Bearer test-token"}
+    for url in (
+        "https://registry.npmjs.org/left-pad/1.3.0",
+        "https://github.com/sst/opencode/releases/download/v1.0.0/x.tar.gz",
+        "https://api.github.com.evil.example/repos/x",
+    ):
+        assert not scan.http_request(url, env).has_header("Authorization"), url
+    assert not scan.http_request("https://api.github.com/x", {}).has_header("Authorization")
+    assert not scan.http_request("https://api.github.com/x", {"GITHUB_TOKEN": "  "}).has_header("Authorization")

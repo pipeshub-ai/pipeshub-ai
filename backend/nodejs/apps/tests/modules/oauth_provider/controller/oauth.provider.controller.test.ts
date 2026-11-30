@@ -16,6 +16,8 @@ import type { z } from 'zod'
 import type { authorizeConsentSchema } from '../../../../src/modules/oauth_provider/validators/oauth.validators'
 import type { TokenRequest } from '../../../../src/modules/oauth_provider/types/oauth.types'
 import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
 type ConsentRequest = Parameters<OAuthProviderController['authorizeConsent']>[0]
 type TokenHttpRequest = Parameters<OAuthProviderController['token']>[0]
@@ -1657,6 +1659,36 @@ describe('OAuthProviderController', () => {
       await controller.token(req, mockRes, mockNext)
       expect(mockOAuthDeviceService.poll.calledWith('cid', undefined, 'dc')).to
         .be.true
+      expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
+    })
+
+    // The endpoint has no session: the poll runs as the org that holds the device authorization.
+    it('polls as the org the lookup names for the device code (PostgreSQL)', async () => {
+      process.env.DOC_STORE = 'postgres'
+      const asked: unknown[][] = []
+      setIdentityLookup({
+        resolveDeviceOrg: async (...args: unknown[]) => {
+          asked.push(args)
+          return 'org-b'
+        },
+      } as unknown as IdentityLookup)
+      let bound: string | undefined
+      mockOAuthDeviceService.poll.callsFake(async () => {
+        bound = getCurrentOrgId()
+        return { access_token: 'at', token_type: 'Bearer', expires_in: 3600, scope: 'user:read' }
+      })
+      try {
+        await controller.token(
+          tokenRequest({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: 'cid', device_code: 'dc' }),
+          mockRes,
+          mockNext,
+        )
+      } finally {
+        delete process.env.DOC_STORE
+        setIdentityLookup()
+      }
+      expect(asked).to.deep.equal([['dc', 'cid']])
+      expect(bound).to.equal('org-b')
       expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
     })
   })
