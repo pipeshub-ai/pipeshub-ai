@@ -2298,6 +2298,7 @@ class TestIndexingHealthCheck:
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
         assert set(body.pop("graph_calls")) >= {"enabled", "calls", "statements", "background"}
+        assert "SENTINEL" not in json.dumps(body.pop("spool"))
         assert body == {
             "status": "healthy",
             "timestamp": 1234567890,

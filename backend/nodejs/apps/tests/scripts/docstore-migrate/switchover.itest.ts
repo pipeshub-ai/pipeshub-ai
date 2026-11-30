@@ -30,7 +30,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     before(async () => {
       // the cut waits as long as the application's client could hold a write (two minutes with the usual options); the tests shorten it
       process.env.MIGRATE_TEST_HOOKS = '1';
-      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true });
+      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 });
       process.env.MIGRATE_FENCE_TEST_MS = '200';
       w = await startWorld(bin, 'migrate_switch', DB, { MIGRATE_WRITER_GRACE_MS: '300' });
     });
