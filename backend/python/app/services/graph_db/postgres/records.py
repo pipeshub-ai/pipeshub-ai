@@ -124,15 +124,6 @@ _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, d
 _WAITING_FUNCTION_MAX = 1000
 
 
-async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  # noqa: ANN401
-    """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
-    is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
-    primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
-    whatever the statistics say. ``SET LOCAL`` ends with the transaction, so nothing else sees it."""
-    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SET LOCAL enable_sort = off")
-    return await tx.fetch(*call)
-
-
 class RecordsMixin(PgBase):
     # ---- single reads ------------------------------------------------------------------------------------------
     async def get_record_by_external_id(self, connector_id: str, external_id: str, transaction: str | None = None,
@@ -462,9 +453,9 @@ class RecordsMixin(PgBase):
                         rows += await plain(after, n - len(rows))
                         break
                     take = min(_WAITING_FUNCTION_MAX, n - len(rows))
-                    page = await self._q(lambda tx, take=take, after=after: _ordered_by_the_index(tx, (
+                    page = await self._q(lambda tx, take=take, after=after: tx.fetch(
                         "/* pipeshub:graph.records_waiting_page */ SELECT node_id AS id, doc FROM graph.records_waiting_page($1, $2, $3, $4)",
-                        connector_id, status, after, take)), None)
+                        connector_id, status, after, take), None)
                     rows += page
                     if len(page) < take:
                         break
@@ -512,9 +503,9 @@ class RecordsMixin(PgBase):
         try:
             while len(rows) < n:
                 take = min(_WAITING_FUNCTION_MAX, n - len(rows))
-                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: _ordered_by_the_index(tx, (
+                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: tx.fetch(
                     "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
-                    kind, connector_id or "", status, bound, clock, after_id, take)), None)
+                    kind, connector_id or "", status, bound, clock, after_id, take), None)
                 rows += page
                 if len(page) < take:
                     break

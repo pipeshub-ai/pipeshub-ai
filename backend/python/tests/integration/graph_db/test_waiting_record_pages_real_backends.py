@@ -513,11 +513,8 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
 async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
     """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
     with for_org(world.org, job="test"):
-        from app.services.graph_db.postgres.records import _ordered_by_the_index
-
-        # Through the provider's own call path (sorting off for the read), and with no ANALYZE after the bulk load: the plan must not depend on the statistics.
-        rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, (
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or "")), None)
+        rows = await world.provider._q(lambda tx: tx.fetch(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or ""), None)
     plan = rows[0][0]
     plan = json.loads(plan) if isinstance(plan, str) else plan
     root = plan[0]["Plan"]
@@ -561,6 +558,11 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
                                       s=QUEUED, o=world.org, k=1000)
         return float(hits)
 
+    if world.store == "postgres":
+        # The statistics of the table say it is nearly empty when the load starts, and nothing analyzes it after (as right after a bulk load, before the next
+        # autovacuum): the plan of the page must not depend on them.
+        with for_org(world.org, job="test"):
+            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
     await world.seed(waiting + filler(small, 0))
     before = await cost()
     old_before = await main_cost() if world.store == "neo4j" else 0.0
