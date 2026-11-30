@@ -92,6 +92,7 @@ _TXN_CONTROL = re.compile(r"(begin|commit|rollback|end|abort|savepoint|release|s
 # Comments, dollar-quoted bodies (DO blocks, function bodies) and string literals are blanked before looking at statements.
 _SQL_NOISE = re.compile(r"/\*.*?\*/|--[^\n]*|(\$[A-Za-z_]*\$).*?\1|'(?:[^']|'')*'", re.S)
 
+_LOCKING_CLAUSE = re.compile(r"\bfor\s+(?:no\s+key\s+)?update\b", re.I)      # a locking read (SELECT ... FOR UPDATE) writes nothing
 _WRITE_SQL = re.compile(r"\b(?:insert\s+into|update\s+(?:only\s+)?[\"\w]|delete\s+from|merge\s+into)", re.I)
 
 
@@ -108,7 +109,7 @@ def _writes(op: str, sql: str) -> bool | None:
     ``executemany`` do by their kind, a ``fetch*`` does when it is a DML with ``RETURNING``. A plain read is left unclassified."""
     if op in ("execute", "executemany"):
         return True
-    return True if _WRITE_SQL.search(_SQL_NOISE.sub(" ", sql)) else None
+    return True if _WRITE_SQL.search(_LOCKING_CLAUSE.sub(" ", _SQL_NOISE.sub(" ", sql))) else None
 
 
 COMMIT_PROBE = True  # ask the server before COMMIT whether the transaction is still alive (write units)

@@ -309,6 +309,7 @@ class _Registry:
         self._sink_lock = threading.Lock()
         # The file is written by a thread of its own (`_drain`): a graph call is made on the event loop, which must not wait for a
         # disk. Best effort, bounded: a sample that finds the queue full is not written.
+        self._sink_start_lock = threading.Lock()      # starts the writer; never held across file I/O, so a call is never made to wait for a disk
         self._sink_queue: queue.Queue[GraphCallSample] = queue.Queue(maxsize=_SINK_QUEUE_MAX)
         self._sink_thread: threading.Thread | None = None
         self._stats: dict[tuple[str, str], _Stat] = {}
@@ -335,7 +336,7 @@ class _Registry:
                 _logger.warning("graph call listener %r raised", listener, exc_info=True)
 
     def _queue_for_sink(self, sample: GraphCallSample) -> None:
-        with self._sink_lock:
+        with self._sink_start_lock:
             if self._sink_thread is None or not self._sink_thread.is_alive():
                 self._sink_thread = threading.Thread(target=self._drain, name="graph-call-sink", daemon=True)
                 self._sink_thread.start()

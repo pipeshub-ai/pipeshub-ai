@@ -311,6 +311,9 @@ def test_postgres_statements_are_classified_by_kind_and_by_dml() -> None:
     assert _writes("fetch", 'UPDATE "t" SET a = 1 WHERE id = $1 RETURNING id') is True
     assert _writes("fetch", "SELECT * FROM t WHERE note = 'update x set'") is None
     assert _writes("fetchval", "/* delete from t */ SELECT count(*) FROM t") is None
+    for lock in ("FOR UPDATE", "FOR UPDATE SKIP LOCKED", "FOR NO KEY UPDATE OF n", "for  update nowait"):
+        assert _writes("fetch", f"SELECT * FROM graph.nodes WHERE id = $1 {lock}") is None      # a locking read is a read
+    assert _writes("fetch", "WITH u AS (UPDATE graph.nodes SET a = 1 WHERE id = $1 RETURNING id) SELECT * FROM u") is True
 
 
 def test_every_arango_write_operation_declares_it() -> None:
@@ -337,10 +340,11 @@ def test_a_graph_call_waits_for_no_sink_write_and_neither_does_the_health_snapsh
         error=None, writes=None, counters=None, scope="background",
     )
     try:
+        gcm._REGISTRY.record(sample)
+        assert in_write.wait(5)          # the writer is inside a file write now: a call made meanwhile must still return
         done = threading.Event()
-        threading.Thread(target=lambda: (gcm._REGISTRY.record(sample), gcm._REGISTRY.record(sample), gcm.snapshot(), done.set())).start()
+        threading.Thread(target=lambda: (gcm._REGISTRY.record(sample), gcm.snapshot(), done.set())).start()
         assert done.wait(2), "a call or the snapshot waited for the sink write"
-        assert in_write.wait(5)
     finally:
         release.set()
         gcm.flush()
@@ -412,3 +416,31 @@ def test_a_neo4j_write_that_changes_nothing_is_still_a_write() -> None:
     changed = Call()
     _note_summary(changed, SimpleNamespace(query_type="w", counters=SimpleNamespace(contains_updates=True, nodes_created=2)), 1.0)
     assert changed.writes is True and changed.counters == {"nodes_created": 2}
+
+
+async def test_a_cursor_of_several_pages_reports_the_query_time_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ArangoDB's ``executionTime`` is the query's, not the page's: a reply repeats it or carries it on the last page only."""
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+
+    def reply(status: int, body: dict) -> MagicMock:
+        resp = MagicMock(status=status)
+        resp.json = AsyncMock(return_value=body)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        return ctx
+
+    stats = {"extra": {"stats": {"executionTime": 0.25}}}
+    session = MagicMock()
+    session.post.return_value = reply(201, {"result": [1], "hasMore": True, "id": "c1", **stats})
+    session.put.side_effect = [reply(200, {"result": [2], "hasMore": True, "id": "c1", **stats}),
+                               reply(200, {"result": [3], "hasMore": False, **stats})]
+    client = ArangoHTTPClient("http://localhost:8529", "root", "pw", "db", logging.getLogger("test.cursor"))
+    client._get_session = AsyncMock(return_value=session)
+
+    assert await client.execute_aql("FOR d IN c RETURN d", batch_size=1) == [1, 2, 3]      # measured by the client's own decorator
+    (row,) = [r for r in gcm.snapshot()["statements"] if r["backend"] == "arango"]
+    assert row["server_ms"] == pytest.approx(250.0)           # once, not three times

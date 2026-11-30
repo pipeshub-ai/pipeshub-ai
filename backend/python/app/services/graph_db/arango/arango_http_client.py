@@ -899,7 +899,7 @@ class ArangoHTTPClient:
             result = await resp.json()
             self._check_response_for_errors(result, "Query execution")
             results = result.get("result", [])
-            self._note_cursor_time(result)
+            server_s = self._cursor_seconds(result)
 
             # Handle cursor for large result sets
             while result.get("hasMore"):
@@ -914,20 +914,25 @@ class ArangoHTTPClient:
                     result = await cursor_resp.json()
                     self._check_response_for_errors(result, "Cursor fetch")
                     results.extend(result.get("result", []))
-                    self._note_cursor_time(result)
+                    server_s = max(server_s, self._cursor_seconds(result))
 
+            self._note_cursor_time(server_s)
             return results
 
 
     @staticmethod
-    def _note_cursor_time(body: dict) -> None:
-        """The server's own time for a cursor page (``extra.stats.executionTime``, seconds), for the call being measured."""
-        call = graph_call_metrics.current_call()
-        if call is None:
-            return
+    def _cursor_seconds(body: dict) -> float:
+        """``extra.stats.executionTime`` of one cursor reply, in seconds (0 when it has none). The figure describes the query, not the page:
+        a reply repeats it, or carries it only on the last page, so the pages of one cursor are not summed (the largest is the query's)."""
         seconds = ((body.get("extra") or {}).get("stats") or {}).get("executionTime")
-        if isinstance(seconds, (int, float)):
-            call.note_server(float(seconds) * 1000.0)
+        return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+
+    @staticmethod
+    def _note_cursor_time(seconds: float) -> None:
+        """The server's own time for one cursor, for the call being measured; a retried call adds its attempts up."""
+        call = graph_call_metrics.current_call()
+        if call is not None and seconds > 0:
+            call.note_server(seconds * 1000.0)
 
     # ==================== Batch Operations ====================
 

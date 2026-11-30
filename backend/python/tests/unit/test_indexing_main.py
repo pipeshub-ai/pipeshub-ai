@@ -2157,13 +2157,14 @@ class TestIndexingHealthCheck:
         assert body["status"] == "healthy"
         assert body["timestamp"] == 1234567890
 
-    async def test_health_check_reports_graph_call_aggregates(self) -> None:
+    async def test_health_check_reports_graph_call_aggregates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``graph_calls``: per statement count, percentiles and the server/pool/client split."""
         import json
 
         from app.indexing_main import health_check
         from app.utils import graph_call_metrics
 
+        monkeypatch.setenv("GRAPH_CALL_METRICS", "on")      # whatever the developer's environment says
         graph_call_metrics.reset()
         with graph_call_metrics.graph_call("neo4j", "probe", name="health_probe") as call:
             call.note_server(3.0, 1.0)
