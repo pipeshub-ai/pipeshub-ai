@@ -59,6 +59,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
     IGraphDBProvider,
+    copy_enrichment_fields,
 )
 from app.services.messaging.config import (
     IndexingEvent,
@@ -236,8 +237,10 @@ class FollowerEnrichment:
         clock_ms: Callable[[], int] = _now_ms,
         sync_entities: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
         record_leases: RecordLeases | None = None,
+        entities_owed: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         super().__init__()
+        self._entities_owed = entities_owed
         self._record_leases = record_leases
         self._graph = graph
         self._states = states
@@ -305,6 +308,58 @@ class FollowerEnrichment:
                     documents[key] = document
         return LegacyGroup(documents)
 
+    async def reowe_finalised_copies(self, org_id: str, vrid: str, rev: str) -> int:
+        """A stage's COMPLETED classification of a revision gives its enrichment to the copies of that content a legacy settle finalised
+        without one (SKIPPED or FAILED, from a snapshot outcome that was current when it was read): they are marked owing again, as the
+        attach would have written them, and the stage's own followers settle them. A race of the legacy settle against the twin's
+        classification therefore heals, whichever way it fell. Returns the copies marked. The write is fenced on the copy's own state."""
+        if not vrid or not rev:
+            return 0
+        if self._graph.has_owed_copy_schema_gate() and not await self._graph.accepts_owed_copy_fields():
+            return 0
+        group = await self.read_legacy_group(vrid)
+        giver = next(
+            (
+                document for document in group.documents.values()
+                if org_of(document) == org_id and str(document.get("contentRev") or "") == rev
+                and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
+                and document.get("extractionStatus") == ProgressStatus.COMPLETED.value
+                and not any(document.get(marker) for marker, _ in OWED_FIELDS.values())
+            ),
+            None,
+        )
+        if giver is None:
+            return 0
+        entities_owed = bool(await self._entities_owed()) if self._entities_owed is not None else False
+        fields = copy_enrichment_fields(
+            ProgressStatus.COMPLETED.value, giver, self._clock_ms() - DUPLICATE_RECONCILE_GRACE_MS, entities_owed=entities_owed
+        )
+        updates = {name: value for name, value in fields.items() if name != "contentRev"}
+        if updates.get("extractionStatus") != ProgressStatus.NOT_STARTED.value:
+            return 0
+        marked = 0
+        for key, document in group.documents.items():
+            if (
+                org_of(document) != org_id
+                or str(document.get("contentRev") or "") != rev
+                or document.get("indexingStatus") != ProgressStatus.COMPLETED.value
+                or document.get("extractionStatus") not in (ProgressStatus.SKIPPED.value, ProgressStatus.FAILED.value)
+                or any(document.get(marker) for marker, _ in OWED_FIELDS.values())
+            ):
+                continue
+            expected = {
+                "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": document.get("extractionStatus"),
+                "contentRev": rev, "reason": document.get("reason"),
+                **{marker: None for marker, _ in OWED_FIELDS.values()},
+            }
+            if await self._graph.update_node_fields_if_match(
+                key, CollectionNames.RECORDS.value, {**updates, "reason": None}, expected, unset=("reason",)
+            ):
+                marked += 1
+        if marked:
+            self.counters["finalised_reowed"] += marked
+        return marked
+
     async def settle_legacy(self, row: Mapping[str, Any], stage: str, group: LegacyGroup | None = None) -> SettleResult:
         """Settle a copy of a revision the stage runtime never recorded (content indexed before it existed, or a twin
         with no ``contentRev``). Nothing can be redriven for such a revision, so the copy takes its sibling twin's
@@ -362,15 +417,10 @@ class FollowerEnrichment:
             # A sibling of the same org and revision ended its classification without enrichment to copy (SKIPPED, FAILED): that is the
             # revision's outcome, and the copy takes it as the stage runtime would from a recorded state (``settle``): SKIPPED is final,
             # FAILED keeps the marker (a retry of the sibling that records the revision settles the copy then).
-            if group is not None and not await self._still_as_read(final):
+            if group is not None and not await self._snapshot_current(group, final):
                 # The outcome comes from a snapshot read earlier in the pass, and the sibling has moved since (it was classified again, or
                 # indexed onto other content): the copy is not finalised on it, it stays owed and is read again one grace period later.
-                self.counters["legacy_final_moved"] += 1
-                _ = await self._graph.set_owed_due_time(
-                    copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
-                    fence_due=True, expected_due_ms=_due_of(row, stage),
-                )
-                return SettleResult.IN_FLIGHT
+                return await self._keep_owed(copy_id, rev, stage, row)
             self.counters["legacy_final_outcome"] += 1
             status = ProgressStatus(str(final.get("extractionStatus")))
             fields = self._outcome_fields(stage, status, final.get("reason"))
@@ -379,6 +429,8 @@ class FollowerEnrichment:
                     copy_id, rev, stage, fields, keep_marker=True, fence_due=True, expected_due_ms=_due_of(row, stage)
                 )
             return await self._finish(copy_id, rev, stage, fields)
+        if twin is None and group is not None and not await self._snapshot_current(group, None):
+            return await self._keep_owed(copy_id, rev, stage, row)
         if twin is None:
             self.counters["legacy_no_twin"] += 1
             fields = self._outcome_fields(stage, ProgressStatus.SKIPPED, NO_ENRICHMENT_SOURCE)
@@ -398,13 +450,30 @@ class FollowerEnrichment:
         self.counters["legacy_from_twin"] += 1
         return await self._finish(copy_id, rev, stage, fields)
 
-    async def _still_as_read(self, sibling: Mapping[str, Any]) -> bool:
-        """Whether a sibling still has the outcome, revision and indexing state a group snapshot read for it."""
-        key = str(sibling.get("id") or sibling.get("_key") or "")
-        now = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True) if key else None
-        return now is not None and all(
-            now.get(field) == sibling.get(field) for field in ("extractionStatus", "contentRev", "reason", "indexingStatus")
+    async def _keep_owed(self, copy_id: str, rev: str, stage: str, row: Mapping[str, Any]) -> SettleResult:
+        """The snapshot a copy would be finalised on has moved: it stays owed and is read again one grace period later."""
+        self.counters["legacy_final_moved"] += 1
+        _ = await self._graph.set_owed_due_time(
+            copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
+            fence_due=True, expected_due_ms=_due_of(row, stage),
         )
+        return SettleResult.IN_FLIGHT
+
+    async def _snapshot_current(self, group: LegacyGroup, final: Mapping[str, Any] | None) -> bool:
+        """Whether what a copy is about to be finalised on still holds: the final sibling (if any) has the outcome, revision and indexing
+        state the group snapshot read for it, and no unstamped COMPLETED sibling the snapshot found without edges has gained one since."""
+        if final is not None:
+            key = str(final.get("id") or final.get("_key") or "")
+            now = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True) if key else None
+            if now is None or any(
+                now.get(name) != final.get(name) for name in ("extractionStatus", "contentRev", "reason", "indexingStatus")
+            ):
+                return False
+        for key in group.documents:
+            if group.holds_edges.get(key) is False and await self._probe_enrichment_edge(key):
+                group.holds_edges[key] = True
+                return False
+        return True
 
     async def _legacy_twin(
         self, row: Mapping[str, Any], copy_id: str, rev: str, group: LegacyGroup | None = None
@@ -462,10 +531,13 @@ class FollowerEnrichment:
                 final = document
         return None, pending, (final if pending is None else None)
 
+    async def _probe_enrichment_edge(self, record_id: str) -> bool:
+        links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
+        return bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
+
     async def _holds_an_enrichment_edge(self, record_id: str, group: LegacyGroup) -> bool:
         if record_id not in group.holds_edges:
-            links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
-            group.holds_edges[record_id] = bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
+            group.holds_edges[record_id] = await self._probe_enrichment_edge(record_id)
         return group.holds_edges[record_id]
 
     def _job_for(self, state: StageState, copy_id: str) -> StageJob:
@@ -691,6 +763,15 @@ class FollowerJobHandler:
                 return
             row_key = state.followers_after_key
             after = max(after, row_key or "")
+        if (
+            job.row and job.stage == "classify" and row_key is None and state is not None
+            and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED
+        ):
+            try:
+                _ = await self._enrichment.reowe_finalised_copies(job.org_id, job.virtual_record_id, job.rev)
+            except Exception:
+                # Best effort: the copies stay as the legacy settle left them, which is what they were before this heal existed.
+                self._logger.warning("followers.reowe_failed state=%s", job.state_key, exc_info=True)
         # One row more than a page says whether a continuation is needed, so n - 1 copies take
         # exactly ceil((n - 1) / page) deliveries.
         fetched = await self._graph.owed_copies_for_revision(

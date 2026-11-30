@@ -215,6 +215,7 @@ def build_pipeline_runtime(
     follower_enrichment = FollowerEnrichment(
         graph, states, follower_io, logger=logger, stage_registered=registry.has,
         sync_entities=sink.sync_entities_for_duplicate, record_leases=record_leases,
+        entities_owed=_named_entities_enabled,
     )
     picker = RepresentativePicker(connector_active, lease_free)
     follower_handler = FollowerJobHandler(

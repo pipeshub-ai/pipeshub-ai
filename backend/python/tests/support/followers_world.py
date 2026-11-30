@@ -52,6 +52,24 @@ class FakeGraph:
         row = self.rows.get(key)
         return dict(row) if row is not None else None
 
+    async def get_records_by_virtual_record_id(self, vrid: str, **_: object) -> list[str]:
+        return [k for k, r in self.rows.items() if r.get("virtualRecordId") == vrid]
+
+    def has_owed_copy_schema_gate(self) -> bool:
+        return False
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any], *args: object, unset: tuple[str, ...] = (), **_: object
+    ) -> bool:
+        row = self.rows.get(key)
+        if row is None or any(row.get(name) != value for name, value in expected.items()):
+            return False
+        await self.world.write(f"if_match:{key}")
+        row.update({name: value for name, value in updates.items() if not (value is None and name in unset)})
+        for name in unset:
+            row.pop(name, None)
+        return True
+
     async def owed_copies_for_revision(
         self, org_id: str, vrid: str, rev: str, stage: str, after_key: str, limit: int
     ) -> list[dict[str, Any]]:

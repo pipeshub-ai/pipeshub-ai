@@ -103,15 +103,18 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines.
-    "harness": ("tests/unit/harness", "tests/unit/harness_engines"),
+    # The agent harness: its service tests and its engines (and the follower model's runs, which the other shards had no room for).
+    "harness": (
+        "tests/unit/harness",
+        "tests/unit/harness_engines",
+        # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites.
+        "tests/unit/modules/pipeline/test_followers_model.py",
+    ),
     # The harness kernel, its generated contracts and the control plane.
     "harness-contracts": (
         "tests/unit/harness_core",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
-        # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites.
-        "tests/unit/modules/pipeline/test_followers_model.py",
     ),
     # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
     # services/messaging in connectors-b.

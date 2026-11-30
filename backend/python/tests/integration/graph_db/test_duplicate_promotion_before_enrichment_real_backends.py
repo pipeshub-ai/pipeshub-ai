@@ -1823,3 +1823,101 @@ async def test_a_skipped_sibling_that_is_classified_after_the_group_read_does_no
         row = await _get(provider, key)
         assert row.get("extractionStatus") == "COMPLETED" and not row.get(CLASSIFY_OWED)
         assert await _topics_of(provider, key), "the next pass gives the copy the topic the sibling now holds"
+
+
+async def _after(monkeypatch: pytest.MonkeyPatch, name: str, action: Any, *, when: Any = lambda result: True) -> list[int]:
+    """Runs ``action`` once, right after the named enrichment method returns a result ``when`` accepts."""
+    fired: list[int] = []
+    real = getattr(FollowerEnrichment, name)
+
+    async def hooked(self: FollowerEnrichment, *args: Any, **kwargs: Any) -> Any:
+        result = await real(self, *args, **kwargs)
+        if not fired and when(result):
+            fired.append(1)
+            await action()
+        return result
+
+    monkeypatch.setattr(FollowerEnrichment, name, hooked)
+    return fired
+
+
+async def _states_of(provider: IGraphDBProvider, keys: list[str]) -> list[tuple[Any, Any, list[str]]]:
+    return [
+        ((row := await _get(provider, key)).get("extractionStatus"), row.get(CLASSIFY_OWED), await _topics_of(provider, key))
+        for key in keys
+    ]
+
+
+async def test_a_skipped_sibling_deleted_after_the_group_read_keeps_the_copies_owed(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, run = world
+    org = f"org-gone-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="SKIPPED", reason="nothing_to_classify")
+    keys = [f"copy{i}-{run}" for i in range(3)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+
+    async def delete() -> None:
+        with for_org(org, job="dup-legacy-rig"):
+            await provider.delete_nodes([f"twin-{run}"], RECORDS)
+
+    fired = await _after(monkeypatch, "read_legacy_group", delete)
+    await _LegacyRig(provider, org).sweep_pass()
+    assert fired and all(owed is True for _, owed, _t in await _states_of(provider, keys)), "a copy was finalised on a sibling that no longer exists"
+
+
+async def test_a_sibling_that_gains_a_topic_after_the_first_copy_settled_is_not_missed(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, run = world
+    org = f"org-edge-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="SKIPPED", reason="nothing_to_classify")
+    await _twin(provider, f"sib-{run}", org, lastExtractionTimestamp=None)  # COMPLETED, unstamped, no edges: not a source yet
+    keys = [f"copy{i}-{run}" for i in range(3)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+
+    async def gains_a_topic() -> None:
+        await _give_topic(provider, org, run, f"sib-{run}")
+
+    fired = await _after(monkeypatch, "_finish", gains_a_topic)
+    rig = _LegacyRig(provider, org)
+    await rig.sweep_pass()
+    assert fired
+    states = await _states_of(provider, keys)
+    # At most the copy settled before the topic existed is finalised without it; the others wait or take it.
+    assert sum(1 for status, owed, topics in states if status == "SKIPPED" and not owed and not topics) <= 1, states
+    # The sibling's own classification completing (here: the twin's) re-owes that one copy, and the next pass gives it the topic.
+    await rig.enrichment.reowe_finalised_copies(org, f"vr-{org}", REV)
+    await rig.sweep_pass()
+    await rig.sweep_pass()
+    for key, (status, owed, topics) in zip(keys, await _states_of(provider, keys), strict=True):
+        assert not owed and topics, f"{key} ends with no owed marker and the topic: {(status, owed, topics)}"
+
+
+async def test_a_twin_classified_between_the_recheck_and_the_write_gives_the_finalised_copy_its_topic_afterwards(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window left after the re-check: the copy is finalised SKIPPED, then the twin's COMPLETED classification re-owes it."""
+    provider, run = world
+    org = f"org-heal-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="SKIPPED", reason="nothing_to_classify")
+    keys = [f"copy{i}-{run}" for i in range(2)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+
+    async def classify() -> None:
+        await _give_topic(provider, org, run, f"twin-{run}")
+        with for_org(org, job="dup-legacy-rig"):
+            assert await provider.update_node(
+                f"twin-{run}", RECORDS, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 9, "reason": None}
+            )
+
+    fired = await _after(monkeypatch, "_snapshot_current", classify, when=lambda result: result is True)
+    rig = _LegacyRig(provider, org)
+    await rig.sweep_pass()
+    assert fired
+    assert (await _states_of(provider, keys))[0][0] == "SKIPPED", "the race leaves the copy finalised: the window this test closes afterwards"
+    monkeypatch.undo()
+    assert await rig.enrichment.reowe_finalised_copies(org, f"vr-{org}", REV) >= 1
+    await rig.sweep_pass()
+    await rig.sweep_pass()
+    for key, (status, owed, topics) in zip(keys, await _states_of(provider, keys), strict=True):
+        assert status == "COMPLETED" and not owed and topics, f"{key}: {(status, owed, topics)}"
