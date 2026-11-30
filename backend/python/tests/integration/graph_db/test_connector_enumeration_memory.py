@@ -10,10 +10,11 @@ sizes the connector.
   answering afterwards: it is not restarted by a heap OOM (``test_negative_control_...`` runs first, the walk runs again after it);
 * cost, the regime that matters (1M flat records, where the single statement is refused in the default-sized container; QA-N1a-47).
   Where the walk's statements are not paged (``big``, 8 GiB) it takes at most 1.5x the single statement's wall time (measured 1.30x).
-  Where they are paged (``small``) it takes at most PAGED_BUDGET x the single statement in ``big`` (measured 3.6x at 1M, 2.8x per doubling
-  of the size from 1M to 2M): each page re-reads the parent's children from the start of the relationship chain, so P pages cost about
-  (P + 1) / 2 reads of the hub, not one; a cursor that does not re-expand the hub (N2) would remove the factor. The claim this slice makes
-  is therefore "within 1.5x wherever the single statement fits in the same container, within PAGED_BUDGET x of it at 1M in the smallest".
+  Where they are paged (``small``) the walk takes about 4x the single statement timed at 8 GiB, measured: 12.5 s here against 3.3 s,
+  and 14-16 s (4.26-4.29x) in QA's runs. That is a measurement, not a derived bound: each page re-reads the parent's children from the start
+  of the relationship chain, so P pages cost about (P + 1) / 2 reads of the hub. PAGED_BUDGET (5x) is a regression tripwire, not a claim; a
+  cursor that does not re-expand the hub (N2) would remove the factor. The claim this slice makes: within 1.5x wherever the single statement
+  fits in the same container; about 4x of it at 1M flat records in the smallest container.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ RECORDS = int(os.environ.get("ENUM_MEM_RECORDS", "1000000"))
 BATCH = 20000
 COST_RECORDS = RECORDS  # the cost is gated on the same 1M-record connector in both stores (a smaller one is not paged: it gates nothing)
 COST_BUDGET = 1.5  # the walk's wall time over the single statement's where the walk is not paged (8 GiB container)
-# Where it is paged (the smallest container): measured 3.6x of the single statement at 8 GiB at 1M records (10.6 s against 2.9 s, QA-N1a-47).
+# Where it is paged (the smallest container): measured 3.6-4.3x of the single statement at 8 GiB at 1M records (QA-N1a-47); a tripwire, not a bound.
 PAGED_BUDGET = 5.0
 
 LEGACY = """

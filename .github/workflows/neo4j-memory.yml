@@ -8,13 +8,13 @@ name: neo4j-memory
 #                    sizes survive both: running, 0 cgroup OOM kills, 0 JVM OutOfMemoryError exits, anonymous memory <= 90% of L.
 #   enumeration  T9  a 1M-record flat connector is enumerated inside the smallest container the wrapper accepts; the single
 #                    statement the walk replaced is refused there by the per-transaction cap and the server keeps answering;
-#                    cost at 1M records: within 1.5x of the single statement where the walk is not paged (8 GiB container), within
-#                    5x of it where it is (smallest container; measured 3.6x).
+#                    cost at 1M records: within 1.5x of the single statement where the walk is not paged (8 GiB container); in the
+#                    smallest container (paged) about 4x the single statement, 14-16 s, as measured (the 5x gate is a regression tripwire).
 #   lmin-suite       (nightly) the provider, permission and Knowledge Hub suites in sequence on ONE long-lived Neo4j at its
 #                    smallest size: after each step the suite passed, 0 OOM kills, 0 JVM OOM exits, anon <= 90 %, GC < 5 % of wall;
 #                    then, on a fresh store per step and for all steps together, the heap rule (live set of the texts product code
 #                    sent, maximum over 10 replay rounds, / 0.75 + transaction pool <= heap), and on the store aged by those texts
-#                    the pool-saturating load: every organic Full GC leaves the heap under 75 %.
+#                    the pool-saturating load: <= 2 organic Full GCs, GC share <= 10 %, each Full GC recovers to <= 75 %.
 #   native-cpus  27  JVM native memory (NMT, outside the heap) within the budgeted reserve at 4, 32, 96 and 128 CPUs.
 # The wrapper's arithmetic (T1-T3) and the chunked walk (T7, T8) run in unit-test.yml and the graph integration shards.
 

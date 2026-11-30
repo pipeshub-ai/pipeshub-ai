@@ -156,8 +156,8 @@ def _entrypoint_is_init(svc: dict[str, Any]) -> bool:
     """The service names an init itself as its entrypoint (``["tini", "-g", "--", wrapper, ...]``): PID 1 is that init, as
     the image's own entrypoint would have made it, and it runs as the service's user."""
     entrypoint = svc.get("entrypoint")
-    head = (entrypoint.split() if isinstance(entrypoint, str) else entrypoint or [""])[0]
-    return Path(str(head)).name in INIT_BINARIES
+    words = entrypoint.split() if isinstance(entrypoint, str) else list(entrypoint or [])
+    return bool(words) and Path(str(words[0])).name in INIT_BINARIES
 
 
 def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
@@ -717,6 +717,10 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "add KILL" in stop_signal_gaps({**neo4j, "entrypoint": wrapped})[0]
     assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": wrapped, "user": "1000:1000"})[0]
     assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": ["/pipeshub/memory-entrypoint.sh"]})[0]  # no init at all
+    # An empty entrypoint (`entrypoint: ""` / `[]` / null) names no init and must not crash the checker (it raised IndexError).
+    for empty in ("", "   ", [], None):
+        assert "add KILL" not in " ".join(stop_signal_gaps({**neo4j, "entrypoint": empty, "cap_add": ["SETUID", "SETGID"]}))
+        assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": empty, "image": "redis:7"})[0]
     # No hop to another user: same uid as the init (or no SETUID, so no drop), and no KILL is needed or allowed.
     assert stop_signal_gaps({**app, "user": "1000:1000", "cap_add": []}) == []
     assert stop_signal_gaps({"image": "redis:7", "cap_add": ["SETUID", "SETGID"]}) == []

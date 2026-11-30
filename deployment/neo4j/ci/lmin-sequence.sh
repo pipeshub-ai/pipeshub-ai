@@ -13,7 +13,7 @@
 # the Cypher texts it sent, with who sent each (tests/query_text_log.py); the texts product code sent are replayed (EXPLAIN) on a fresh
 # store at the smallest size, REPLAY_ROUNDS times, with a full collection after each round, and heap_rule.py judges the maximum live set
 # of the rounds. Also the union of all steps ("all"), and then, on that union's store, aged by product texts only, the pool-saturating load
-# of neo4j_memory_test.sh (pool-load.py): every organic Full GC leaves the heap under 75 % (gc_stats.py; count and share printed).
+# of neo4j_memory_test.sh (pool-load.py): at most 2 organic Full GCs, GC share <= 10 %, each Full GC recovers to <= 75 % (gc_stats.py).
 #   lmin-sequence.sh                 (from the repository root; backend/python deps installed; ArangoDB at ARANGO_IT_URL)
 # env: NAME (container, default neo4j-lmin), PORT (17963; the measure stores use PORT+1), HISTDIR (default $RUNNER_TEMP or /tmp), STEPS (default all
 # five), PHASE (suites|measure|both), REPLAY_ROUNDS (10), PERM_GEN_SEED (a seed for the generated permission worlds)
@@ -104,11 +104,13 @@ measure_one() { # <label> <texts.jsonl>
   docker rm -f -v "$mname" >/dev/null 2>&1
 }
 
-# QA-N1a-46: the pool-saturating load on the store that product texts alone have aged: every organic Full GC (G1 giving up on concurrent and young
-# collections) must leave the heap under 75 %, the heap rule's own premise: one that recovers is the designed fallback (seed 52817: one, 1278 -> 475 MiB;
-# seed 66342: none), back-to-back ones that free nothing are the thrash that ends in OutOfMemoryError (QA r6, suite-aged store: 17-18 at 1277 of 1280 MiB). The GC share is printed, not gated: a load that fills the transaction pool on purpose
-# allocates at the pool's rate (8 % in the first measurement, 0 Full GCs, heap after GC at most 997 of 1280 MiB), which the 5 % gate of the
-# steady suite steps does not describe; the pool's refusals are what bound it.
+# QA-N1a-46 / -54: the pool-saturating load on the store that product texts alone have aged. Three conditions, each a tripwire set between what
+# was measured on the two sides (not derived; they are in gc_stats.py's test with both sides' real logs):
+#   organic Full GCs <= 2        good: 0-1 (seeds 66342, 52817), thrash: 19 in 50 s (QA r6, suite-aged store)
+#   GC share <= 100 permille     good: 51-76, thrash: 179-271
+#   each Full GC recovers to <= 75 % of the heap (the heap rule's own premise); thrash: 806-809 MiB of 1280
+# A Full GC is G1 giving up on concurrent and young collections; one that recovers is the designed fallback under a deliberate load.
+LOAD_GC_FLAGS="--max-full 2 --max-share-permille 100 --full-recovers-to-permille 750"
 pool_load() { # <container> <port>
   local mname="$1" mport="$2" pid up0 up1 lrc
   pid="$(docker exec "$mname" sh -c 'pgrep -f org.neo4j | head -1')"
@@ -120,8 +122,8 @@ pool_load() { # <container> <port>
   [ "$lrc" -eq 0 ] || { echo "FAIL load: a statement failed for a reason other than the pool's refusal"; fail=1; }
   state="$(docker inspect -f 'running={{.State.Running}} restarts={{.RestartCount}}' "$mname")"; jvm="$(docker logs "$mname" 2>&1 | grep -c OutOfMemoryError || true)"
   [ "$state" = "running=true restarts=0" ] && [ "$jvm" -eq 0 ] || { echo "FAIL load: the store stopped or ran out of heap ($state jvm_oom=$jvm)"; fail=1; }
-  echo "LOAD-GC $(python3 -I "$CI/gc_stats.py" "$HIST/gc-load.log" "$up0" "$up1" --full-recovers-to-permille 750)" || true
-  python3 -I "$CI/gc_stats.py" "$HIST/gc-load.log" "$up0" "$up1" --full-recovers-to-permille 750 >/dev/null || { echo "FAIL load: an organic Full GC left the heap over 75 % full (or no GC pause at all) on the store aged by product texts"; fail=1; }
+  echo "LOAD-GC $(python3 -I "$CI/gc_stats.py" "$HIST/gc-load.log" "$up0" "$up1" $LOAD_GC_FLAGS)" || true
+  python3 -I "$CI/gc_stats.py" "$HIST/gc-load.log" "$up0" "$up1" $LOAD_GC_FLAGS >/dev/null || { echo "FAIL load: too many organic Full GCs, too much GC time, or a Full GC that did not recover, on the store aged by product texts"; fail=1; }
 }
 
 phase_measure() {
