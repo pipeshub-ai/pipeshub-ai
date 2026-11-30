@@ -440,6 +440,13 @@ column harness.memories.scope type=text notnull=false identity= generated=s defa
 column harness.memories.session_id type=text notnull=false identity= generated=s default=(doc ->> 'sessionId'::text)
 column harness.memories.status type=text notnull=false identity= generated=s default=(doc ->> 'status'::text)
 column harness.memories.superseded_by type=text notnull=false identity= generated=s default=(doc ->> 'supersededBy'::text)
+column harness.memory_tombstones.buried_at type=bigint notnull=true identity= generated= default=-
+column harness.memory_tombstones.org_id type=text notnull=true identity= generated= default=-
+column harness.memory_tombstones.owner_id type=text notnull=true identity= generated= default=-
+column harness.memory_tombstones.region type=text notnull=true identity= generated= default=-
+column harness.memory_tombstones.scope type=text notnull=true identity= generated= default=-
+column harness.memory_tombstones.session_id type=text notnull=false identity= generated= default=-
+column harness.memory_tombstones.tombstone_id type=text notnull=true identity= generated= default=-
 column harness.next_runs.created_at type=double precision notnull=false identity= generated=s default=((doc ->> 'createdAt'::text))::double precision
 column harness.next_runs.doc type=jsonb notnull=true identity= generated= default=-
 column harness.next_runs.id type=text notnull=true identity= generated= default=-
@@ -1566,6 +1573,10 @@ constraint harness.liveness liveness_pkey p def=4c6419b3704337bbfe50f018842a9ad3
 constraint harness.memories memories_pkey p def=a7f5f4fe2c3a090847f5b9b4780b965e
 constraint harness.memories org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint harness.memories org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint harness.memory_tombstones memory_tombstones_pkey p def=71cf3a422be3a1ff5b798e229f686751
+constraint harness.memory_tombstones memory_tombstones_scope_check c def=ff9a5a42766feeb73f1f8ee424e95020
+constraint harness.memory_tombstones org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint harness.memory_tombstones org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint harness.next_runs next_runs_pkey p def=655795516b9ce4f89b9340bd560bea63
 constraint harness.next_runs org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint harness.next_runs org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
@@ -2079,7 +2090,7 @@ func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true
 func platform.job_start(text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=decc34a34ab24b2019d64f57cbcc241e ext=-
 func platform.kv_access_path(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=ef194eedc233b5b0a1afca5337f27086 ext=-
 func platform.kv_admin_or_credential(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=b86e9c8a9898ff8f0fd0a00639f98534 ext=-
-func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=40839fc0adbfc81fb40c169d7372fb4f ext=-
+func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=68872ae43e01e960cfa52d177571f5dd ext=-
 func platform.kv_outside(text,text,timestamp with time zone) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, pg_temp body=da3fbdc19817fc5f91e2cb37c013aba4 ext=-
 func retrieval.collection_create(text,boolean,boolean,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=6881aa406340bf1c4dcee0d6fc6c7b25 ext=-
 func retrieval.collection_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=14c63d7ec9cef2ed8b66e1241e62fd0d ext=-
@@ -2492,6 +2503,9 @@ index harness.memories_by_session on harness.memories unique=false exclusion=fal
 index harness.memories_by_superseded on harness.memories unique=false exclusion=false valid=true def=bf3ea86d3e232b17ef3c3b8102a68011
 index harness.memories_pending on harness.memories unique=false exclusion=false valid=true def=34765262920d3bdeb5dc993919607f99
 index harness.memories_pkey on harness.memories unique=true exclusion=false valid=true def=e6a8c4723f891a755bb61decc6fddc83
+index harness.memory_tombstones_by_owner on harness.memory_tombstones unique=false exclusion=false valid=true def=aab386bd64c862720e8184ab2868ddbe
+index harness.memory_tombstones_by_session on harness.memory_tombstones unique=false exclusion=false valid=true def=4044c9fd79cf9d80848c6b6b70ef3399
+index harness.memory_tombstones_pkey on harness.memory_tombstones unique=true exclusion=false valid=true def=762faee0e01b7227c5c7579bd9265cad
 index harness.next_runs_by_session on harness.next_runs unique=false exclusion=false valid=true def=d3074a88cdf73221951e1a4805f8b8ed
 index harness.next_runs_pending on harness.next_runs unique=false exclusion=false valid=true def=fef853e4657a44f3f1b253e1c84ffb99
 index harness.next_runs_pkey on harness.next_runs unique=true exclusion=false valid=true def=96b6deb4cfe826e20b2acc08919df354
@@ -2649,6 +2663,7 @@ index kg.records_trash_app_batch on kg.records unique=false exclusion=false vali
 index kg.records_trash_batch on kg.records unique=false exclusion=false valid=true def=55f171719201e6a8ad1c9a2cc0d5ef57
 index kg.records_undecided on kg.records unique=false exclusion=false valid=true def=f92470ea3ce0b7233b15b8257f63823c
 index kg.restamp_queue_pkey on kg.restamp_queue unique=true exclusion=false valid=true def=71ae5c6cc52ed6d3af6c14276df32e01
+index kg.scope_classes_app on kg.scope_classes unique=false exclusion=false valid=true def=2c90740bb070dc3733353e7e41482417
 index kg.scope_classes_group on kg.scope_classes unique=false exclusion=false valid=true def=c55d2b4ad0585aa40b1342218cb20612
 index kg.scope_classes_hash on kg.scope_classes unique=true exclusion=false valid=true def=7613fc61e5a813b9be11fc7ac81859cf
 index kg.scope_classes_pkey on kg.scope_classes unique=true exclusion=false valid=true def=ce50fe89c83d925b7526d194acfcbd87
@@ -3126,6 +3141,12 @@ policy harness.memories jobs_all cmd=* permissive=true roles=pipeshub_jobs using
 policy harness.memories org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.memories org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.memories restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy harness.memory_tombstones backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy harness.memory_tombstones import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.memory_tombstones jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.memory_tombstones org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy harness.memory_tombstones org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy harness.memory_tombstones restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.next_runs backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.next_runs import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.next_runs jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
@@ -3622,6 +3643,7 @@ rel harness.journal_payloads kind=r owner=pipeshub_owner rls=true force=true opt
 rel harness.leases kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.liveness kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.memories kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel harness.memory_tombstones kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.next_runs kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.personal_choices kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.principal_erasures kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -4325,6 +4347,20 @@ relacl harness.memories pipeshub_node INSERT grantable=false
 relacl harness.memories pipeshub_node SELECT grantable=false
 relacl harness.memories pipeshub_node UPDATE grantable=false
 relacl harness.memories pipeshub_restore INSERT grantable=false
+relacl harness.memory_tombstones pipeshub_backup SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_import DELETE grantable=false
+relacl harness.memory_tombstones pipeshub_import INSERT grantable=false
+relacl harness.memory_tombstones pipeshub_import SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_import UPDATE grantable=false
+relacl harness.memory_tombstones pipeshub_jobs DELETE grantable=false
+relacl harness.memory_tombstones pipeshub_jobs INSERT grantable=false
+relacl harness.memory_tombstones pipeshub_jobs SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_jobs UPDATE grantable=false
+relacl harness.memory_tombstones pipeshub_node DELETE grantable=false
+relacl harness.memory_tombstones pipeshub_node INSERT grantable=false
+relacl harness.memory_tombstones pipeshub_node SELECT grantable=false
+relacl harness.memory_tombstones pipeshub_node UPDATE grantable=false
+relacl harness.memory_tombstones pipeshub_restore INSERT grantable=false
 relacl harness.next_runs pipeshub_backup SELECT grantable=false
 relacl harness.next_runs pipeshub_import DELETE grantable=false
 relacl harness.next_runs pipeshub_import INSERT grantable=false

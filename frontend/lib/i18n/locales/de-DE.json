@@ -74,8 +74,6 @@
       "historyTooLarge": "Diese Unterhaltung ist zu lang, um fortgesetzt zu werden. Starten Sie einen neuen Chat, um weiterzumachen.",
       "engineUnavailable": "Die Programmier-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "engineProfileUntrusted": "Die Programmier-Engine dieses Agenten ist für diese Bereitstellung nicht signiert und kann hier nicht laufen. Wenden Sie sich an Ihren Administrator.",
-      "engineSandboxMissing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist. Wenden Sie sich an Ihren Administrator.",
-      "engineRunsOff": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
       "configUnavailable": "Die Einstellungen Ihrer Organisation konnten gerade nicht geladen werden, daher wurde nichts gestartet. Senden Sie Ihre Nachricht gleich noch einmal.",
       "placement": "Dieser Agent kann auf diesem Server für Ihre Organisation nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "accountMissing": "Das Modellkonto dieses Agenten ist hier nicht eingerichtet. Bitten Sie Ihren Admin, unter KI-Modelle ein Modell für diese Engine einzurichten, und senden Sie dann erneut.",
@@ -116,7 +114,6 @@
       "sandboxUnavailable": "Für diese Aufgabe war keine Sandbox frei, daher wurde nichts ausgeführt. Versuchen Sie es in einigen Minuten erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "storeUnavailable": "Der Dateispeicher war mehrere Minuten lang nicht erreichbar, daher wurde diese Aufgabe beendet. Versuchen Sie es in einigen Minuten erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "eventFlood": "Die Coding-Engine hat weit mehr Aktualisierungen gesendet, als eine Aufgabe verarbeiten kann, deshalb wurde sie gestoppt. Senden Sie Ihre Nachricht erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
-      "gvisorUnavailable": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server. Bitten Sie Ihren Administrator, sie zu installieren — Installationsanleitung: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "Die Coding-Engine konnte die Tools von PipesHub nicht erreichen, daher wurde diese Aufgabe vor dem Abschluss beendet. Senden Sie Ihre Nachricht erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "egressVolumeExceeded": "Diese Aufgabe hat mehr Daten übertragen, als eine Aufgabe auf diesem Server darf, und wurde deshalb gestoppt. Bitten Sie um eine kleinere Aufgabe oder fragen Sie Ihren Administrator nach dem Limit.",
       "secretBlocked": "PipesHub hat eine Anfrage dieser Aufgabe blockiert, weil sie ein Geheimnis (einen API-Schlüssel oder ein Zugriffstoken) zu enthalten schien, daher wurde die Aufgabe beendet. Entfernen Sie das Geheimnis aus Ihrer Nachricht oder Ihren Dateien und senden Sie sie erneut.",
@@ -130,7 +127,8 @@
       "operatorStoppedEgress": "Ihr Administrator hat den Internetzugang für Coding-Sandboxes abgeschaltet, deshalb wurde diese Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut; der Assistent antwortet dann ohne die Coding-Engine.",
       "imageUntrusted": "Das Sandbox-Image dieses Agenten ist nicht mit einem Schlüssel signiert, dem dieser Server vertraut, daher wurde nichts gestartet. Wenden Sie sich an Ihren Administrator.",
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
-      "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine."
+      "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
+      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
@@ -2929,7 +2927,8 @@
         "aiAccounts": "KI-Konten",
         "schedules": "Zeitpläne",
         "memories": "Erinnerungen",
-        "aiSettings": "KI-Einstellungen"
+        "aiSettings": "KI-Einstellungen",
+        "agentActivity": "Agentenaktivität"
       }
     },
     "actions": {
@@ -6040,6 +6039,29 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
+    },
+    "agentActivity": {
+      "title": "Agentenaktivität",
+      "subtitle": "Aufrufe in diesem Arbeitsbereich mit persönlichen Zugriffstoken, OAuth-App-Token und Diensttoken, die neuesten zuerst. Erfolgreiche Lesezugriffe werden pro Minute zusammengefasst. Aufrufe aus dem angemeldeten Dashboard werden nicht erfasst, und Einträge werden 30 Tage lang aufbewahrt.",
+      "filterKind": "Tokentyp",
+      "filterStatus": "Status",
+      "allKinds": "Alle Tokentypen",
+      "allStatuses": "Alle Status",
+      "kindPat": "Persönliches Zugriffstoken",
+      "kindOauth": "OAuth-App",
+      "kindDelegated": "Diensttoken",
+      "columnUser": "Benutzer",
+      "columnToken": "Token",
+      "columnRequest": "Anfrage",
+      "columnStatus": "Status",
+      "columnTime": "Zeit",
+      "scopeDenied": "Fehlender Scope",
+      "rolledUp": "{{calls}} Aufrufe",
+      "loadMore": "Mehr laden",
+      "retry": "Erneut versuchen",
+      "loadError": "Die Agentenaktivität konnte nicht geladen werden.",
+      "emptyTitle": "Noch keine Aufrufe",
+      "emptyDescription": "Hier erscheinen Aufrufe, die mit Zugriffstoken gemacht wurden."
     }
   },
   "filePreview": {
@@ -6071,7 +6093,7 @@
     "createdBy": "Erstellt von",
     "agentNamePlaceholder": "z.B. Support-Bot, Forschungsassistent",
     "serviceAgentBadge": "Service-Agent",
-    "serviceAgentBadgeTooltip": "Dieser Service-Agent nutzt eigene Toolset-Anmeldedaten. Er durchsucht Wissen mit dem Zugriff seines Erstellers, sodass alle Nutzer nur Ergebnisse aus dem sehen, was der Ersteller lesen darf.",
+    "serviceAgentBadgeTooltip": "Dieser Service-Agent nutzt eigene Toolset-Anmeldedaten. Er durchsucht Wissen mit dem Zugriff des Dienstkontos, an das er gebunden ist, oder mit dem Zugriff seines Erstellers, wenn er nicht gebunden ist, sodass alle Nutzer dieselben Ergebnisse sehen.",
     "convertToServiceAgentTooltip": "Dauerhaft: agentbezogene Toolsets, für die gesamte Organisation freigegeben, und Wissenssuche mit dem Zugriff des Erstellers. Kann nicht rückgängig gemacht werden.",
     "convertToServiceAgentTooltipNewAgent": "Erstellt diesen Agenten als Service-Agent: agentbezogene Toolsets, für die gesamte Organisation freigegeben, und Wissenssuche mit Ihrem Zugriff.",
     "convertToServiceAgentTooltipNoOrg": "Dauerhaft: agentbezogene Toolsets und Wissenssuche mit dem Zugriff des Erstellers. Verwenden Sie die Teilen-Schaltfläche, um den Zugriff zu steuern. Kann nicht rückgängig gemacht werden.",
@@ -6222,6 +6244,8 @@
     "notAuthenticatedReason": "nicht authentifiziert",
     "manageAgentCredentialsTooltip": "Agenten-Anmeldedaten für dieses Toolset verwalten",
     "setAgentCredentialsTooltip": "Agenten-Anmeldedaten für dieses Toolset festlegen",
+    "setAgentMcpCredentialsTooltip": "Agenten-Anmeldedaten für diesen MCP-Server festlegen",
+    "manageAgentMcpCredentialsTooltip": "Agenten-Anmeldedaten für diesen MCP-Server verwalten",
     "notConfiguredTooltip": "Nicht konfiguriert (nur Registry-Eintrag)",
     "configureToolsetTooltip": "Toolset konfigurieren",
     "authenticateToolsetTooltip": "Dieses Toolset authentifizieren",
@@ -6238,10 +6262,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(unbenannt)",
     "svcAcctKnowledgeTitle": "Wissensquellen",
-    "svcAcctKnowledgeNote1": "Verwendet werden nur Wissensquellen, die Sie im Builder anbinden—nicht der gesamte Arbeitsbereich. Suche und Antworten nutzen Ihre Berechtigungen als Person, die diesen Agenten gespeichert hat.",
-    "svcAcctKnowledgeNote2": "Benutzer in Ihrer Organisation können Antworten sehen, die aus Inhalten stammen, auf die Sie in diesen Quellen Zugriff haben—auch wenn sie auf diese Inhalte selbst sonst keine Berechtigung hätten.",
+    "svcAcctKnowledgeNote1": "Verwendet werden nur Wissensquellen, die Sie im Builder anbinden, nicht der gesamte Arbeitsbereich. Suche und Antworten nutzen Ihre Berechtigungen als Person, die diesen Agenten gespeichert hat.",
+    "svcAcctKnowledgeNote2": "Benutzer in Ihrer Organisation können Antworten sehen, die aus Inhalten stammen, auf die Sie in diesen Quellen Zugriff haben, auch wenn sie auf diese Inhalte selbst sonst keine Berechtigung hätten.",
     "svcAcctToolsetsTitle": "Toolsets nutzen die Anmeldedaten des Agenten",
-    "svcAcctToolsetsNote1": "Dieser Agent speichert eigene Anmeldedaten für jedes Toolset im Ablauf. Wenn jemand mit dem Agenten chattet, laufen Toolset-Aufrufe im Namen des Agenten mit diesen gespeicherten Anmeldedaten—nicht mit der persönlichen Toolset-Anmeldung des jeweiligen Besuchers. Nutzen Sie das Schlüssel-Symbol in der linken Palette, um für jedes Toolset nach Abschluss hier Anmeldedaten zu verbinden oder zu aktualisieren.",
+    "svcAcctToolsetsNote1": "Dieser Agent speichert eigene Anmeldedaten für jedes Toolset im Ablauf. Wenn jemand mit dem Agenten chattet, laufen Toolset-Aufrufe im Namen des Agenten mit diesen gespeicherten Anmeldedaten, nicht mit der persönlichen Toolset-Anmeldung des jeweiligen Besuchers. Nutzen Sie das Schlüssel-Symbol in der linken Palette, um für jedes Toolset nach Abschluss hier Anmeldedaten zu verbinden oder zu aktualisieren.",
     "svcAcctToolsetsNote2Convert": "Entfernen Sie vor der Umwandlung alle Toolset-Knoten auf der Arbeitsfläche, die noch eine Anmeldung pro Benutzer nutzen. Fügen Sie sie danach wieder hinzu und legen Sie die Anmeldedaten für diesen Agenten mit dem Schlüssel-Symbol fest.",
     "svcAcctOrgTitle": "Zugriff in der Organisation",
     "svcAcctOrgDesc": "Jede Person in Ihrer Organisation kann den Agenten finden, öffnen und ausführen. Es gibt keine separate private Kopie.",
@@ -7842,8 +7866,7 @@
       },
       "notInstalledHow": "{{engine}} ist auf diesem Server nicht installiert und kann daher noch nicht gewählt werden. Das ist keine Einstellung: Wer Ihren PipesHub-Server betreibt, installiert es mit {{command}}; danach kann es hier gewählt werden.",
       "notInstalledClaudeCode": "{{engine}} ist auf diesem Server nicht installiert und kann deshalb noch nicht gewählt werden. Benötigt wird Claude Code {{version}}, gebaut aus Ihrem eigenen claude-Binary – siehe {{command}}.",
-      "runsOffAdmin": "Coding-Engines sind auf diesem Server ausgeschaltet. Setzen Sie HARNESS_ENGINE_RUNS=true in .env und starten Sie die App neu.",
-      "runsOffMember": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
+      "runsOffAdmin": "Coding-Engines sind auf diesem Server ausgeschaltet. Führen Sie unter Docker Compose ./install.sh --enable-engines aus. Andernfalls setzen Sie HARNESS_ENGINE_RUNS=true in .env und starten Sie die App neu.",
       "isolation": {
         "required": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server —",
         "guide": "Installationsanleitung",
@@ -7851,7 +7874,66 @@
         "noSyscallFilter": "Coding-Engines laufen auf gVisor ohne dessen eigenen Systemaufruf-Filter — eine Schutzschicht weniger.",
         "syscallFilterGuide": "So schalten Sie ihn ein"
       },
-      "orgDescription": "Die Engine, an die Chats im Agent-Modus Code- und Dateiarbeit übergeben, wenn eine Person keine andere gewählt hat."
+      "orgDescription": "Die Engine, an die Chats im Agent-Modus Code- und Dateiarbeit übergeben, wenn eine Person keine andere gewählt hat.",
+      "setup": {
+        "title": "Engine-Einrichtung",
+        "count": "{{ok}} von {{total}} bereit",
+        "ready": "Coding-Engines sind bereit: {{engines}}",
+        "showChecks": "Prüfungen anzeigen",
+        "hideChecks": "Prüfungen ausblenden",
+        "recheck": "Erneut prüfen",
+        "rechecking": "Wird geprüft…",
+        "recheckFailed": "Die Prüfungen konnten gerade nicht erneut ausgeführt werden. Versuchen Sie es gleich noch einmal.",
+        "state": {
+          "ok": "Erfüllt",
+          "action_needed": "Aktion erforderlich",
+          "unknown": "Konnte nicht geprüft werden"
+        },
+        "names": {
+          "engine_sandbox": "Engine-Sandbox",
+          "engine_runs": "Engine-Ausführung",
+          "isolation": "Sandbox-Isolation",
+          "images": "Engine-Images",
+          "models": "Modellzugriff",
+          "labs": "Labs: Agent-Harness"
+        },
+        "missing": {
+          "engine_sandbox": "Dieser Server hat keine Engine-Sandbox.",
+          "engine_runs": "Kein Worker auf diesem Server führt Coding-Engines aus.",
+          "isolation": "Die Sandbox-Laufzeit, die diese Engines brauchen, ist nicht installiert: {{engines}}.",
+          "images": "Nicht installiert oder für diesen Server nicht signiert: {{engines}}.",
+          "models": "Keines der KI-Modelle Ihrer Organisation kann verwendet werden von: {{engines}}.",
+          "labs": "Agent-Harness ist in Labs ausgeschaltet."
+        },
+        "unknown": "Konnte gerade nicht geprüft werden. Das ist kein Fehler; prüfen Sie erneut, um es noch einmal zu versuchen.",
+        "copyCommand": "Befehl kopieren",
+        "copied": "Befehl kopiert",
+        "copyFailed": "Der Befehl konnte nicht kopiert werden. Markieren und kopieren Sie ihn selbst.",
+        "addModel": "Modell hinzufügen",
+        "turnOn": "Einschalten",
+        "openPage": "Öffnen",
+        "readGuide": "Anleitung lesen",
+        "adminNotReady": "Coding-Engines sind noch nicht eingerichtet.",
+        "finishSetup": "Einrichtung in den KI-Einstellungen abschließen",
+        "notSetUpReason": "Noch nicht eingerichtet"
+      },
+      "cards": {
+        "title": "Engines",
+        "ready": "Bereit",
+        "needsSetup": "Einrichtung nötig",
+        "offForOrg": "Für Ihre Organisation aus",
+        "version": "Version {{version}}",
+        "needs": "Benötigt: {{checks}}",
+        "claudeCodeByo": "Claude Code läuft mit Ihrer eigenen claude-Binärdatei: Das Image wird auf Ihrem Server aus der mitgebrachten Datei gebaut.",
+        "adminGuide": "Admin-Handbuch",
+        "unavailableGroup": "Auf diesem Server nicht verfügbar",
+        "unavailableHelp": "Diese Engines haben kein für diesen Server signiertes Profil und können hier nicht laufen."
+      },
+      "banner": {
+        "notReady": "Coding-Engines sind noch nicht bereit.",
+        "openChecklist": "Einrichtungs-Checkliste öffnen",
+        "dismiss": "Ausblenden"
+      }
     },
     "org": {
       "title": "KI-Einstellungen der Organisation",
@@ -8280,6 +8362,7 @@
   },
   "memoryChip": {
     "saved": "In Ihren Erinnerungen gespeichert",
+    "waiting": "Wartet auf deine Prüfung",
     "review": "Prüfen"
   },
   "activityPanel": {
