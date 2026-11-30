@@ -1220,7 +1220,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # An older member has been reported since the last backfill that ran with the fleet clean: what it parked has no flag.
         self._older_member_seen = False
         # The last backfill left a row unflagged; it is tried again at the start of the next walk, not on every page.
-        self._backfill_incomplete = False
+        self._backfill_pending: set[str] | None = None
+        self._backfill_failed: set[str] = set()
         self._reason_index_seen_gone = False
         self._reason_index_checked_until = 0.0
         self._unique_id_verified: set[str] = set()
@@ -2148,23 +2149,32 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self._older_member_seen = True
         elif clean and self._older_member_seen:
             self._parked_flag_ready = False          # the fleet is clean again: what the older member parked since is flagged by one more pass
+            self._backfill_pending = None
         gone = False if clean else await self._reason_index_gone(latch=not older)
         if older and oldest != self._backfilled_at:
             self._parked_flag_ready = False          # new to us: the next read backfills every connector
+            self._backfill_pending = None
         elif older and gone and restart and self._parked_flag_ready and connector:
             # It may have parked since this connector's last walk began: that connector's rows are read again, no other's.
             await self._backfill_parked_flag(connector=connector)
         if not clean and not gone:
             return self._parked_flag_ready if oldest is None else False
         if not self._parked_flag_ready:
-            if self._backfill_incomplete and not restart:
-                return gone          # a held row stopped the last pass; the next walk tries again, not every page of this one
-            complete = await self._backfill_parked_flag()
-            self._backfilled_at = oldest
-            self._backfill_incomplete = not complete
+            if self._backfill_pending is None:
+                complete = await self._backfill_parked_flag()
+                self._backfilled_at = oldest
+                self._backfill_pending = set(self._backfill_failed)
+            else:
+                # Every connector was read once; only those whose writes a held row failed are left. They are tried again at the start of
+                # their own walks, so a held row costs its connector's rows, not a pass over every connector each time.
+                if connector in self._backfill_pending and restart and await self._backfill_parked_flag(connector=connector):
+                    self._backfill_pending.discard(connector)
+                complete = not self._backfill_pending
             if not complete:
-                return gone          # a held row left some unflagged: the reason read serves while its index exists, and the next walk tries again
+                # The flag read serves a connector whose rows are all flagged; for the others the reason read serves while its index exists.
+                return gone or (connector is not None and connector not in (self._backfill_pending or set()))
             self._parked_flag_ready = True
+            self._backfill_pending = None
             if clean:
                 self._older_member_seen = False
             settle = getattr(self.fleet_verdict, "settle", None)
@@ -2184,6 +2194,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         next read), not the pass. With ``connector`` only that connector's rows are read."""
         label = collection_to_label(CollectionNames.RECORDS.value)
         complete = True
+        failed: set[str] = set()
         apps = (
             [{"id": connector}] if connector
             else await self.client.execute_query(f"MATCH (a:{collection_to_label(CollectionNames.APPS.value)}) RETURN a.id AS id")
@@ -2215,11 +2226,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         )
                     except Exception as exc:
                         complete = False
+                        failed.add(app["id"])
                         error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.WARNING,
                                                 op="_backfill_parked_flag", step="flag_batch")
                 if len(rows or []) < batch:
                     break
                 after = rows[-1]["id"]
+        self._backfill_failed = failed          # the connectors this pass could not finish (read by the caller)
         return complete
 
     def _generate_fulltext_indexes(self) -> list[str]:

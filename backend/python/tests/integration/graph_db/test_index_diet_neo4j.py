@@ -708,6 +708,7 @@ async def test_an_incomplete_backfill_is_tried_again_at_the_next_walk_and_not_on
     async def held(*a: Any, **k: Any) -> bool:  # noqa: ANN401
         nonlocal attempts
         attempts += 1
+        neo._backfill_failed = {connector}          # what the real pass records when a held row fails a batch of this connector
         return False
 
     async def walk() -> int:
@@ -725,7 +726,7 @@ async def test_an_incomplete_backfill_is_tried_again_at_the_next_walk_and_not_on
     try:
         neo._backfill_parked_flag = held
         neo.fleet_verdict = Fleet(0)                             # an older member is up, and the reason index is gone: the flag read serves
-        neo._parked_flag_ready, neo._backfill_incomplete, neo._reason_index_retired, neo._backfilled_at = False, False, False, None
+        neo._parked_flag_ready, neo._backfill_pending, neo._reason_index_retired, neo._backfilled_at = False, None, False, None
         assert await walk() == 150
         assert attempts == 1, f"the three pages of one walk repeated a pass that a held row stopped: {attempts}"
         assert await walk() == 150
@@ -770,6 +771,62 @@ async def test_a_walk_while_an_older_member_is_up_backfills_only_the_walked_conn
         assert await parked_keys(neo, org, mine) == [f"a0-{run}", f"a1-{run}"]
         assert not any(x in (other, "<every connector>") for x in asked), f"more than the walked connector's rows were read for this walk: {asked}"
         assert mine in asked, "the walked connector was backfilled"
+    finally:
+        neo.client.execute_query = real
+        neo.fleet_verdict = UnknownFleet()
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+        await neo.ensure_schema()
+
+
+async def test_a_held_row_in_one_connector_costs_that_connector_not_a_pass_over_every_connector(neo: Neo4jProvider) -> None:
+    """The first walk's backfill reads every connector once; a row held in one of them leaves only that connector pending, retried at the
+    start of its own walks."""
+    run = uuid.uuid4().hex[:8]
+    org = f"org-{run}"
+    held, others = f"conn-a-{run}", [f"conn-b-{run}", f"conn-c-{run}"]
+    for connector in (held, *others):
+        await make_app(neo, org, connector, run)
+        await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+            record(f"{connector}-{i:03d}", org, connector, OFF, run, reason=CONNECTOR_OFF) for i in range(60)]})
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    real = neo.client.execute_query
+    listings = 0
+    reads: list[str] = []
+
+    async def watching(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        nonlocal listings
+        params = k.get("parameters") or (a[0] if a else None) or {}
+        if "RETURN a.id AS id" in query:
+            listings += 1
+        elif "n.connectorId = $connector" in query and "connector" in params:
+            reads.append(params["connector"])
+        if "SET n.parkedWhileOff = true" in query and any(str(i).startswith(held) for i in params.get("ids", [])):
+            raise RuntimeError("a row of this connector is held by a writer")
+        return await real(query, *a, **k)
+
+    async def walk(connector: str) -> None:
+        with for_org(org, job="test"):
+            await neo.get_documents_paginated(
+                "records", limit=500, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+                sort_field="_key", raise_on_error=True, after_key="")
+
+    try:
+        neo.fleet_verdict, neo._parked_flag_ready, neo._backfilled_at = Fleet(0), False, None
+        neo._reason_index_retired, neo._reason_index_checked_until, neo._backfill_pending = False, 0.0, None
+        neo.client.execute_query = watching
+        await walk(others[0])
+        assert listings == 1 and neo._backfill_pending == {held}, (listings, neo._backfill_pending)
+        reads.clear()
+        for _ in range(3):
+            await walk(others[0])
+            await walk(others[1])
+        assert listings == 1, "no later walk repeats the pass over every connector"
+        assert not [c for c in reads if c in others], f"the connectors that finished were read again: {reads}"
+        await walk(held)
+        assert set(reads) == {held}, f"only the connector that failed is retried: {reads}"
     finally:
         neo.client.execute_query = real
         neo.fleet_verdict = UnknownFleet()
