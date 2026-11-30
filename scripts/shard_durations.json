@@ -4,6 +4,7 @@
   "_core_minutes": 52.0,
   "_core_note": "The `core` shard is not marker-split: it runs everything the connector shards do not name, plus the browser tests. Measured at ~52 min of work (34 min pytest across both legs, the rest Playwright) in the same run. Shown for reference; only the connector shards can be rebalanced by moving markers.",
   "_caveats": {
+    "hubspot": "Estimated, not measured: this suite is new (10 tests, one personal connector, three incremental syncs of a small test account per graph leg). Replace with the minutes from the first nightly that runs it.",
     "sharepoint": "Now runs in CI (4 tests against the live tenant, 3.6 min across both legs on 2026-10-25); it was skipped for want of credentials before.",
     "zendesk": "0 min measured: every test failed at setup because the Zendesk token was not minted. The shards are balanced on the 15 min it is estimated to take when it works (19 tests, no scenario matrix); replace that with the minutes from the first run that executes it.",
     "servicenow": "Estimated, not measured: this suite is new (four test modules against a live developer instance, about a dozen syncs of the whole instance's users per graph leg, scenario matrix on Neo4j only). Sized from jira and zendesk plus the instance's publish scripts and the per-person permission oracle. Replace with the minutes from the first nightly that runs it.",
@@ -48,6 +49,7 @@
     "sharepoint": 3.6,
     "zammad": 16.8,
     "zendesk": 15.0,
+    "hubspot": 10.0,
     "smb": 7.4,
     "outlook": 20.0,
     "sharepoint_sim": 20.0,

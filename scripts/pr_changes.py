@@ -319,7 +319,7 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint", "gitlab_sim",
+        "sharepoint", "gitlab_sim", "hubspot",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
@@ -466,6 +466,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "gitlab": ("gitlab", "gitlab_sim"),
     "gitlab_personal": ("gitlab", "gitlab_sim"),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
+    "hubspot": ("hubspot",),
     # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
     "linear": ("linear", "linear_sim", "demo"),
     "minio": ("minio",),
