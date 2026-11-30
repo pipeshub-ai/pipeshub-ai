@@ -483,6 +483,15 @@ class World:
             shown.add(creator.email.lower())
         return self.creator_email.lower() in shown and creator.id in self.gl.project_member_rows(p)
 
+    def creator_gets_token_view(self) -> bool:
+        """Whether the creator reads what the token's account reads: unless the listing names them, and when the
+        token's account is not their own (they then read it as themselves)."""
+        creator = self.gl_user(self.creator_email)
+        token_user = self.gl.sync_token.user if self.gl.sync_token else None
+        if self.scoped() is None or token_user is None or (creator is not None and creator is token_user):
+            return False
+        return not self.creator_listed()
+
     def creator_proved_absent(self) -> bool:
         """Whether that listing identifies every member and the creator is none of them. Only the account's own
         email identifies a member, so only an admin's token proves it: a member who shows a public email alone,
@@ -581,14 +590,14 @@ class World:
             # (A full sync unlinks what it did not see; an unlinked node is reachable by nobody.)
             if self._truth(token_user, doc) is None and external_id in reachable:
                 out.stale.append(f"{doc.get('recordType')}:{doc.get('recordName', external_id)}")
-        creator_absent = self.creator_proved_absent()
+        creator_view = self.creator_gets_token_view()
         for email in emails or list(self.users):
             seen = seen_by[email]
             viewer = self.gl_user(email)
             # The PipesHub user who connected the connector also reads what its GitLab
             # account reads (the product's authenticatedAs link), whatever their email,
-            # when the member listing proves they have no GitLab account of their own.
-            linked = token_user if email == self.creator_email and creator_absent else None
+            # unless the member listing names them under a GitLab account of their own.
+            linked = token_user if email == self.creator_email and creator_view else None
             for external_id, doc in docs.items():
                 truth = bool(self._truth(viewer, doc)) or (linked is not None and bool(self._truth(linked, doc)))
                 name = f"{doc.get('recordType')}:{doc.get('recordName', external_id)}"

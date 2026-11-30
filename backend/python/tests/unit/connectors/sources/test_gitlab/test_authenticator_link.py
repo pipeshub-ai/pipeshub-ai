@@ -576,10 +576,10 @@ class TestCreatorTokenViewOnGroups:
 
         assert await _group_grantees(c) == {CREATOR}
 
-    async def test_an_incomplete_listing_grants_nothing(self) -> None:
+    async def test_an_incomplete_listing_that_does_not_show_the_creator_grants_the_view(self) -> None:
         c = await _decided(listed=_UNLISTED, complete=False)
 
-        assert await _group_grantees(c) == set()
+        assert await _group_grantees(c) == {CREATOR}
 
     @pytest.mark.parametrize("complete", [True, False])
     async def test_the_token_holder_keeps_the_group_grant(self, complete: bool) -> None:
@@ -598,7 +598,7 @@ class TestCreatorTokenViewOnGroups:
         assert await _group_grantees(c) == set()
         c.logger.warning.assert_called()
 
-    async def test_nothing_is_stored_and_a_later_incomplete_listing_grants_nothing(self) -> None:
+    async def test_nothing_is_stored_and_a_later_incomplete_listing_still_grants_the_view(self) -> None:
         kv = _Kv()
         first = await _decided(listed=_UNLISTED, kv=kv)
         assert first._creator_token_view is True
@@ -606,7 +606,7 @@ class TestCreatorTokenViewOnGroups:
 
         later = await _decided(listed=_UNLISTED, complete=False, kv=kv)
 
-        assert await _group_grantees(later) == set()
+        assert await _group_grantees(later) == {CREATOR}
 
     async def test_no_creator_gets_nothing(self) -> None:
         c = await _decided(listed=_UNLISTED)
@@ -764,13 +764,14 @@ class TestEndToEnd:
 
     async def test_a_bot_token_whose_email_is_hidden_leaves_its_row_unidentified(self) -> None:
         # The bot's GET /user email is not the creator's: the creator does not hold the token, so
-        # the bot's emailless row is not the creator's, and may be anyone's.
+        # the bot's emailless row is not the creator's, and may be anyone's. The list does not show
+        # the creator, so they are linked and get the token's view all the same.
         c, tx, _kv = await self._sync([_member(9, None), _member(1, "other@corp.com")],
                                       token_account_email="bot@corp.com")
 
         assert "9" not in _app_user_ids(c)
         assert _presence(c, CREATOR) is Presence.UNKNOWN
-        tx.upsert_authenticated_as.assert_not_called()
-        assert c._creator_token_view is False
-        assert await _group_grantees(c) == set()
+        tx.upsert_authenticated_as.assert_awaited_once()
+        assert c._creator_token_view is True
+        assert await _group_grantees(c) == {CREATOR}
 

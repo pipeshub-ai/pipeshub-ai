@@ -191,8 +191,8 @@ class TestPresenceAndMarker:
         (A, "others", True, False, False),
         (A, "holds", False, True, False),
         (A, "unreadable", False, False, False),
-        (U, "empty", False, False, False),
-        (U, "others", False, False, False),
+        (U, "empty", True, False, False),
+        (U, "others", True, False, False),
         (U, "holds", False, True, False),
         (U, "unreadable", False, False, False),
     ]
@@ -231,7 +231,7 @@ class TestPresenceAndMarker:
 
         await _link(_processor(tx), presence=presence)
 
-        assert tx.upsert_authenticated_as.await_count == (1 if presence is A else 0)
+        tx.upsert_authenticated_as.assert_awaited_once()
         tx.remove_authenticated_as.assert_not_called()
         assert CollectionNames.USER_APP_RELATION.value not in [c.args[1] for c in tx.get_edges_from_node.await_args_list]
 
@@ -351,11 +351,10 @@ class TestAnotherUsersLink:
     goes on any Presence, since their credentials no longer run it."""
 
     @pytest.mark.parametrize(("email", "presence", "marker"), [
-        ("darshan@pipeshub.com", U, "empty"),
         (None, U, "empty"),
         ("darshan@pipeshub.com", A, "unreadable"),
         (None, A, "empty"),
-    ], ids=["unknown", "removal-pass", "absent-but-marker-unreadable", "absent-no-account"])
+    ], ids=["removal-pass", "absent-but-marker-unreadable", "absent-no-account"])
     async def test_a_link_the_authenticator_does_not_hold_is_removed(
         self, email: str | None, presence: Presence, marker: str, monkeypatch,
     ) -> None:
@@ -372,28 +371,39 @@ class TestAnotherUsersLink:
         tx.upsert_authenticated_as.assert_not_called()
         notify.assert_awaited_once_with(CONNECTOR, "org-1")
 
-    async def test_the_authenticators_own_link_stays_while_presence_is_unknown(self) -> None:
+    async def test_an_unknown_presence_moves_another_users_link_to_the_authenticator(self, monkeypatch) -> None:
+        monkeypatch.setattr(NOTIFY, AsyncMock())
+        tx = _tx_store(source_user=SOURCE, links=[{"connectorId": "drive-1", "_to": "users/src-key"}])
+
+        result = await _link(_processor(tx), presence=U)
+
+        assert result.outcome is AuthenticatorLink.LINKED
+        tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
+
+    async def test_an_unknown_presence_repoints_the_authenticators_own_link(self, monkeypatch) -> None:
+        # They hold the credentials, so the source shows them what the account sees: they keep that view here.
+        monkeypatch.setattr(NOTIFY, AsyncMock())
         tx = _tx_store(source_user=SOURCE, links=[OWN_LINK])
 
         result = await _link(_processor(tx), presence=U)
 
-        assert result.outcome is AuthenticatorLink.UNCHANGED
+        assert result.outcome is AuthenticatorLink.LINKED
+        tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
         tx.remove_authenticated_as.assert_not_called()
 
-    async def test_no_link_at_all_changes_nothing(self, monkeypatch) -> None:
+    async def test_an_unknown_presence_links_an_authenticator_with_no_link_yet(self, monkeypatch) -> None:
         notify = AsyncMock()
         monkeypatch.setattr(NOTIFY, notify)
         tx = _tx_store(source_user=SOURCE)
-        tx.remove_authenticated_as = AsyncMock(return_value=False)
 
         result = await _link(_processor(tx), presence=U)
 
-        assert result.outcome is AuthenticatorLink.UNCHANGED
-        notify.assert_not_called()
+        assert result.outcome is AuthenticatorLink.LINKED
+        notify.assert_awaited_once_with(CONNECTOR, "org-1")
 
-    async def test_a_connector_whose_listing_never_proves_anything_still_drops_it(self, monkeypatch) -> None:
+    async def test_a_connector_whose_listing_never_proves_anything_moves_the_link(self, monkeypatch) -> None:
         """A search-based listing (active users only, as Confluence Cloud's) is UNKNOWN for anyone it
-        does not name; the link the previous authenticator left must still go."""
+        does not name: the link the previous authenticator left goes, and the new one is linked."""
         from app.connectors.core.base.connector.connector_service import BaseConnector
 
         monkeypatch.setattr(NOTIFY, AsyncMock())
@@ -416,8 +426,8 @@ class TestAnotherUsersLink:
         await BaseConnector.register_authenticated_source_user(conn, "svc@corp.com", "acct-svc", listing=listing)
 
         assert listing.presence("new.admin@corp.com") is U
-        assert tx.remove_authenticated_as.await_count == 2
-        tx.upsert_authenticated_as.assert_not_called()
+        tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
+        tx.upsert_authenticated_as.assert_awaited_once_with("new-admin-key", "src-key", CONNECTOR, "org-1")
 
 
 class TestCacheInvalidation:
@@ -745,18 +755,23 @@ class TestAuthenticatorGetsTokenView:
         assert await self._gets(conn, _listing("a@corp.com", " admin@corp.com ")) is False
         conn.config_service.get_config.assert_not_awaited()
 
+    async def test_a_sync_that_built_no_listing_gives_nothing(self) -> None:
+        conn = self._connector()
+
+        assert await self._gets(conn, None) is False
+        conn.config_service.get_config.assert_not_awaited()
+
     @pytest.mark.parametrize("listing", [
-        None,
         _listing("a@corp.com", complete=False),
         _listing("a@corp.com", None),
         _listing("a@corp.com", includes_inactive=False),
         _listing(),
-    ], ids=["no-listing", "cut", "unidentified-row", "active-only", "no-rows"])
-    async def test_an_unknown_presence_gets_nothing(self, listing: SourceUserListing | None) -> None:
+    ], ids=["cut", "unidentified-row", "active-only", "no-rows"])
+    async def test_an_unknown_presence_gets_the_view(self, listing: SourceUserListing) -> None:
         conn = self._connector()
 
-        assert await self._gets(conn, listing) is False
-        conn.config_service.get_config.assert_not_awaited()
+        assert await self._gets(conn, listing) is True
+        conn.config_service.get_config.assert_awaited_once_with(LISTED_KEY, use_cache=False, raise_on_error=True)
 
     async def test_an_authenticator_once_listed_gets_nothing(self) -> None:
         conn = self._connector(marker=["other-key", "creator-key"])

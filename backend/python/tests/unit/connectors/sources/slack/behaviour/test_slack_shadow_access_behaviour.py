@@ -123,16 +123,18 @@ class TestBotToken:
 
         assert len(grants_for(store, SECRET, "bob@acme.com")) == 1
 
-    async def test_a_person_without_an_email_leaves_an_unlisted_authenticator_without_a_new_grant(
+    async def test_a_person_without_an_email_still_leaves_an_unlisted_authenticator_the_view(
         self, workspace, store, checkpoints,
     ) -> None:
+        # They hold the token, so Slack shows them these channels whatever the user list proves.
         workspace.add_user(NOEMAIL, None, "Nomail")
         store.authenticator_email = ADMIN
         connector, _ = await workspace_connector(store, checkpoints)
 
         await connector.run_sync()
 
-        assert grants_for(store, PARTNERS, ADMIN) == []
+        (grant,) = grants_for(store, PARTNERS, ADMIN)
+        assert grant.type == PermissionType.READ
 
     async def test_an_unlisted_authenticator_still_gets_every_channel(self, workspace, store, checkpoints) -> None:
         store.authenticator_email = ADMIN

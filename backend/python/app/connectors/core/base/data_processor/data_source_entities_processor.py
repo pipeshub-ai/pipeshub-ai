@@ -5975,8 +5975,9 @@ class DataSourceEntitiesProcessor:
 
         A user the listing shows (PRESENT) has their own account there, and the account the
         credentials act as belongs to someone else: they are recorded in the listed-authenticators
-        marker, before their link is removed, and never linked again. A link is made only for a
-        user the listing proves ABSENT and the marker does not hold; UNKNOWN never makes one. When
+        marker, before their link is removed, and never linked again. Any other user the marker does
+        not hold is linked, ABSENT or UNKNOWN alike: they hold the credentials, so the source already
+        shows them what the account sees, and without the link they would see none of it here. When
         the account is the authenticator's own (same email) any link goes. A marker that cannot be
         read blocks making a link, never removing one. A link for this connector held by someone other
         than the current authenticator (it was authenticated again by another user, or by one who no
@@ -6048,7 +6049,7 @@ class DataSourceEntitiesProcessor:
         async def drop_another_users_link() -> AuthenticatorLinkResult:
             # A link for this connector that the authenticator does not hold is someone else's, left from
             # before the connector was authenticated again: their credentials no longer run it, so it goes
-            # whatever the listing says. A connector whose listing never proves anything still drops it.
+            # whatever the listing says, also on a sync that could read neither the account nor the marker.
             if any(link.get("connectorId") == connector_id for link in await authenticator_links()):
                 return unchanged
             removed = await tx_store.remove_authenticated_as(connector_id)
@@ -6068,7 +6069,7 @@ class DataSourceEntitiesProcessor:
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
 
-        if presence is not Presence.ABSENT or not may_create:
+        if not may_create:
             return await drop_another_users_link()
 
         source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)

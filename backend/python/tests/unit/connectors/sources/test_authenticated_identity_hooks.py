@@ -891,15 +891,20 @@ class TestSlackWorkspace:
 
         assert await SlackConnector._authenticator_grant(conn) is None
 
-    @pytest.mark.parametrize("listing", [
-        None, _cut("bob@corp.com"), _finished("bob@corp.com", None), _finished(),
-    ], ids=["not-read", "cut", "a-member-without-an-email", "no-rows"])
-    async def test_a_listing_that_does_not_prove_the_authenticator_absent_adds_no_grant(
-        self, listing: SourceUserListing | None,
-    ) -> None:
-        conn = self._conn(authenticator="admin@corp.com", listing=listing)
+    async def test_a_user_list_that_was_not_read_adds_no_grant(self) -> None:
+        conn = self._conn(authenticator="admin@corp.com", listing=None)
 
         assert await SlackConnector._authenticator_grant(conn) is None
+
+    @pytest.mark.parametrize("listing", [
+        _cut("bob@corp.com"), _finished("bob@corp.com", None), _finished(),
+    ], ids=["cut", "a-member-without-an-email", "no-rows"])
+    async def test_a_listing_that_does_not_name_the_authenticator_grants_read(self, listing: SourceUserListing) -> None:
+        conn = self._conn(authenticator="admin@corp.com", listing=listing)
+
+        grant = await SlackConnector._authenticator_grant(conn)
+
+        assert (grant.email, grant.type) == ("admin@corp.com", PermissionType.READ)
 
     async def test_an_authenticator_once_listed_gets_no_grant(self) -> None:
         conn = self._conn(

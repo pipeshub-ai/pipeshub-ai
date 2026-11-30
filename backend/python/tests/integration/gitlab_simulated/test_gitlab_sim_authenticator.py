@@ -1,11 +1,10 @@
-"""Who reads what the token's account reads: the PipesHub user who set the connector up (the creator), only
-when GitLab's member listing proves they have no account of their own there.
+"""Who reads what the token's account reads: the PipesHub user who set the connector up (the creator), unless
+GitLab's member listing names them under an account of their own there.
 
 A creator the listing names reads what their own membership gives, nothing more: no owner grant made for
-the creator alone, and no link to the token's account. A creator a whole listing does not name gets the
-token's view, and is linked to its account. Only the account's own email identifies a member, and GitLab shows
-it only to an admin's token: a member known by a public email alone, or by none, may be the creator, so such a
-listing proves nothing and gives them nothing.
+the creator alone, and no link to the token's account. A creator the listing does not name gets the token's
+view and is linked to its account, also when the listing cannot prove they have no account (a member known by
+a public email alone, or by none): they hold the token, so GitLab already shows them what it reads.
 """
 
 from typing import Any
@@ -90,11 +89,11 @@ async def test_a_listed_creator_without_the_token_gets_no_creator_only_owner_and
     assert diff.clean(), diff
 
 
-async def test_an_unlisted_creator_gets_nothing_from_a_token_shown_public_emails_only(world, org) -> None:
-    """The bot is no admin: GitLab shows it each member's public email, which the member chose. Any of them may be
-    the creator under another address, so nothing is proved."""
+async def test_an_unlisted_creator_gets_the_view_of_a_token_shown_public_emails_only(world, org) -> None:
+    """The bot is no admin: GitLab shows it each member's public email, which the member chose. Nothing proves the
+    creator has no account, and they hold the token, so they read what it reads."""
     gl, p = world.gl, org["project"]
-    bot_token(world, org)
+    bot = bot_token(world, org)
     become_creator(world, world.email("carol"))
     gl.add_issue(p, "Open issue", author=org["dev"])
     gl.add_issue(p, "Confidential", author=org["dev"], confidential=True)
@@ -103,9 +102,9 @@ async def test_an_unlisted_creator_gets_nothing_from_a_token_shown_public_emails
 
     assert not world.creator_listed()
     assert not world.creator_proved_absent()
-    assert await linked_to(world, world.creator_email) == set()
-    assert await own_roles(world, world.creator_email) == {}
-    assert await world.visible_to(world.creator_email) == set()
+    assert await linked_to(world, world.creator_email) == {await user_key(world, bot.email)}
+    assert (await own_roles(world, world.creator_email)).get(org["group"].full_path) == "OWNER"
+    assert await world.visible_to(world.creator_email)
     assert marker(world) == []
     diff = await world.diff()
     assert diff.clean(), diff
@@ -145,10 +144,11 @@ async def test_an_unlisted_creator_gets_the_view_of_an_admin_token_with_no_membe
     assert diff.clean(), diff
 
 
-async def test_a_member_with_a_hidden_email_leaves_an_unlisted_creator_without_the_view(world, org) -> None:
-    """That member may be the creator under their own account: not in the listing is not proved."""
+async def test_a_member_with_a_hidden_email_still_leaves_an_unlisted_creator_the_view(world, org) -> None:
+    """That member may be the creator under their own account, so absence is not proved; the creator holds the token
+    all the same, and reads what it reads."""
     gl, p = world.gl, org["project"]
-    bot_token(world, org)
+    bot = bot_token(world, org)
     become_creator(world, world.email("carol"))
     org["dev"].public_email = ""
     gl.add_issue(p, "Confidential", author=org["rita"], confidential=True)
@@ -156,9 +156,8 @@ async def test_a_member_with_a_hidden_email_leaves_an_unlisted_creator_without_t
 
     assert not world.creator_listed()
     assert not world.creator_proved_absent()
-    assert await linked_to(world, world.creator_email) == set()
-    assert await own_roles(world, world.creator_email) == {}
-    assert await world.visible_to(world.creator_email) == set()
+    assert await linked_to(world, world.creator_email) == {await user_key(world, bot.email)}
+    assert (await own_roles(world, world.creator_email)).get(org["group"].full_path) == "OWNER"
     assert marker(world) == []
     diff = await world.diff([world.creator_email])
     assert diff.clean(), diff

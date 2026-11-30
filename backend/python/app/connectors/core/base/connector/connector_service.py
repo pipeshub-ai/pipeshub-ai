@@ -868,10 +868,9 @@ class BaseConnector(ABC):
         authenticated it resolves that account's permissions for this connector instance.
         Connectors call this after their user sync with the email and id of the source "me"
         account (the id their user sync stores as sourceUserId) and the ``listing`` that sync
-        built. The link is made only when the listing proves the authenticator ABSENT, removed
-        when it shows them PRESENT; no listing is UNKNOWN, which can only remove a link. A
-        personal connector's account is its user's own, so it needs no listing. Never aborts
-        the sync."""
+        built. The link is removed when the listing shows the authenticator PRESENT and made
+        otherwise. A personal connector's account is its user's own, so it needs no listing.
+        Never aborts the sync."""
         if not email or not source_user_id:
             self.logger.warning(
                 "Connector %s: the authenticated source account's email or id could not be read "
@@ -897,14 +896,14 @@ class BaseConnector(ABC):
 
     async def authenticator_gets_token_view(self, listing: SourceUserListing | None) -> bool:
         """Whether the user who authenticated this connector is given the connector account's view
-        (a grant on what the token reads) this sync: only when ``listing`` proves them ABSENT from the
-        source and the listed-authenticators marker does not hold them. Anything unknown, the marker
-        unreadable included, gives nothing. A grant given on an earlier sync is not taken back here:
-        a group rewritten from its members drops it, one whose members cannot be read keeps it."""
+        (a grant on what the token reads) this sync: unless ``listing`` shows them PRESENT in the
+        source or the listed-authenticators marker holds them. A sync that built no listing, or a
+        marker that cannot be read, gives nothing. A grant given on an earlier sync is not taken back
+        here: a group rewritten from its members drops it, one whose members cannot be read keeps it."""
         if listing is None:
             return False
         email = await self.authenticator_email()
-        if not email or listing.presence(email) is not Presence.ABSENT:
+        if not email or listing.presence(email) is Presence.PRESENT:
             return False
         return await self._marker_holds(email) is False
 

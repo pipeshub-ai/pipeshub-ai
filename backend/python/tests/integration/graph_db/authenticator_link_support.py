@@ -2,7 +2,7 @@
 
 ``link_authenticator_to_source_user`` links the user who authenticated a connector to the source account it signs in
 as. Its evidence is the sync's ``SourceUserListing`` and the listed-authenticators marker: PRESENT or marked is never
-linked, only ABSENT is, and a cut listing (UNKNOWN) makes no link. A userAppRelation in the store is no evidence: a
+linked, anyone else is, a cut listing (UNKNOWN) included. A userAppRelation in the store is no evidence: a
 connector may have written it itself. A link left by a former authenticator goes on any presence. Shared by the
 Neo4j/ArangoDB file and the PostgreSQL one, so every store answers the same cases.
 """
@@ -193,9 +193,9 @@ async def membership_edges(w: LinkWorld) -> list[dict]:
     return [e for e in edges or [] if e.get("_to") == f"{APPS}/{w.connector_id}"]
 
 
-async def linked_to(w: LinkWorld) -> set[str]:
-    """The keys of the source accounts the creator is linked to for the connector."""
-    edges = await w.graph.get_edges_from_node(f"{USERS}/{w.creator[1]}", CollectionNames.AUTHENTICATED_AS.value)
+async def linked_to(w: LinkWorld, name: str = "creator") -> set[str]:
+    """The keys of the source accounts this user is linked to for the connector."""
+    edges = await w.graph.get_edges_from_node(f"{USERS}/{w.user(name)[1]}", CollectionNames.AUTHENTICATED_AS.value)
     return {e["_to"].split("/", 1)[1] for e in edges or [] if e.get("connectorId") == w.connector_id}
 
 
@@ -268,14 +268,15 @@ async def a_listed_creator_is_never_linked(w: LinkWorld) -> None:
     assert outcome is AuthenticatorLink.UNCHANGED
 
 
-async def a_cut_listing_makes_no_link_and_removes_none(w: LinkWorld) -> None:
-    assert await link(w, listing(w, cut=True)) is AuthenticatorLink.UNCHANGED
-    assert await linked_to(w) == set(), "a listing that stopped short proves nobody absent"
-
-    assert await link(w) is AuthenticatorLink.LINKED
+async def a_cut_listing_that_does_not_name_the_creator_links_them(w: LinkWorld) -> None:
+    # They hold the credentials, so the source shows them what the account sees whatever the listing proves.
+    assert await link(w, listing(w, cut=True)) is AuthenticatorLink.LINKED
     source = await service_account_key(w)
+    assert await linked_to(w) == {source}
+
     assert await link(w, listing(w, cut=True)) is AuthenticatorLink.UNCHANGED
-    assert await linked_to(w) == {source}, "nor does it take the creator's own link"
+    assert await linked_to(w) == {source}
+    assert w.marker == [], "nobody was listed"
 
 
 async def a_cut_listing_that_names_the_creator_unlinks_them(w: LinkWorld) -> None:
@@ -325,12 +326,14 @@ async def a_listing_by_another_connector_does_not_count(w: LinkWorld) -> None:
     assert outcome is AuthenticatorLink.LINKED
 
 
-async def a_former_authenticators_link_goes_on_a_cut_listing(w: LinkWorld) -> None:
+async def a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(w: LinkWorld) -> None:
     assert await link(w) is AuthenticatorLink.LINKED
+    source = await service_account_key(w)
     await authenticate_again(w, "peer")
 
-    assert await link(w, listing(w, cut=True), authenticator="peer") is AuthenticatorLink.UNLINKED
+    assert await link(w, listing(w, cut=True), authenticator="peer") is AuthenticatorLink.LINKED
     assert await linked_to(w) == set(), "the creator's credentials no longer run the connector"
+    assert await linked_to(w, "peer") == {source}
     assert await link(w, listing(w, cut=True), authenticator="peer") is AuthenticatorLink.UNCHANGED
     assert w.marker == [], "nobody was listed"
 

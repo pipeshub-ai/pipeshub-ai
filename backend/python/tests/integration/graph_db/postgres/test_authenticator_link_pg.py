@@ -42,8 +42,8 @@ async def test_a_listed_creator_is_never_linked_even_after_the_listing_drops_the
     await cases.a_listed_creator_is_never_linked(world)
 
 
-async def test_a_cut_listing_makes_no_link_and_removes_none(world: cases.LinkWorld) -> None:
-    await cases.a_cut_listing_makes_no_link_and_removes_none(world)
+async def test_a_cut_listing_that_does_not_name_the_creator_links_them(world: cases.LinkWorld) -> None:
+    await cases.a_cut_listing_that_does_not_name_the_creator_links_them(world)
 
 
 async def test_a_cut_listing_that_names_the_creator_unlinks_them(world: cases.LinkWorld) -> None:
@@ -66,8 +66,8 @@ async def test_a_listing_by_another_connector_does_not_count(world: cases.LinkWo
     await cases.a_listing_by_another_connector_does_not_count(world)
 
 
-async def test_a_former_authenticators_link_goes_on_a_cut_listing(world: cases.LinkWorld) -> None:
-    await cases.a_former_authenticators_link_goes_on_a_cut_listing(world)
+async def test_a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(world: cases.LinkWorld) -> None:
+    await cases.a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(world)
 
 
 async def test_a_former_authenticators_link_to_another_connector_stays(world: cases.LinkWorld) -> None:
