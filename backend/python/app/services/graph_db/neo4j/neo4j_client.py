@@ -199,6 +199,11 @@ def _driver_seconds(
     return default
 
 
+# What the server's notifications are reported as. The driver's own ``summary_notifications`` is deprecated, so the GQL status of each notification is
+# read (the status objects carry only notifications beyond the one success or no-data status); the one the provider acts on keeps the code it had.
+_NOTICE_CODES = {"01N31": "Neo.ClientNotification.Schema.HintedIndexNotFound"}
+
+
 class Neo4jClient:
     """Async client wrapper for Neo4j driver"""
 
@@ -889,7 +894,7 @@ class Neo4jClient:
             rows = [dict(zip(keys, values)) for values in await result.values()]
         if notices is not None:
             summary = await result.consume()
-            notices.extend(str(getattr(n, "code", "") or "") for n in (summary.summary_notifications or []))
+            notices.extend(_NOTICE_CODES.get(s.gql_status, s.gql_status) for s in summary.gql_status_objects if s.is_notification)
         return rows
 
     async def _run_autocommit(
