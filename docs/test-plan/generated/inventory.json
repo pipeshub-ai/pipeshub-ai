@@ -1,14 +1,14 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2071,
- "claimedTestFiles": 4071,
- "claimedTests": 43859,
+ "harnessTestFiles": 2072,
+ "claimedTestFiles": 4074,
+ "claimedTests": 43908,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 38,
   "contract": 150,
-  "deployment": 61,
+  "deployment": 62,
   "e2e-browser": 100,
   "e2e-client": 1,
   "fault": 23,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3334
+  "unit": 3336
  },
  "components": [
   {
@@ -1534,7 +1534,7 @@
    "name": "Audit chain and config audit",
    "status": "built (journal audit chain; config.changed by CPD-1, proven per admin route on Mongo by QA-4)",
    "files": 28,
-   "tests": 168,
+   "tests": 169,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 5,
@@ -1547,7 +1547,7 @@
     "contract": 33,
     "gate-slow": 1,
     "integration": 28,
-    "unit": 104
+    "unit": 105
    },
    "markers": {
     "docker": 1,
@@ -1650,7 +1650,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/owd2-run-attribution.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 9
+     "tests": 10
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/seclg02-transcript-read-audit.test.ts",
@@ -17462,15 +17462,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 814,
-   "tests": 18181,
+   "files": 815,
+   "tests": 18223,
    "filesByLevel": {
     "contract": 6,
     "integration": 3,
     "integration-docker": 1,
     "live": 6,
     "replay": 1,
-    "unit": 797
+    "unit": 798
    },
    "testsByLevel": {
     "contract": 88,
@@ -17478,7 +17478,7 @@
     "integration-docker": 19,
     "live": 39,
     "replay": 7,
-    "unit": 18011
+    "unit": 18053
    },
    "markers": {
     "ai_agents": 6,
@@ -19932,7 +19932,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_converters.py",
      "level": "unit",
      "markers": [],
-     "tests": 64
+     "tests": 65
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_converters_tool_cache.py",
@@ -20094,7 +20094,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_langchain_transport.py",
      "level": "unit",
      "markers": [],
-     "tests": 111
+     "tests": 113
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_langchain_transport_accumulation.py",
@@ -22171,6 +22171,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_mcp_reads_outage.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 39
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_toolset_resolvers.py",
@@ -28091,11 +28097,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 129,
-   "tests": 542,
+   "files": 130,
+   "tests": 543,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 61,
+    "deployment": 62,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -28111,7 +28117,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 24,
-    "unit": 359
+    "unit": 360
    },
    "markers": {
     "docker": 2,
@@ -28726,6 +28732,12 @@
      "tests": 0
     },
     {
+     "path": "deployment/helm/tests/test_connector_cache.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
      "path": "deployment/helm/tests/test_etcd_tls_renewal.py",
      "level": "deployment",
      "markers": [],
@@ -28919,7 +28931,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 96
+     "tests": 97
     },
     {
      "path": "scripts/test_workflow_lint.py",
@@ -29167,15 +29179,15 @@
    "id": "KIT",
    "name": "Deterministic test kit",
    "status": "built",
-   "files": 46,
-   "tests": 321,
+   "files": 47,
+   "tests": 326,
    "filesByLevel": {
     "cohesion": 4,
     "gate-slow": 2,
     "integration": 3,
     "integration-docker": 1,
     "replay": 3,
-    "unit": 33
+    "unit": 34
    },
    "testsByLevel": {
     "cohesion": 24,
@@ -29183,7 +29195,7 @@
     "integration": 55,
     "integration-docker": 3,
     "replay": 10,
-    "unit": 225
+    "unit": 230
    },
    "markers": {
     "docker": 1,
@@ -29406,6 +29418,12 @@
      "level": "unit",
      "markers": [],
      "tests": 3
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/test_clock.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/harness_core/test_failpoints.py",
