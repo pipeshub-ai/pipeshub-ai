@@ -843,6 +843,7 @@ _CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # The CASE fixes the order, so a file organizer's list drops a deleted folder's
 # files on their batch mate before reading their parent or type.
 _TRASH_LIST_INDEXES = "record_connector_deleted_at and record_delete_batch"
+_CODE_LINK_GROUP_HINT = "USING INDEX rel:RECORD_LINK(recordGroupId)"
 _TRASH_ROOTS_HINT = "USING INDEX SEEK r:Record(connectorId, deletedAtTimestamp)"
 _TRASH_BATCH_HINT = "USING INDEX SEEK x:Record(deleteBatchId)"
 
@@ -4649,10 +4650,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         conditions, parameters = self._filter_conditions(filters, var="rel")
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
-        hint = f"USING INDEX rel:{relationship}(recordGroupId) " if relationship == "RECORD_LINK" and "recordGroupId" in filters else ""
-        rows = await self.client.execute_query(
-            f"MATCH ()-[rel:{relationship}]->() {hint}{where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation",
-            parameters=parameters, txn_id=transaction)
+        # The hint is refused where the index is still building (``_execute_hinted``); the unhinted statement is then run.
+        def statement(hint: str) -> str:
+            return f"MATCH ()-[rel:{relationship}]->() {hint}{where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+
+        if relationship == "RECORD_LINK" and "recordGroupId" in filters:
+            rows = await self._execute_hinted(
+                statement(_CODE_LINK_GROUP_HINT + " "), statement(""), parameters, transaction, index="code_link_group")
+        else:
+            rows = await self.client.execute_query(statement(""), parameters=parameters, txn_id=transaction)
         return int((rows[0].get("generation") if rows else 0) or 0)
 
     async def count_nodes_by_filters(
