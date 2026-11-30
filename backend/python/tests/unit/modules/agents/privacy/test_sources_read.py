@@ -4,6 +4,8 @@ citing it still carries the record."""
 
 from __future__ import annotations
 
+import copy
+
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
@@ -59,6 +61,18 @@ class TestSourcesRead:
         }
         assert sources_read_of_state({}) is None
         assert sources_read_of_state(None) is None
+
+    def test_reading_the_state_leaves_it_as_the_model_had_it(self) -> None:
+        # It only describes what was read: the tool state the model's next call is built from stays as it was.
+        state = {
+            "final_results": [_BLOCK, {"content": "text"}],
+            "virtual_record_id_to_result": {"v1": {"id": _PRIVATE}, "v2": None},
+            "tool_records": [_WEB, "bare"],
+            "known_record_ids": {"rec-d"},
+        }
+        before = copy.deepcopy(state)
+        sources_read_of_state(state)
+        assert state == before
 
 
 class TestTheAnswerCarriesIt:
