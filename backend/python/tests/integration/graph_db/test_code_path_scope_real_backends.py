@@ -252,3 +252,7 @@ async def test_both_scoped_lookups_seek_an_index_on_the_path(store) -> None:
 async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(store, how) -> None:
     g, strip = store
     await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(g, LOG, lambda org: strip(g, org), how)
+
+async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(store, monkeypatch) -> None:
+    g, strip = store
+    await world_of.marked_org_is_skipped(g, LOG, monkeypatch, lambda org: strip(g, org))

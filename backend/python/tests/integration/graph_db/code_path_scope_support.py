@@ -354,3 +354,30 @@ async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBP
         groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", list(world["groups"][1]), raise_on_error=True)}
     assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
     assert {groups[world["groups"][1][0]]["repoKey"], groups[code_group]["repoKey"]} == {"repo1", "code repository"}, groups
+
+
+async def marked_org_is_skipped(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
+    """An org already marked is not asked for on its own at the next start (no per-org read of its code files), and an unmarked org next to it is
+    filled and marked."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    (marked, unmarked), connector = (_uuid.uuid4().hex[:24] for _ in range(2)), f"conn-{_uuid.uuid4().hex[:6]}"
+    for org in (marked, unmarked):
+        with for_org(org, job="code-path-scope-test"):
+            await write_world(g, org, connector, 2)
+        await strip(org)
+    with for_org(marked, job="code-path-scope-test"):
+        await g.upsert_sync_point(migration.marker_key(marked), {"orgId": marked, "done": True}, CollectionNames.SYNC_POINTS.value)
+    real, asked = g.backfill_code_path_scope, []
+
+    async def counting(limit: int = 5000, *, org_id: str | None = None, cursor: Any = None) -> int:  # noqa: ANN401
+        asked.append(org_id)
+        return await real(limit=limit, org_id=org_id, cursor=cursor)
+    monkeypatch.setattr(g, "backfill_code_path_scope", counting)
+    await backfill(g, logger)
+    assert marked not in asked, asked
+    for org in (marked, unmarked):
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
