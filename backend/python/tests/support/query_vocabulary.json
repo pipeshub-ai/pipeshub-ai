@@ -51,6 +51,13 @@
   "": [
    "cypher_searchable_record('rec', 'completed')"
   ],
+  "_app_lock_cypher": [
+   "app_label",
+   "branches",
+   "i",
+   "label",
+   "org_label"
+  ],
   "_build_time_range_conditions": [
    "record_var"
   ],
@@ -66,6 +73,9 @@
   ],
   "_count_duplicate_sync_point_keys": [
    "label"
+  ],
+  "_cypher_code_file_scope": [
+   "v"
   ],
   "_cypher_hub_origin": [
    "v"
@@ -254,6 +264,9 @@
   "_get_taxonomy_entities_for_record_via_edge": [
    "record_label",
    "rel_type"
+  ],
+  "_get_user_by_user_id": [
+   "org_filter"
   ],
   "_get_virtual_ids_for_connector": [
    "carried",
@@ -639,6 +652,11 @@
    "to_label",
    "to_node_label"
   ],
+  "_run_under_app_lock": [
+   "columns",
+   "head",
+   "query"
+  ],
   "_stash_connector_delete_handles": [
    "label"
   ],
@@ -679,6 +697,11 @@
    "outgoing",
    "pattern"
   ],
+  "backfill_code_path_scope": [
+   "code_file",
+   "group",
+   "record"
+  ],
   "backfill_hierarchy": [
    "_cypher_kh_tree_refresh(rel, 'parent', 'child')",
    "int(batch_size)",
@@ -711,6 +734,7 @@
    "label"
   ],
   "batch_update_nodes": [
+   "_cypher_code_file_scope('n', label, neo4j_nodes)",
    "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
    "label"
   ],
@@ -732,6 +756,7 @@
    "rel_type"
   ],
   "batch_upsert_nodes": [
+   "_cypher_code_file_scope('n', label, neo4j_nodes)",
    "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
    "label"
   ],
@@ -804,6 +829,11 @@
   "claim_push_record": [
    "apps",
    "records"
+  ],
+  "code_path_scope_pending": [
+   "code_file",
+   "group",
+   "record"
   ],
   "compare_and_set_indexing_status": [
    "label",
@@ -961,6 +991,11 @@
    "collection_to_label(child_collection)",
    "collection_to_label(parent_collection)",
    "relationship"
+  ],
+  "external_memberships_kept": [
+   "app_label",
+   "collection_to_label(coll)",
+   "self._external_grant_exists_cypher('principal', 'app')"
   ],
   "filter_linked_record_ids": [
    "belongs",
@@ -1496,18 +1531,24 @@
   "hard_delete_agent": [
    "agent_label",
    "has_knowledge_rel",
+   "has_mcp_rel",
    "has_tool_rel",
    "has_toolset_rel",
    "knowledge_label",
+   "mcp_label",
+   "mcp_tool_rel",
    "tool_label",
    "toolset_label"
   ],
   "hard_delete_all_agents": [
    "agent_label",
    "has_knowledge_rel",
+   "has_mcp_rel",
    "has_tool_rel",
    "has_toolset_rel",
    "knowledge_label",
+   "mcp_label",
+   "mcp_tool_rel",
    "permission_rel",
    "tool_label",
    "toolset_label"
@@ -1584,6 +1625,14 @@
    "sort_direction",
    "sort_field"
   ],
+  "lock_external_app_memberships": [
+   "app_label",
+   "holder",
+   "match",
+   "perm",
+   "rel",
+   "target"
+  ],
   "migrate_person_to_user": [
    "app_rel",
    "crm_types",
@@ -1658,6 +1707,7 @@
   "reap_stale_external_app_relations": [
    "app_label",
    "app_rel",
+   "collection_to_label(CollectionNames.ORGS.value)",
    "grant_exists",
    "person_label"
   ],
@@ -1814,6 +1864,7 @@
    "run_with"
   ],
   "update_node": [
+   "_cypher_code_file_scope('n', label, [updates])",
    "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
    "label"
   ],
@@ -1832,6 +1883,7 @@
    "unset_clause"
   ],
   "update_node_if_match": [
+   "' AND '.join(conditions)",
    "_cypher_kh_node_state('n') if label in _KH_STATE_LABELS else ''",
    "label"
   ],
