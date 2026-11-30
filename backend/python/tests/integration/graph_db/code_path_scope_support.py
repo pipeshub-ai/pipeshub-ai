@@ -193,3 +193,36 @@ async def org_with_leftovers_does_not_block_another(g: IGraphDBProvider, logger:
         assert await migration.scope_ready(g, good)
     with for_org(stuck, job="code-path-scope-test"):
         assert not await migration.scope_ready(g, stuck)
+
+
+async def marked_org_is_skipped(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
+    """An org already marked is not scanned again at the next start, even with rows left unfilled, and an unmarked org next to it is
+    filled and marked. The marked org's rows are stripped after its marker is written, so a scan of it would show as filled rows."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    (marked, unmarked), connector = (_uuid.uuid4().hex[:24] for _ in range(2)), f"conn-{_uuid.uuid4().hex[:6]}"
+    worlds = {}
+    for org in (marked, unmarked):
+        with for_org(org, job="code-path-scope-test"):
+            worlds[org] = await write_world(g, org, connector, 2)
+        await strip(org)
+    with for_org(marked, job="code-path-scope-test"):
+        await g.upsert_sync_point(migration.marker_key(marked), {"orgId": marked, "done": True}, CollectionNames.SYNC_POINTS.value)
+    real, scanned = g.backfill_code_path_scope, []
+
+    async def counting(limit: int = 5000, *, org_id: str | None = None) -> int:
+        scanned.append(org_id)
+        return await real(limit=limit, org_id=org_id)
+    monkeypatch.setattr(g, "backfill_code_path_scope", counting)
+    await backfill(g, logger)
+    assert marked not in scanned and unmarked in scanned, scanned
+    with for_org(marked, job="code-path-scope-test"):
+        assert await migration.scope_ready(g, marked)
+        files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", worlds[marked]["records"], raise_on_error=True)
+    assert files and all(f.get("connectorId") is None for f in files), files
+    with for_org(unmarked, job="code-path-scope-test"):
+        assert await migration.scope_ready(g, unmarked)
+        files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", worlds[unmarked]["records"], raise_on_error=True)
+    assert files and all(f.get("connectorId") == connector for f in files), files
