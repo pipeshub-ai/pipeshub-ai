@@ -141,3 +141,18 @@ def test_the_lock_is_reentrant_within_a_process(repo):
     with repo._lock:
         with repo._lock:
             assert repo.meta().get("name") == "x"
+
+
+def test_the_janitor_keeps_a_published_generation_while_a_build_holds_the_build_lock(repo):
+    # A build renames its generation into place and switches `current` to it a moment later; in between it is not current and no sync reads it.
+    put(repo, **{"a.py": "a = 1\n"})
+    repo.commit()
+    published = repo.generations / "g000099"
+    published.mkdir()
+    fd = repo._take_build_lock()
+    assert fd is not None
+    try:
+        assert repo.janitor()["generations"] == 0 and published.exists()
+    finally:
+        os.close(fd)
+    assert repo.janitor()["generations"] >= 1 and not published.exists()

@@ -129,10 +129,11 @@ async def test_a_deleted_file_loses_its_record_and_a_rename_leaves_nothing_under
     assert "old/name.py" in env.graph.deleted and "old" in env.graph.deleted
 
 
-async def test_a_gitignore_that_was_pushed_is_honoured_at_index_time(env):
+async def test_a_gitignore_that_was_pushed_does_not_leave_out_what_the_client_sent(env):
+    # The client sends what git tracks (git keeps tracking a file a pattern matches), and the push and the commit counted it: the sync gives it a record too.
     push(env.repo, **{".gitignore": "secrets/\n*.local\n", "secrets/key.py": "K = 1\n", "a.local": "x\n", "app.py": "a = 1\n"})
     await env.c.run_sync()
-    assert sorted(env.graph.records) == [".gitignore", "app.py"]
+    assert sorted(env.graph.records) == [".gitignore", "a.local", "app.py", "secrets", "secrets/key.py"]
 
 
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
@@ -595,3 +596,73 @@ async def test_the_walk_skips_what_a_shared_inode_would_leave_with_too_many_link
     push(env.repo, **{f"d{i}/OWNERS": "someone\n" for i in range(20)})
     await env.c.run_sync()
     assert sum(1 for i in range(20) if f"d{i}/OWNERS" in env.graph.records) < 20
+
+async def test_a_tracked_file_that_the_mirrors_own_gitignore_matches_still_gets_a_record(env):
+    # The client applied .gitignore before it pushed: a file it sent is one git tracks, whatever a pattern says (git keeps tracking it).
+    push(env.repo, **{".gitignore": "build/\n*.tmp\n", "build/tool.py": "def f():\n    return 1\n", "keep.tmp": "x = 1\n", "app.py": "A = 1\n"})
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert type(recs.get("build/tool.py")).__name__ == "CodeFileRecord"
+    assert "keep.tmp" in recs
+
+
+async def test_a_repository_synced_under_an_older_selection_rule_is_decided_again_instead_of_keeping_its_cached_rows(env):
+    import json
+
+    push(env.repo, **{"bin/run.py": "def run():\n    return 1\n", "page.xml": "<a/>\n"})
+    await env.c.run_sync()
+    # Make the state an older rule left: both rows cached as "left out" (empty hash), no records, and the root as that version recorded it.
+    doc = env.c.record_sync_point.doc
+    rows = [[r[0], r[1], r[2], ""] for r in json.loads(doc["files"])]
+    doc["files"] = json.dumps(rows)
+    doc["root"] = env.c._repo_dir
+    env.graph.records.pop("bin/run.py", None)
+    env.graph.records.pop("page.xml", None)
+    await env.c.run_sync()
+    assert type(env.graph.records.get("bin/run.py")).__name__ == "CodeFileRecord"
+    assert "page.xml" in env.graph.records
+
+
+async def test_an_unchanged_repository_is_not_read_again_by_the_next_sync(env):
+    push(env.repo, **{"app.py": "A = 1\n"})
+    await env.c.run_sync()
+    root_before = env.c.record_sync_point.doc["root"]
+    with patch.object(env.c, "_inspect", side_effect=AssertionError("re-read an unchanged file")):
+        await env.c.run_sync()
+    assert env.c.record_sync_point.doc["root"] == root_before
+
+
+async def test_a_minified_body_under_dist_is_left_out_but_a_long_line_elsewhere_and_short_dist_source_are_kept(env):
+    one_line = "var a=1;" * 2000  # over 8 KB, one line, no generator marker
+    push(env.repo, **{"dist/app.js": one_line, "src/data.js": one_line, "dist/tool.js": "const a = 1;\nmodule.exports = a;\n", "build/config/gen.py": "A = 1\n"})
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert type(recs.get("dist/app.js")).__name__ != "CodeFileRecord"
+    assert type(recs["dist/tool.js"]).__name__ == "CodeFileRecord" and type(recs["build/config/gen.py"]).__name__ == "CodeFileRecord"
+    assert type(recs["src/data.js"]).__name__ == "CodeFileRecord"
+
+
+def test_a_head_read_that_failed_does_not_make_an_admitted_file_generated():
+    from app.connectors.sources.local_repo import code_rule
+
+    for rel in ("dist/tool.js", "build/config/gen.py", "src/app.py"):
+        assert code_rule.decide(rel, lambda: None)[0] is True, rel  # the file is kept; the read fails visibly later
+    assert code_rule.decide("gen/x.py", lambda: None)[0] is False  # a look-alike name that cannot be read stays out
+
+
+async def test_a_file_whose_head_cannot_be_read_keeps_its_stored_state_and_is_classified_again_at_the_next_sync(env):
+    # The file is read whole by the sync (its hash) but not at its head, once: a transient open error. It is not "generated", and it is not
+    # recorded as done either: the record it had stays, and the next sync decides it with a head that reads.
+    push(env.repo, **{"dist/app.js": "var a = 1;\n", "keep.py": "k = 1\n"})
+    await env.c.run_sync()
+    assert {"dist/app.js", "keep.py"} <= set(env.graph.records)
+    push(env.repo, **{"dist/app.js": "var a = 2;\n"})
+    real_head, fail = env.c._head, [True]
+    env.c._head = lambda entry: None if fail[0] and entry.rel == "dist/app.js" else real_head(entry)
+    env.graph.new_calls.clear()
+    await env.c.run_sync()
+    assert "dist/app.js" in env.graph.records, "the record it had is not deleted by a read that failed"
+    assert env.graph.new_calls == [], "nothing was written on a classification that could not be made"
+    fail[0] = False
+    await env.c.run_sync()
+    assert env.graph.new_calls == [["dist/app.js"]], "the next sync classifies it again, though the file did not change"

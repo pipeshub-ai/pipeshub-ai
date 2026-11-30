@@ -26,7 +26,6 @@ def e(p, t):
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
-    store._e1_checked.clear()
     r = store.Repo("org1", "user1", KEY, base=tmp_path)
     r.save_meta(name="x")
     return r
@@ -114,7 +113,6 @@ def test_an_older_writers_figure_is_replaced_by_the_recount_after_a_rollback(rep
     prior = old.Repo("org1", "user1", KEY, base=tmp_path)
     prior.store([{"path": "c.py", "sha256": sha("c\n"), "content": "c\n"}, {"path": "d.py", "sha256": sha("c\n"), "content": "c\n"}])
     prior.commit()
-    store._e1_checked.clear()
     again = store.Repo("org1", "user1", KEY, base=tmp_path)
     again.manifest()
     assert held(again) == 2 * 4096
@@ -134,7 +132,6 @@ def test_a_rollback_to_the_release_just_before_the_counts_is_noticed_and_the_cou
         p.store([{"path": "c.py", "sha256": sha("C\n"), "content": "C\n"}, {"path": "d.py", "sha256": sha("C\n"), "content": "C\n"}])
     if what in ("removal", "both"):
         p.diff([], False, ["x.py"])
-    store._e1_checked.clear()
     again = store.Repo("org1", "user1", KEY, base=tmp_path)
     again.manifest()
     assert held(again) >= 0  # equal to the recount (held() asserts it)
@@ -253,7 +250,6 @@ def test_a_database_of_a_newer_release_is_not_written_by_the_counts_detector(rep
         ManifestDB.set_meta(conn, "schema_version", 99)
         ManifestDB.set_meta(conn, "change_seq", 50)  # beyond refs_seq: the detector would recount and write
         ManifestDB.set_meta(conn, "physical_bytes", 12345)
-    store._e1_checked.clear()
     with pytest.raises(store.StoreError):
         store.Repo("org1", "user1", KEY, base=tmp_path).manifest()
     from app.connectors.sources.local_repo.manifest_db import ManifestDB as DB

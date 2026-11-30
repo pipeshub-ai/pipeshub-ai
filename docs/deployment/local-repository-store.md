@@ -20,7 +20,9 @@ Size the volume for the repositories you expect: about one copy of each reposito
 | `PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS` | How long a request waits for a repository another process is changing before it answers 503 `repository_busy` (default 60). |
 | `PIPESHUB_LOCAL_REPO_CALL_BUDGET_SECONDS` | Time a resumable manifest page may work before it returns what it has judged (default 60). |
 | `PIPESHUB_LOCAL_REPO_COMMIT_WAIT_SECONDS` | How long a commit call waits for its build before answering 202 (default 15). |
-| `PIPESHUB_LOCAL_REPO_MAX_FILES`, `_MAX_FILE_BYTES`, `_MAX_TOTAL_BYTES`, `_MAX_USER_BYTES`, `_MAX_REPOS_PER_USER` | Operator limits. Unset, there is no fixed cap on files or bytes: the volume's budget decides. |
+| `PIPESHUB_LOCAL_REPO_MAX_FILES`, `_MAX_FILE_BYTES`, `_MAX_TOTAL_BYTES`, `_MAX_USER_BYTES`, `_MAX_REPOS_PER_USER` | Operator limits. Unset, there is no fixed cap on the number of files. The byte quotas default to a share of the capacity of the volume the store sits on, read once when the service starts to use the store: one user's repositories together may take a quarter of it (`_MAX_USER_BYTES`), and one repository a tenth of it (`_MAX_TOTAL_BYTES`). That way one token cannot fill the volume; set the variables to raise them. |
+
+The store must be on a local file system (a Docker volume, a local disk, or a PersistentVolumeClaim attached to one pod). SQLite's write-ahead log keeps its index in shared memory, so a network file system shared by several pods (NFS, a ReadWriteMany volume) can corrupt a repository's database.
 
 The service runs one connectors worker. A second process on the same volume (a rolling restart, say) waits for a repository's file lock and is refused cleanly with `repository_busy` after the wait; it never writes at the same time as the first.
 

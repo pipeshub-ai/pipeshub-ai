@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 from aiohttp.test_utils import TestServer
 
+from harness_core.deadline import DependencyTimeout
 from harness_core.engines.controller import modes_for_floor
 from harness_core.sandbox.auth import StaticBearerAuth
 from harness_core.sandbox.errors import BrokerUnavailable
@@ -32,15 +33,15 @@ BOTH = frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR})
 
 
 class CountingBroker(FakeSandboxBroker):
-    def __init__(self, *, clock: ManualClock, modes: frozenset[RuntimeMode], answers: bool = True) -> None:
+    def __init__(self, *, clock: ManualClock, modes: frozenset[RuntimeMode], fails: Exception | None = None) -> None:
         super().__init__(clock=clock, modes=modes)
         self.health_calls = 0
-        self._answers = answers
+        self._fails = fails
 
     async def health(self) -> BrokerHealth:
         self.health_calls += 1
-        if not self._answers:
-            raise BrokerUnavailable("broker unreachable: ClientConnectorError")
+        if self._fails is not None:
+            raise self._fails
         return await super().health()
 
 
@@ -84,7 +85,15 @@ async def test_modes3_modes_short_of_the_floor_ask_once_and_return_the_answer() 
     assert broker.health_calls == 1
 
 
-async def test_modes4_a_broker_that_does_not_answer_leaves_the_modes_it_gave() -> None:
-    broker = CountingBroker(clock=ManualClock(), modes=HARDENED, answers=False)
-    assert await modes_for_floor(broker, RuntimeMode.GVISOR) == HARDENED
+@pytest.mark.parametrize(
+    "failure",
+    [BrokerUnavailable("broker unreachable: ClientConnectorError"), DependencyTimeout("sandbox_broker", 5)],
+    ids=["unavailable", "timeout"],
+)
+async def test_modes4_a_refresh_that_fails_is_raised_not_read_as_a_missing_runtime(failure: Exception) -> None:
+    """The old modes lack the floor, so answering with them would report a missing runtime for a broker that did not
+    answer (or a tool call's deadline that ran out)."""
+    broker = CountingBroker(clock=ManualClock(), modes=HARDENED, fails=failure)
+    with pytest.raises(type(failure)):
+        _ = await modes_for_floor(broker, RuntimeMode.GVISOR)
     assert broker.health_calls == 1

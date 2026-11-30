@@ -35,9 +35,10 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import budget, code_rule
 from app.connectors.sources.local_repo.manifest_db import COMMITTED, MISSING, SCHEMA_VERSION, STAGED, ManifestDB
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +62,11 @@ DEFAULT_LIMITS = {
     "maxBatchBytes": 4 * 1024 * 1024,
     "maxManifestEntries": MAX_BODY_BYTES // ENTRY_BYTES,  # what a body can hold at the least an entry; the body limit is what binds
     "maxReposPerUser": 20,
-    "maxUserBytes": UNLIMITED,  # all of one user's repositories together: the quota an operator sets; the budget is what the volume can take
-    "maxTotalBytes": UNLIMITED,  # what one repository may hold in all
+    "maxUserBytes": UNLIMITED,  # placeholders: the byte quotas default to a share of the volume's capacity (``limits``), so one token cannot fill it
+    "maxTotalBytes": UNLIMITED,
 }
+USER_SHARE = 4  # one user's repositories together may take a quarter of the volume's capacity unless an operator sets a quota
+REPO_SHARE = 10  # and one repository a tenth of it
 
 # What an older release reads as ``state_unreadable`` (valid JSON, not an object): it refuses to commit instead of publishing an empty tree.
 _FICLONE = 0x40049409  # linux/fs.h
@@ -203,8 +206,29 @@ def read_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
+_derived: dict[str, tuple[int, int]] = {}
+
+
+def _derived_quotas() -> tuple[int, int]:
+    """The default per-user and per-repository byte quotas: a share of the capacity of the volume the store sits on, taken once per process for a
+    store (at its first use), so a figure does not move while a push runs. Where the capacity cannot be read there is no derived cap."""
+    base = store_base()
+    key = str(base)
+    if key not in _derived:
+        probe = base
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        try:
+            total = budget.statvfs(probe)[2]
+        except OSError:
+            total = 0
+        _derived[key] = (total // USER_SHARE, total // REPO_SHARE) if total > 0 else (UNLIMITED, UNLIMITED)
+    return _derived[key]
+
+
 def limits() -> dict[str, int]:
     out = dict(DEFAULT_LIMITS)
+    out["maxUserBytes"], out["maxTotalBytes"] = _derived_quotas()
     for name, env in (("maxFiles", "PIPESHUB_LOCAL_REPO_MAX_FILES"), ("maxFileBytes", "PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES"),
                       ("maxTotalBytes", "PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES"), ("maxReposPerUser", "PIPESHUB_LOCAL_REPO_MAX_REPOS_PER_USER"),
                       ("maxUserBytes", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES")):
@@ -381,7 +405,6 @@ class _Reservation:
 # What a commit decides, kept in the database (not in repo.json) from the versioned-rows release on, and the meta key each is stored under.
 COMMIT_FIELDS = {"generation": "c_generation", "committedAt": "c_committed_at", "codeChangedAt": "c_code_changed_at",
                  "pendingCodeChange": "c_pending_code_change"}
-_e1_checked: set[str] = set()  # repositories whose database this process has already adopted or checked for an earlier writer
 
 
 class _Build:
@@ -391,6 +414,9 @@ class _Build:
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.thread: threading.Thread | None = None
+        self.guard = threading.Lock()
+        self.finished = False  # the build has published (or failed): a callback added now would never be called
+        self.on_published: list[Callable[[], None]] = []
 
 
 _builds: dict[str, _Build] = {}
@@ -447,13 +473,12 @@ class Repo:
                 if not create:
                     return None
                 self.dir.mkdir(parents=True, exist_ok=True)
-            if db.exists() and str(self.dir) not in _e1_checked:
-                self._open_versioned(db)
-                _e1_checked.add(str(self.dir))
+            if db.exists():
+                self._open_versioned(db)  # every call: an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
 
     def _open_versioned(self, db: ManifestDB) -> None:
-        """First open of a repository's database by this process: adopt it (a database the earlier release made), or check that no earlier release
+        """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
         wrote to it since, and re-derive what it left if one did.
 
         An earlier writer is noticed from everything its writes change: ``change_seq`` beyond ``e1_seq`` (its uploads, removals, import), a
@@ -882,12 +907,13 @@ class Repo:
             run.thread.start()
             return run
 
-    def request_commit(self) -> dict[str, Any]:
+    def request_commit(self, on_published: Callable[[], None] | None = None) -> dict[str, Any]:
         """Ask for what is staged to be published, and return at once with the epoch to wait for.
 
         A commit gets the next epoch when rows changed since the build that is running took its snapshot (``change_seq`` beyond the snapshot's),
         else it joins the build that is running; on an idle repository it always asks for a new generation. The build runs in the background
-        (``_run_builds``) and is resumable: its state is in the database."""
+        (``_run_builds``) and is resumable: its state is in the database. ``on_published`` is called, from the build's thread, when that build has
+        published what it was asked for (a caller that waited and saw it published has nothing to wait for; one that did not is told then)."""
         with self._lock:
             db = self._db(create=True)
             self._ensure_generation()
@@ -899,7 +925,11 @@ class Repo:
                 if ManifestDB.get_meta(conn, "commit_state") in (None, "idle", "failed"):
                     ManifestDB.set_meta(conn, "commit_state", "queued")
                     ManifestDB.set_meta(conn, "commit_reason", "")
-        self._start_build()
+        run = self._start_build()
+        if on_published is not None:
+            with run.guard:
+                if not run.finished:
+                    run.on_published.append(on_published)
         return self.commit_status()
 
     def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
@@ -977,13 +1007,22 @@ class Repo:
                         raise
         except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
-            logger.error("local repo: commit of %s failed: %s", self.dir, exc, exc_info=True)
+            log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
             with db.tx() as conn:
                 ManifestDB.set_meta(conn, "commit_state", "failed")
                 ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
         finally:
             os.close(lock_fd)
+            with run.guard:
+                run.finished = True
+                callbacks, run.on_published = run.on_published, []
             run.done.set()
+            if run.error is None:
+                for callback in callbacks:
+                    try:
+                        callback()
+                    except Exception:  # noqa: BLE001 - a callback must not end the build thread
+                        logger.warning("local repo: a commit callback failed", exc_info=True)
 
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
         with db.tx() as conn:
@@ -1199,8 +1238,13 @@ class Repo:
         generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
         from the database (``commit_status``)."""
         out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
-        if self._db() is None or self._commit_pending():
-            return out  # a commit is waiting for its build: the janitor leaves the repository to it and comes back
+        if self._db() is None:
+            return out
+        if self._commit_pending():
+            # A commit is waiting for its build, which the janitor leaves alone and comes back to. A build that died with its process is started
+            # again here (a restart is when the janitor runs), not left until some client reads the status.
+            self.commit_status()
+            return out
         with self._lock:
             fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
             try:
@@ -1209,7 +1253,7 @@ class Repo:
                         shutil.rmtree(stale, ignore_errors=True)
                         out["builds"] += 1
                 current = self.current_tree()
-                if current is not None:
+                if current is not None and fd is not None:  # a running build may have published a generation and not yet switched to it: not ours to retire
                     before = {p.name for p in self.generations.iterdir()}
                     self._retire_old_generations(current.name)
                     out["generations"] = len(before - {p.name for p in self.generations.iterdir()})
@@ -1364,16 +1408,21 @@ class Repo:
     def snapshot_entries(self, g: int, page: int = 1000) -> Iterator[tuple[str, str, int, int]]:
         """Generation ``g`` as ``(path, sha, size, mtime_ns)``, in path order, in pages that are each a short read, so the WAL can checkpoint while a
         long sync reads. Two rows for one path stop it (``StoreError('snapshot_duplicate')``): the caller must not delete anything on that."""
-        db = self._db()
         after = ""
-        while db is not None:
+        while (db := self._db()) is not None:  # each page re-checks for an earlier writer: one that wrote since the last page moves the horizon
             with db.read() as conn:
-                if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
-                    raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
+                # The horizon and the page are read in one transaction: a collection that lands between two autocommit statements would leave the
+                # page without rows that were live at ``g`` and not raise.
+                conn.execute("BEGIN")
                 try:
-                    rows = ManifestDB.snapshot_page(conn, g, after, page)
-                except ValueError as exc:
-                    raise StoreError("snapshot_duplicate") from exc
+                    if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                        raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
+                    try:
+                        rows = ManifestDB.snapshot_page(conn, g, after, page)
+                    except ValueError as exc:
+                        raise StoreError("snapshot_duplicate") from exc
+                finally:
+                    conn.execute("ROLLBACK")
             if not rows:
                 return
             yield from rows
@@ -1733,7 +1782,19 @@ class Repo:
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
                         continue
-                    for i in range(1, len(path.split("/"))):  # a file where a directory is now needed goes away
+                    sha = hashlib.sha256(data).hexdigest()
+                    try:
+                        blocks = self._put_object(sha, data, written)
+                    except StoreError as exc:
+                        rejected.append({"path": path, "reason": exc.reason})
+                        continue
+                    except OSError as exc:
+                        if exc.errno != errno.ENOSPC:
+                            raise
+                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
+                        continue
+                    # A file where a directory is now needed goes away, but only now that the new file is stored: a refused upload removes nothing.
+                    for i in range(1, len(path.split("/"))):
                         anc = "/".join(path.split("/")[:i])
                         gone = ManifestDB.row(conn, anc)
                         if gone is not None:

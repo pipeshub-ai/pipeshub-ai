@@ -33,7 +33,6 @@ def e(path, text):
 @pytest.fixture
 def base(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
-    store._e1_checked.clear()
     return tmp_path
 
 
@@ -111,7 +110,6 @@ def test_a_kill_inside_the_rederivation_leaves_it_to_be_done_again(base):
     assert rc == -signal.SIGKILL
     # the database still shows the earlier writer, and the next open re-derives in full
     again = store.Repo("org1", "user1", KEY, base=base)
-    store._e1_checked.clear()
     assert set(again.manifest()) == {"a.py", "b.py", "c.py"}
     with again._db().read() as conn:
         assert ManifestDB.get_meta(conn, "full_sync_reason") == "earlier_writer"

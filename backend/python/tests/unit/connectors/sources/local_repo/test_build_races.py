@@ -314,3 +314,64 @@ def test_the_janitor_leaves_a_repository_whose_commit_is_waiting_for_its_build(r
     assert repo.janitor() == {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}  # it did not take the build lock or the repository lock
     release.set()
     assert repo.wait_commit(status["epoch"], 120)
+
+
+def test_a_refused_file_below_a_file_leaves_that_file_in_place(repo, monkeypatch):
+    # `a` is a file; `a/b` needs it to be a directory. When `a/b` is refused, nothing was stored for it, so `a` stays.
+    repo.store([e("a", "x = 1\n"), e("keep.py", "k = 1\n")])
+    real = store.Repo._put_object
+
+    def full(self, sha_, data, written):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store.Repo, "_put_object", full)
+    stored, rejected = repo.store([e("a/b", "y = 2\n")])
+    assert stored == [] and rejected == [{"path": "a/b", "reason": "insufficient_space"}]
+    monkeypatch.setattr(store.Repo, "_put_object", real)
+    with repo._db().read() as conn:
+        assert store.ManifestDB.row(conn, "a") is not None
+        assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (2, 12)
+
+
+def test_a_stored_file_below_a_file_replaces_that_file(repo):
+    repo.store([e("a", "x = 1\n")])
+    stored, rejected = repo.store([e("a/b", "y = 2\n")])
+    assert stored == ["a/b"] and rejected == []
+    with repo._db().read() as conn:
+        assert store.ManifestDB.row(conn, "a") is None
+        assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (1, 6)
+
+
+def test_a_build_that_publishes_after_the_request_returned_calls_back_from_its_thread(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    repo.save_meta(name="r")
+    repo.store([e("a.py", "1\n")])
+    inside, release, called = threading.Event(), threading.Event(), threading.Event()
+    real = store.Repo._build_generation
+
+    def slow(self, db, progress=None):
+        inside.set()
+        assert release.wait(30)
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", slow)
+    status = repo.request_commit(called.set)
+    assert status["committedEpoch"] == 0 and inside.wait(10) and not called.is_set()  # the caller has its answer; the build is still running
+    release.set()
+    assert called.wait(30) and repo.commit_status()["committedEpoch"] >= 1  # told when the build has published, not before
+
+
+def test_a_failed_build_does_not_call_back(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org1", "user1", "repo-key-0002", base=tmp_path)
+    repo.save_meta(name="r")
+    repo.store([e("a.py", "1\n")])
+    calls = []
+    monkeypatch.setattr(store.Repo, "_build_generation", lambda self, db, progress=None: (_ for _ in ()).throw(store.StoreError("boom")))
+    repo.request_commit(lambda: calls.append(1))
+    with pytest.raises(store.StoreError):
+        repo.wait_commit(1, 30)
+    assert calls == []

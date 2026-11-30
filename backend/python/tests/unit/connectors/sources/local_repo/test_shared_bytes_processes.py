@@ -42,7 +42,6 @@ def refs_exact(repo):
 
 def _writer(base, seed, n):
     os.environ[store.BASE_ENV] = base
-    store._e1_checked.clear()
     r = store.Repo("org1", "user1", KEY, base=pathlib.Path(base))
     rng = random.Random(seed)
     shared = ["shared content\n" * 500, "other shared\n" * 300]
@@ -73,7 +72,6 @@ def _writer(base, seed, n):
 def test_three_processes_sharing_bytes_with_collection_racing(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     print("seed", SEED)
-    store._e1_checked.clear()
     r = store.Repo("org1", "user1", KEY, base=tmp_path)
     r.save_meta(name="x")
     r.store([e("seed.py", "shared content\n" * 500)])
@@ -84,7 +82,6 @@ def test_three_processes_sharing_bytes_with_collection_racing(tmp_path, monkeypa
     for p in procs:
         p.join(240)
         assert p.exitcode == 0, p.exitcode
-    store._e1_checked.clear()
     r = store.Repo("org1", "user1", KEY, base=tmp_path)
     r.commit()
     r.janitor()

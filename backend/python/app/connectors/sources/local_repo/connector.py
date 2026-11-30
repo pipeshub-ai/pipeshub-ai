@@ -23,8 +23,7 @@ from app.connectors.core.registry.connector_builder import (
     SyncStrategy,
 )
 from app.connectors.sources.local_folder import scan
-from app.connectors.sources.local_folder.connector import FolderConnector, _cfg
-from app.connectors.sources.local_folder.connector import _ext_allowed
+from app.connectors.sources.local_folder.connector import FolderConnector, HeadUnreadable, _cfg, _ext_allowed
 from app.connectors.sources.local_repo import code_rule, snapshot_walk, store
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
@@ -224,6 +223,9 @@ class LocalRepoConnector(FolderConnector):
 
     async def _load_config(self) -> None:
         await super()._load_config()
+        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
+        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
+        self.use_gitignore = False
         if getattr(self, "_syncing", False) and self._reads_snapshots() and getattr(self, "_lease", None) is None:
             await self._take_lease()  # once per sync, after the repository's key is known and before anything is read
 
@@ -254,11 +256,24 @@ class LocalRepoConnector(FolderConnector):
 
     def _root_identity(self) -> str:
         # The repository, not the generation: every commit is a new generation, and a changed identity would re-index every file.
-        return self._repo_dir
+        # The selection version is part of it: a change to what becomes a record (code_rule.SELECTION_VERSION) resets the manifest once, so rows
+        # cached as "left out" or with the old mime are decided again; without it a file the new rule keeps would stay out of an existing repository.
+        return f"{self._repo_dir}#selection{code_rule.SELECTION_VERSION}"
 
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """The shared rule (``code_rule.decide``) on the file as the sync reads it; a refusal is remembered with its reason."""
-        ok, role, why = code_rule.decide(entry.rel, lambda: self._head(entry))
+        unread: list[bool] = []
+
+        def head() -> bytes | None:
+            data = self._head(entry)
+            if data is None:
+                unread.append(True)
+            return data
+
+        ok, role, why = code_rule.decide(entry.rel, head)
+        if unread and ok:
+            # Kept only because the read failed (a look-alike name that cannot be read stays out): not a decision to record, so the sync keeps what it had.
+            raise HeadUnreadable(f"{entry.rel}: its head could not be read")
         self._excluded.pop(entry.rel, None)
         if why:
             self._excluded[entry.rel] = why

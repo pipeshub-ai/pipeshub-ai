@@ -139,3 +139,13 @@ def test_the_build_reports_progress(repo, monkeypatch):
     status = repo.request_commit()
     assert repo.wait_commit(status["epoch"], 60)
     assert seen and max(seen) >= 29
+
+
+def test_the_janitor_starts_a_build_a_restart_cut_off_instead_of_leaving_the_commit_unpublished(repo):
+    put(repo, **{"a.py": "a = 1\n"})
+    with repo._db().tx() as conn:  # a process died mid-build: the commit is requested, nothing builds it, no lock is held
+        manifest_db.ManifestDB.set_meta(conn, "commit_epoch", 1)
+        manifest_db.ManifestDB.set_meta(conn, "commit_state", "building")
+    repo.janitor()  # no client reads the status: the janitor of a restarted process is the only one to notice
+    assert repo.wait_commit(1, 60)
+    assert (repo.current_tree() / "a.py").read_text() == "a = 1\n"
