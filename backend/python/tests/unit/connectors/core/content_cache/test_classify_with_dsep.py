@@ -105,7 +105,7 @@ def test_a_row_the_processor_cannot_answer_from_the_row_alone_is_held(index: Rep
 
         got = decisions(ix2, [KeptEntry(b"a.py", A, 0o100644), KeptEntry(b"b.py", A, 0o100644)],
                         [replace(same, undecidable=True), replace(stored(b"b.py", A, S.COMPLETED.value), undecidable=True)])
-        assert set(got.values()) == {Decision.HOLD}
+        assert got == {b"a.py": Decision.HOLD, b"b.py": Decision.HOLD}
     finally:
         ix2.close()
 

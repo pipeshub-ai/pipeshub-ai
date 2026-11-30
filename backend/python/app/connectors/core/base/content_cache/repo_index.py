@@ -290,5 +290,9 @@ def _decide(kept: KeptEntry, stored: StoredRow | None, *, publishes: bool) -> De
             # a file the connector deleted and the source has again: saving restores it, with no event for a manual-only file,
             # so there is no content to wait for. (A file the user deleted stays in the trash: its save leaves it there.)
             return Decision.PERSIST_NOW
+        if stored.sha != kept.sha and not stored.trashed:
+            # the content changed and nothing is published (automatic indexing is off): there is no content to wait for, but the
+            # stored revision must follow the source or it stays stale for ever
+            return Decision.PERSIST_NOW
         return Decision.SKIP_UNCHANGED
     return Decision.HOLD

@@ -40,9 +40,13 @@ def tree(n: int, prefix: str = "f") -> dict[str, bytes]:
 @pytest.fixture
 async def rig(tmp_path: Path) -> AsyncIterator[SyncRig]:
     r = await make_rig(tmp_path, {1: tree(150)})
-    yield r
-    await r.close()
-    await r.host.stop()
+    try:
+        yield r
+    finally:
+        try:
+            await r.close()
+        finally:
+            await r.host.stop()  # the host stops whatever happened to the rig's own cleanup
 
 
 # -- TG-4 ------------------------------------------------------------------------------------------------------------------
@@ -563,7 +567,7 @@ async def test_a_dead_host_on_a_never_listed_huge_repository_costs_minutes_once_
     failure = git_cli.GitFailure("stalled", "first_byte")
     assert g._dead_on_first_listing(huge, failure), "the first kill of a never-listed repository marks it"
     skipped = [g._skipped_as_dead(huge) for _ in range(4)]
-    assert skipped == [True, False, False, False] or skipped[0] is True, skipped
+    assert skipped == [True, False, False, False], "after the first kill exactly one sync is skipped, then git is eligible again"
     # the spacing doubles: after the second kill three syncs are skipped, after the third seven
     for kills, expected in ((2, 3), (3, 7)):
         g._dead[huge][0] = 0
@@ -915,3 +919,39 @@ async def test_a_rest_incremental_delta_never_creates_a_name_with_no_stored_form
     )
     assert set(adds) == {"ok.py"} and set(modifies) == {"m.py"}
     assert renames == [("o2.py", "n2.py", "f" * 40)] and "old.py" in deletes
+
+
+async def test_the_prune_passes_already_trashed_ids_and_checks_stop_before_each_batch(rig: SyncRig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Review threads: a record already in the trash that the cascade cannot find is not a prune failure (the REST prune says so
+    too), and a stop that arrives between two batches submits no further delete."""
+    from app.connectors.core.base.content_cache.repo_index import RepoIndex
+    from app.connectors.core.base.content_cache.types import StoredRow
+
+    repos, _ = rig.repos()
+    g = repos.git
+    monkeypatch.setattr(git_sync, "PRUNE_BATCH", 2)
+    index = RepoIndex(tmp_path / "scratch" / "i.sqlite")
+    index.add_stored([
+        StoredRow(f"r{i}", f"gone{i}".encode(), "1" * 40, "COMPLETED", False, i == 0, "CONNECTOR", "CONNECTOR", "1" * 40, None, f"gone{i}")
+        for i in range(5)
+    ])
+    index.mark_complete()
+    calls: list[tuple[list[str], set[str]]] = []
+
+    async def cascade(repo: object, ids: list[str], trashed: set[str]) -> bool:
+        calls.append((ids, trashed))
+        return True
+
+    repos._cascade_delete = cascade  # type: ignore[method-assign]
+    stops = {"n": 0}
+
+    async def gate() -> None:
+        stops["n"] += 1
+        if stops["n"] == 2:
+            raise git_sync.FetchStopped(git_sync.StopReason.EVENT)
+
+    with pytest.raises(git_sync.FetchStopped):
+        await g._prune(rig.source.repo(), index, kept=1, folders=set(), stored_folders={}, gate=gate)
+    assert len(calls) == 1, "a delete was submitted after the stop"
+    assert calls[0][1] == {"r0"}, "the trashed record was not passed as already trashed"
+    index.close()

@@ -177,6 +177,8 @@ class Sweeper:
 
     def _sweep_listing(self, listing: Path, now: float, report: SweepReport) -> None:
         current = _pointer_target(listing)
+        if current is None and (listing / layout.LISTING_POINTER).exists():
+            return  # the pointer is there but cannot be read: which version it names is unknown, so no version is removed
         for entry in _children(listing):
             if entry.name == layout.LISTING_POINTER:
                 continue
@@ -315,7 +317,7 @@ def _working_dirs(connector_dir: Path) -> list[Path]:
 def _pointer_target(listing: Path) -> str | None:
     try:
         text = (listing / layout.LISTING_POINTER).read_text("utf-8").strip()
-    except OSError:
+    except (OSError, ValueError):  # unreadable (EIO) or not UTF-8: not "no pointer"; ``_sweep_listing`` leaves such a listing alone
         return None
     return f"v.{text}" if text and not text.startswith("v.") else (text or None)
 

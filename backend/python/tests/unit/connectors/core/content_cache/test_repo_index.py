@@ -152,3 +152,16 @@ def test_a_returning_manual_only_file_the_connector_deleted_is_restored_and_a_us
     index.mark_complete()
     got = {e.path: d for d, e in index.classify(lambda kept, stored: False) if isinstance(e, KeptEntry)}
     assert got == {b"back": Decision.PERSIST_NOW, b"mine": Decision.SKIP_UNCHANGED, b"live": Decision.SKIP_UNCHANGED}
+
+
+def test_a_changed_file_with_nothing_to_publish_is_persisted_so_its_revision_follows_the_source(index: RepoIndex) -> None:
+    """Review thread: with automatic indexing off nothing publishes, but a file whose content changed must still be saved (its
+    stored revision would stay stale); an unchanged one is skipped and a trashed one is left alone."""
+    index.add_kept([KeptEntry(b"changed", B, 0o100644), KeptEntry(b"same", A, 0o100644), KeptEntry(b"trashed", B, 0o100644)])
+    index.add_stored([
+        row(b"changed", A, "AUTO_INDEX_OFF"), row(b"same", A, "AUTO_INDEX_OFF"),
+        StoredRow("r3", b"trashed", A, "AUTO_INDEX_OFF", False, True, "USER", "CONNECTOR", A, None, "trashed"),
+    ])
+    index.mark_complete()
+    got = {e.path: d for d, e in index.classify(lambda k, s: False) if isinstance(e, KeptEntry)}
+    assert got == {b"changed": Decision.PERSIST_NOW, b"same": Decision.SKIP_UNCHANGED, b"trashed": Decision.SKIP_UNCHANGED}

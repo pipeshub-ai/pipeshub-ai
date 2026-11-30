@@ -346,15 +346,20 @@ def test_dead_and_recycled_pids_are_reaped(tmp_path: Path) -> None:
 def test_concurrent_admissions_never_over_commit(tmp_path: Path) -> None:
     ledger = RssLedger(tmp_path / "rss-ledger")
     tickets: list[str | None] = []
+    errors: list[BaseException] = []
     barrier = threading.Barrier(16)
 
     def go() -> None:
-        barrier.wait()
-        tickets.append(RssLedger(ledger.path).admit(100, available=500))
+        try:
+            barrier.wait()
+            tickets.append(RssLedger(ledger.path).admit(100, available=500))
+        except BaseException as exc:  # a worker that raised is a failure of the test, not a missing ticket
+            errors.append(exc)
 
     threads = [threading.Thread(target=go) for _ in range(16)]
     [t.start() for t in threads]
     [t.join() for t in threads]
+    assert not errors and len(tickets) == 16, f"workers raised or did not return: {errors}"
     assert sum(t is not None for t in tickets) == 5 and ledger.committed() == 500
 
 
@@ -407,3 +412,16 @@ def test_an_index_whose_removal_is_busy_keeps_its_owner_file_and_an_orphan_owner
     os.utime(index_owner_file(orphan), (old, old))
     sweeper._sweep_indexes(scratch, 10**10, SweepReport())
     assert not index_owner_file(orphan).exists() and not busy.exists()
+
+
+def test_a_listing_whose_pointer_cannot_be_read_loses_no_version(tmp_path: Path) -> None:
+    """Review thread: a pointer that exists but is unreadable (EIO, or bytes that are not UTF-8) must not make the sweeper judge
+    every version unreferenced."""
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.core.base.content_cache.sweeper import SweepReport
+
+    listing = tmp_path / "listing"
+    (listing / "v.old").mkdir(parents=True)
+    (listing / layout.LISTING_POINTER).write_bytes(b"\xff\xfe\xfd")
+    Sweeper(tmp_path)._sweep_listing(listing, 10**12, SweepReport())
+    assert (listing / "v.old").exists()

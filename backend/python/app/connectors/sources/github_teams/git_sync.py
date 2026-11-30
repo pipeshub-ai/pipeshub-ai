@@ -796,7 +796,7 @@ class GitSync:
             if counts.kept:
                 self.rates.observe("full_per_path_s", (time.monotonic() - classified_at) / counts.kept)
             await self._gate(run, watchdog)
-            return await self._prune(repo, index, counts.kept, folders, stored_folders)
+            return await self._prune(repo, index, counts.kept, folders, stored_folders, gate=lambda: self._gate(run, watchdog))
         finally:
             index.remove()
 
@@ -1103,9 +1103,16 @@ class GitSync:
             self._owed_mine[key] = n
 
     # -- prune ----------------------------------------------------------------------------------------------------------
-    async def _prune(self, repo: GhObject, index: RepoIndex, kept: int, folders: set[str], stored_folders: dict[str, str]) -> bool:
+    async def _prune(
+        self, repo: GhObject, index: RepoIndex, kept: int, folders: set[str], stored_folders: dict[str, str],
+        gate: Callable[[], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Prunes what the listing no longer has, in batches; ``gate`` (the stop check) runs before each batch, so a stop that
+        arrives between two batches submits no further delete."""
         r = self.r
-        blob_ids = [row.record_id for row in index.prune_set()]
+        rows = list(index.prune_set())
+        blob_ids = [row.record_id for row in rows]
+        already_trashed = {row.record_id for row in rows if row.trashed}  # a trashed record the cascade cannot find is not a failure
         stale_folders = [(p, i) for p, i in stored_folders.items() if p not in folders]
         if kept == 0 and (blob_ids or stale_folders):
             logger.error("github.git_sync.prune_refused reason=empty_listing records=%d", len(blob_ids) + len(stale_folders))
@@ -1116,8 +1123,9 @@ class GitSync:
             return True
         logger.info("github.git_sync.pruning records=%d", len(ordered))
         for start in range(0, len(ordered), PRUNE_BATCH):
-            if not await r._cascade_delete(
-                repo, ordered[start : start + PRUNE_BATCH], set()):
+            if gate is not None:
+                await gate()
+            if not await r._cascade_delete(repo, ordered[start : start + PRUNE_BATCH], already_trashed):
                 return False
         return True
 
