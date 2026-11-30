@@ -3738,7 +3738,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     LET d = DOCUMENT(@@records, row.key)
                     FILTER d != null AND d.orgId == @org_id AND d.indexingStatus IN @waiting
                     LET clock = IS_NUMBER(d.queuedAtTimestamp) ? d.queuedAtTimestamp : row.clock
-                    UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingSince: clock }, row.key IN @deferring ? { deferralPending: true } : {}) IN @@records
+                    UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingSince: clock }, (row.key IN @deferring AND IS_NUMBER(d.retryNotBefore) AND clock < d.retryNotBefore AND (d.lastRepublishedAt == null OR d.lastRepublishedAt < d.retryNotBefore)) ? { deferralPending: true } : {}) IN @@records
                     RETURN 1
                 """,
                 {"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "deferring": list(deferring), "@records": CollectionNames.RECORDS.value},

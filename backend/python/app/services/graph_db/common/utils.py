@@ -2,7 +2,6 @@ import contextlib
 import json
 import os
 import re
-import time
 import uuid
 from collections.abc import Collection, Iterable
 from logging import Logger
@@ -740,9 +739,11 @@ RESTORED_AT_FIELD = "restoredAtTimestamp"
 WAITING_SINCE_FIELD = "waitingSince"
 
 
-def waiting_marked(collection: str, fields: dict[str, Any], now: int | None = None) -> dict[str, Any]:
-    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: the write's ``queuedAtTimestamp`` (else ``now``, else the time of
-    the call) while the status is one the stranded sweep reads, ``None`` for any other. Other collections and writes without a status are returned as given."""
+def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: the write's ``queuedAtTimestamp`` while the status is one the stranded
+    sweep reads, ``None`` for any other. A write of a waiting status that carries no queue time (a connector saving the record again, with the status it already had)
+    leaves the stored marker alone: the record has been waiting since the time it holds, and a save is not a new queueing (a marker moved to the time of the save would
+    keep a lost record from ever being due on a connector that syncs more often than the age cutoff). Other collections and writes without a status are returned as given."""
     status = fields.get("indexingStatus")
     if collection != "records" or not isinstance(status, str):
         return fields
@@ -750,7 +751,7 @@ def waiting_marked(collection: str, fields: dict[str, Any], now: int | None = No
         return {**fields, WAITING_SINCE_FIELD: None}
     clock = fields.get("queuedAtTimestamp")
     if isinstance(clock, bool) or not isinstance(clock, (int, float)):
-        clock = now if now is not None else int(time.time() * 1000)
+        return fields
     return {**fields, WAITING_SINCE_FIELD: clock}
 
 

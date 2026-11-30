@@ -74,8 +74,9 @@ def test_the_aql_rule_sets_the_marker_for_a_waiting_status_clears_it_for_any_oth
 
 def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwise() -> None:
     assert waiting_marked("records", {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5}) == {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5, WAITING_SINCE_FIELD: 5}
-    assert waiting_marked("records", {"indexingStatus": "NOT_STARTED"}, now=7)[WAITING_SINCE_FIELD] == 7
-    assert waiting_marked("records", {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": "x"}, now=7)[WAITING_SINCE_FIELD] == 7
+    # a save of a record in the status it had, with no queue time: the stored marker is left alone
+    assert WAITING_SINCE_FIELD not in waiting_marked("records", {"indexingStatus": "NOT_STARTED"})
+    assert WAITING_SINCE_FIELD not in waiting_marked("records", {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": "x"})
     assert waiting_marked("records", {"indexingStatus": "COMPLETED"})[WAITING_SINCE_FIELD] is None
     assert waiting_marked("records", {"recordName": "n"}) == {"recordName": "n"}              # no status in the write: nothing to derive
     assert waiting_marked("files", {"indexingStatus": "QUEUED"}) == {"indexingStatus": "QUEUED"}

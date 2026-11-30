@@ -401,6 +401,23 @@ async def test_the_backfill_keeps_a_pending_rate_limit_wait_due_on_every_store(w
             assert doc["deferralPending"] is True and deferral_due(doc, now) is True, (name, doc.get("queuedAtTimestamp"), doc.get("retryNotBefore"))
 
 
+async def test_a_connector_saving_a_waiting_record_again_does_not_move_its_due_time(world: World) -> None:  # noqa: F811
+    """A save of a record in the status it already has carries no queue time. The due seek must still find it at its original queue time (on ArangoDB the seek reads
+    the marker, which a save must not move to the time of the save): otherwise a lost record of a connector that syncs more often than the age cutoff is never due."""
+    c = world.connector("resave")
+    key = world.key("resaved")
+    t0 = int(time.time() * 1000) - 7_200_000
+    await world.seed([record_doc(key, world.org, c, QUEUED)])
+    with for_org(world.org, job="test"):
+        assert await world.provider.update_node(key, RECORDS, {"indexingStatus": QUEUED, "queuedAtTimestamp": t0})
+        assert await _walk_split(world, "due", QUEUED, c, float(t0 + 1), 100) == [key]
+        for _ in range(2):                                   # the connector's sync saves the unchanged record: status, no queue time
+            assert await world.provider.batch_upsert_nodes([{**record_doc(key, world.org, c, QUEUED), "_key": key, "recordName": "renamed"}], RECORDS)
+        doc = await world.provider.get_document(key, RECORDS)
+        assert doc["queuedAtTimestamp"] == t0 and doc["recordName"] == "renamed"
+        assert await _walk_split(world, "due", QUEUED, c, float(t0 + 1), 100) == [key], "the save moved the record's due time"
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

@@ -2353,6 +2353,7 @@ async def _republish_stranded_records(
                     break
 
     split_said = False
+    walk_forced_said: list[bool] = []
 
     async def _backfill_some() -> None:
         """A few pages of the waiting-marker backfill per pass, then the cycle's result: two cycles in a row that repaired nothing end the legacy walk's duty."""
@@ -2418,12 +2419,19 @@ async def _republish_stranded_records(
     async def _pages_waiting(status_value: str) -> AsyncGenerator[list[dict], None]:
         """The waiting records the loop below looks at: the legacy walk of the whole waiting set while it is on (``stranded_legacy_walk_enabled``), then the seeks of
         ``_pages_split`` for what the walk did not yield. With the walk off, the seeks alone: the cost of a pass is the size of what can be sent, not of what waits."""
-        seen: set[str] = set()
         if stranded_legacy_walk_enabled() or _BACKFILL_CLEAN_CYCLES.get(org_id, 0) < 2:
+            # The walk yields every waiting record of the connectors, so the seeks, which read subsets of them, would only repeat it: nothing is kept between pages.
+            if not stranded_legacy_walk_enabled() and not walk_forced_said:
+                walk_forced_said.append(True)
+                logger.warning(
+                    "STRANDED_SWEEP_LEGACY_WALK is off but the walk of the waiting records is still running for this organisation: two backfill cycles in a row have not yet "
+                    "repaired nothing (STRANDED_WAITING_BACKFILL_PAGES is %s; 0 disables the backfill, which then never lets the walk go quiet).",
+                    waiting_backfill_pages_per_pass(),
+                )
             async for rows in _pages_in_status(status_value):
-                seen.update(r.get("_key") or r.get("id") for r in rows)
                 yield rows
-        async for rows in _pages_split(status_value, seen):
+            return
+        async for rows in _pages_split(status_value, set()):
             yield rows
 
     # Per connector that is on: when it was last turned on.

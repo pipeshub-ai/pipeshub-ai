@@ -17870,7 +17870,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 REMOVE r.{_MATCH_LOCK}
                 WITH r, row WHERE r.indexingStatus IN [{waiting}]
                 SET r:{_WAITING_LABEL}
-                SET r.deferralPending = CASE WHEN r.id IN $deferring THEN true ELSE r.deferralPending END
+                SET r.deferralPending = CASE WHEN r.id IN $deferring AND r.retryNotBefore IS NOT NULL
+                    AND coalesce(r.queuedAtTimestamp, 0) < r.retryNotBefore AND coalesce(r.lastRepublishedAt, 0) < r.retryNotBefore
+                    THEN true ELSE r.deferralPending END
                 SET r.queuedAtTimestamp = CASE WHEN r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL
                                                THEN r.queuedAtTimestamp ELSE row.clock END
                 RETURN count(r) AS written

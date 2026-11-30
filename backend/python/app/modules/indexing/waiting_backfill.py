@@ -132,11 +132,11 @@ async def backfill_waiting_markers(
                 deferring = [key for r, (key, clock) in zip(needs, rows) if needs_deferral_flag(r, clock)]
                 if rows:
                     try:
-                        await graph.mark_waiting_records(org_id, rows, deferring)
+                        written = await graph.mark_waiting_records(org_id, rows, deferring)
                     except Exception as exc:
                         logger.warning("Waiting-marker backfill could not write connector %s (%s): %s", connector_id, status, type(exc).__name__)
                         break
-                    state.repaired_this_cycle += len(rows)
+                    state.repaired_this_cycle += written if isinstance(written, int) else len(rows)
                 last = getattr(page, "last_key", None) or ((page[-1].get("_key") or page[-1].get("id")) if page else None)
                 if getattr(page, "rows_read", len(page)) < page_size or not last:
                     state.finished.add((connector_id, status))

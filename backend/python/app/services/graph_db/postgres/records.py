@@ -489,7 +489,10 @@ class RecordsMixin(PgBase):
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
                 SET doc = n.doc || CASE WHEN coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' THEN jsonb_build_object('queuedAtTimestamp', v.clock) ELSE '{}'::jsonb END
-                               || CASE WHEN n.id = ANY($4::text[]) THEN jsonb_build_object('deferralPending', true) ELSE '{}'::jsonb END
+                               || CASE WHEN n.id = ANY($4::text[]) AND coalesce(jsonb_typeof(n.doc->'retryNotBefore'), '') = 'number'
+                                        AND (n.doc->>'retryNotBefore')::numeric > coalesce((CASE WHEN jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' THEN n.doc->>'queuedAtTimestamp' END)::numeric, v.clock)
+                                        AND (n.doc->>'retryNotBefore')::numeric > coalesce((CASE WHEN jsonb_typeof(n.doc->'lastRepublishedAt') = 'number' THEN n.doc->>'lastRepublishedAt' END)::numeric, 0)
+                                   THEN jsonb_build_object('deferralPending', true) ELSE '{}'::jsonb END
                 FROM unnest($2::text[], $3::bigint[]) AS v(id, clock)
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = v.id AND n.doc->>'indexingStatus' IN ('QUEUED', 'NOT_STARTED')
                   AND (coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' OR n.id = ANY($4::text[])) RETURNING n.id""",
