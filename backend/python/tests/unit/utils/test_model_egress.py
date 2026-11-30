@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 import httpcore
 import httpx
 import pytest
+import tiktoken
 
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
@@ -61,6 +62,28 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
     # The suite-wide stub answers every save-time lookup; here the fake resolver does.
     monkeypatch.setattr(aimodels, "_resolved_addresses", _real_resolved_addresses)
+
+
+class _OfflineEncoding:
+    """Stands in for a tiktoken vocabulary: one token per character, nothing to download."""
+
+    def encode(self, text: str, **_: object) -> list[int]:
+        return [ord(char) for char in text]
+
+    encode_ordinary = encode
+
+    def decode(self, tokens: list[int]) -> str:
+        return "".join(chr(token) for token in tokens)
+
+
+@pytest.fixture(autouse=True)
+def offline_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Azure embeddings client token-encodes its input, and tiktoken fetches the vocabulary from OpenAI's public
+    blob storage the first time it is used on a host. That fetch is not model traffic and is not what this module
+    checks, but its connect landed in ``connects`` on any host that had not used the vocabulary yet (a fresh CI
+    runner), so the result depended on what ran before. Every encoding comes from memory here."""
+    monkeypatch.setattr(tiktoken, "encoding_for_model", lambda _name: _OfflineEncoding())
+    monkeypatch.setattr(tiktoken, "get_encoding", lambda _name: _OfflineEncoding())
 
 
 @pytest.fixture
