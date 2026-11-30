@@ -42,6 +42,24 @@ def test_a_stale_report_is_replaced_and_an_oom_exit_is_recorded(tmp_path: Path) 
     assert data["exit_code"] == scope_run.OOM_SCOPE_EXIT
 
 
+def test_a_report_the_kill_cut_short_is_recorded_as_killed(tmp_path: Path) -> None:
+    """The scope's kill can land while the wrapper writes its report: an empty file, and a signal exit. That is a killed run, as much as one with no file."""
+    report = tmp_path / "r.json"
+
+    def launch(_cpus: float, _memory: str, path: Path, _command: list[str]) -> list[str]:
+        body = f"import os, pathlib, signal; pathlib.Path({str(path)!r}).write_text(''); os.kill(os.getpid(), signal.SIGTERM)"
+        return [sys.executable, "-c", body]
+
+    rc = scope_run.run_scope(1, "1G", report, ["x"], launcher=launch)
+
+    data = json.loads(report.read_text())
+    assert rc < 0
+    assert data["report_unreadable"] is True
+    assert data["failed_run"] is True
+    assert data["killed"] is True
+    assert data["oom_suspected"] is True
+
+
 def test_no_report_with_exit_zero_is_a_failed_run(tmp_path: Path) -> None:
     report = tmp_path / "r.json"
 

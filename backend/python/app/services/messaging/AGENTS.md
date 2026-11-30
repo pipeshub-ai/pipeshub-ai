@@ -86,7 +86,7 @@ From `backend/python`:
 ```bash
 pytest tests/unit/services/messaging/
 pytest tests/unit/services/messaging/test_error_classifier.py tests/unit/services/messaging/test_handler_failures_reach_classifier.py
-docker compose -f ../../deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+docker compose -f ../../deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 pytest tests/integration/messaging -m integration   # skips when the brokers are not reachable
 ```
 

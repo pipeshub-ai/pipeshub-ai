@@ -10,7 +10,7 @@ wins: on a heavily loaded host one record write takes longer). The retried write
 in ``test_transaction_timeout_classification.py``, is set to the same here so it measures the retry, not the
 host. The wait before the retry is where the holder lets go, so each test is deterministic.
 
-    docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
+    docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it
     cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 \\
       pytest tests/integration/graph_db/test_record_write_timeout_retry_real_neo4j.py -m integration
 """

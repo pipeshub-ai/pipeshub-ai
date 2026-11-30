@@ -3539,6 +3539,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "語意快取帶來一致的答案",
+        "description": "重複使用先前相似搜尋的結果，讓答案保持一致，重複搜尋更快。每次重複使用都會依該使用者有權檢視的內容進行檢查。"
+      },
       "title": "平台設定",
       "subtitle": "平台設定的變更會影響所有使用者並立即生效。",
       "manageSubtitle": "管理平台設定",
@@ -7787,7 +7791,7 @@
       },
       "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
       "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
-      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
+      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。在 Docker Compose 上，執行 ./install.sh --enable-engines。否則，設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
       "runsOffMember": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
