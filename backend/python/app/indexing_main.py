@@ -87,6 +87,10 @@ from app.modules.indexing.recovery_budget import (
     recovery_exhausted,
     recovery_tracking_id,
 )
+from app.modules.indexing.recovery_metrics import (
+    FOREIGN_ORG_WAITING_RECORDS,
+    INDEX_NOT_READY_SKIPS,
+)
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
@@ -151,7 +155,6 @@ from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
 from app.services.resource_governor.yield_signal import YieldSignal
-from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
@@ -1020,12 +1023,6 @@ async def _upkeep_lanes(
 # because orphans are rare and every page costs a graph read; the cursor below
 # carries the position forward so successive ticks cover the rest.
 ORPHAN_SCAN_MAX_PAGES_PER_TICK = 4
-# Waiting records whose orgId is not that of their connector's owner, seen by the stranded sweep and left alone.
-FOREIGN_ORG_WAITING_RECORDS = METRICS_BACKEND.counter(
-    "pipeshub_stranded_foreign_org_records_total",
-    "Waiting records found on a connector owned by another organisation and left unswept by the stranded-record sweep. Neo4j counts the rows its read sees; ArangoDB and PostgreSQL never read another organisation's rows, so they report 0",
-    [],
-)
 # Between pages, while the indexing loop is busy (see LoopShare).
 ORPHAN_SCAN_MAX_PAUSE_SECONDS = 5.0
 # The key the walk of an org's mappings stopped after ("" = from the top): a keyset, so a page costs a page however many mappings there are
@@ -1939,13 +1936,6 @@ def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
-# A recovery scan whose index is missing or populating is skipped for the pass. The provider says so once per index; this counts every skipped pass, so
-# a scan that never runs (an index that never comes online) shows as a rate, not as one old line.
-INDEX_NOT_READY_SKIPS = METRICS_BACKEND.counter(
-    "pipeshub_recovery_index_not_ready_skips_total",
-    "Recovery scans skipped for a pass because the index they seek is missing or still populating",
-    ["sweep"],
-)
 
 
 async def unowned_connector_ids(
@@ -3415,6 +3405,54 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     if hasattr(container, 'kafka_consumers'):
         container.kafka_consumers = []
 
+def _reports_vector_memory(app: FastAPI) -> bool:
+    """One worker process reports the vector store's memory: the only one, or the holder of cell 0."""
+    if _indexing_worker_count() <= 1:
+        return True
+    claim = getattr(app.state, "cell_claim", None)
+    return claim is not None and claim.index == 0
+
+
+def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppContainer, logger: logging.Logger) -> None:
+    """Report the vector store's search working set against its memory at start and every interval.
+
+    Indexing is where the index grows, so its log is where the warning belongs. The
+    reports use their own client on this loop: the consumers' may live on the worker loop.
+    """
+    from app.services.vector_db.layout_autotune.autotuner import LayoutAutotuner
+    from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
+    from app.services.vector_db.memory_guardrail import (
+        check_interval_s,
+        run_memory_guardrail,
+    )
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
+
+    app.state.vector_memory_task = None
+    interval_s = check_interval_s()
+    if interval_s is None:
+        return
+    config_service = app_container.config_service()
+
+    async def make_provider() -> Any:  # noqa: ANN401 - IVectorDBService, imported lazily
+        return await VectorDBProviderFactory.create_provider(logger=logger, config_service=config_service)
+
+    app.state.vector_memory_task = spawn_detached(
+        run_memory_guardrail(
+            make_provider,
+            logger=logger,
+            store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
+            interval_s=interval_s,
+            should_run=lambda: _reports_vector_memory(app),
+            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # The rebuild claim is shared, since every indexing pod runs this.
+            observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
+        ),
+        name="vector-db-memory",
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
@@ -3575,6 +3613,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
+    _start_vector_memory_guardrail(app, app_container, logger)
 
     # On every store, not only Neo4j: on the loop records are indexed on, beside the
     # consumers whose slot use (process-wide, see LLMGateway) it yields to. The class-units
@@ -3611,6 +3650,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             raise
         except Exception as e:
             logger.warning(f"❌ Error stopping telemetry pusher: {e}")
+
+    vector_memory_task = getattr(app.state, "vector_memory_task", None)
+    if vector_memory_task:
+        vector_memory_task.cancel()
+        try:
+            await vector_memory_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
 
     # Cancel background recovery if it's still running.
     recovery_task = getattr(app.state, "recovery_task", None)

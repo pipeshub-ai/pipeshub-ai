@@ -23,6 +23,8 @@ import {
 import { storedManifest } from './workspace-repository-contract';
 import { MongoMemoryStore } from '../../../../src/libs/repositories/agent-harness/memory/mongo';
 import { AgentMemoryModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
+import { AgentMemoryTombstoneModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
+import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import { AgentSessionForkModel } from '../../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import { NextRunEraser } from '../../../../src/modules/agent-harness/domain/next-runs';
 import { memoryFixture } from './memory-store-contract';
@@ -76,7 +78,7 @@ import { redisConnectionConfigFromHostPort } from '../../../../src/libs/services
 
 export const SENTINEL = 'SENTINEL-session-content';
 
-registerHarnessModels([AgentMemoryModel, AgentSessionForkModel] as unknown as Array<Model<never>>);
+registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentSessionForkModel] as unknown as Array<Model<never>>);
 export const INLINE_MAX = 2_000;
 
 /** The artifact registry as erasure sees it, in memory (Python's side has its own tests). */
@@ -289,6 +291,9 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
   for (const scope of ['session', 'user'] as const) {
     await memories.propose(memoryFixture({ orgId, sessionId, runId: first.run.runId, scope, ownerId: tenant.actorId, content: canary }));
   }
+  // ADR-MEM-03 D4: a conversation memory the person deleted, so the next proposal of it waits for review.
+  const deleted = tombstoneFor({ orgId, sessionId, scope: 'session', ownerId: tenant.actorId, content: `deleted ${canary}` }, Date.now());
+  if (deleted !== null) await memories.bury(deleted);
   // SS2: a collaborator's message waiting for the running task; SS3: a fork request naming the session.
   await AgentNextRunModel.create({
     _id: randomUUID(),
