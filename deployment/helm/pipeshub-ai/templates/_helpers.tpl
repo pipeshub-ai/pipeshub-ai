@@ -1959,21 +1959,23 @@ adds what is specific to its role after it (the main pod: Node and the agent har
 {{/*
 Refuses at render time what the Neo4j memory wrapper (files/neo4j-memory-entrypoint.sh) would refuse at pod start: a typo in the
 memory limit becomes a failed `helm install`, not a crash-looping pod. The size pattern is the one the wrapper
-(SIZE_PATTERN) and its typed reference (store_memory/budget.py, SIZE_PATTERN) use; test_neo4j_memory.py fails when the three differ.
-A Neo4j size is digits (at most 12) and an optional unit: k, m, g or t in either case, optionally followed by iB or B, or B alone.
+(SIZE_PATTERN) and its typed reference (tests/support/store_memory/budget.py, SIZE_PATTERN) use; test_neo4j_memory.py fails when the three differ.
+A Neo4j size is digits (at most 12) and an optional unit: k, m, g or t in either case (with up to 6 decimals: 1.5g), optionally followed by iB or B, or B alone.
 The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, or a signed exponent).
 */}}
-{{- define "pipeshub-ai.neo4jSizePattern" -}}^[0-9]{1,12}([kKmMgGtT]([iI]?[bB])?|[bB])?$
+{{- define "pipeshub-ai.neo4jSizePattern" -}}^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$
 {{- end -}}
 {{- define "pipeshub-ai.validateNeo4jMemory" -}}
 {{- $limit := toString (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
 {{- if not (regexMatch "^(\\+)?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$" $limit) -}}
 {{- fail (printf "neo4j.resources.limits.memory %q is not a memory quantity (for example 4Gi or 4096Mi)" $limit) -}}
 {{- end -}}
-{{- /* the smallest limit the wrapper accepts (budget.py smallest_limit(); test_neo4j_memory.py fails when this differs) */ -}}
+{{- $env := .Values.neo4j.env | default dict -}}
+{{- $heapPinned := or (ne (toString (get $env "NEO4J_server_memory_heap_max__size" | default "")) "") (ne (toString (get $env "NEO4J_dbms_memory_heap_max__size" | default "")) "") -}}
+{{- /* the smallest limit the wrapper derives a heap for (budget.py smallest_limit(); test_neo4j_memory.py fails when this differs). A pinned heap is the operator's: the wrapper then warns instead of refusing, and so does the chart. */ -}}
 {{- $minMiB := 3977 -}}
 {{- $m := regexFindAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E|m|u|n)?$" $limit -1 -}}
-{{- if $m -}}
+{{- if and $m (not $heapPinned) -}}
 {{- $factors := dict "" 1.0 "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "Pi" 1125899906842624.0 "Ei" 1152921504606846976.0 "k" 1e3 "K" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "E" 1e18 "m" 1e-3 "u" 1e-6 "n" 1e-9 -}}
 {{- $num := regexReplaceAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?).*$" $limit "${1}" -}}
 {{- $unit := regexReplaceAll "^\\+?[0-9.]+(?:[eE][+-]?[0-9]+)?(.*)$" $limit "${1}" -}}
@@ -1981,7 +1983,6 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- fail (printf "neo4j.resources.limits.memory %q is below the %dMi Neo4j needs: it derives its heap, page cache and transaction memory from the limit and refuses to start in less" $limit (int $minMiB)) -}}
 {{- end -}}
 {{- end -}}
-{{- $env := .Values.neo4j.env | default dict -}}
 {{- range $key := list "NEO4J_db_memory_transaction_max" "NEO4J_dbms_memory_transaction_total_max" -}}
 {{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
 {{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}

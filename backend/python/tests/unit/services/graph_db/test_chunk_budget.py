@@ -1,4 +1,4 @@
-"""QA-N1a-32: the chunk of the unreadable-caller list is derived from each store's own memory, not a fixed number."""
+"""the chunk of the unreadable-caller list is derived from each store's own memory, not a fixed number."""
 
 from __future__ import annotations
 

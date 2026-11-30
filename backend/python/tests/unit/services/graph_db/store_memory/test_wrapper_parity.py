@@ -1,4 +1,4 @@
-"""T2/T3: the container entrypoint wrapper (POSIX sh) derives exactly what the typed budget does, from the same cgroup files."""
+"""the container entrypoint wrapper (POSIX sh) derives exactly what the typed budget does, from the same cgroup files."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from app.services.graph_db.common.store_memory import budget as b
-from app.services.graph_db.common.store_memory.budget import (
+from tests.support.store_memory import budget as b
+from tests.support.store_memory.budget import (
     BudgetError,
     ContainerMemory,
     Overrides,
     derive,
 )
-from app.services.graph_db.common.store_memory.container import probe
+from tests.support.store_memory.container import probe
 
-WRAPPER = next(p for p in Path(__file__).resolve().parents if (p / "deployment/neo4j/memory-entrypoint.sh").exists()) / "deployment/neo4j/memory-entrypoint.sh"
+WRAPPER = next(p for p in Path(__file__).resolve().parents if (p / "deployment/docker-compose/neo4j/memory-entrypoint.sh").exists()) / "deployment/docker-compose/neo4j/memory-entrypoint.sh"
 MIB = 1024 * 1024
 
 
@@ -112,7 +112,7 @@ def test_bad_overrides_stop_the_container_with_the_reason(tmp_path: Path, env: d
     assert proc.returncode == 1 and message in proc.stderr and not proc.stdout
 
 
-# T3 for the wrapper: every probe case the typed module has.
+# Every probe case the typed module has.
 def test_v1_limit_and_hierarchical_limit(tmp_path: Path) -> None:
     root = write(tmp_path, {"memory/memory.limit_in_bytes": "9223372036854771712", "memory/memory.stat": f"cache 0\nhierarchical_memory_limit {6144 * MIB}\n"})
     assert settings_of(run_wrapper(root))["limit"] == "6144" == str(reference(root).limit)
@@ -150,7 +150,8 @@ def test_without_the_dry_run_the_stock_entrypoint_gets_the_settings(tmp_path: Pa
     copy = tmp_path / "memory-entrypoint.sh"
     copy.write_text(WRAPPER.read_text(encoding="utf-8").replace("/startup/docker-entrypoint.sh", str(stub)), encoding="utf-8")
     root = write(tmp_path / "cg", {"memory.max": str(6144 * MIB)})
-    env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "NEO4J_dbms_memory_heap_max__size": "1750m", "NEO4J_AUTH": "neo4j/x"}
+    # PIPESHUB_NPROC pins the CPU count: the native reserve (and so the page cache below) is 20 MiB smaller on four CPUs than on eight.
+    env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_NPROC": "8", "NEO4J_dbms_memory_heap_max__size": "1750m", "NEO4J_AUTH": "neo4j/x"}
     out = subprocess.run(["/bin/sh", str(copy), "neo4j"], env=env, capture_output=True, text=True, check=True).stdout
     assert "NEO4J_server_memory_heap_max__size=1750m" in out
     assert "NEO4J_dbms_memory_heap_max__size" not in out  # the Neo4j 4 name never reaches the image next to the 5 name
@@ -164,10 +165,10 @@ def test_without_the_dry_run_the_stock_entrypoint_gets_the_settings(tmp_path: Pa
 # ---- the same container seen through a host cgroup namespace, an operator's transaction settings, and absurd inputs ----------
 def overrides_from(env: dict[str, str]) -> Overrides:
     """What the wrapper reads from the environment, for the typed reference."""
-    def size(*names: str) -> int | None:
+    def size(*names: str, allow_zero: bool = False) -> int | None:
         for name in names:
             if env.get(name):
-                return b.parse_size_mib(env[name])
+                return b.parse_size_mib(env[name], allow_zero=allow_zero)
         return None
 
     direct = code = meta = par = conc = comp = None
@@ -191,8 +192,8 @@ def overrides_from(env: dict[str, str]) -> Overrides:
         heap_max=size("NEO4J_server_memory_heap_max__size", "NEO4J_dbms_memory_heap_max__size"),
         page_cache=size("NEO4J_server_memory_pagecache_size", "NEO4J_dbms_memory_pagecache_size"),
         direct=direct,
-        tx_pool=size("NEO4J_dbms_memory_transaction_total_max"),
-        tx_cap=size("NEO4J_db_memory_transaction_max"),
+        tx_pool=size("NEO4J_dbms_memory_transaction_total_max", allow_zero=True),
+        tx_cap=size("NEO4J_db_memory_transaction_max", allow_zero=True),
     )
 
 
@@ -302,7 +303,7 @@ def test_the_smaller_of_two_finite_limits_wins_in_the_wrapper_too(tmp_path: Path
 
 
 def test_cgroup_v1_with_the_hosts_hierarchy_visible_reads_the_containers_own_group(tmp_path: Path) -> None:
-    """The mount root is the host's (no limit); the container is /docker/abc below it. Sizing from the host would be QA-N1a-19."""
+    """The mount root is the host's (no limit); the container is /docker/abc below it. Sizing from the host would be wrong."""
     root = write(tmp_path, {"memory/memory.limit_in_bytes": str(2**63 - 4096), "memory/docker/abc/memory.limit_in_bytes": str(5000 * MIB),
                             "proc_cgroup": "12:memory:/docker/abc\n3:cpu:/docker/abc\n"})
     assert settings_of(run_wrapper(root))["limit"] == "5000"
@@ -330,11 +331,11 @@ def cpu_root(tmp_path: Path, cpu_max: str | None, memory: int = 8192) -> Path:
 @pytest.mark.parametrize("nproc", [1, 2, 4, 8, 16, 32, 96, 128])
 @pytest.mark.parametrize("cpu_max", [None, "max 100000", "50000 100000", "100000 100000", "250000 100000", "300000 100000", "1600000 100000", "12800000 100000"])
 def test_the_native_reserve_follows_the_cpus_the_container_may_use(tmp_path: Path, nproc: int, cpu_max: str | None) -> None:
-    """QA-N1a-27: wrapper and typed module agree on the CPU count (quota rounded up, at most nproc) and on every size and flag it changes."""
+    """wrapper and typed module agree on the CPU count (quota rounded up, at most nproc) and on every size and flag it changes."""
     root = cpu_root(tmp_path, cpu_max)
     got = settings_of(run_wrapper(root, {"PIPESHUB_NPROC": str(nproc)}))
     quota = None if cpu_max is None or cpu_max.startswith("max") else -(-int(cpu_max.split()[0]) // 100000)
-    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+    from tests.support.store_memory.container import cpus as probe_cpus
 
     cpus = probe_cpus(root, root / "proc_cgroup", nproc)
     assert cpus == max(1, min(nproc, quota or nproc))
@@ -362,7 +363,7 @@ def test_every_native_term_is_held_by_a_jvm_flag() -> None:
 def test_cpu_quota_in_the_hosts_namespace_takes_the_smallest_of_the_chain(tmp_path: Path) -> None:
     root = write(tmp_path, {"cgroup.controllers": "cpu memory\n", "a/memory.max": str(8192 * MIB) + "\n", "a/cpu.max": "400000 100000\n",
                             "a/b/memory.max": str(8192 * MIB) + "\n", "a/b/cpu.max": "200000 100000\n", "proc_cgroup": "0::/a/b\n"})
-    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+    from tests.support.store_memory.container import cpus as probe_cpus
 
     assert probe_cpus(root, root / "proc_cgroup", 64) == 2
     assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "2"
@@ -370,7 +371,7 @@ def test_cpu_quota_in_the_hosts_namespace_takes_the_smallest_of_the_chain(tmp_pa
 
 def test_cpu_quota_v1(tmp_path: Path) -> None:
     root = write(tmp_path, {"memory/memory.limit_in_bytes": str(8192 * MIB) + "\n", "cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"})
-    from app.services.graph_db.common.store_memory.container import cpus as probe_cpus
+    from tests.support.store_memory.container import cpus as probe_cpus
 
     assert probe_cpus(root, root / "proc_cgroup", 64) == 3
     assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "3"
@@ -378,7 +379,7 @@ def test_cpu_quota_v1(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("value", ["-Xmx64g", "-Dfoo=bar -Xms1g", "server.jvm.additional=-Xmx2g", "-XX:+Foo\n-Xmx1g"])
 def test_a_heap_flag_in_the_additional_jvm_options_is_refused_because_neo4j_overrides_it(tmp_path: Path, value: str) -> None:
-    """QA-N1a-33: Neo4j appends its own -Xmx/-Xms last, so the operator's would be ignored without a word."""
+    """Neo4j appends its own -Xmx/-Xms last, so the operator's would be ignored without a word."""
     proc = run_wrapper(write(tmp_path, {"memory.max": str(6144 * MIB)}), {"NEO4J_server_jvm_additional": value})
     assert proc.returncode == 1 and "NEO4J_server_memory_heap_max__size" in proc.stderr and not proc.stdout
 
@@ -402,7 +403,7 @@ OPERATOR_FLAGS = [
 @pytest.mark.parametrize("flags", OPERATOR_FLAGS)
 @pytest.mark.parametrize("limit", [6000, 8192])
 def test_an_operators_own_cap_is_kept_and_the_reserve_is_computed_from_it(tmp_path: Path, flags: str, limit: int) -> None:
-    """QA-N1a-43: the wrapper used to skip its own flag when the operator set one and still budget its own (smaller) maximum."""
+    """the wrapper used to skip its own flag when the operator set one and still budget its own (smaller) maximum."""
     root = write(tmp_path, {"memory.max": str(limit * MIB)})
     env = {"NEO4J_server_jvm_additional": flags}
     proc = run_wrapper(root, env)
@@ -431,3 +432,75 @@ def test_flags_that_cannot_work_are_refused(tmp_path: Path, value: str) -> None:
 def test_a_heap_flag_after_a_newline_is_refused_not_missed(tmp_path: Path) -> None:
     proc = run_wrapper(write(tmp_path, {"memory.max": str(6200 * MIB)}), {"NEO4J_server_jvm_additional": "-Dx=y\nserver.jvm.additional=-Xmx1g"})
     assert proc.returncode == 1 and "-Xmx" in proc.stderr
+
+
+# ---- sizes Neo4j accepts that the wrapper used to refuse: decimals, zero as "no limit", and pins below the derived minimum ---------
+@pytest.mark.parametrize("limit", [3072, 4096, 8192])
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"NEO4J_server_memory_heap_max__size": "1.5g", "NEO4J_server_memory_pagecache_size": "0.5g"},
+        {"NEO4J_server_memory_heap_max__size": "1.25GiB", "NEO4J_server_memory_pagecache_size": "512m"},
+        {"NEO4J_server_memory_heap_max__size": "1g", "NEO4J_server_memory_pagecache_size": "512m"},
+        {"NEO4J_server_memory_heap_max__size": "1.999999g", "NEO4J_server_memory_heap_initial__size": "1.5g"},
+        {"NEO4J_dbms_memory_transaction_total_max": "0"},
+        {"NEO4J_dbms_memory_transaction_total_max": "0B", "NEO4J_db_memory_transaction_max": "0"},
+        {"NEO4J_db_memory_transaction_max": "0.0g"},
+        {"NEO4J_dbms_memory_transaction_total_max": "1.5g"},
+        {"NEO4J_server_memory_heap_max__size": "0"},  # a heap of zero is not a size
+        {"NEO4J_server_memory_pagecache_size": "0.5"},
+        {"NEO4J_server_memory_heap_max__size": "1.1234567g"},
+        {"NEO4J_server_memory_heap_max__size": ".5g"},
+    ],
+)
+def test_decimal_sizes_zero_and_small_pins_agree_with_the_reference(tmp_path: Path, limit: int, env: dict[str, str]) -> None:
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    assert_same(root, env, f"{limit} MiB {env}")
+
+
+def test_a_small_machine_that_set_both_sizes_starts_with_a_warning(tmp_path: Path) -> None:
+    """The old guidance lowered NEO4J_MEMORY_LIMIT and pinned the heap and page cache; the wrapper refused it as too small."""
+    root = write(tmp_path, {"memory.max": str(3072 * MIB)})
+    proc = run_wrapper(root, {"NEO4J_server_memory_heap_max__size": "1G", "NEO4J_server_memory_pagecache_size": "512m"})
+    assert proc.returncode == 0, proc.stderr
+    got = settings_of(proc)
+    assert (got["heap_max"], got["page_cache"]) == ("1024", "512")
+    assert "WARNING" in proc.stderr and "below" in proc.stderr
+    refused = run_wrapper(root)  # nothing pinned: the container is too small and says so
+    assert refused.returncode == 1 and "too small" in refused.stderr
+
+
+def test_zero_transaction_memory_is_no_limit_and_a_heap_of_zero_is_refused(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    got = settings_of(run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": "0"}))
+    assert (got["tx_pool"], got["tx_cap"]) == ("0", "0")
+    assert run_wrapper(root, {"NEO4J_server_memory_heap_max__size": "0"}).returncode == 1
+
+
+@pytest.mark.parametrize("pin", ["-XX:ReservedCodeCacheSize=1000t", "-XX:MaxMetaspaceSize=999999999999t", "-XX:ReservedCodeCacheSize=2000000g"])
+def test_an_impossible_native_memory_pin_is_refused_at_once(tmp_path: Path, pin: str) -> None:
+    """The search for the smallest limit started at the heap floor and walked every candidate up to the pin (a billion for 1000t)."""
+    import time
+
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    start = time.monotonic()
+    proc = subprocess.run(["/bin/sh", str(WRAPPER)], env={"PATH": os.environ["PATH"], "PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1", "PIPESHUB_CGROUP_ROOT": str(root),
+                          "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"), "PIPESHUB_NPROC": "8", "NEO4J_server_jvm_additional": pin},
+                          capture_output=True, text=True, check=False, timeout=30)
+    wrapper_seconds = time.monotonic() - start
+    assert proc.returncode == 1 and not proc.stdout
+    assert wrapper_seconds < 10
+    start = time.monotonic()
+    with pytest.raises(BudgetError):
+        derive(probe(root, {}, root / "meminfo", root / "proc_cgroup"), overrides_from({"NEO4J_server_jvm_additional": pin}))
+    assert time.monotonic() - start < 10
+
+
+def test_the_smallest_limit_search_still_finds_the_exact_minimum_at_every_cpu_count() -> None:
+    """The lower bound the search starts at must never exceed the answer: compare with a plain walk from the heap floor."""
+    for cpus in (1, 2, 4, 8, 16, 64):
+        for overrides in (Overrides(), Overrides(code_cache=64), Overrides(metaspace=1024, gc_threads=2), Overrides(code_cache=4096, compiler_threads=1)):
+            limit = b.HEAP_FLOOR
+            while b._derive_default(limit, cpus, overrides)[0] < b.HEAP_FLOOR:
+                limit += 1
+            assert b.smallest_limit(cpus, overrides) == limit, (cpus, overrides)

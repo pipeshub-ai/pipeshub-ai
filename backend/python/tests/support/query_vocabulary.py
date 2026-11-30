@@ -1,16 +1,22 @@
-"""What goes into the text of a Cypher statement, found by walking the source (QA-N1a-26, QA-N1a-39).
+"""What goes into the text of a Cypher statement, found by walking the source.
 
 The Neo4j parser keeps cache entries per distinct statement text for the life of the process, and no setting bounds them, so the
 set of texts PipesHub can send has to be small and closed: values travel as parameters; only identifiers from closed sets and
 path-length bounds (which Cypher cannot parameterise, and which are clamped) are written into the text.
 
-``violations()`` checks every interpolation in every query-looking f-string of the graph store modules:
+``violations()`` checks every interpolation in every query-looking f-string of the graph store modules. These are the ones that
+open the set, and they fail the build:
   quoted      a value inside quotes (``= '{x}'``) is a literal in the text: always a violation unless it is a constant
   path bound  a number in a path length (``*1..{n}``, ``{1,{n}}``) must be a constant or a name every assignment of which, in that
               function, is ``clamp_hops(...)`` or a constant
   paging      a value after SKIP, LIMIT or OFFSET
-  anything else must be listed in ``query_vocabulary.json`` under its file and function (a fragment builder, a label, a
-              parameter reference): a new interpolation fails until someone reviews it and adds it.
+  value-like  an expression that names a value (an id, an email, a limit, a count...) is not a fragment: pass it as a parameter,
+              unless it is listed in ``query_vocabulary.json`` after review
+Every other interpolation (a label, an index hint, a fragment a ``_cypher_*`` helper builds) is a fragment from a closed set. It does
+not fail the build: ``unreviewed()`` lists the ones not yet in ``query_vocabulary.json`` and the test reports them as a warning. What
+bounds the set in the end is measured, not reviewed: the dynamic test sends the same call with other values and compares the
+texts, and the nightly replays the texts product code really sends and holds the heap to what they cost. A fragment list that fails
+every pull request which adds a label, in whichever order the pull requests land, only moves that review to the wrong time.
 ``python -m tests.support.query_vocabulary --regenerate`` rewrites the list from the current source (review the diff).
 """
 
@@ -35,9 +41,11 @@ FILES = [
 CYPHERISH = re.compile(r"\b(MATCH|RETURN|MERGE|UNWIND|CREATE|DELETE|WHERE|SET|ORDER BY|AND|CALL|OPTIONAL|SKIP|LIMIT|OFFSET)\b")
 QUOTED = re.compile(r"['\"]$")
 PATH_BOUND = re.compile(r"(\*\d*\.\.|\{\d*,|\.\.)$")
+# Names that say "this is data": a statement text containing one per request is a new text per request.
+VALUE_NAME = re.compile(r"(^|_)(id|ids|email|emails|name|names|value|values|limit|offset|skip|size|count|page|batch|depth|hops|ts|timestamp|key|keys|user|org|query|text|term)($|_)", re.I)
 PAGING = re.compile(r"\b(SKIP|LIMIT|OFFSET)\s+$")
 CONSTANT = re.compile(r"^(self\.|cls\.)?_*[A-Z][A-Z0-9_]*(\.[A-Z_][A-Z0-9_]*)*(\.value)?$|^(Collection|Neo4j)[A-Za-z]*\.[A-Z_]+(\.value)?$")
-# Open, handed to the graph-hot-queries work (which rewrites that function): not listed, tracked by a strict xfail.
+# Open: that function is being rewritten elsewhere; not listed, tracked by a strict xfail.
 OPEN_FOR_NQ = {"get_records_by_status"}
 
 
@@ -89,7 +97,23 @@ def listing() -> dict[str, dict[str, list[str]]]:
     return json.loads(LISTING.read_text())
 
 
-def violations() -> list[str]:
+def _value_like(expr: str) -> bool:
+    """Whether the expression names a value: a variable or call argument, not an attribute of a constant (``X.value``) and not the
+    condition that chooses between two fragments (``' AND x' if flag else ''`` is one of two texts whatever ``flag`` is)."""
+    def names(node: ast.AST) -> Iterator[str]:
+        if isinstance(node, ast.Name):
+            yield node.id
+        for field, child in ast.iter_fields(node):
+            if isinstance(node, ast.IfExp) and field == "test":
+                continue
+            for item in child if isinstance(child, list) else [child]:
+                if isinstance(item, ast.AST):
+                    yield from names(item)
+
+    return any(VALUE_NAME.search(n) for n in names(ast.parse(expr, mode="eval").body))
+
+
+def _findings(*, hard: bool) -> list[str]:
     known = listing()
     found: list[str] = []
     for name in FILES:
@@ -98,18 +122,34 @@ def violations() -> list[str]:
                 continue
             where = f"{name}:{line} ({fn_name}) {{{expr}}}"
             node = ast.parse(expr, mode="eval").body
+            listed = expr in known.get(name, {}).get(fn_name, [])
             if PAGING.search(before) and not CONSTANT.match(expr):
-                found.append(f"{where}: a value after SKIP/LIMIT/OFFSET: pass it as a parameter")
+                kind, why = "hard", "a value after SKIP/LIMIT/OFFSET: pass it as a parameter"
             elif PATH_BOUND.search(before) and not PAGING.search(before):
-                if not _is_clamped(fn, node):
-                    found.append(f"{where}: a path length that is not a constant or clamp_hops(...) in this function")
+                if _is_clamped(fn, node):
+                    continue
+                kind, why = "hard", "a path length that is not a constant or clamp_hops(...) in this function"
             elif QUOTED.search(before) and not CONSTANT.match(expr):
-                found.append(f"{where}: a value inside quotes is a literal in the text: pass it as a parameter")
-            elif CONSTANT.match(expr):
+                kind, why = "hard", "a value inside quotes is a literal in the text: pass it as a parameter"
+            elif CONSTANT.match(expr) or listed:
                 continue
-            elif expr not in known.get(name, {}).get(fn_name, []):
-                found.append(f"{where}: not listed in tests/support/query_vocabulary.json (review it: a fragment or identifier from a closed set?)")
+            elif _value_like(expr):
+                kind, why = "hard", "names a value (an id, a limit, a count...): pass it as a parameter, or review it and list it in tests/support/query_vocabulary.json"
+            else:
+                kind, why = "soft", "a fragment or identifier not listed in tests/support/query_vocabulary.json (a closed set? then list it with --regenerate)"
+            if (kind == "hard") == hard:
+                found.append(f"{where}: {why}")
     return found
+
+
+def violations() -> list[str]:
+    """The interpolations that open the set of statement texts."""
+    return _findings(hard=True)
+
+
+def unreviewed() -> list[str]:
+    """Fragments that are not in the listing yet (reported, not failed)."""
+    return _findings(hard=False)
 
 
 def regenerate() -> None:
@@ -128,4 +168,4 @@ if __name__ == "__main__":
     if "--regenerate" in sys.argv:
         regenerate()
     else:
-        print("\n".join(violations()) or "ok")
+        print("\n".join(violations() + ["(unreviewed) " + u for u in unreviewed()]) or "ok")

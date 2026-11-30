@@ -46,7 +46,7 @@ for k in ("NEO4J_server_memory_heap_initial__size", "NEO4J_server_memory_heap_ma
 n = c["neo4j"]
 print("neo4j entrypoint", " ".join(n.get("entrypoint", [])), "|", " ".join(n.get("command", [])))
 print("neo4j wrapper mounted", any(v.get("target") == "/pipeshub/memory-entrypoint.sh" and v.get("read_only")
-                                  and v.get("source", "").endswith("/deployment/neo4j/memory-entrypoint.sh")
+                                  and v.get("source", "").endswith("/deployment/docker-compose/neo4j/memory-entrypoint.sh")
                                   for v in n.get("volumes", [])))
 for s in ("neo4j", "mongodb", "qdrant"):
     if s in c:
@@ -89,6 +89,16 @@ neo4j wrapper mounted True
 neo4j limit $((2304*MiB)) reservation $GiB
 qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) reservation $((512*MiB))"
   check "$f variables take effect" "$want" "$got"
+  # The values the case renders must also START: the wrapper, given them at that limit, derives sizes (a warning, not a refusal, below
+  # the smallest limit it derives a heap for, because the heap and page cache are pinned).
+  cg="$(mktemp -d)"; echo $((2304 * MiB)) > "$cg/memory.max"
+  if out="$(env -i PATH="$PATH" NEO4J_server_memory_heap_initial__size=256M NEO4J_server_memory_heap_max__size=1536M NEO4J_server_memory_pagecache_size=128M \
+      PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$cg" PIPESHUB_PROC_CGROUP="$cg/none" PIPESHUB_NPROC=8 sh "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" 2>/dev/null)"; then
+    check "$f the pinned variables start the wrapper at their limit" "1536 128" "$(sed -n -e 's/^heap_max=//p' -e 's/^page_cache=//p' <<<"$out" | paste -sd' ')"
+  else
+    check "$f the pinned variables start the wrapper at their limit" "starts" "refused"
+  fi
+  rm -rf "$cg"
   if [[ $f == docker-compose.yml ]]; then
     check "$f mongo reservation takes effect" "mongodb limit $((2*GiB)) reservation $((256*MiB))" \
       "$(summarize "$TMP/set.json" | grep '^mongodb')"

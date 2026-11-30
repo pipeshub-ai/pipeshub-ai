@@ -228,7 +228,7 @@ class TestNeo4jEnumerationContract(_Contract):
             await clean_neo4j(provider, w)
 
     async def test_a_record_that_qualifies_throughout_survives_writers(self, provider: Any) -> None:  # noqa: ANN401
-        """T8: movers and re-granters run between the statements of one walk; whatever qualified before the walk and after
+        """movers and re-granters run between the statements of one walk; whatever qualified before the walk and after
         it is returned, and a record that qualified at neither is not."""
         w = build_world(3)
         await seed_neo4j(provider, w)

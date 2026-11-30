@@ -1,4 +1,4 @@
-"""QA-N1a-26: what the statements PipesHub really sends cost the Neo4j heap, and whether that cost stops growing.
+"""what the statements PipesHub really sends cost the Neo4j heap, and whether that cost stops growing.
 
     python -I replay-vocabulary.py <bolt uri> <texts.jsonl> <container> <rounds> [outdir]
 

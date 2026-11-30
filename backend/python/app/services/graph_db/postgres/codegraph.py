@@ -687,7 +687,8 @@ class CodeGraphMixin(PgBase):
         try:
             work_mem = await self._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
         except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_uncounted_chunk_size")
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_uncounted_chunk_size", step="work_mem")
             work_mem = None
         return chunk_keys(postgres_budget_bytes(work_mem), POSTGRES_BYTES_PER_KEY)
 

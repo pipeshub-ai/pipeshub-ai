@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# QA-N1a-27: the JVM's native memory (everything outside the heap, as NMT reports it) stays within the reserve the wrapper
+# the JVM's native memory (everything outside the heap, as NMT reports it) stays within the reserve the wrapper
 # budgets, at 4, 32, 96 and 128 CPUs. A node with that many CPUs is simulated with -XX:ActiveProcessorCount and PIPESHUB_NPROC
 # (the wrapper reads the CPU count from the cgroup and nproc; the container here has the host's).
 #   native-cpus.sh <container name> <host port> [cpus...]       (default 4 32 96 128; limit LIMIT_MIB, default the wrapper's l_min)
 # Prints one line per CPU count: `NATIVE cpus=N budget=B MiB nmt_outside_heap=M MiB direct=D` and exits 1 when M exceeds B.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WRAPPER="$HERE/../memory-entrypoint.sh"
+WRAPPER="$HERE/../../docker-compose/neo4j/memory-entrypoint.sh"
 name=$1 port=$2; shift 2
 cpus_list=("${@:-4 32 96 128}"); [ $# -gt 0 ] || cpus_list=(4 32 96 128)
 wrapper_field() { # wrapper_field FIELD LIMIT_MIB CPUS: one value of the wrapper's dry run in a fake cgroup of that size

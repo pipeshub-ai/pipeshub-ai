@@ -2,7 +2,7 @@
 # Entrypoint wrapper for the Neo4j container (Compose and Helm). It reads the memory limit the container really has, derives
 # the heap, page cache, direct memory and transaction pool from it, then runs the image's own entrypoint.
 #
-# The arithmetic is the same as backend/python/app/services/graph_db/common/store_memory/budget.py (the typed, property-tested
+# The arithmetic is the same as backend/python/tests/support/store_memory/budget.py (the typed, property-tested
 # reference); tests/unit/services/graph_db/store_memory/test_wrapper_parity.py runs both over the same inputs. Sizes are MiB.
 #
 # A size the operator sets (NEO4J_server_memory_heap_initial__size, ..._heap_max__size, ..._pagecache_size, the dbms_memory
@@ -23,13 +23,15 @@ CACHE_FLOOR=64 TX_PERCENT=30 TX_CAP_DIVISOR=2
 UNLIMITED_FLOOR=4611686018427387904  # a cgroup limit at or above 2^62 is "no limit"
 # A Neo4j size: at most 12 digits (so no product below can wrap 64 bits) and an optional unit: k, m, g or t in either case,
 # optionally followed by iB or B, or B alone. Same pattern as budget.py SIZE_PATTERN and the Helm chart's neo4jSizePattern.
-SIZE_PATTERN='^[0-9]{1,12}([kKmMgGtT]([iI]?[bB])?|[bB])?$'
+SIZE_PATTERN='^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$'
 # NEO4J_MEMORY_SHARE: 0 < share <= 1 written as a decimal.
 SHARE_PATTERN='^([01]|[01]?\.[0-9]+|[01]\.[0-9]+)$'
 
+MAX_SIZE_MIB=1073741824
 die() { echo "neo4j memory: $*" >&2; exit 1; }
 
-# size_mib TEXT: a Neo4j size ("2G", "1536m", "2GiB", plain bytes) in whole MiB, rounded down.
+# size_mib TEXT [zero_ok]: a Neo4j size ("2G", "1536m", "1.5g", "2GiB", plain bytes) in whole MiB, rounded down. With zero_ok a zero size is 0 (Neo4j's "no limit"
+# for the two transaction-memory settings); otherwise a size below 1 MiB is refused.
 NL='
 '
 size_mib() {
@@ -39,11 +41,24 @@ size_mib() {
   s=${s%b}; s=${s%i}
   unit=${s##*[0-9]}
   n=${s%"$unit"}
-  while [ ${#n} -gt 1 ] && [ "${n#0}" != "$n" ]; do n=${n#0}; done  # 010 is ten, not octal eight
+  ip=${n%%.*} frac=
+  case $n in *.*) frac=${n#*.} ;; esac
+  while [ ${#ip} -gt 1 ] && [ "${ip#0}" != "$ip" ]; do ip=${ip#0}; done  # 010 is ten, not octal eight
+  fnum=$frac
+  while [ ${#fnum} -gt 1 ] && [ "${fnum#0}" != "$fnum" ]; do fnum=${fnum#0}; done
+  [ -n "$fnum" ] || fnum=0
+  fden=1; i=0; while [ $i -lt ${#frac} ]; do fden=$((fden * 10)); i=$((i + 1)); done
+  # whole MiB, exact: the fraction is at most 6 digits, so fnum * unit stays far below 2^63
   case $unit in
-    '') m=$((n / 1048576)) ;; k) m=$((n / 1024)) ;; m) m=$n ;; g) m=$((n * 1024)) ;; t) m=$((n * 1048576)) ;;
+    '') m=$((ip / 1048576)) ;; k) m=$((ip / 1024)) ;; m) m=$ip ;;
+    g) m=$((ip * 1024 + fnum * 1024 / fden)) ;; t) m=$((ip * 1048576 + fnum * 1048576 / fden)) ;;
   esac
-  [ "$m" -ge 1 ] || die "the memory size '$1' is below 1 MiB"
+  if [ "$m" -lt 1 ]; then
+    [ -n "${2:-}" ] && [ "$ip" = 0 ] && [ "$fnum" = 0 ] && { echo 0; return 0; }
+    die "the memory size '$1' is below 1 MiB"
+  fi
+  # A size above a pebibyte is a typo, and it must not send the search for the smallest limit through a billion candidates.
+  [ "$m" -le $MAX_SIZE_MIB ] || die "the memory size '$1' is above 1 PiB"
   echo "$m"
 }
 
@@ -136,7 +151,7 @@ else
 fi
 # The operator's own JVM flags. Neo4j appends its own -Xmx/-Xms after server.jvm.additional, so a heap flag there is silently
 # ignored: refuse it like JAVA_OPTS. A flag that sets what this wrapper caps (GC and JIT threads, code cache, metaspace) is kept,
-# and the reserve is computed from the operator's value, not ours (QA-N1a-43). set -f: the value is split into words, and a word
+# and the reserve is computed from the operator's value, not ours. set -f: the value is split into words, and a word
 # such as -XX:Foo=* must not be expanded as a file name. Any whitespace (a newline too) separates words.
 o_direct= o_par= o_conc= o_comp= o_code= o_meta=
 [ -z "${JAVA_OPTS:-}" ] || die "JAVA_OPTS is set: Neo4j then drops its own JVM options, including the heap derived here. Put JVM flags in NEO4J_server_jvm_additional instead."
@@ -188,10 +203,17 @@ fi
 reserve_of() { R=$((JVM_BASE + code_cache + metaspace + $1 * GC_PERCENT / 100 + THREAD_NATIVE * (par + conc + comp) + $1 * FREE_PERCENT / 100)); }
 direct_of() { D=$(($1 * DIRECT_PERCENT / 100)); [ "$D" -ge $DIRECT_MIN ] || D=$DIRECT_MIN; [ "$D" -le $DIRECT_MAX ] || D=$DIRECT_MAX; }
 # L_min: the smallest limit whose derived heap is at least HEAP_FLOOR.
-l_min=$HEAP_FLOOR
+# The search starts at a lower bound that cannot exceed the answer (the terms above are floored, so each is at least its real value minus 1), not at
+# the heap floor: a native-memory pin of a terabyte would otherwise walk a billion candidates before the refusal.
+heap_need=$(( (HEAP_FLOOR * 100 + HEAP_PERCENT - 1) / HEAP_PERCENT ))
+l_min=$(( (heap_need + JVM_BASE + code_cache + metaspace + THREAD_NATIVE * (par + conc + comp) + DIRECT_MIN - 2) * 100 / (100 - GC_PERCENT - FREE_PERCENT) - 1 ))
+[ "$l_min" -ge $HEAP_FLOOR ] || l_min=$HEAP_FLOOR
 while reserve_of $l_min; direct_of $l_min; [ $(( (l_min - R - D) * HEAP_PERCENT / 100 )) -lt $HEAP_FLOOR ]; do l_min=$((l_min + 1)); done
 reserve_of "$limit"; direct_of "$limit"
-[ "$limit" -ge "$l_min" ] || die "${limit} MiB is too small for Neo4j: it needs at least ${l_min} MiB so that the heap is ${HEAP_FLOOR} MiB or more after ${R} MiB for native memory and ${D} MiB for direct memory. Raise the container's memory limit."
+# The smallest limit is about the heap this wrapper derives. An operator who pins the heap (and the page cache) has chosen the split: below the
+# minimum that is a warning, not a refusal (a laptop's .env that lowered the limit as the old guidance said must still start).
+o_heap_set=${NEO4J_server_memory_heap_max__size:-${NEO4J_dbms_memory_heap_max__size:-}}
+[ -n "$o_heap_set" ] || [ "$limit" -ge "$l_min" ] || die "${limit} MiB is too small for Neo4j: it needs at least ${l_min} MiB so that the heap is ${HEAP_FLOOR} MiB or more after ${R} MiB for native memory and ${D} MiB for direct memory. Raise the container's memory limit."
 
 # Overrides.
 o_heap=$(env_size NEO4J_server_memory_heap_max__size NEO4J_dbms_memory_heap_max__size)
@@ -209,7 +231,14 @@ elif [ -n "$o_heap" ]; then heap=$o_heap cache=$((avail - o_heap))
 elif [ -n "$o_cache" ]; then heap=$((avail - o_cache)); [ "$heap" -le $HEAP_CEILING ] || heap=$HEAP_CEILING; cache=$o_cache
 else heap=$((avail * HEAP_PERCENT / 100)); [ "$heap" -le $HEAP_CEILING ] || heap=$HEAP_CEILING; cache=$((avail - heap))
 fi
-[ "$heap" -ge $HEAP_FLOOR ] || die "the heap would be ${heap} MiB, below the ${HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit"
+if [ "$heap" -lt $HEAP_FLOOR ]; then
+  # A derived heap below the floor is refused (the container is too small or the page cache too big). A heap the operator pinned is theirs.
+  [ -n "$o_heap" ] || die "the heap would be ${heap} MiB, below the ${HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit"
+  echo "neo4j memory: WARNING the heap is ${heap} MiB, below the ${HEAP_FLOOR} MiB this wrapper derives as the smallest that keeps garbage collection cheap; it was set by NEO4J_server_memory_heap_max__size" >&2
+fi
+if [ "$limit" -lt "$l_min" ]; then
+  echo "neo4j memory: WARNING ${limit} MiB is below the ${l_min} MiB the wrapper needs to derive a ${HEAP_FLOOR} MiB heap; the sizes you set are used as given" >&2
+fi
 [ "$cache" -ge $CACHE_FLOOR ] || die "the page cache would be ${cache} MiB, below ${CACHE_FLOOR} MiB: lower the heap or raise the memory limit"
 initial=${o_initial:-$heap}
 [ "$initial" -le "$heap" ] || die "the initial heap (${initial} MiB) is above the maximum heap (${heap} MiB)"
@@ -239,11 +268,11 @@ add_flag "-XX:CICompilerCount=${comp}" "-XX:CICompilerCount="
 java_opts=${jvm_flags# }
 
 # The transaction pool is derived too, unless the operator set it (NEO4J_dbms_memory_transaction_total_max).
-[ -z "${NEO4J_dbms_memory_transaction_total_max:-}" ] || tx_pool=$(size_mib "$NEO4J_dbms_memory_transaction_total_max")
+[ -z "${NEO4J_dbms_memory_transaction_total_max:-}" ] || tx_pool=$(size_mib "$NEO4J_dbms_memory_transaction_total_max" zero_ok)
 
 # One statement may take at most this much of the pool, so a heavy one is refused (MemoryLimitExceeded) while the rest of the
 # pool, and the server, keep working: with -XX:+ExitOnOutOfMemoryError a heap OOM would restart the store for everyone.
-if [ -n "${NEO4J_db_memory_transaction_max:-}" ]; then tx_cap=$(size_mib "$NEO4J_db_memory_transaction_max"); else tx_cap=$((tx_pool / TX_CAP_DIVISOR)); fi
+if [ -n "${NEO4J_db_memory_transaction_max:-}" ]; then tx_cap=$(size_mib "$NEO4J_db_memory_transaction_max" zero_ok); else tx_cap=$((tx_pool / TX_CAP_DIVISOR)); fi
 
 export NEO4J_server_memory_heap_initial__size="${initial}m" NEO4J_server_memory_heap_max__size="${heap}m" \
   NEO4J_server_memory_pagecache_size="${cache}m" NEO4J_dbms_memory_transaction_total_max="${tx_pool}m" \

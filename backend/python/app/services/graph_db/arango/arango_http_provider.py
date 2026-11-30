@@ -5770,12 +5770,20 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """Keys of the unreadable-caller list one statement carries: a share of the server's memory over the measured cost of a key."""
         if self._uncounted_chunk is not None:
             return self._uncounted_chunk
-        try:
-            memory = await self.http_client.physical_memory_bytes()
-        except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_uncounted_chunk_size")
-            memory = None
-        return chunk_keys(arango_budget_bytes(memory), ARANGO_BYTES_PER_KEY)
+        # The server's memory does not change while it runs: read once per provider, one request, not one per slice of 5,000 files. An answer
+        # is remembered, "the server will not say" (a user without access to the statistics) included, as 0: the fixed fallback chunk
+        # applies. A failed request (a dropped connection) is not remembered: the next call asks again.
+        memory = self.__dict__.get("_physical_memory_bytes")
+        if memory is None:
+            try:
+                memory = await self.http_client.physical_memory_bytes()
+            except Exception as e:  # the request failed: the fallback chunk is exact too, only less tuned
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                        op="_uncounted_chunk_size", step="physical_memory")
+                memory = None
+            else:
+                self._physical_memory_bytes = memory or 0
+        return chunk_keys(arango_budget_bytes(memory or None), ARANGO_BYTES_PER_KEY)
 
     async def find_uncalled_blocks(
         self,

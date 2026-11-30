@@ -102,6 +102,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/process_monitor.sh",
         # test_wrapper_parity.py runs the Neo4j memory wrapper and compares the Helm chart's copy of it.
         "deployment/neo4j/**",
+        "deployment/docker-compose/neo4j/**",
         "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
         ".github/workflows/unit-test.yml",
     ),

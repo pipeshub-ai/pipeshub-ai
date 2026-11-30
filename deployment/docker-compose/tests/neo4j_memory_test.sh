@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Neo4j sized from its container (deployment/neo4j/memory-entrypoint.sh), in real neo4j containers.
+# Neo4j sized from its container (deployment/docker-compose/neo4j/memory-entrypoint.sh), in real neo4j containers.
 #
-#   settings   T4: at 2G and 3G the wrapper starts Neo4j with the derived settings (read back with SHOW SETTINGS), applies an
+#   settings   at 2G and 3G the wrapper starts Neo4j with the derived settings (read back with SHOW SETTINGS), applies an
 #              operator's size over the derived one, refuses a container below the minimum, and exits with the reason.
-#   oom        T5 negative control, two load shapes (write-heavy scans, and large UNWIND writes with KH-style walks), each with a
+#   oom        negative control, two load shapes (write-heavy scans, and large UNWIND writes with KH-style walks), each with a
 #              3G container: the stock fixed sizes (2G heap + 1G page cache) are OOM-killed; the derived sizes survive the same
 #              load: still running, 0 restarts, 0 cgroup OOM kills (memory.events), 0 JVM OutOfMemoryError exits, and anonymous plus kernel
 #              memory (memory.stat anon + kernel, sampled every second from the host cgroup) <= 90% of the limit. memory.peak is only
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WRAPPER="$HERE/../../neo4j/memory-entrypoint.sh"
+WRAPPER="$HERE/../neo4j/memory-entrypoint.sh"
 DOCKER="${DOCKER:-docker}"
 PREFIX="${PREFIX:-neo4jmem}"
 IMAGE="${NEO4J_IMAGE:-neo4j:5.26.0}"
@@ -107,7 +107,7 @@ settings() {
     within "${mem}m page cache" "$(field "$want" page_cache)" "$(setting "$name" server.memory.pagecache.size)"
     within "${mem}m transaction pool" "$(field "$want" tx_pool)" "$(setting "$name" dbms.memory.transaction.total.max)"
     # The running JVM's own command line, not the configuration: a bootloader that drops -Xmx still shows the derived size in
-    # SHOW SETTINGS (QA-N1a-21: JAVA_OPTS made the JVM run at 25 % of the container).
+    # SHOW SETTINGS (JAVA_OPTS made the JVM run at 25 % of the container).
     flags="$($DOCKER exec "$name" sh -c 'pid=$(pgrep -f org.neo4j | head -1); tr "\0" "\n" < /proc/$pid/cmdline')"
     jvm() { awk -v p="$1" 'index($0, p) == 1 { print; found = 1; exit } END { if (!found) print "(absent)" }' <<<"$flags"; }
     check "${mem}m the JVM has the derived maximum heap" "-Xmx$(( $(field "$want" heap_max) * 1024 ))k" "$(jvm -Xmx)"
@@ -253,7 +253,7 @@ oom() {
     check "$shape: the stock sizes (2G heap + 1G page cache) are killed at $mem" "died" "$OOM_VERDICT"
     check "$shape: the stock sizes are OOM-killed by the cgroup, not stopped some other way" "true" "$([[ "$OOM_STATE" == *oomkilled=true* || "$OOM_OOMK" -gt 0 ]] && echo true || echo false)"
     # Claimed: the stock sizes die at 3g (above); the derived sizes survive at the smallest size with anonymous memory under the gate.
-    # NOT claimed: that the derivation separates from the stock split at the smallest size (measured: stock 84-91 %, derived 83 %, QA-N1a-37).
+    # NOT claimed: that the derivation separates from the stock split at the smallest size (measured: stock 84-91 %, derived 83 %).
     for rep in $(seq 1 "$REPEATS"); do
       oom_arm derived "$shape" "$smallest"
       check "$shape #$rep: the derived sizes survive the same load at the smallest size (running, 0 restarts, 0 cgroup OOM kills, 0 JVM OutOfMemoryError)" "survived" "$OOM_VERDICT"

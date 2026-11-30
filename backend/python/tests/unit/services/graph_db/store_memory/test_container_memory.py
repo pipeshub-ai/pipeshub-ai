@@ -1,4 +1,4 @@
-"""T3: the probe reads cgroup v2, v1 and the Kubernetes marker from a fake cgroup tree."""
+"""the probe reads cgroup v2, v1 and the Kubernetes marker from a fake cgroup tree."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.services.graph_db.common.store_memory.budget import BudgetError, derive
-from app.services.graph_db.common.store_memory.container import probe
+from tests.support.store_memory.budget import BudgetError, derive
+from tests.support.store_memory.container import probe
 
 if TYPE_CHECKING:
     from pathlib import Path

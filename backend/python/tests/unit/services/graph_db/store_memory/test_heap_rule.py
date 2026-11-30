@@ -1,4 +1,4 @@
-"""QA-N1a-45: the heap floor's rule (deployment/neo4j/ci/heap_rule.py) is a function of the rounds' maximum, exact in integers."""
+"""the heap floor's rule (deployment/neo4j/ci/heap_rule.py) is a function of the rounds' maximum, exact in integers."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services.graph_db.common.store_memory import budget
+from tests.support.store_memory import budget
 
 CI = next(p for p in Path(__file__).resolve().parents if (p / "deployment/neo4j/ci/heap_rule.py").exists()) / "deployment/neo4j/ci"
 _spec = importlib.util.spec_from_file_location("heap_rule", CI / "heap_rule.py")
@@ -21,11 +21,11 @@ _spec.loader.exec_module(heap_rule)  # type: ignore[union-attr]
 MIB = 1024  # KiB
 HEAP = budget.HEAP_FLOOR * MIB
 POOL = HEAP * budget.TX_POOL_PERCENT_OF_HEAP // 100
-# The replay rounds of the run that decided the gate by 7 MiB (the implementer's) and by -3 KiB (QA's seed 52817), in MiB: the live
+# The replay rounds of the run that decided the gate by 7 MiB (one run) and by -3 KiB (seed 52817), in MiB: the live
 # set of the suite-aged store moves this much between rounds of one run.
-ROUNDS_IMPLEMENTER = [669, 680, 678, 688, 701, 691, 685, 675, 658, 653]
-ROUNDS_QA_52817 = [649, 658, 671, 683, 697, 689, 676, 665, 668, 674]
-# What a fresh store sent only the production texts holds (QA-N1a-r6 claim 1a: 126 -> 202 MiB, slope 0.5 MiB/round).
+ROUNDS_FIRST = [669, 680, 678, 688, 701, 691, 685, 675, 658, 653]
+ROUNDS_52817 = [649, 658, 671, 683, 697, 689, 676, 665, 668, 674]
+# What a fresh store sent only the production texts holds(126 -> 202 MiB, slope 0.5 MiB/round).
 FRESH_PRODUCTION = [126, 158, 181, 190, 195, 198, 200, 201, 201, 202]
 
 
@@ -35,13 +35,13 @@ def kib(rounds: list[int]) -> list[int]:
 
 def test_the_verdict_is_the_same_whichever_round_the_run_stops_at() -> None:
     """The rule reads the maximum, so no ordering of the rounds changes it (the old gate read the last one)."""
-    for rounds in (ROUNDS_IMPLEMENTER, ROUNDS_QA_52817, FRESH_PRODUCTION):
+    for rounds in (ROUNDS_FIRST, ROUNDS_52817, FRESH_PRODUCTION):
         verdicts = {heap_rule.check(kib(list(p)), HEAP, POOL).ok for p in itertools.islice(itertools.permutations(rounds), 2000)}
         assert len(verdicts) == 1
     rnd = random.Random(1)
-    base = heap_rule.check(kib(ROUNDS_QA_52817), HEAP, POOL)
+    base = heap_rule.check(kib(ROUNDS_52817), HEAP, POOL)
     for _ in range(200):
-        shuffled = ROUNDS_QA_52817[:]
+        shuffled = ROUNDS_52817[:]
         rnd.shuffle(shuffled)
         assert heap_rule.check(kib(shuffled), HEAP, POOL) == base
 
@@ -51,15 +51,15 @@ def test_the_old_last_round_gate_flipped_on_the_same_rounds() -> None:
     def last_round_gate(rounds: list[int]) -> bool:
         return rounds[-1] * MIB * 133 // 100 + POOL <= HEAP
 
-    assert {last_round_gate(ROUNDS_QA_52817[:n]) for n in range(3, 11)} == {True, False}
-    assert len({heap_rule.check(kib(ROUNDS_QA_52817[:n]), HEAP, POOL).ok for n in range(5, 11)}) == 1  # from the peak round on: one answer
+    assert {last_round_gate(ROUNDS_52817[:n]) for n in range(3, 11)} == {True, False}
+    assert len({heap_rule.check(kib(ROUNDS_52817[:n]), HEAP, POOL).ok for n in range(5, 11)}) == 1  # from the peak round on: one answer
 
 
 def test_the_residue_free_measurement_has_room_and_the_suite_aged_one_does_not() -> None:
     """Why the input is a fresh store sent production texts only: the suite-aged live set is test residue the floor does not hold."""
     fresh = heap_rule.check(kib(FRESH_PRODUCTION), HEAP, POOL)
     assert fresh.ok and fresh.need_kib < fresh.heap_kib
-    assert not heap_rule.check(kib(ROUNDS_QA_52817), HEAP, POOL).ok
+    assert not heap_rule.check(kib(ROUNDS_52817), HEAP, POOL).ok
 
 
 def test_the_boundary_is_exact_to_the_kib() -> None:
@@ -70,7 +70,7 @@ def test_the_boundary_is_exact_to_the_kib() -> None:
 
 
 def test_the_rule_reports_its_spread() -> None:
-    v = heap_rule.check(kib(ROUNDS_QA_52817), HEAP, POOL)
+    v = heap_rule.check(kib(ROUNDS_52817), HEAP, POOL)
     assert (v.live_max_kib, v.live_min_kib, v.rounds) == (697 * MIB, 649 * MIB, 10)
     assert "spread 49152K over 10 rounds" in v.line()
 

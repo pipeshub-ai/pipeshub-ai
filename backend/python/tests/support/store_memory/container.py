@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.services.graph_db.common.store_memory.budget import ContainerMemory
+from tests.support.store_memory.budget import ContainerMemory
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

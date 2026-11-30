@@ -316,29 +316,31 @@ unset keeps the default below.
 | `MONGO_CACHE_GB` | `1` | WiredTiger cache size (GB) |
 | `MONGO_MEMORY_LIMIT` / `MONGO_MEMORY_RESERVATION` | `2G` / `512M` | MongoDB container limit and reservation (`docker-compose.yml` only; `docker-compose.build.neo4j.yml` sets no MongoDB limit or reservation) |
 | `QDRANT_MEMORY_LIMIT` / `QDRANT_MEMORY_RESERVATION` | `6G` / `2G` (`4G` / `2G` in `docker-compose.build.neo4j.yml`) | Qdrant container limit and reservation |
-| `NEO4J_HEAP_INITIAL` / `NEO4J_HEAP_MAX` | `1G` / `2G` | Neo4j JVM heap at start and at most |
-| `NEO4J_PAGECACHE` | `1G` | Neo4j page cache |
-| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `4G` / `2G` | Neo4j container limit and reservation |
+| `NEO4J_HEAP_INITIAL` / `NEO4J_HEAP_MAX` | derived | Neo4j JVM heap at start and at most. Set one only to pin it |
+| `NEO4J_PAGECACHE` | derived | Neo4j page cache. Set it only to pin it |
+| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `4G` / `2G` | Neo4j container limit and reservation. The heap, page cache, direct memory and transaction memory are derived from the limit when Neo4j starts, and Neo4j refuses to start in less than 3977M unless you pin the heap |
 
 - Neo4j also uses memory outside the heap and page cache (thread stacks,
-  metaspace, network buffers). The default limit leaves 1G for it above heap
-  maximum + page cache. Knowledge Hub listings over a large graph do grow the
-  heap to its maximum: with the limit equal to heap maximum + page cache (3G),
-  the kernel killed Neo4j within the first minute of concurrent listings over
-  400,000 records. When you change these values, keep heap maximum + page cache
-  at least 1G below the container limit.
+  metaspace, code cache, network buffers). The start-up script (`neo4j/memory-entrypoint.sh`)
+  budgets for it and derives the heap (half of what remains) and the page cache
+  (the other half) from `NEO4J_MEMORY_LIMIT`, so raising the limit is the
+  normal way to give Neo4j more memory.
+- A size you pin is used as given. If the pinned heap, page cache and the
+  memory the script budgets for exceed the container limit, Neo4j starts with a
+  warning in its log and can be killed by the kernel for memory: the old
+  defaults (a 2G heap and a 1G page cache in a 4G container) are such a split,
+  so remove old `NEO4J_HEAP_*` and `NEO4J_PAGECACHE` lines from `.env` unless
+  you chose them on purpose.
 - A reservation is not a cap. The container limit is what protects the rest of
-  the machine, so lower the limit and the heap together.
+  the machine, so lower the limit and let the heap follow it.
 - The Neo4j page cache holds the graph store. If the store outgrows it, graph
-  queries read from disk and slow down; raise `NEO4J_PAGECACHE` first.
-- Neo4j caps transaction memory at 70 % of its heap maximum, and that pool is
-  shared by every running transaction, not given to each one. A small heap
-  therefore limits how many relationships all concurrent writes can hold
-  together, and several large writes at once can use up the pool even when each
-  would fit alone. Lower `NEO4J_HEAP_MAX` only for small data sets.
-- Neo4j does not start if the initial heap is larger than the maximum. If you
-  set `NEO4J_HEAP_MAX` below `1G`, also lower `NEO4J_HEAP_INITIAL` to that value
-  or less.
+  queries read from disk and slow down; raise `NEO4J_MEMORY_LIMIT` first.
+- Transaction memory is derived too: 30 % of the heap is shared by every running
+  transaction, and one transaction may take at most half of it, so a heavy
+  statement is refused with a memory error instead of ending the server.
+  `NEO4J_dbms_memory_transaction_total_max` and `NEO4J_db_memory_transaction_max`
+  override it (`0` means no limit).
+- Neo4j does not start if the initial heap is larger than the maximum.
 
 If your override file already sets the `NEO4J_dbms_memory_*` keys, it keeps
 working: those key names are unchanged.

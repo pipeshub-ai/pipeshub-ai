@@ -519,7 +519,7 @@ services:
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
       # Heap, page cache, direct memory and transaction memory are derived from the container's memory limit by
-      # ../neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
+      # ./neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
       - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-}
       - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-}
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
@@ -528,7 +528,7 @@ services:
     entrypoint: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
     command: ["neo4j"]
     volumes:
-      - ../neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
+      - ./neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
       - neo4j_data:/data
       - neo4j_logs:/logs
     deploy:

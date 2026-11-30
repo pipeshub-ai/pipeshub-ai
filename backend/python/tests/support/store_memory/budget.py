@@ -1,4 +1,5 @@
-"""The memory budget of the graph store, derived from the container it runs in.
+"""The reference model of the graph store's memory budget, derived from the container it runs in. Test support: no product code imports it;
+the container runs ``deployment/docker-compose/neo4j/memory-entrypoint.sh``, which tests hold to this model.
 
 A pure function (no I/O): the container's memory limit and the operator's overrides in, the JVM and page-cache sizes
 out, or a ``BudgetError`` that says why the container cannot run the store. Sizes are whole MiB.
@@ -10,7 +11,7 @@ out, or a ``BudgetError`` that says why the container cannot run the store. Size
     P = A - H                       page cache
     T = 30% of H                    pool of all transactions' memory
 
-``deployment/neo4j/memory-entrypoint.sh`` implements the same arithmetic in POSIX sh for the container (the image has no
+``deployment/docker-compose/neo4j/memory-entrypoint.sh`` implements the same arithmetic in POSIX sh for the container (the image has no
 Python); ``tests/unit/services/graph_db/store_memory/test_wrapper_parity.py`` fails when the two drift apart.
 """
 
@@ -18,11 +19,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 MIB = 1
+MAX_SIZE_MIB = 1024**3  # a size above a pebibyte is a typo
 GIB = 1024 * MIB
 
-# What the JVM holds outside the heap, page cache and direct memory (QA-N1a-27: it was one number, 800 MiB, measured on one 32-CPU
+# What the JVM holds outside the heap, page cache and direct memory (it was one number, 800 MiB, measured on one 32-CPU
 # host, where JVM memory outside the heap grew from 410 to 491 to 603 MiB at 4, 32 and 96 CPUs). It is now a sum of stated maxima,
 # each held by a JVM flag the wrapper sets, so that it cannot grow with the CPU count or with time:
 #   JVM_BASE         120  symbols, shared libraries, the JVM's own tables, NMT-free "other"
@@ -63,9 +66,10 @@ PAGE_CACHE_FLOOR = 64 * MIB
 TX_CAP_DIVISOR = 2  # one statement may take at most this share of the pool: a heavy one is refused, the store keeps running
 DEFAULT_MEMORY_SHARE_PERCENT = 25  # of the host, when the container has no limit and this is not Kubernetes
 
-# A Neo4j size: at most 12 digits and an optional unit: k, m, g or t in either case, optionally followed by iB or B, or B alone.
-# The same pattern as SIZE_PATTERN in deployment/neo4j/memory-entrypoint.sh and the Helm chart's neo4jSizePattern.
-SIZE_PATTERN = r"^[0-9]{1,12}([kKmMgGtT]([iI]?[bB])?|[bB])?$"
+# A Neo4j size: at most 12 digits, then an optional unit: k, m, g or t in either case (with up to 6 decimals: 1.5g), optionally followed by
+# iB or B, or B alone.
+# The same pattern as SIZE_PATTERN in deployment/docker-compose/neo4j/memory-entrypoint.sh and the Helm chart's neo4jSizePattern.
+SIZE_PATTERN = r"^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$"
 SHARE_PATTERN = r"^([01]|[01]?\.[0-9]+|[01]\.[0-9]+)$"
 _SIZE = re.compile(SIZE_PATTERN)
 _SHARE = re.compile(SHARE_PATTERN)
@@ -121,15 +125,21 @@ class Budget:
     cpus: int = 1
 
 
-def parse_size_mib(text: str) -> int:
-    """A Neo4j size ("2G", "1536m", "512M", plain bytes) in whole MiB, rounded down; BudgetError if unreadable or < 1 MiB."""
+def parse_size_mib(text: str, *, allow_zero: bool = False) -> int:
+    """A Neo4j size ("2G", "1536m", "1.5g", "512M", plain bytes) in whole MiB, rounded down; BudgetError if unreadable or < 1 MiB.
+    With ``allow_zero`` a zero size is 0 (Neo4j's "no limit", for the two transaction-memory settings)."""
     if not _SIZE.fullmatch(text or ""):
         raise BudgetError(f"cannot read the memory size {text!r}: use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)")
     digits = text.rstrip("bB").rstrip("iI")
     unit = digits[-1].lower() if digits[-1:].isalpha() else ""
-    mib = int(digits.rstrip("kKmMgGtT")) * _UNIT_BYTES[unit] // (1024**2)
+    number = Fraction(digits.rstrip("kKmMgGtT"))
+    mib = int(number * _UNIT_BYTES[unit] // (1024**2))
     if mib < 1:
+        if allow_zero and number == 0:
+            return 0
         raise BudgetError(f"the memory size {text!r} is below 1 MiB")
+    if mib > MAX_SIZE_MIB:
+        raise BudgetError(f"the memory size {text!r} is above 1 PiB")
     return mib
 
 
@@ -185,7 +195,12 @@ def _tx_pool(heap_max: int) -> int:
 def smallest_limit(cpus: int = GC_THREADS_MAX, overrides: Overrides = Overrides()) -> int:
     """L_min in MiB on ``cpus`` CPUs: the smallest container limit whose derived heap is at least HEAP_FLOOR. From GC_THREADS_MAX
     CPUs up the thread caps hold it constant, so the default is the worst case, the one a chart can check without knowing the node."""
-    limit = HEAP_FLOOR
+    # Start at a lower bound that cannot exceed the answer (each floored term is at least its real value minus 1), not at the floor: a
+    # native-memory pin of a terabyte would otherwise walk a billion candidates.
+    heap_need = -(-HEAP_FLOOR * 100 // HEAP_PERCENT_OF_AVAILABLE)
+    fixed = native_memory(0, cpus, overrides)
+    start = (heap_need + fixed + DIRECT_MIN - 2) * 100 // (100 - GC_PERCENT_OF_LIMIT - FREE_PERCENT) - 1
+    limit = max(HEAP_FLOOR, start)
     while _derive_default(limit, cpus, overrides)[0] < HEAP_FLOOR:
         limit += 1
     return limit
@@ -230,7 +245,10 @@ def derive(
         memory = ContainerMemory(memory.host_bytes, memory.source, memory.kubernetes, memory.host_bytes)  # both sizes given: no limit needed
     limit = effective_limit_mib(memory, share_percent)
     l_min = smallest_limit(cpus, overrides)
-    if limit < l_min:
+    warnings: list[str] = []
+    # The smallest limit is about the heap this module derives. An operator who pinned the heap has chosen the split: below the minimum that
+    # is a warning, not a refusal (an .env that lowered the limit as the old guidance said must still start).
+    if limit < l_min and overrides.heap_max is None:
         raise BudgetError(
             f"{limit} MiB is too small for Neo4j: it needs at least {l_min} MiB so that the heap is {HEAP_FLOOR} MiB or more "
             f"after {_reserve(limit, cpus, overrides)} MiB for native memory and {_direct(limit)} MiB for direct memory. Raise the container's "
@@ -239,7 +257,6 @@ def derive(
     reserve = _reserve(limit, cpus, overrides)
     direct = overrides.direct if overrides.direct is not None else _direct(limit)
     available = limit - reserve - direct
-    warnings: list[str] = []
 
     if overrides.heap_max is not None and overrides.page_cache is not None:
         heap, cache = overrides.heap_max, overrides.page_cache
@@ -251,7 +268,11 @@ def derive(
         heap = min(available * HEAP_PERCENT_OF_AVAILABLE // 100, HEAP_CEILING)
         cache = available - heap
     if heap < HEAP_FLOOR:
-        raise BudgetError(f"the heap would be {heap} MiB, below the {HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit")
+        if overrides.heap_max is None:  # a derived heap below the floor is refused; one the operator pinned is theirs
+            raise BudgetError(f"the heap would be {heap} MiB, below the {HEAP_FLOOR} MiB Neo4j needs: lower the page cache or raise the memory limit")
+        warnings.append(f"the heap is {heap} MiB, below the {HEAP_FLOOR} MiB this module derives as the smallest that keeps garbage collection cheap; it was set by the operator")
+    if limit < l_min:
+        warnings.append(f"{limit} MiB is below the {l_min} MiB needed to derive a {HEAP_FLOOR} MiB heap; the sizes you set are used as given")
     if cache < PAGE_CACHE_FLOOR:
         raise BudgetError(f"the page cache would be {cache} MiB, below {PAGE_CACHE_FLOOR} MiB: lower the heap or raise the memory limit")
     if heap + cache + reserve + direct > limit:

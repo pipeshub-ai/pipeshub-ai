@@ -1,4 +1,4 @@
-"""The numbers a store's statement sizes are derived from (QA-N1a-48): a read that fails is logged and retried, not cached.
+"""The numbers a store's statement sizes are derived from: a read that fails is logged and retried, not cached.
 
 Neo4j's per-transaction cap and ArangoDB's physical memory are read from the server. When the read fails, the statement uses a
 fixed, smaller bound for that call (exact, only less tuned); it must not stay on it for the life of the provider, and it must say so.
@@ -109,3 +109,61 @@ async def test_arango_says_so_when_the_server_will_not_report_its_memory(caplog:
 async def test_arango_reads_the_memory_the_server_reports() -> None:
     client = await _arango(200, {"server": {"physicalMemory": 4_000_000_000}}, logging.getLogger("derivation-fallbacks"))
     assert await client.physical_memory_bytes() == 4_000_000_000
+
+
+@pytest.mark.asyncio
+async def test_postgres_and_arango_log_one_step_failed_when_their_sizing_read_fails(caplog: pytest.LogCaptureFixture) -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+
+    class Boom:
+        async def physical_memory_bytes(self) -> int:
+            raise RuntimeError("connection reset")
+
+    arango = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    arango.logger, arango.http_client = logging.getLogger("derivation-fallbacks"), Boom()  # type: ignore[assignment]
+
+    postgres = CodeGraphMixin.__new__(CodeGraphMixin)
+    postgres.logger = logging.getLogger("derivation-fallbacks")  # type: ignore[attr-defined]
+
+    async def failing_q(*_a: object, **_k: object) -> None:
+        raise RuntimeError("connection reset")
+
+    postgres._q = failing_q  # type: ignore[method-assign,attr-defined]
+    with caplog.at_level(logging.DEBUG):
+        assert await arango._uncounted_chunk_size() > 0
+        assert await postgres._uncounted_chunk_size() > 0
+    failed = [r for r in caplog.records if r.getMessage() == "graph.provider.step_failed"]
+    assert sorted((r.__dict__.get("op"), r.__dict__.get("step")) for r in failed) == [("_uncounted_chunk_size", "physical_memory"), ("_uncounted_chunk_size", "work_mem")]
+    assert all("<message omitted>" in (r.exc_text or "") for r in failed)  # the error text is not logged
+
+
+@pytest.mark.asyncio
+async def test_arango_reads_the_servers_memory_once_and_retries_a_failed_read() -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+    class Client:
+        def __init__(self, answers: list[object]) -> None:
+            self.answers, self.calls = answers, 0
+
+        async def physical_memory_bytes(self) -> int | None:
+            self.calls += 1
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer  # type: ignore[return-value]
+
+    log = logging.getLogger("derivation-fallbacks")
+    provider = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    provider.logger, provider.http_client = log, Client([RuntimeError("x"), 4_000_000_000])  # type: ignore[assignment]
+    fixed = await provider._uncounted_chunk_size()  # a failed request: the fallback, and not remembered
+    tuned = await provider._uncounted_chunk_size()
+    assert tuned != fixed
+    for _ in range(5):
+        assert await provider._uncounted_chunk_size() == tuned
+    assert provider.http_client.calls == 2  # type: ignore[attr-defined]  # once it is known it is never asked again
+
+    silent = ArangoHTTPProvider.__new__(ArangoHTTPProvider)  # a user the server will not report its memory to: asked once, the fallback every time
+    silent.logger, silent.http_client = log, Client([None])  # type: ignore[assignment]
+    assert [await silent._uncounted_chunk_size() for _ in range(4)] == [fixed] * 4
+    assert silent.http_client.calls == 1  # type: ignore[attr-defined]

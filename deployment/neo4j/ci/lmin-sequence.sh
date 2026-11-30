@@ -6,10 +6,10 @@
 # beyond the allowed ones, 0 cgroup OOM kills, the container running with 0 restarts, 0 JVM OutOfMemoryError, anonymous plus kernel memory
 # (memory.stat anon + kernel, sampled each second from the host cgroup) <= 90.0 % of the limit, GC time < 5 % of the step's own wall time (the change
 # in jstat GCT over the change in JVM uptime since the step before). One store, not one per suite: heap and native memory grow with a store's
-# history, and that is where a floor that held on fresh stores failed (QA-N1a-12). The live set after GC is printed for each step but is NOT
+# history, and that is where a floor that held on fresh stores failed. The live set after GC is printed for each step but is NOT
 # gated there: on this store it holds what the suites themselves sent, test-only Cypher included (154 MiB of ANTLR alone), see heap_rule.py.
 #
-# MEASURE (QA-N1a-45): the heap rule (heap >= live / 0.75 + pool) for EVERY step, on a fresh store per step. Each suite step wrote a log of
+# MEASURE: the heap rule (heap >= live / 0.75 + pool) for EVERY step, on a fresh store per step. Each suite step wrote a log of
 # the Cypher texts it sent, with who sent each (tests/query_text_log.py); the texts product code sent are replayed (EXPLAIN) on a fresh
 # store at the smallest size, REPLAY_ROUNDS times, with a full collection after each round, and heap_rule.py judges the maximum live set
 # of the rounds. Also the union of all steps ("all"), and then, on that union's store, aged by product texts only, the pool-saturating load
@@ -68,8 +68,13 @@ for step in $STEPS; do
   docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.heap_info" > "$HIST/heap-$step.txt" 2>&1
   gct="$(docker exec -u neo4j "$NAME" sh -c "jstat -gcutil $pid | tail -1 | awk '{print \$NF}'" 2>/dev/null)"
   up="$(docker exec -u neo4j "$NAME" sh -c "jcmd $pid VM.uptime | tail -1 | awk '{print \$1}'" 2>/dev/null)"
-  gcpm="$(awk -v g="${gct:-0}" -v u="${up:-1}" -v pg="$prev_gct" -v pu="$prev_up" 'BEGIN { d = u - pu; if (d <= 0) d = 1; printf "%d", (g - pg) / d * 1000 }')"
-  prev_gct="${gct:-0}" prev_up="${up:-1}"
+  # Both readings must be numbers: a failed jstat or jcmd (an empty value read as 0) would make the GC share 0 and the gate pass without a measurement.
+  if [[ "${gct:-}" =~ ^[0-9]+([.][0-9]+)?$ && "${up:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    gcpm="$(awk -v g="$gct" -v u="$up" -v pg="$prev_gct" -v pu="$prev_up" 'BEGIN { d = u - pu; if (d <= 0) d = 1; printf "%d", (g - pg) / d * 1000 }')"
+    prev_gct="$gct" prev_up="$up"
+  else
+    echo "FAIL $step: no GC telemetry (jstat GCT '${gct:-}', JVM uptime '${up:-}'): the GC share cannot be measured"; fail=1; gcpm=1000
+  fi
   oomk="$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events" 2>/dev/null || echo 0)"
   state="$(docker inspect -f 'running={{.State.Running}} restarts={{.RestartCount}}' "$NAME")"
   jvm="$(docker logs "$NAME" 2>&1 | grep -c OutOfMemoryError || true)"
@@ -81,7 +86,7 @@ for step in $STEPS; do
   [ "$gcpm" -le "$GC_MAX_PERMILLE" ] || { echo "FAIL $step: GC above $((GC_MAX_PERMILLE / 10)) % of the step's wall time"; fail=1; }
   python3 "$ROOT/scripts/assert_no_skips.py" "$HIST/j-$step.xml" "${ALLOW[@]}" || { echo "FAIL $step: a skipped test"; fail=1; }
   # Informational: what is live on this store after a full collection. It holds what the suites sent themselves, test-only Cypher included
-  # (round 6: 154 MiB of ANTLR, 80 % of the 690 MiB), so it is not what the floor has to hold and it is not gated here (heap_rule.py, MEASURE).
+  # (154 MiB of ANTLR, 80 % of the 690 MiB), so it is not what the floor has to hold and it is not gated here (heap_rule.py, MEASURE).
   docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.run >/dev/null; jcmd $pid GC.heap_info" > "$HIST/heap-after-gc-$step.txt" 2>&1
   live_k="$(sed -n 's/.*garbage-first heap *total [0-9]*K, used \([0-9]*\)K.*/\1/p' "$HIST/heap-after-gc-$step.txt" | head -1)"
   echo "     live set after GC on the suite-aged store: ${live_k:-?}K (informational: includes the suites' own test-only texts)"
@@ -104,12 +109,12 @@ measure_one() { # <label> <texts.jsonl>
   docker rm -f -v "$mname" >/dev/null 2>&1
 }
 
-# QA-N1a-46 / -54: the pool-saturating load on the store that product texts alone have aged. Three conditions, each a tripwire set between what
+# the pool-saturating load on the store that product texts alone have aged. Three conditions, each a tripwire set between what
 # was measured on the two sides (not derived; they are in gc_stats.py's test with both sides' real logs):
-#   organic Full GCs <= 2        good: 0-1 (seeds 66342, 52817), thrash: 19 in 50 s (QA r6, suite-aged store)
+#   organic Full GCs <= 2        good: 0-1 (seeds 66342, 52817), thrash: 19 in 50 s (a suite-aged store)
 #   GC share <= 100 permille     good: 51-76, thrash: 179-271
 #   each Full GC recovers to <= 75 % of the heap (the heap rule's own premise); thrash: 806-809 MiB of 1280
-#   worst 10 s window's GC share <= 300 permille    good: 205-233, thrash: 472 (a burst is not diluted by a long quiet window, QA-N1a-55)
+#   worst 10 s window's GC share <= 300 permille    good: 205-233, thrash: 472 (a burst is not diluted by a long quiet window)
 #   worst 10 s window's median heap after young/mixed GCs <= 90 %   good: 66-75 %, thrash or a burst: 99 % (a quiet window cannot dilute it)
 #   median heap after young/mixed GCs <= 75 %       good: 218-836 MiB of 1280 (17-65 %), thrash: 1238 (no Full GC with a near-full heap passes)
 # A Full GC is G1 giving up on concurrent and young collections; one that recovers is the designed fallback under a deliberate load.

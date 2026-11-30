@@ -1,6 +1,6 @@
 """Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'  (needs helm on PATH)
 
-QA-N1a-38: ArangoDB reports and sizes itself from the HOST's memory inside a container. The app derives its per-statement budget
+ArangoDB reports and sizes itself from the HOST's memory inside a container. The app derives its per-statement budget
 (the chunk of the unreadable-caller list) from what the server reports, so Compose and the chart must give the server its
 container's own limit.
 """
@@ -27,7 +27,7 @@ _Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
 
 class ArangoMemory(unittest.TestCase):
     def test_every_shipped_compose_file_that_runs_arangodb_gives_it_the_limit_of_its_container(self) -> None:
-        """QA-N1a-51: docker-compose.prod-legacy.yml ran arangodb with a 4G limit and no override."""
+        """docker-compose.prod-legacy.yml ran arangodb with a 4G limit and no override."""
         seen = []
         for path in SHIPPED_FILES:
             if path.name in NOT_SHIPPED:
@@ -39,14 +39,15 @@ class ArangoMemory(unittest.TestCase):
                 env = [str(e) for e in service.get("environment") or [] if str(e).startswith("ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=")]
                 limit = service["deploy"]["resources"]["limits"]["memory"]
                 self.assertEqual(env, [f"ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY={limit}"], f"{path.name}:{name}")
+                self.assertRegex(limit, r"^[0-9]+[KMGT]?$", f"{path.name}:{name}: ArangoDB reads the override as an integer with a unit; 4.5G is an exception at start")
         self.assertIn("docker-compose.prod-legacy.yml:arango", seen)
         self.assertIn("docker-compose.yml:arango", seen)
 
     def test_compose_gives_arango_the_limit_of_its_container(self) -> None:
         service = yaml.safe_load(COMPOSE.read_text())["services"]["arango"]
         env = [e for e in service["environment"] if str(e).startswith("ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=")]
-        self.assertEqual(env, ["ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=${ARANGO_MEMORY_LIMIT:-4G}"])
-        self.assertEqual(service["deploy"]["resources"]["limits"]["memory"], "${ARANGO_MEMORY_LIMIT:-4G}")  # the same variable: they cannot differ
+        self.assertEqual(env, ["ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G"])
+        self.assertEqual(service["deploy"]["resources"]["limits"]["memory"], "4G")  # the same literal: they cannot differ. A variable would let a decimal (4.5G) through that ArangoDB cannot read.
 
     def test_the_chart_gives_arango_its_memory_limit_from_the_pod(self) -> None:
         deployment = next(d for d in docs(render("--set", "arango.enabled=true", "--set", "arango.auth.rootPassword=ci")) if d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-arango"))

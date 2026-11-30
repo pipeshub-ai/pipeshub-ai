@@ -568,10 +568,12 @@ DEFAULT_ENTRY_LIMIT = 30
 
 
 async def _scan_connector(
-    graph_provider: IGraphDBProvider, access: RecordAccess, org_id: str, connector_id: str,
+    graph_provider: IGraphDBProvider, access: RecordAccess, org_id: str, connector_id: str, repo: str | None = None,
 ) -> tuple[list[dict[str, Any]], set[str], list[str], bool]:
     """Pages through every record of the connector, in key order, ``_ENTRY_PAGE`` a time. Keeps the first
-    ``_ENTRY_RECORD_LIMIT`` (key and repo) to be ranked, and which of them the caller can read; and, from all of them, the keys the
+    ``_ENTRY_RECORD_LIMIT`` (key and repo) of the records of ``repo``, or of every record without one, to be ranked, and which of them
+    the caller can read. The limit counts what is kept AFTER the repo is applied: a repository past the first records of its connector,
+    in key order (a hash), is ranked whole, not cut off by other repositories' records. From all records, the keys the
     caller cannot read. The last must be complete whatever the cap: a caller in an unreadable file counts for no entry point, so a
     key missing from it would let a file the caller cannot read hide an entry point the caller can. Last: whether records were
     left unranked. Not only CODE_FILE records: a source file uploaded to a knowledge base is a plain file record, and is parsed all
@@ -581,6 +583,8 @@ async def _scan_connector(
     hidden: list[str] = []
     capped = False
     after: str | None = None
+    names: dict[str, str] = {}
+    seen_groups: set[str] = set()
     while True:
         page = list(await graph_provider.get_documents_paginated(
             collection=_RECORDS, limit=_ENTRY_PAGE, filters={"orgId": org_id, "connectorId": connector_id},
@@ -589,6 +593,12 @@ async def _scan_connector(
         rows = [r for r in map(_unwrap, page) if _key_of(r)]
         allowed = await access.readable(_key_of(r) for r in rows)
         hidden += [_key_of(r) for r in rows if _key_of(r) not in allowed]
+        if repo:
+            fresh = {g for r in rows if (g := r.get("recordGroupId")) and g not in seen_groups}
+            if fresh:  # the repo's name per record group, read once per group (a connector has far fewer groups than records)
+                names.update(await repo_names(graph_provider, org_id, fresh))
+                seen_groups |= fresh
+            rows = [r for r in rows if _repo_matches(repo, r.get("recordGroupId"), names)]
         room = _ENTRY_RECORD_LIMIT - len(files)
         kept = rows[:room]
         files += kept
@@ -622,11 +632,8 @@ async def entry_points_impl(
     # The scope first -- the repo, then what the caller may read, then source over tests -- and only then
     # the blocks: filtering a connector-wide sample afterwards ranked whatever the scan happened to read.
     access = RecordAccess(graph_provider, org_id, user_id)
-    files, readable, hidden, records_capped = await _scan_connector(graph_provider, access, org_id, connector_id)
+    files, readable, hidden, records_capped = await _scan_connector(graph_provider, access, org_id, connector_id, repo)
     # A caller in a file the caller cannot read does not count: it must neither hide an entry point nor show.
-    if repo:
-        names = await repo_names(graph_provider, org_id, (f.get("recordGroupId") for f in files))
-        files = [f for f in files if _repo_matches(repo, f.get("recordGroupId"), names)]
     scope = [_key_of(f) for f in files if _key_of(f) in readable]
     if scope and not include_tests:
         roles = await get_record_roles(graph_provider, org_id, set(scope))

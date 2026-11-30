@@ -1,6 +1,6 @@
-"""T9: the connector enumeration of a 1M-record flat connector, in the smallest container the memory wrapper accepts.
+"""the connector enumeration of a 1M-record flat connector, in the smallest container the memory wrapper accepts.
 
-Needs NEO4J_SMALL_IT_URI: a Neo4j started through deployment/neo4j/memory-entrypoint.sh in a container of the smallest size it
+Needs NEO4J_SMALL_IT_URI: a Neo4j started through deployment/docker-compose/neo4j/memory-entrypoint.sh in a container of the smallest size it
 accepts (``l_min`` of its dry run), and for the cost gates NEO4J_BIG_IT_URI: one in an 8 GiB container (the per-transaction cap grows
 with the container, so there the single statement the walk replaced still fits at 1M). ``ENUM_MEM_RECORDS`` (default 1,000,000)
 sizes the connector.
@@ -8,12 +8,12 @@ sizes the connector.
 * the walk returns every record inside the small container (``test_the_walk_returns_every_record_...``);
 * the single statement the walk replaced is refused there with the per-transaction cap's MemoryLimitExceeded, and the server keeps
   answering afterwards: it is not restarted by a heap OOM (``test_negative_control_...`` runs first, the walk runs again after it);
-* cost, the regime that matters (1M flat records, where the single statement is refused in the default-sized container; QA-N1a-47).
+* cost, the regime that matters (1M flat records, where the single statement is refused in the default-sized container).
   Where the walk's statements are not paged (``big``, 8 GiB) it takes at most 1.5x the single statement's wall time (measured 1.30x).
   Where they are paged (``small``) the walk takes about 4x the single statement timed at 8 GiB, measured: 12.5 s here against 3.3 s,
-  and 14-16 s (4.26-4.29x) in QA's runs. That is a measurement, not a derived bound: each page re-reads the parent's children from the start
+  and 14-16 s (4.26-4.29x) on a loaded host. That is a measurement, not a derived bound: each page re-reads the parent's children from the start
   of the relationship chain, so P pages cost about (P + 1) / 2 reads of the hub. PAGED_BUDGET (5x) is a regression tripwire, not a claim; a
-  cursor that does not re-expand the hub (N2) would remove the factor. The claim this slice makes: within 1.5x wherever the single statement
+  cursor that does not re-expand the hub (a keyset walk) would remove the factor. The claim this slice makes: within 1.5x wherever the single statement
   fits in the same container; about 4x of it at 1M flat records in the smallest container.
 """
 
@@ -38,7 +38,7 @@ RECORDS = int(os.environ.get("ENUM_MEM_RECORDS", "1000000"))
 BATCH = 20000
 COST_RECORDS = RECORDS  # the cost is gated on the same 1M-record connector in both stores (a smaller one is not paged: it gates nothing)
 COST_BUDGET = 1.5  # the walk's wall time over the single statement's where the walk is not paged (8 GiB container)
-# Where it is paged (the smallest container): measured 3.6-4.3x of the single statement at 8 GiB at 1M records (QA-N1a-47); a tripwire, not a bound.
+# Where it is paged (the smallest container): measured 3.6-4.3x of the single statement at 8 GiB at 1M records; a tripwire, not a bound.
 PAGED_BUDGET = 5.0
 
 LEGACY = """

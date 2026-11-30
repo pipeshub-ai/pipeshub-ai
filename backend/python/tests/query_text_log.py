@@ -1,9 +1,9 @@
-"""Records every distinct Cypher text the Neo4j client sends, when PIPESHUB_QUERY_TEXT_LOG names a file (QA-N1a-26).
+"""Records every distinct Cypher text the Neo4j client sends, when PIPESHUB_QUERY_TEXT_LOG names a file.
 
 The file gets one JSON string per line, each distinct text once. replay_vocabulary.py sends them to a store to measure what
 the PipesHub vocabulary costs the parser cache. Off unless the variable is set; nothing in product code knows about it.
 
-Limitations (QA-N1a-50), to read before trusting a count:
+Limitations, to read before trusting a count:
 - A text's origin is recorded when its FIRST sender in a process sends it. A text a test sends first is "test-only" even if product
   code sends it later in the same process, and is then left out of the production replay. Across processes the files are appended, so a
   later process that sends it from product code adds a second row with ``app`` set (the replay keeps any text with one such row).

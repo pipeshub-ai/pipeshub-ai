@@ -257,7 +257,7 @@ async def test_a_list_of_unreadable_callers_is_counted_in_chunks_with_the_answer
 
 
 async def test_the_chunk_is_derived_from_the_servers_work_mem(pg_db) -> None:
-    """QA-N1a-38: the derivation runs (every other chunk test overrides it): work_mem over the measured 80 bytes per key."""
+    """the derivation runs (every other chunk test overrides it): work_mem over the measured 80 bytes per key."""
     from app.services.graph_db.common.chunk_budget import postgres_budget_bytes
 
     p = bound(pg_db)
@@ -266,7 +266,7 @@ async def test_the_chunk_is_derived_from_the_servers_work_mem(pg_db) -> None:
 
 
 async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(pg_db, monkeypatch) -> None:
-    """QA-N1a-29 on PostgreSQL: what the database RECEIVES. 5,000 listed keys, chunk 700: no statement holds a longer array."""
+    """On PostgreSQL: what the database RECEIVES. 5,000 listed keys, chunk 700: no statement holds a longer array."""
     p = bound(pg_db)
     org = p.org
     fn = {"orgId": org, "connectorId": "c1", "kind": "function"}

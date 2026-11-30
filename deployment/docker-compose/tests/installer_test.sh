@@ -167,6 +167,35 @@ echo "== Root wrapper: standalone mode downloads the files the release's compose
   check_exact "before the installer runs" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
+echo "== Root wrapper: standalone mode downloads every file the compose file bind-mounts from its own directory =="
+(
+  work="$TMP_ROOT/standalone-mounts"; mkdir -p "$work"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  bindir="$TMP_ROOT/bin-mounts"; make_fake_curl "$bindir"
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
+  export CURL_LOG="$TMP_ROOT/curl_mounts.log"; : >"$CURL_LOG"
+  export RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export PIPESHUB_DIR="$work/pipeshub"
+  PATH="$bindir:$PATH" bash "$work/install.sh" >/dev/null 2>&1 || true
+  # A missing bind-mount source is created by Compose as a root-owned directory, and Neo4j's entrypoint (the memory wrapper)
+  # then fails with "is a directory" and restarts for ever.
+  [[ -f "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "Neo4j's memory wrapper is downloaded beside the compose file" \
+    || fail "Neo4j's memory wrapper is downloaded beside the compose file"
+  check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/neo4j/memory-entrypoint.sh"
+  # And the tree itself: the mount source is inside the compose directory and exists there, so a clone and a download agree.
+  src="$(grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||')"
+  [[ -n "$src" && -f "$REPO_ROOT/deployment/docker-compose/$src" ]] && pass "the mounted wrapper exists in the repository beside the compose file" \
+    || fail "the mounted wrapper exists in the repository beside the compose file"
+  bad="$(grep -nE '^[[:space:]]*-[[:space:]]+\.\./' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" || true)"
+  check_exact "no bind-mount source leaves the compose directory" "$bad" ""
+
+  export PIPESHUB_DIR="$work/missing"
+  ec=0; out="$(FAIL_URL=neo4j/memory-entrypoint.sh PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a wrapper the compose file names but the release lacks stops the install" \
+    || fail "a wrapper the compose file names but the release lacks stops the install"
+)
+
 echo "== Root wrapper: PIPESHUB_REF override wins =="
 (
   work="$TMP_ROOT/ref"; mkdir -p "$work"
@@ -1105,6 +1134,14 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   seed_env "0.6.0-slim"
   printf 'DATA_STORE=neo4j\nNEO4J_HEAP_INITIAL=1GiB\nNEO4J_HEAP_MAX=1024m\n' >>"$work/.env"
   run_installer "an initial heap equal to the maximum in other units" -- --reconfigure --yes
+
+  # An initial heap alone (or a maximum alone) is valid: the wrapper derives the other from the container's limit, so there is nothing to
+  # compare it with and the installer must not substitute a default.
+  for only in "NEO4J_HEAP_INITIAL=3G" "NEO4J_HEAP_MAX=1G"; do
+    seed_env "0.6.0-slim"
+    printf 'DATA_STORE=neo4j\n%s\nNEO4J_MEMORY_LIMIT=16G\n' "$only" >>"$work/.env"
+    run_installer "a lone ${only%%=*} is not compared with a default" -- --reconfigure --yes
+  done
 
   # ArangoDB does not read the Neo4j heap settings, so they must not block it.
   # A docker stub with no volumes keeps the host's own stacks from steering the

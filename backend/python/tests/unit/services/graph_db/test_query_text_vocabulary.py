@@ -1,10 +1,11 @@
-"""QA-N1a-26 / QA-N1a-39: the set of Cypher texts PipesHub can send is closed and small.
+"""The set of Cypher texts PipesHub can send is closed and small.
 
 Neo4j keeps parser cache entries per distinct statement text for the life of the process and has no bound for them, so a value
 written into a statement's text (an offset, an id, a literal, an unclamped depth) is a leak. Checks:
-1. static (tests/support/query_vocabulary.py): EVERY interpolation in every query-looking f-string of the graph store modules is a
-   constant, a clamped path length, or listed in query_vocabulary.json (a reviewed fragment, label or parameter reference). A value
-   inside quotes, after SKIP/LIMIT/OFFSET, or in a path length that is not clamped is a violation whatever its name.
+1. static (tests/support/query_vocabulary.py): a value inside quotes, after SKIP/LIMIT/OFFSET, in a path length that is not clamped,
+   or an expression that names a value, fails the build. A fragment from a closed set (a label, an index hint, text a ``_cypher_*``
+   helper builds) that is not listed yet is reported as a warning: the listing is a review record, and requiring it fails every
+   pull request that adds a label, depending on which lands first.
 2. dynamic: the same call with other ids, emails, orgs, list lengths and page sizes sends the same texts; the depth-taking
    statements send one text for every depth above the ceiling.
 3. the clamp helper itself.
@@ -13,6 +14,7 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 from __future__ import annotations
 
 import contextlib
+import warnings
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,14 +34,57 @@ def test_no_value_is_interpolated_into_cypher_text() -> None:
     )
 
 
+def test_fragments_not_yet_in_the_listing_are_reported_not_failed() -> None:
+    unreviewed = query_vocabulary.unreviewed()
+    if unreviewed:
+        warnings.warn("Cypher fragments not in tests/support/query_vocabulary.json (review, then --regenerate):\n" + "\n".join(unreviewed), stacklevel=1)
+
+
+@pytest.mark.parametrize(
+    ("expr", "before", "kind"),
+    [
+        ("user_id", "WHERE n.id = ", "hard"),  # a value that is not quoted and not paged is still a value
+        ("email", "AND u.email = ", "hard"),
+        ("page_size", "MATCH (n) RETURN n, ", "hard"),
+        ("limit", "LIMIT ", "hard"),
+        ("label", "MATCH (n:", "soft"),
+        ("' AND r.orgId = $org_id' if org_filtered else ''", "MATCH (r) WHERE r.x = 1", "soft"),  # one of two texts
+        ("' AND r.id = ' + user_id", "MATCH (r) WHERE r.x = 1", "hard"),
+        ("hint", "MATCH (n) USING INDEX ", "soft"),
+        ("_cypher_waiting_state('n', status)", "SET ", "soft"),
+        ("NEO4J_LABEL", "MATCH (n:", None),  # a constant
+        ("name", "WHERE n.k = '", "hard"),  # quoted, whatever it is called
+    ],
+)
+def test_the_classes_of_interpolation(expr: str, before: str, kind: str | None) -> None:
+    src = f'def f(label, hint, status, user_id, email, page_size, limit, name):\n    return f"{before}{{{expr}}}"\n'
+    import ast
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "q.py"
+        path.write_text(src)
+        names = (query_vocabulary.FILES, query_vocabulary.ROOT)
+        try:
+            query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], Path(d)
+            hard, soft = query_vocabulary.violations(), query_vocabulary.unreviewed()
+        finally:
+            query_vocabulary.FILES, query_vocabulary.ROOT = names
+    assert ast.parse(src)
+    assert (bool(hard), bool(soft)) == {"hard": (True, False), "soft": (False, True), None: (False, False)}[kind]
+
+
 def test_the_listing_has_no_stale_entries() -> None:
-    """A listed expression that no longer exists in the source must go: the list is a review record, not a pile."""
+    """A listed expression that no longer exists in the source is reported: the list is a review record, not a pile (a warning:
+    another pull request may remove the code a listed entry was for)."""
     present = {(n, fn, e) for n in query_vocabulary.FILES for _l, fn, e, _b, _a, _f in query_vocabulary.interpolations(query_vocabulary.ROOT / n)}
     stale = [(n, fn, e) for n, fns in query_vocabulary.listing().items() for fn, exprs in fns.items() for e in exprs if (n, fn, e) not in present]
-    assert not stale, stale[:10]
+    if stale:
+        warnings.warn(f"stale entries in tests/support/query_vocabulary.json: {stale[:10]}", stacklevel=1)
 
 
-@pytest.mark.xfail(strict=True, reason="open for the graph-hot-queries work, which rewrites get_records_by_status")
+@pytest.mark.xfail(strict=True, reason="open: get_records_by_status is being rewritten elsewhere")
 def test_get_records_by_status_pages_with_parameters() -> None:
     open_sites = [
         (line, fn)
@@ -103,7 +148,7 @@ CALLS = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_the_statement_text_does_not_depend_on_the_values_it_is_asked_about(name: str) -> None:
-    """QA-N1a-26, dynamic: the same call with other ids, emails, orgs, list lengths and page sizes sends the same statement texts.
+    """Dynamic: the same call with other ids, emails, orgs, list lengths and page sizes sends the same statement texts.
     A value written into the text (an id, a list, a limit) makes a new text, and a new parser-cache entry, per value."""
     sets: list[set[str]] = []
     for value in (1, 7, 40):

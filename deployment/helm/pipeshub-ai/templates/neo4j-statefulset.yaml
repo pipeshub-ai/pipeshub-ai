@@ -1,6 +1,6 @@
 {{- if .Values.neo4j.enabled }}
 {{- /* The store sizes its heap, page cache and transactions from this limit (files/neo4j-memory-entrypoint.sh): without one it cannot, and the pod is refused. */ -}}
-{{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3952Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
+{{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3977Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
 {{- include "pipeshub-ai.validateNeo4jMemory" . -}}
 apiVersion: v1
 kind: ConfigMap

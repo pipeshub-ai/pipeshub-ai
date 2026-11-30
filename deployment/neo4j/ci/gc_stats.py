@@ -1,4 +1,4 @@
-"""Pauses of a JVM ``-Xlog:gc:file=...:uptime,tags`` log inside a window of JVM uptime, and the gate on them (QA-N1a-46).
+"""Pauses of a JVM ``-Xlog:gc:file=...:uptime,tags`` log inside a window of JVM uptime, and the gate on them.
 
     python3 -I gc_stats.py <gc.log> <from s> <to s> [--max-full N] [--max-share-permille N] [--full-recovers-to-permille N]
 
@@ -30,7 +30,7 @@ def stats(lines: list[str], start: float, end: float) -> dict[str, float]:
     organic = [r for r in rows if "Pause Full" in r[1] and "Diagnostic Command" not in r[1] and "Heap Inspection" not in r[1]]
     if not rows:
         return {"pauses": 0, "span": span, "share_permille": 0.0, "full": 0, "full_after_max": 0, "worst_share_permille": 0.0, "after_median": 0, "worst_after_median": 0, "p50": 0.0, "p99": 0.0, "max": 0.0, "after_max": 0, "heap": 0}
-    # Worst sliding WINDOW_S-second window: a burst is not diluted by a long quiet window (QA-N1a-55).
+    # Worst sliding WINDOW_S-second window: a burst is not diluted by a long quiet window.
     times = [r[0] for r in rows]
     worst, lo, acc = 0.0, 0, 0.0
     for hi, r in enumerate(rows):

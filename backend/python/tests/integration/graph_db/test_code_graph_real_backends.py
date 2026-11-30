@@ -481,7 +481,7 @@ def _record_statements(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> list[int
 
 
 async def test_the_chunk_is_derived_from_what_the_store_itself_reports(repo: _Repo) -> None:
-    """QA-N1a-38: every other chunk test overrides the chunk. This one runs the derivation: the number of keys one statement carries
+    """every other chunk test overrides the chunk. This one runs the derivation: the number of keys one statement carries
     is the store's own statement memory over the measured cost of a key, so a fixed chunk (50,000 or 10^9) fails it."""
     chunk = await repo.graph._uncounted_chunk_size()
     if repo.backend == "neo4j":
@@ -490,7 +490,7 @@ async def test_the_chunk_is_derived_from_what_the_store_itself_reports(repo: _Re
         text = rows[0]["value"]  # "199.0MiB"
         unit = {"KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "B": 1}[next(u for u in ("KiB", "MiB", "GiB", "B") if text.endswith(u))]
         cap = int(float(text.rstrip("KMGiB")) * unit)
-        assert cap > 0
+        assert cap > 0, "the store has no per-transaction cap: start it with db.memory.transaction.max (the integration compose file does)"
         assert chunk == max(1000, cap // 512), (chunk, text)
     else:
         session = await repo.graph.http_client._get_session()
@@ -501,7 +501,7 @@ async def test_the_chunk_is_derived_from_what_the_store_itself_reports(repo: _Re
 
 
 async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-N1a-29: the property is on what the store RECEIVES. With 5,000 listed keys and a chunk of 700, no statement holds a longer
+    """the property is on what the store RECEIVES. With 5,000 listed keys and a chunk of 700, no statement holds a longer
     list than the chunk (the scope list and the candidate keys are counted too: they are at most the page, here 10), and the count
     is spread over at least 8 statements. A chunk that is ignored (one statement for the whole list) fails the first assertion."""
     await _build(repo)
@@ -520,7 +520,7 @@ async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(repo: _R
 
 
 async def test_a_caller_that_is_a_record_counts_as_unreadable_through_its_id(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-N1a-30: a CALLS edge can come from a record (module-level code), not a block. Its only caller being unreadable makes the
+    """a CALLS edge can come from a record (module-level code), not a block. Its only caller being unreadable makes the
     block uncalled; reading the caller's ``recordId`` alone, or dropping the key fallback, would count it as 0 and hide the block."""
     await _build(repo)
     a, b = repo.record_ids["src/shop/a.py"], repo.record_ids["src/shop/b.py"]
@@ -565,7 +565,7 @@ async def test_a_list_of_unreadable_callers_cut_into_chunks_answers_as_one_list(
 
 
 async def test_an_unreadable_caller_hides_nothing_however_many_unreadable_files_there_are(repo: _Repo) -> None:
-    """The over-admit probe: past 20,000 unreadable files (the cap round 3 had) the one real unreadable caller is still counted."""
+    """The over-admit probe: past 20,000 unreadable files (the cap an earlier version had) the one real unreadable caller is still counted."""
     await _build(repo)
     a = repo.record_ids["src/shop/a.py"]
     only_b = [repo.record_ids["src/shop/b.py"]]
@@ -989,7 +989,7 @@ async def test_php_use_and_inherited_methods_come_back(cs_php_repo: _Repo) -> No
         repo.block("php/Models/Model.php", "class:App.Models.Model")}
 
 
-# -- the vocabulary does not grow with the data (QA-N1a-39) --------------------------------------------------------------------
+# -- the vocabulary does not grow with the data --------------------------------------------------------------------
 
 
 def _scaled_files(modules: int, functions: int) -> dict[str, str]:

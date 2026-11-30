@@ -216,3 +216,26 @@ async def test_the_whole_list_of_unreadable_keys_reaches_the_provider_which_coun
     g.deny_records = {f"rec-m{i:04d}" for i in range(0, 40, 2)}  # 20 files the caller cannot read
     await _entry(g)
     assert g.uncounted_sizes and max(g.uncounted_sizes) == 20
+
+
+async def test_a_repo_whose_records_sort_past_the_record_limit_is_still_ranked_whole(monkeypatch) -> None:
+    """Record keys are random, so another repository's records fill the first ``_ENTRY_RECORD_LIMIT`` of a large connector. The limit counts
+    the records of the repo asked for, not the connector's: the repo is ranked whole and the answer is not marked capped."""
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    monkeypatch.setattr(q, "_ENTRY_RECORD_LIMIT", 20)
+    g = Counting()
+    g.record_groups["grp-a"] = {"_key": "grp-a", "orgId": ORG, "connectorId": CONN, "groupName": "acme/a"}
+    g.record_groups["grp-b"] = {"_key": "grp-b", "orgId": ORG, "connectorId": CONN, "groupName": "acme/b"}
+    for prefix, group, count in (("rec-a", "grp-a", 30), ("rec-z", "grp-b", 5)):  # repo a sorts first and holds more than the limit
+        for i in range(count):
+            rid = f"{prefix}{i:02d}"
+            block = _block(f"k-{rid}", rid, "", f"{prefix}_fn{i}", f"{prefix}_fn{i}")
+            block.pop("filePath")
+            g.blocks[block["_key"]] = block
+            g.code_files[rid] = f"{prefix}/f{i}.py"
+            g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}", "recordGroupId": group}
+    b = await _entry(g, repo="acme/b", limit=50)
+    assert not b.get("scan_capped") and b["truncated"] is False
+    assert {n for n in _names(b) if "rec-z" in n or n.startswith("function:rec-z")} == {f"function:rec-z_fn{i}" for i in range(5)}
+    a = await _entry(g, repo="acme/a", limit=50)
+    assert a["scan_capped"] is True and "first 20 files" in a["note"] and "pass `repo`" not in a["note"]

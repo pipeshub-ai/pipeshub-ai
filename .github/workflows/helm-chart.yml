@@ -20,6 +20,7 @@ on:
     paths:
       - 'deployment/helm/**'
       - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'

@@ -1,4 +1,4 @@
-"""The memory-heavy load shape of neo4j_memory_test.sh (``unwind``) for a store that is already running (QA-N1a-46).
+"""The memory-heavy load shape of neo4j_memory_test.sh (``unwind``) for a store that is already running.
 
     python -I pool-load.py <bolt uri> <rounds>
 
@@ -43,15 +43,15 @@ def main() -> int:
         [t.join() for t in threads]
 
     start = time.time()
-    run("UNWIND range(1, 50) AS g MERGE (:QAG {id: g})")
-    run("MATCH (g:QAG) UNWIND range(1, 20) AS f MERGE (:QAF {id: g.id * 100 + f})-[:IN]->(g)")
-    run("CREATE INDEX qaf_id IF NOT EXISTS FOR (n:QAF) ON (n.id)")
+    run("UNWIND range(1, 50) AS g MERGE (:PLG {id: g})")
+    run("MATCH (g:PLG) UNWIND range(1, 20) AS f MERGE (:PLF {id: g.id * 100 + f})-[:IN]->(g)")
+    run("CREATE INDEX plf_id IF NOT EXISTS FOR (n:PLF) ON (n.id)")
 
     def writer(w: int) -> None:
         for i in range(30):
             run(
-                f"UNWIND range(1, 25000) AS i WITH i, ({w} * 100 + {i}) * 25000 + i AS k MATCH (f:QAF {{id: (k % 50 + 1) * 100 + (k % 20) + 1}}) "
-                "CREATE (:QAT {id: k, s: reduce(a = '', x IN range(1, 40) | a + 'abcdefghij') + toString(k)})-[:IN]->(f)"
+                f"UNWIND range(1, 25000) AS i WITH i, ({w} * 100 + {i}) * 25000 + i AS k MATCH (f:PLF {{id: (k % 50 + 1) * 100 + (k % 20) + 1}}) "
+                "CREATE (:PLT {id: k, s: reduce(a = '', x IN range(1, 40) | a + 'abcdefghij') + toString(k)})-[:IN]->(f)"
             )
 
     writers = [threading.Thread(target=writer, args=(w,)) for w in (1, 2, 3, 4)]
@@ -60,10 +60,10 @@ def main() -> int:
     mid = time.time()
     for _ in range(rounds):
         queries = [
-            f"MATCH (g:QAG {{id: {p}}})<-[:IN*1..3]-(n) WITH DISTINCT n ORDER BY n.id DESC WITH collect({{id: n.id, s: n.s}}) AS rows RETURN size(rows)"
+            f"MATCH (g:PLG {{id: {p}}})<-[:IN*1..3]-(n) WITH DISTINCT n ORDER BY n.id DESC WITH collect({{id: n.id, s: n.s}}) AS rows RETURN size(rows)"
             for p in range(1, 7)
         ]
-        queries += ["MATCH (n:QAT) WITH n ORDER BY n.s DESC LIMIT 200000 RETURN count(*)", "MATCH (n:QAT) WHERE n.id % 7 = 0 WITH collect(n.s) AS a RETURN size(a)"]
+        queries += ["MATCH (n:PLT) WITH n ORDER BY n.s DESC LIMIT 200000 RETURN count(*)", "MATCH (n:PLT) WHERE n.id % 7 = 0 WITH collect(n.s) AS a RETURN size(a)"]
         parallel(queries)
     errors = sum(v for k, v in out.items() if k.startswith("error"))
     print(f"LOAD writes={mid - start:.0f}s reads={time.time() - mid:.0f}s ok={out['ok']} refused={out['refused']} errors={errors} {dict(out) if errors else ''}", flush=True)

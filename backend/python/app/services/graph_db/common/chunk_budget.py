@@ -1,8 +1,8 @@
-"""How many keys of the unreadable-caller list one statement may carry (QA-N1a-32).
+"""How many keys of the unreadable-caller list one statement may carry.
 
 Each store derives it from the memory one statement is allowed to use and the bytes one key costs it, as Neo4j does from
 ``db.memory.transaction.max`` (neo4j_provider._uncounted_chunk_size). The per-key costs are measured:
-  ArangoDB 3.12.4  131 B/key of ``peakMemoryUsage`` for 36-character keys, flat from 50k to 1M keys (QA N1a round 4).
+  ArangoDB 3.12.4  131 B/key of ``peakMemoryUsage`` for 36-character keys, flat from 50k to 1M keys.
   PostgreSQL 17    40 B/key for the ``text[]`` datum (``pg_column_size``, 36-character keys, 50k and 1M elements); the hashed
                    ``= ANY`` lookup keeps about as much again, so 80.
 """

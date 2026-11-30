@@ -590,7 +590,7 @@ class ArangoHTTPClient:
         async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
             if resp.status != HttpStatusCode.OK.value:
                 # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
-                self.logger.warning("graph.provider.failed op=physical_memory_bytes http_status=%s", resp.status)
+                self.logger.warning("graph.provider.step_failed op=physical_memory_bytes http_status=%s", resp.status)
                 return None
             value = ((await resp.json()).get("server") or {}).get("physicalMemory")
             return int(value) if isinstance(value, int) and value > 0 else None

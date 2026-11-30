@@ -1470,8 +1470,9 @@ neo4j:
   # resources.limits.memory when the pod starts (files/neo4j-memory-entrypoint.sh):
   # the limit is required, at least 3977Mi, and a pod without one is refused. Set
   # NEO4J_server_memory_heap_max__size, ..._heap_initial__size, ..._pagecache_size
-  # or a -XX:MaxDirectMemorySize in JAVA_OPTS here to choose one yourself; what you
-  # leave out is derived from what remains.
+  # or a -XX:MaxDirectMemorySize in NEO4J_server_jvm_additional here to choose one
+  # yourself (JAVA_OPTS is refused: it replaces every JVM option, the derived heap
+  # included); what you leave out is derived from what remains.
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"

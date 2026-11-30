@@ -1,4 +1,4 @@
-"""QA-N1a-46: the load step's GC gate (deployment/neo4j/ci/gc_stats.py) tells G1's designed fallback from thrash."""
+"""the load step's GC gate (deployment/neo4j/ci/gc_stats.py) tells G1's designed fallback from thrash."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def test_one_full_gc_that_recovers_passes_the_recovery_gate_and_fails_the_zero_g
 
 
 def test_thrash_fails_the_recovery_gate(tmp_path: Path) -> None:
-    """The suite-aged store of QA round 6: Full GCs that leave the heap at 1277 of 1280 MiB."""
+    """A suite-aged store: Full GCs that leave the heap at 1277 of 1280 MiB."""
     assert run(tmp_path, [YOUNG, THRASH, YOUNG], "--full-recovers-to-permille", "750") == 1
     assert run(tmp_path, [YOUNG, RECOVERS, THRASH], "--full-recovers-to-permille", "750") == 1
 
@@ -69,8 +69,8 @@ def _gate(tmp_path: Path, name: str, window: tuple[float, float] | None = None) 
 
 
 def test_the_nightly_gate_fails_on_qas_round_6_aged_store(tmp_path: Path) -> None:
-    """QA-N1a-54: 19 Full GCs in 50 s, GC share 27 %, each recovering only to 806-809 MiB (under 75 % of 1280, so recovery alone passes it)."""
-    rc, s = _gate(tmp_path, "gc-r6-aged-store-suite-residue.log.gz", (11200.0, 11250.0))  # QA's 50 s window
+    """19 Full GCs in 50 s, GC share 27 %, each recovering only to 806-809 MiB (under 75 % of 1280, so recovery alone passes it)."""
+    rc, s = _gate(tmp_path, "gc-thrash-suite-aged-store.log.gz", (11200.0, 11250.0))  # a 50 s window
     assert (s["full"], round(s["share_permille"] / 10)) == (19, 27)
     assert s["full_after_max"] * 1000 <= 750 * s["heap"]  # why a recovery-only gate passed it
     assert rc == 1
@@ -78,7 +78,7 @@ def test_the_nightly_gate_fails_on_qas_round_6_aged_store(tmp_path: Path) -> Non
 
 def test_the_nightly_gate_passes_the_product_aged_stores(tmp_path: Path) -> None:
     """Seed 52817: one recovered Full GC (1278 -> 475 MiB), share 5.1 %; seed 66342: none, share 6.9 %."""
-    for name, full in (("gc-r7-product-aged-seed52817.log.gz", 1), ("gc-r7-product-aged-seed66342.log.gz", 0), ("gc-r7-product-aged-seed40961.log.gz", 1)):
+    for name, full in (("gc-healthy-product-aged-seed52817.log.gz", 1), ("gc-healthy-product-aged-seed66342.log.gz", 0), ("gc-healthy-product-aged-seed40961.log.gz", 1)):
         rc, s = _gate(tmp_path, name)
         assert s["full"] == full and rc == 0, (name, s)
 
@@ -93,7 +93,7 @@ def test_each_condition_of_the_gate_can_fail_alone(tmp_path: Path) -> None:
 
 
 def test_qas_two_synthetic_thrashes_fail_and_the_limit_case_passes(tmp_path: Path) -> None:
-    """QA-N1a-55: a diluted 60 s burst inside 600 s, and young collections that free nothing with no Full GC, passed the 7b gate."""
+    """a diluted 60 s burst inside 600 s, and young collections that free nothing with no Full GC, passed the 7b gate."""
     Y = "Pause Young (Normal) (G1 Evacuation Pause)"
     F = "Pause Full (G1 Compaction Pause)"
 
@@ -110,3 +110,25 @@ def test_qas_two_synthetic_thrashes_fail_and_the_limit_case_passes(tmp_path: Pat
     assert gate(write(burst), 600) == 1
     assert gate(write([(t, Y, 1279, 1275, 99.0) for t in range(0, 300)]), 300) == 1
     assert gate(write([(t, Y, 1200, 960, 98.0) for t in range(0, 100)] + [(50.5, F, 1279, 960, 100.0), (70.5, F, 1279, 960, 100.0)]), 100) == 0
+
+
+def _telemetry_block() -> str:
+    start = SCRIPT.index("  # Both readings must be numbers")
+    return SCRIPT[start : SCRIPT.index("  oomk=", start)]
+
+
+def _run_telemetry(gct: str, up: str) -> tuple[str, str]:
+    import subprocess
+
+    script = f'step=x fail=0 prev_gct=0 prev_up=0 gct="{gct}" up="{up}"\n{_telemetry_block()}\necho "fail=$fail gcpm=${{gcpm:-}} prev_up=$prev_up"'
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    return proc.stdout, proc.stderr
+
+
+def test_a_missing_gc_reading_fails_the_step_instead_of_reading_as_zero() -> None:
+    """A failed jstat/jcmd left an empty value that the GC share then treated as 0, so the gate passed with no measurement."""
+    for gct, up in (("", "120.5"), ("3.2", ""), ("", ""), ("x", "5")):
+        out, _ = _run_telemetry(gct, up)
+        assert "no GC telemetry" in out and "fail=1" in out, (gct, up, out)
+    out, _ = _run_telemetry("1.5", "100.0")
+    assert "no GC telemetry" not in out and "fail=0 gcpm=15 prev_up=100.0" in out

@@ -1,4 +1,4 @@
-"""The heap floor's own rule, as one tested function (QA-N1a-45).
+"""The heap floor's own rule, as one tested function.
 
     heap >= live / 0.75 + pool          (live: the data reachable after a full collection, in KiB)
 

@@ -1,4 +1,4 @@
-"""T7/T8: the level-by-level walk (``common/inheritance_walk.py``) against a plain breadth-first oracle, under writers."""
+"""the level-by-level walk (``common/inheritance_walk.py``) against a plain breadth-first oracle, under writers."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ async def test_bounds_must_be_positive(bounds: WalkBounds) -> None:
         await walk_inheritance(["a"], g.read_nodes, g.read_children, depth=1, bounds=bounds)
 
 
-# T8: a mover and a re-granter act between the statements of one walk (read-committed: each statement sees the latest commit).
+# a mover and a re-granter act between the statements of one walk (read-committed: each statement sees the latest commit).
 # The guarantee is today's: a record whose way down from a seed is untouched by the writers is returned, and nothing is returned
 # that was never below a seed. A record that is moved while the walk is between its old and its new parent may be missed, as it
 # may be by the single read-committed statement the walk replaced; ``check_access`` decides every hit, so no over-admit follows.
