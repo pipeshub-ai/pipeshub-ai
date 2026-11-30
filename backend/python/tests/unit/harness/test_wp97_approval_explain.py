@@ -207,7 +207,13 @@ def _policy_classes() -> list[tuple[str, str, bool]]:
             rel = path.relative_to(base).as_posix()
             if "/contracts/generated/" in rel:
                 continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            text = path.read_text(encoding="utf-8-sig")
+            if "ApprovalDecision" not in text:
+                # A policy's ``__call__`` is annotated with the decision it returns, so a file that never names it holds none. Parsing
+                # every file of ``app`` (providers of tens of thousands of lines among them) took 25 s on a quiet host and passed the
+                # 60 s limit on a loaded runner.
+                continue
+            for node in ast.walk(ast.parse(text)):
                 if not isinstance(node, ast.ClassDef):
                     continue
                 methods = {n.name: n for n in node.body if isinstance(n, ast.FunctionDef)}

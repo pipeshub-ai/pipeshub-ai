@@ -171,9 +171,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self) -> bool:
-        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection, deleted-but-kept rows
-        included). A read only; an org that holds none can change its embedding model."""
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
+        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:

@@ -914,6 +914,16 @@ class IdentityMixin(PgBase):
         await self._enrich_created_by(teams, transaction)
         return teams, (rows[0]["total"] if rows else 0)
 
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+        """The user's teams of the org with their role, by team key. Not soft: an unreadable membership raises, never reads as none."""
+        if not self._named_org(org_id):
+            return []
+        rows = await self._id_rows("""/* pipeshub:graph.get_user_team_roles */ SELECT t.id AS "teamId", p.doc->>'role' AS role FROM graph.edges p
+            JOIN graph.nodes t ON t.org_id = p.org_id AND t.coll = 'teams' AND t.id = p.to_id AND t.doc->>'orgId' = $2
+            WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $3 AND p.to_coll = 'teams' ORDER BY t.id""",
+                                   [current_org_id(), org_id, user_key], None)
+        return [dict(r) for r in rows]
+
     async def _team_view(self, team_id: str, org_id: str, user_key: str, search: str | None, offset: int | None, limit: int | None,
                          transaction: str | None, *, include_service_accounts: bool = False, is_org_admin: bool = False) -> dict | None:
         if not self._mine(org_id):

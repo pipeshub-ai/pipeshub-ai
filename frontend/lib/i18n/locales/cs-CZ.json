@@ -3687,6 +3687,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Konzistentní odpovědi díky sémantické mezipaměti",
+        "description": "Opakovaně využívá výsledky dřívějšího podobného hledání pro konzistentní odpovědi a rychlejší opakovaná hledání. Každé využití se kontroluje podle toho, co smí daná osoba vidět."
+      },
       "title": "Konfigurace platformy",
       "subtitle": "Změny nastavení platformy se týkají všech uživatelů a projeví se okamžitě.",
       "manageSubtitle": "Spravujte nastavení platformy",
@@ -4117,7 +4121,8 @@
             "time_limit": "Vypršel časový limit; příští synchronizace naváže",
             "stalled": "Web přestal odpovídat; příští synchronizace naváže",
             "rate_limited": "Web opakovaně žádal o méně požadavků; příští synchronizace naváže",
-            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu"
+            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu",
+            "graph_busy": "Databáze byla příliš vytížená, aby uložila všechny položky; příští synchronizace to zkusí znovu"
           },
           "pagesSaved": "Uložené stránky: {{count}}",
           "failed": "Neúspěšné stránky: {{count}}",
