@@ -3383,6 +3383,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Konsistente Antworten durch semantisches Caching",
+        "description": "Nutzt die Ergebnisse einer früheren, ähnlichen Suche für konsistente Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen die Berechtigungen der Person geprüft."
+      },
       "title": "Plattformkonfiguration",
       "subtitle": "Änderungen an den Plattformeinstellungen betreffen alle Benutzer und werden sofort wirksam.",
       "manageSubtitle": "Plattformeinstellungen verwalten",

@@ -1,6 +1,6 @@
 # Vector stores for the vector DB integration tests.
 #
-#   docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d --wait
+#   docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d --wait
 #   cd backend/python && pytest tests/integration/vector_db tests/integration/test_multimodal_indexing.py -m integration --timeout=120
 #
 # Start only the backend you need by naming it (qdrant-vector-it,
@@ -12,6 +12,10 @@
 # baseline (ADR-OPS-02): no capability but those its image proves it needs, with
 # the reason beside each, no privilege gain, and memory and process limits.
 # tests/unit/harness/security/test_container_baseline.py checks it.
+# Without a name the project would take this folder's name, integration; CI and the tests address the
+# containers as docker-compose-<service>-1 (MINIO_CONTAINER in integration-tests.yml). -p still wins.
+name: docker-compose
+
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt:

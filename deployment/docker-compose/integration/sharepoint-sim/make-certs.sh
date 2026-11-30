@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Certificates for the SharePoint simulator's TLS front (docker-compose.integration.sharepoint-sim.yml).
 #
-#   deployment/docker-compose/sharepoint-sim/make-certs.sh <out-dir> [<base CA bundle>]
+#   deployment/docker-compose/integration/sharepoint-sim/make-certs.sh <out-dir> [<base CA bundle>]
 #
 # Writes to <out-dir>:
 #   tls.pem, tls.key  the front's certificate for Microsoft's host names, signed by a CA made here

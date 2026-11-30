@@ -55,6 +55,11 @@ def _stage(name: str, *requires: str, applicable: bool = True, headline: Headlin
     return type(f"Stage_{name}", (_Stage,), attrs)()
 
 
+def _budget_key() -> str:
+    """The key the classify stage's send budget of ``_view()`` is kept under."""
+    return StageJob.for_view(_view(), stage="classify", stage_version=1, priority=Priority.BULK, trigger="t", force=False).budget_key
+
+
 def _view(**overrides: object) -> RecordView:
     fields: dict[str, object] = {
         "org_id": "org-1",
@@ -501,8 +506,8 @@ async def test_pause_budget_survives_automatic_claims(fleet) -> None:
     )
     view = _view()
     key = stage_state_key(VRID, REV, "classify")
-    spent = PauseState(since_ms=h.clock(), charged=6, sends=6)
-    await store.put(key, spent)
+    spent = PauseState(since_ms=h.clock(), charged=3, sends=3)
+    await store.put(_budget_key(), spent)
     h.complete("embed")
     h.states.put(
         StageState.from_job(
@@ -513,17 +518,17 @@ async def test_pause_budget_survives_automatic_claims(fleet) -> None:
 
     # automatic: the prerequisite finished again, and the stage is dispatched without force
     assert await coordinator.on_external_done("embed", view, priority=Priority.BULK, trigger="resync") == [f"{key}@1"]
-    assert await store.get(key) == spent
+    assert await store.get(_budget_key()) == spent
 
     # automatic: an unforced redrive (what the sweep and a re-index event do)
     h.states.put(h.states.states[key].model_copy(update={"status": ProgressStatus.FAILED}))
     assert await coordinator.redrive(view, "classify", priority=Priority.BULK, force=False) == f"{key}@1"
-    assert await store.get(key) == spent
+    assert await store.get(_budget_key()) == spent
 
     # forced: a user's redrive starts the budget over
     h.states.put(h.states.states[key].model_copy(update={"status": ProgressStatus.FAILED}))
     assert await coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) == f"{key}@1"
-    assert await store.get(key) is None
+    assert await store.get(_budget_key()) is None
 
 
 @pytest.mark.asyncio
@@ -536,16 +541,15 @@ async def test_a_forced_claim_that_does_not_win_keeps_the_budget(fleet) -> None:
         policy_for=lambda _org: DEFAULT_POLICY, logger=logging.getLogger("test"), clock_ms=h.clock, pause_store=store,
     )
     view = _view()
-    key = stage_state_key(VRID, REV, "classify")
     h.states.put(
         StageState.from_job(
             StageJob.for_view(view, stage="classify", stage_version=1, priority=Priority.BULK, trigger="t", force=False),
             ProgressStatus.IN_PROGRESS, h.clock(),
         )
     )
-    await store.put(key, PauseState(since_ms=h.clock(), charged=3, sends=4))
+    await store.put(_budget_key(), PauseState(since_ms=h.clock(), charged=3, sends=4))
     assert await coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is None  # still running
-    assert await store.get(key) is not None
+    assert await store.get(_budget_key()) is not None
 
 
 @pytest.mark.asyncio
@@ -564,14 +568,16 @@ async def test_a_forced_redrive_does_not_inherit_a_superseded_runs_reservation(f
     job = StageJob.for_view(view, stage="classify", stage_version=1, priority=Priority.BULK, trigger="t", force=False)
     failed = StageState.from_job(job, ProgressStatus.FAILED, h.clock()).model_copy(update={"attempt": 3})
     h.states.put(failed)
-    await store.put(key, PauseState(since_ms=h.clock(), sends=5))
-    assert await store.reserve(key, attempt=3, absolute=20, now_ms=h.clock(), stale_ms=10**9) == 15  # then it crashed
+    await store.put(_budget_key(), PauseState(since_ms=h.clock(), sends=2))
+    assert await store.reserve(
+        _budget_key(), attempt=3, run=f"{key}@3", cap=3, per_run=3, now_ms=h.clock(), stale_ms=10**9
+    ) == 1  # then it crashed
 
     assert await coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) == f"{key}@1"
 
     # the next run (attempt 4), live or long after, is granted the full allowance
-    assert await store.reserve(key, attempt=4, absolute=20, now_ms=h.clock() + 10**6, stale_ms=1) == 20
-    assert await store.get(key) is None
+    assert await store.reserve(_budget_key(), attempt=4, cap=3, per_run=3, now_ms=h.clock() + 10**6, stale_ms=1) == 3
+    assert await store.get(_budget_key()) is None
 
 
 @pytest.mark.asyncio
@@ -579,9 +585,9 @@ async def test_a_forced_redrive_keeps_a_live_twins_reservation(fleet) -> None:
     store = PauseStore()
     key = "vr:rev:classify"
     now = 1_000_000
-    assert await store.reserve(key, attempt=5, absolute=20, now_ms=now, stale_ms=10**9) == 20  # a run newer than the claim
+    assert await store.reserve(key, attempt=5, cap=3, per_run=3, now_ms=now, stale_ms=10**9) == 3  # a run newer than the claim
     await store.reset(key, attempt=3)
-    assert await store.reserve(key, attempt=6, absolute=20, now_ms=now, stale_ms=10**9) == 0
+    assert await store.reserve(key, attempt=6, cap=3, per_run=3, now_ms=now, stale_ms=10**9) == 0
 
 
 # ---- redrive_unchanged: the same-bytes update's re-dispatch (unforced) -----------------------------------
@@ -603,8 +609,8 @@ async def test_redrive_unchanged_keeps_the_pause_budget(fleet) -> None:
     store = PauseStore()
     ingress = _ingress_for(h, store)
     key = stage_state_key(VRID, REV, "classify")
-    spent = PauseState(since_ms=h.clock(), charged=6, sends=6)
-    await store.put(key, spent)
+    spent = PauseState(since_ms=h.clock(), charged=3, sends=3)
+    await store.put(_budget_key(), spent)
     h.complete("embed")
     h.states.put(
         StageState.from_job(
@@ -615,7 +621,7 @@ async def test_redrive_unchanged_keeps_the_pause_budget(fleet) -> None:
 
     assert await ingress.redrive_unchanged(VRID, REV) == [f"{key}@1"]
 
-    assert await store.get(key) == spent
+    assert await store.get(_budget_key()) == spent
     [(_topic, _event, payload, _key)] = h.producer.sent
     job = StageJob.model_validate(payload)
     assert job.force is False and job.priority is Priority.BULK
