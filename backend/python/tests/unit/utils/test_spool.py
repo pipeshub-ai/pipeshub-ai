@@ -529,21 +529,48 @@ def test_a_second_process_on_the_same_volume_counts_the_first_ones_grant(root, m
     mine.close()
 
 
-def test_a_dead_or_unreadable_grant_file_is_skipped(root, monkeypatch) -> None:
+def test_a_dead_run_or_a_live_run_with_no_grant_yet_counts_nothing(root, monkeypatch) -> None:
     monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
     mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
     dead = spawn_dying_owner(root)
     Path(dead, sp.GRANT).write_text(str(2 * GIB_))   # a dead run's file, however large
-    junk = sp.RecordSpool(root, budget_bytes=GIB_)   # a live run whose file is not a number
-    Path(junk.dir, sp.GRANT).write_text("not a number")
-    other = sp.RecordSpool(root, budget_bytes=GIB_)  # a live run with no file at all
+    other = sp.RecordSpool(root, budget_bytes=GIB_)  # a live run that has not reserved yet: no file at all
     with __import__("contextlib").suppress(FileNotFoundError):
         os.unlink(os.path.join(other.dir, sp.GRANT))
     assert mine._others_outstanding() == 0
     mine.open_handle(768 * 1024 ** 2).release()
-    for each in (mine, junk, other):
+    for each in (mine, other):
         each.close()
 
+
+@pytest.mark.parametrize("fault", ["not a number", "unreadable", "probe"])
+def test_a_live_run_whose_grant_cannot_be_read_makes_admission_wait(root, monkeypatch, fault) -> None:
+    """A live run's grant this check cannot read may hold the very room asked for: admission waits (SpoolBudgetFull)
+    instead of counting it as zero. Kills: skipping an unreadable live grant."""
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    other = sp.RecordSpool(root, budget_bytes=GIB_)
+    grant = Path(other.dir, sp.GRANT)
+    if fault == "not a number":
+        grant.write_text("not a number")
+    elif fault == "unreadable":
+        grant.write_text("100")
+        real_open = open
+
+        def failing_open(path, *a, **k):  # noqa: ANN202
+            if str(path) == str(grant):
+                raise PermissionError(13, "Permission denied")
+            return real_open(path, *a, **k)
+
+        monkeypatch.setattr("builtins.open", failing_open)
+    else:
+        monkeypatch.setattr(sp, "owner_state", lambda path: "error" if path == other.dir else "alive")
+    with pytest.raises(sp.SpoolBudgetFull, match="grant|lock"):
+        mine.open_handle(1024)
+    assert mine.reserved_bytes == 0
+    monkeypatch.undo()
+    for each in (mine, other):
+        each.close()
 
 def test_the_grant_file_follows_reserve_give_back_and_every_step_of_writes(root, monkeypatch) -> None:
     monkeypatch.setattr(sp, "GROW_STEP_BYTES", 100)

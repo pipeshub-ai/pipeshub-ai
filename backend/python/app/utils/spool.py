@@ -81,6 +81,10 @@ class SpoolBodyTooLarge(NonRetryableError):
     once with this reason (raise the budget, or serve the file with a Content-Length, and index it again)."""
 
 
+class _GrantUnknown(Exception):
+    """Another live run's grant could not be read: admission cannot know what it holds."""
+
+
 class SpoolUnavailable(Exception):
     """No usable spool file could be opened (no lock, wrong owner, read-only, unsupported file system)."""
 
@@ -495,6 +499,7 @@ class RecordSpool(RunDirs):
         self._written = 0
         self._written_since_grant = 0
         self._grant_warned = False
+        self._grant_unknown_warned = False
         self._budget_lock = threading.Lock()
         self._sweeper: asyncio.Task[None] | None = None
         self._admission_fd: int | None = None
@@ -536,23 +541,36 @@ class RecordSpool(RunDirs):
 
     def _others_outstanding(self) -> int:
         """What the other live runs on this volume have been granted and not yet written, from their grant files.
-        A run whose lock can be taken is dead and counts nothing; a file that is missing or unreadable counts
-        nothing (the free space itself still shows what it wrote)."""
+
+        A dead run (its lock can be taken) or one without a lock file counts nothing. A live run with no grant file
+        has not reserved yet and counts nothing. A live run whose grant cannot be read, or a run whose lock cannot be
+        probed, has a grant this check cannot see: ``_GrantUnknown``, so admission refuses rather than guess (the
+        files are replaced atomically, so this is an I/O or permission fault, never a half-written number)."""
         total = 0
         try:
             entries = list(os.scandir(self.root))
-        except OSError:
-            return 0
+        except OSError as e:
+            raise _GrantUnknown(f"the spool root cannot be listed (errno {e.errno})") from e
         for entry in entries:
             if not entry.name.startswith(RUN_PREFIX) or entry.path == self.dir:
                 continue
             try:
-                if not entry.is_dir(follow_symlinks=False) or owner_state(entry.path) != "alive":
+                if not entry.is_dir(follow_symlinks=False):
                     continue
+            except OSError:
+                continue
+            state = owner_state(entry.path)
+            if state == "error":
+                raise _GrantUnknown("a spool run's lock cannot be probed")
+            if state != "alive":
+                continue
+            try:
                 with open(os.path.join(entry.path, GRANT), "rb") as f:
                     total += max(0, int(f.read(32).strip() or 0))
-            except (OSError, ValueError):
-                continue
+            except FileNotFoundError:
+                continue  # a live run that has not reserved yet
+            except (OSError, ValueError) as e:
+                raise _GrantUnknown("a live spool run's grant cannot be read") from e
         return total
 
     def _publish_grant(self, *, strict: bool = False) -> None:
@@ -586,7 +604,14 @@ class RecordSpool(RunDirs):
                 # The others' grants are read before the free space, never after: a writer shrinks its grant only once
                 # its bytes are on the volume, so any interleaving counts a write twice (refused early, safe) or once,
                 # never neither.
-                others = self._others_outstanding()
+                try:
+                    others = self._others_outstanding()
+                except _GrantUnknown as e:
+                    # Room another live run may hold is room this one cannot grant: a wait, not a fallback.
+                    if not self._grant_unknown_warned:
+                        self._grant_unknown_warned = True
+                        logger.warning("the indexing spool cannot read another run's grant; admissions wait: %s", e)
+                    raise SpoolBudgetFull(str(e)) from e
                 free = _free_bytes(self.root)
                 # What is granted but not yet written is still to come out of the free space; what is written already has.
                 promised = max(0, self._reserved - self._written) + others
