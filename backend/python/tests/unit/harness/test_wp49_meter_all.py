@@ -18,6 +18,7 @@ import ast
 import asyncio
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -405,7 +406,8 @@ def _sources(*roots: str, naming: str | None = None) -> Iterator[tuple[str, ast.
     for root in roots:
         for path in sorted((PYTHON_ROOT / root).rglob("*.py")):
             text = path.read_text(encoding="utf-8-sig")
-            if naming is not None and naming not in text:
+            # Python reads identifiers NFKC-normalised (x.ｒａｗ_ｌｌｍ is x.raw_llm); ASCII text is already normal.
+            if naming is not None and naming not in (text if text.isascii() else unicodedata.normalize("NFKC", text)):
                 continue
             relative = path.relative_to(PYTHON_ROOT).as_posix()
             yield relative, ast.parse(text, filename=relative)
