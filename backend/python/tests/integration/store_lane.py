@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
 LABEL = "pxh.lane"
 NEO4J_PASSWORD = "ensure-it-pass"
-# The images deployment/docker-compose/docker-compose.integration.*.yml pin, then what a host commonly has instead.
+# The images deployment/docker-compose/integration/docker-compose.integration.*.yml pin, then what a host commonly has instead.
 IMAGES = {
     "neo4j": ("neo4j:5.26.0", "neo4j:5.26"),
     # Compose pulls the pinned tag@digest, which leaves only that reference (no plain tag) on the host.
