@@ -276,6 +276,10 @@ async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(sto
 
 
 
+def _operators_with_details(plan: dict) -> list[tuple[str, str]]:
+    return [(plan["operatorType"], plan.get("args", {}).get("Details", "")), *[o for child in plan.get("children", []) for o in _operators_with_details(child)]]
+
+
 def _db_hits(plan: dict) -> int:
     return int(plan.get("args", {}).get("DbHits", 0)) + sum(_db_hits(child) for child in plan.get("children", []))
 
@@ -337,3 +341,38 @@ async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> Non
     assert rows
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
+
+
+
+async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fresh_bulk_data(store) -> None:
+    """Right after a bulk write the statistics are stale: the plan must still start from the code files of the org (an index seek on (orgId, id)), never from
+    every record (that plan read the org's code files once per record and did not finish). Several shapes of data, each explained before anything analyses it."""
+    import uuid as _uuid
+
+    from neo4j import AsyncGraphDatabase
+
+    from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_pending
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    g, _ = store
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    orgs: list[str] = []
+    try:
+        for seed, (orgs_n, per_org) in enumerate(((3, 20000), (5, 8000), (2, 30000), (7, 3000))):
+            ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
+            orgs += ids
+            await g.client.execute_query(
+                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordType: 'CODE_FILE'}) "
+                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'})", {"orgs": ids, "n": per_org})
+            async with driver.session() as session:
+                result = await session.run("PROFILE " + cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True), {"org": ids[0]})
+                [r async for r in result]
+                plan = (await result.consume()).profile
+            operators = _operators_with_details(plan)
+            assert not any("Record" in d and "NodeIndexScan" in o for o, d in operators), (seed, operators)
+            assert any("NodeIndexSeek" in o and "Codefiles" in d and "orgId" in d for o, d in operators), (seed, operators)
+            assert _db_hits(plan) < 3 * per_org, (seed, _db_hits(plan))          # the org's own code files, once or twice: never records times files
+    finally:
+        await driver.close()
+        for label in ("Record", "Codefiles"):
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})

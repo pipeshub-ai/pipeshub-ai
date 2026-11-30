@@ -714,18 +714,31 @@ _SCOPE_FIELDS = frozenset({"connectorId", "recordGroupId"})
 
 
 def cypher_scope_pending(code_file: str, record: str, group: str, *, by_org: bool) -> str:
-    """Whether a row the backfill fills remains. One org: ``c.orgId = $org`` as a plain equality, so the (orgId, id) index serves it (a ``$org IS NULL OR``
-    disjunction kept the planner on a scan of every code file of the store)."""
-    # The range on id is there so the composite (orgId, id) index applies: a composite index is used only when every property it holds has a predicate.
-    code_org = " AND c.orgId = $org AND c.id > ''" if by_org else ""
-    group_org = " AND g.orgId = $org" if by_org else ""
-    return f"""
+    """Whether a row the backfill fills remains. One org: the code files are sought through the composite (orgId, id) index and that index is named, so the
+    planner cannot start from the records instead (right after a bulk write its statistics are stale, and a plan that began with every record and read the
+    org's code files for each did not finish)."""
+    if not by_org:
+        return f"""
             CALL () {{
-                MATCH (c:{code_file}) WHERE c.connectorId IS NULL{code_org}
+                MATCH (c:{code_file}) WHERE c.connectorId IS NULL
                 MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
                 RETURN 1 AS one LIMIT 1
                 UNION
-                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL{group_org}
+                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL
+                RETURN 1 AS one LIMIT 1
+            }}
+            RETURN count(one) > 0 AS pending
+            """
+    return f"""
+            CALL () {{
+                MATCH (c:{code_file}) USING INDEX c:{code_file}(orgId, id)
+                WHERE c.orgId = $org AND c.id > '' AND c.connectorId IS NULL
+                WITH c
+                MATCH (r:{record} {{id: c.id}}) USING INDEX r:{record}(id)
+                WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                RETURN 1 AS one LIMIT 1
+                UNION
+                MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL AND g.orgId = $org
                 RETURN 1 AS one LIMIT 1
             }}
             RETURN count(one) > 0 AS pending
@@ -2660,13 +2673,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """,
             {"rows": rows}, txn_id=transaction,
         )
-        await self._clear_skipped_orgs({orgs[r["id"]] for r in rows}, transaction)
+        await self._mark_skipped_orgs_due({orgs[r["id"]] for r in rows}, transaction)
 
-    async def _clear_skipped_orgs(self, org_ids: set[str], transaction: str | None) -> None:
-        """A write of the current build stamped a key in these orgs: their rows are being repaired, so the backfill's wait on a skipped org starts over."""
+    async def _mark_skipped_orgs_due(self, org_ids: set[str], transaction: str | None) -> None:
+        """A write of the current build stamped a key in these orgs: their rows are being repaired, so a skipped org's wait is over (it stays skipped, on the
+        per-org path, and is tried at the next start)."""
         from app.migrations.code_path_scope_migration import skipped_key
         for org in sorted(org_ids):
-            await self.remove_sync_point(skipped_key(org), CollectionNames.SYNC_POINTS.value, transaction)
+            await self.client.execute_query(
+                f"MATCH (sp:{collection_to_label(CollectionNames.SYNC_POINTS.value)} {{syncPointKey: $key}}) SET sp.retryAt = 0",
+                {"key": skipped_key(org)}, txn_id=transaction,
+            )
 
     async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
         if not keys:

@@ -430,9 +430,9 @@ async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None
     if stale:
         await tx.execute(_STAMP_REPO_KEYS, org, list(stale), list(stale.values()), [repo_key(n) for n in stale.values()])
         from app.migrations.code_path_scope_migration import skipped_key
-        # The backfill's wait on this org's skipped record starts over: its rows are being repaired.
-        await tx.execute("""/* pipeshub:graph.clear_skipped_org */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'syncPointKey' = $2""",
-                         org, skipped_key(org))
+        # A skipped org's wait is over (it stays skipped, on the per-org path): its rows are being repaired.
+        await tx.execute("""/* pipeshub:graph.mark_skipped_org_due */ UPDATE graph.nodes SET doc = doc || '{"retryAt": 0}'::jsonb
+                            WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'syncPointKey' = $2""", org, skipped_key(org))
 
 
 def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] | None:

@@ -530,8 +530,8 @@ async def per_org_fill_resumes_by_key(g: IGraphDBProvider, logger: Any, monkeypa
 
 
 async def stamp_clears_the_skipped_record(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
-    """The current build writes a code record into an old-build group of an org the backfill skipped: the stamp writes a key there, so the org's wait
-    (its skipped record) starts over, and the next start tries it at once."""
+    """The current build writes a code record into an old-build group of an org the backfill skipped: the stamp writes a key there, so the org's wait is
+    over (retryAt 0) and it stays skipped: the next start tries it on its own, with no walk of the store."""
     import uuid as _uuid
 
     from app.core.org_context import for_org
@@ -546,4 +546,4 @@ async def stamp_clears_the_skipped_record(g: IGraphDBProvider, logger: Any, stri
         doc = await g.get_document(world["records"][1], "records")
         await g.batch_upsert_nodes([{**doc, "recordGroupId": world["groups"][1][1]}], "records")
         left = await g.get_sync_point(migration.skipped_key(org), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
-    assert not left, left
+    assert left and left.get("retryAt") == 0 and left.get("attempts") == 5, left          # due, and still skipped (not deleted)

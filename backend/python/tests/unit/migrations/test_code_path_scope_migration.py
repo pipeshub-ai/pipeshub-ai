@@ -523,3 +523,12 @@ def test_no_interface_method_that_can_set_a_records_group_goes_unguarded() -> No
     covered = set(GENERIC_RECORD_WRITERS) | set(RECORD_WRITE_PATHS) | set(_GROUP_METHODS_THAT_SET_NO_RECORD_GROUP)
     assert found - covered == set(), sorted(found - covered)
     assert set(_GROUP_METHODS_THAT_SET_NO_RECORD_GROUP) <= set(dir(IGraphDBProvider))
+
+
+def test_the_neo4j_per_org_pending_check_names_the_code_file_index() -> None:
+    """With stale statistics the planner may start from the records and read the org's code files for each (it did not finish); the hint is what keeps the
+    code files of the org as the start, whatever the statistics say. The store-wide form has no org to seek by and takes no hint."""
+    from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_pending
+    by_org = cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True)
+    assert "USING INDEX c:Codefiles(orgId, id)" in by_org and "c.orgId = $org AND c.id > ''" in by_org
+    assert "USING INDEX" not in cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=False)

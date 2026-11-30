@@ -11923,8 +11923,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UPDATE g WITH { repoKey: row.repoKey } IN @@groups
         """, {"@groups": groups_c, "rows": rows}, txn_id=transaction)
         from app.migrations.code_path_scope_migration import skipped_key
-        for org in sorted({orgs[r["key"]] for r in rows if orgs.get(r["key"])}):          # the backfill's wait on a skipped org starts over: its rows are being repaired
-            await self.remove_sync_point(skipped_key(org), CollectionNames.SYNC_POINTS.value)          # outside the caller's transaction, which does not name syncPoints
+        # A skipped org's wait is over (it stays skipped, on the per-org path): its rows are being repaired. Outside the caller's transaction, which does not name
+        # syncPoints; if that transaction aborts, the org is only tried early.
+        for org in sorted({orgs[r["key"]] for r in rows if orgs.get(r["key"])}):
+            await self.http_client.execute_aql(
+                "FOR sp IN @@sp FILTER sp.syncPointKey == @key UPDATE sp WITH { retryAt: 0 } IN @@sp",
+                {"@sp": CollectionNames.SYNC_POINTS.value, "key": skipped_key(org)})
 
     @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
