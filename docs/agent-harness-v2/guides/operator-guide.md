@@ -58,6 +58,16 @@ harness off (`AGENT_HARNESS_WORKER_ENABLED`, in `.env` or exported; `PIPESHUB_AG
 images, the stack starts with engines off in `.env` and the summary says so. `./install.sh --disable-engines` turns
 them off.
 
+Claude Code is the one engine whose image `--enable-engines` cannot build: PipesHub may not ship its binary (D29), so
+the admin supplies it. `./install.sh --add-claude-code [PATH]` finds the binary (PATH, else the newest version under
+`~/.local/share/claude/versions/` of the user who ran the installer, preferring one this release accepts), hashes it
+without running it, and checks the sha256 against the Claude Code versions the app image's allowlist accepts. A match
+is built with `engine-build.sh claude_code --version VERSION --binary PATH` (from a checkout that pins the same
+versions, else the app image's own build files) and tagged `{registry}/{name}` when `HARNESS_ENGINE_IMAGE_REGISTRY` is
+set; anything else is refused naming the accepted versions and `claude install VERSION`. It changes no setting and
+restarts nothing, and ends with the engine readiness check (`node dist/scripts/engine-readiness.js` in the app
+container) when the app is up and its image has the check. It needs an existing install, `python3` and `docker build`.
+
 Size the host with [sizing.md](sizing.md); for an install with no internet, follow
 [air-gapped-install.md](air-gapped-install.md).
 
@@ -139,7 +149,11 @@ engine run.
 
 **Engine versions** move with the release: `backend/python/harness_engines/allowlist.json` pins each engine's
 version and image, a conversation keeps the version it started on while that version stays listed, and new
-conversations start on the first one listed. Rebuild the engine images after an upgrade that changes them:
+conversations start on the first one listed. Claude Code (`supply: admin`) lists every version PipesHub tested,
+newest first, each with its own binary digest and image: new conversations start on the newest one built on the
+server, so an admin whose `claude` is an older tested version is not refused. A tested version is added as a new
+entry after its candidate gate (`engine-build.sh claude_code --candidate VERSION --digest sha256:HEX --binary PATH`);
+its digest is the sha256 of the binary the gate ran, never one copied from elsewhere. Rebuild the engine images after an upgrade that changes them:
 `./install.sh --enable-engines` builds the ones missing for the running release (or
 `deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
 candidate gate: [Harness CVE response](runbooks.md#harness-cve-response). The upgrade pipeline (ADR-OPS-01 D7):

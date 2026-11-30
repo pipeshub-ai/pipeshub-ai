@@ -130,6 +130,13 @@ The released engines are listed in `backend/python/harness_engines/allowlist.jso
 and the ACP agents (`acp-opencode`, `acp-gemini`) from `backend/python/harness_engines/acp_agents.json`. ACP
 engines run only when an org ceiling names them (`opted_in` in `backend/python/harness_core/engines/profiles.py`).
 
+PipesHub does not ship Claude Code. Whoever runs the server builds its image from their own `claude` binary with
+`./install.sh --add-claude-code` (it takes the newest version in `~/.local/share/claude/versions/`, or the path you
+give it). The binary must be one of the Claude Code versions PipesHub tested; the allowlist pins each one by the
+sha256 of its binary, and the installer lists them when yours is not one (install one with `claude install VERSION`).
+New conversations use the newest tested version built on the server, and a conversation keeps the version it started
+on.
+
 Workspace → **AI settings** (`/workspace/ai-access`) holds **Default coding engine for the org** and **Hand long work
 to the coding engine** (`backend/nodejs/apps/tests/modules/agent-harness/engpick-coding-engine.http.test.ts`).
 

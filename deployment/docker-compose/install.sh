@@ -20,6 +20,7 @@
 #   ./install.sh --rotate-signing-secrets  # replace JWT/cookie signing secrets (logs everyone out)
 #   ./install.sh --enable-engines   # turn coding engines (Codex, OpenCode) on, at install or later
 #   ./install.sh --disable-engines  # turn them off again (gVisor and engine images stay)
+#   ./install.sh --add-claude-code [PATH]  # build Claude Code's image from your own claude binary
 #   ./install.sh --stop          # stop the running stack (data preserved)
 #   ./install.sh --uninstall     # stop the stack and remove all data volumes
 #   ./install.sh --help
@@ -105,6 +106,8 @@ die()     { error "$*"; exit 1; }
 
 # ── constants ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Where the installer was run from: a relative path an option names is read from there.
+INVOKED_DIR="$PWD"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
@@ -173,6 +176,8 @@ FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
 FLAG_DISABLE_ENGINES=false
+FLAG_ADD_CLAUDE_CODE=false
+CLAUDE_CODE_BINARY=""
 # Coding engines: asked for in this run (the flag or the wizard's yes); host changes allowed for them (gVisor and
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
@@ -227,6 +232,14 @@ Options:
       --disable-engines
                        Turn coding engines off (HARNESS_ENGINE_RUNS=false, PIPESHUB_ENGINES=off)
                        and restart the app; gVisor and the engine images stay
+      --add-claude-code [PATH]
+                       Build Claude Code's engine image from your own claude binary (PipesHub
+                       never ships it). PATH is the binary; without it, the newest version
+                       under ~/.local/share/claude/versions/ that this release accepts. Its
+                       sha256 must be one of the tested versions the app image's allowlist
+                       pins (otherwise it names them: install one with claude install VERSION).
+                       Needs an existing install, python3 and docker build; the binary is
+                       never run. Ends with the engine readiness check when the app is up
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -285,6 +298,12 @@ while [[ $# -gt 0 ]]; do
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
     --disable-engines)   FLAG_DISABLE_ENGINES=true ;;
+    --add-claude-code)
+      FLAG_ADD_CLAUDE_CODE=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        CLAUDE_CODE_BINARY="$2"; shift
+        [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
+      fi ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -311,6 +330,14 @@ if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_UNINSTALL; then
 fi
 if $FLAG_ENABLE_ENGINES && $FLAG_DISABLE_ENGINES; then
   die "--enable-engines and --disable-engines cannot be combined."
+fi
+if $FLAG_ADD_CLAUDE_CODE; then
+  for _flag in "$FLAG_ENABLE_ENGINES:--enable-engines" "$FLAG_DISABLE_ENGINES:--disable-engines" "$FLAG_STOP:--stop" \
+      "$FLAG_UNINSTALL:--uninstall" "$FLAG_PRINT_ENV_ONLY:--print-env-only" "$FLAG_UPGRADE:--upgrade" \
+      "$FLAG_RECONFIGURE:--reconfigure" "$FLAG_ROTATE_SIGNING_SECRETS:--rotate-signing-secrets" "$FLAG_BUILD:--build"; do
+    [[ "${_flag%%:*}" == true ]] && die "--add-claude-code runs on its own; run ${_flag#*:} separately."
+  done
+  [[ -z "$OFFLINE_BUNDLE" ]] || die "--add-claude-code runs on its own; run --offline-bundle separately."
 fi
 if $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; then
   $FLAG_STOP && die "--enable-engines / --disable-engines cannot be combined with --stop."
@@ -1571,6 +1598,178 @@ engines_ensure_images() { # args: [build]
   ENGINE_IMAGES="$effective"
 }
 
+# CC-VERSIONS: the Claude Code versions an allowlist accepts (`supply: admin`, D29), newest first, one per line:
+# "version<TAB>binaryDigest<TAB>image<TAB>entry as canonical JSON". Exit 3: no allowlist at that path ("-" reads stdin).
+CLAUDE_CODE_ACCEPTED_PY='
+import json, sys
+path = sys.argv[1]
+try:
+    data = sys.stdin.read() if path == "-" else open(path).read()
+except FileNotFoundError:
+    sys.exit(3)
+for entry in json.loads(data)["engines"]:
+    if entry.get("kind") == "claude_code" and entry.get("supply") == "admin":
+        print("\t".join((entry["version"], entry["binaryDigest"], entry["image"],
+                         json.dumps(entry, sort_keys=True, separators=(",", ":")))))
+'
+
+# Finds the admin's claude binary and hashes it; never runs it. The accepted versions on stdin (CLAUDE_CODE_ACCEPTED_PY's
+# lines). args: PATH or "" (then the newest file named as a version in the versions folder, preferring one accepted).
+# Prints "ok version path digest" (the digest is an accepted one), "digest version path digest" (named as an accepted
+# version, another digest), "version name path digest" (no accepted version; name "?" when the file is not named as a
+# version), "missing path" or "none folder", tab-separated.
+CLAUDE_CODE_PICK_PY='
+import hashlib, os, re, sys
+given = sys.argv[1]
+accepted = [line.split("\t")[:2] for line in sys.stdin.read().splitlines() if line.strip()]
+names = [version for version, _ in accepted]
+VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+def out(*fields):
+    print("\t".join(fields))
+    sys.exit(0)
+def order(name):
+    return tuple(int(part) for part in name.split("."))
+if given:
+    path = given
+    if not os.path.isfile(path):
+        out("missing", given)
+else:
+    # Under sudo the binary is the invoking user'"'"'s, not root'"'"'s.
+    user = os.environ.get("SUDO_USER") if hasattr(os, "geteuid") and os.geteuid() == 0 else None
+    home = os.path.expanduser("~" + user) if user else os.path.expanduser("~")
+    folder = os.path.join(home, ".local", "share", "claude", "versions")
+    try:
+        found = [n for n in os.listdir(folder) if VERSION.fullmatch(n) and os.path.isfile(os.path.join(folder, n))]
+    except OSError:
+        found = []
+    if not found:
+        out("none", folder)
+    path = os.path.join(folder, max([n for n in found if n in names] or found, key=order))
+real = os.path.realpath(path)
+digest = hashlib.sha256()
+with open(real, "rb") as handle:
+    for chunk in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(chunk)
+sha = "sha256:" + digest.hexdigest()
+name = os.path.basename(real)
+matched = [version for version, pinned in accepted if pinned == sha]
+if matched:
+    out("ok", matched[0], real, sha)
+if name in names:
+    out("digest", name, real, sha)
+out("version", name if VERSION.fullmatch(name) else "?", real, sha)
+'
+
+# The readiness check (ENGINE-SETUP) inside the running app, when its image has it; never fails the step: the image is
+# built either way, and what is left to do is in the checks it prints.
+claude_code_readiness() {
+  local cid rc=0
+  cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null || true)"
+  if [[ -z "$cid" ]]; then
+    info "The app is not running here, so readiness was not checked; it is checked on the AI settings page once it is."
+    return 0
+  fi
+  if ! engines_compose exec -T pipeshub-ai test -f /app/backend/dist/scripts/engine-readiness.js </dev/null >/dev/null 2>&1; then
+    info "This app image has no engine readiness check (engine-readiness.js); skipped. The AI settings page shows the checks."
+    return 0
+  fi
+  info "Checking that coding engines are ready on this server..."
+  engines_compose exec -T pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/engine-readiness.js' </dev/null || rc=$?
+  case "$rc" in
+    0) success "Coding engines are ready." ;;
+    1) warn "Coding engines are not ready yet: the checks above say what is left (./install.sh --enable-engines turns them on)." ;;
+    *) warn "The readiness check could not ask the app (exit ${rc}); the AI settings page shows the checks." ;;
+  esac
+}
+
+# CC-VERSIONS (--add-claude-code): builds Claude Code's run image from the admin's own binary. The accepted versions are
+# the app image's allowlist (the one its worker reads), read with its own python as --enable-engines reads it; the
+# binary must hash to one of them, and engine-build.sh checks the digest again before docker build. The build files are a
+# checkout that pins exactly those versions, else the app image's own. 0, or 1 with the reason in ENGINES_FAIL.
+claude_code_add() { # args: [binary path]
+  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective
+  ENGINES_FAIL=""
+  python3 -c 'import json' >/dev/null 2>&1 \
+    || { ENGINES_FAIL="--add-claude-code needs python3 on this host: it hashes your claude binary, and engine-build.sh reads the allowlist with it"; return 1; }
+  root="$(engines_repo_root)"
+  image="$(engines_app_image)"
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    pins="$(docker run --rm -i --pull=never --network none --entrypoint python "$image" -I -c "$CLAUDE_CODE_ACCEPTED_PY" \
+      "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || rc=$?
+    if (( rc == 3 )); then
+      ENGINES_FAIL="${image} has no engine allowlist (${ENGINES_IMAGE_ALLOWLIST}); upgrade PipesHub (./install.sh --upgrade)"; return 1
+    elif (( rc != 0 )); then
+      ENGINES_FAIL="could not read the engine allowlist in ${image} with its own python"; return 1
+    fi
+  elif [[ -n "$root" && "${IMAGE_SOURCE:-prebuilt}" == local ]]; then
+    pins="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null)" \
+      || { ENGINES_FAIL="could not read ${root}/backend/python/harness_engines/allowlist.json"; return 1; }
+    src="$root"
+  else
+    ENGINES_FAIL="the app image ${image} is not present locally, and its allowlist names the Claude Code versions its worker accepts; pull or load it first (./install.sh --upgrade)"
+    return 1
+  fi
+  if [[ -z "$pins" ]]; then
+    ENGINES_FAIL="${image} accepts no Claude Code version you supply; upgrade PipesHub (./install.sh --upgrade)"; return 1
+  fi
+  accepted="$(printf '%s\n' "$pins" | cut -f1 | tr '\n' ' ')"
+  accepted="${accepted% }"
+  newest="${accepted%% *}"
+  line="$(printf '%s\n' "$pins" | python3 -I -c "$CLAUDE_CODE_PICK_PY" "$given")" \
+    || { ENGINES_FAIL="could not read the claude binary${given:+ at ${given}}"; return 1; }
+  IFS=$'\t' read -r status version path digest <<< "$line"
+  [[ "$version" != "?" ]] || version=""
+  case "$status" in
+    ok) ;;
+    missing)
+      ENGINES_FAIL="${version} is not a file. Pass the claude binary itself, e.g. ~/.local/share/claude/versions/${newest}" ;;
+    none)
+      ENGINES_FAIL="no Claude Code binary in ${version}. Install a version this release accepts (${accepted}) with: claude install ${newest}; or pass the binary: ./install.sh --add-claude-code PATH" ;;
+    digest)
+      ENGINES_FAIL="${path} is named Claude Code ${version} but is not the binary PipesHub tested (its ${digest} is not the pinned one). Reinstall it from Anthropic with: claude install ${version}" ;;
+    *)
+      ENGINES_FAIL="${path} is ${version:+Claude Code ${version}, }not a version this release accepts (${digest}). Accepted: ${accepted}. Install one with: claude install ${newest}, then re-run ./install.sh --add-claude-code" ;;
+  esac
+  [[ "$status" == ok ]] || return 1
+  success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
+  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v {print $3; exit}')"
+  effective="$(engines_effective_images "$img")"
+  if docker image inspect "$effective" >/dev/null 2>&1; then
+    success "${effective} is already on this Docker host; nothing to build."
+  else
+    if [[ -z "$src" && -n "$root" ]]; then
+      checkout="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null 2>/dev/null || true)"
+      [[ "$checkout" == "$pins" ]] && src="$root"
+    fi
+    if [[ -z "$src" ]]; then
+      if ! image_can engine-build-files "$(app_image_capabilities)"; then
+        ENGINES_FAIL="${image} does not carry the engine build files; upgrade PipesHub, or run --add-claude-code from a clone of the repository at the release the app runs"
+        return 1
+      fi
+      rc=0
+      engines_copy_source "$image" || rc=$?
+      if (( rc != 0 )); then
+        ENGINES_FAIL="could not copy the engine build files out of ${image}"; return 1
+      fi
+      src="$ENGINES_SRC_DIR"
+    fi
+    sh "${src}/deployment/sandbox-images/check-build-files.sh" "${src}/backend/python/harness_engines" claude_code </dev/null \
+      || { ENGINES_FAIL="the Claude Code build files are incomplete (listed above)"; return 1; }
+    docker build --help >/dev/null 2>&1 || { ENGINES_FAIL="building Claude Code's image needs docker build, which this host lacks"; return 1; }
+    info "Building ${img} from your claude binary with engine-build.sh (nothing is downloaded but the image's base layers; a few minutes)..."
+    if ! sh "${src}/deployment/sandbox-images/engine-build.sh" claude_code --version "$version" --binary "$path" </dev/null; then
+      ENGINES_FAIL="engine-build.sh claude_code failed (output above)"; return 1
+    fi
+    docker image inspect "$img" >/dev/null 2>&1 || { ENGINES_FAIL="engine-build.sh claude_code did not produce ${img}"; return 1; }
+    if [[ "$effective" != "$img" ]]; then
+      docker tag "$img" "$effective" || { ENGINES_FAIL="could not tag ${img} as ${effective}"; return 1; }
+      info "Tagged it ${effective}, the name HARNESS_ENGINE_IMAGE_REGISTRY makes the worker run; push it there for other hosts."
+    fi
+    success "Built ${effective}."
+  fi
+  claude_code_readiness
+}
+
 # gVisor's download is a .tar.bz2: install what unpacks it with the host's package manager, or say what is missing.
 ensure_gvisor_tools() { # args: sudo_prefix("" | sudo)
   local sudo="$1" pkg missing=()
@@ -2159,6 +2358,11 @@ fi
 # --enable-engines / --disable-engines on an install that is already set up (no --upgrade, no wizard): only the
 # engine steps run (section 4b), and the resource checks do not apply.
 ENGINES_ONLY=false
+if $FLAG_ADD_CLAUDE_CODE; then
+  [[ -f "$ENV_FILE" ]] || die "--add-claude-code builds Claude Code for an existing install, and ${ENV_FILE} is not there; run ./install.sh first."
+  $INSTALL_SEPARATE && die "--add-claude-code builds Claude Code for the install this directory manages; run it from the separate instance's own directory."
+  ENGINES_ONLY=true
+fi
 if { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] \
     && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   ENGINES_ONLY=true
@@ -2337,6 +2541,18 @@ else
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
     info "Separate instance — existing .env will be backed up and rewritten."
   fi
+fi
+
+# ==============================================================================
+# 4a. CLAUDE CODE FROM THE ADMIN'S OWN BINARY (--add-claude-code)
+# Builds its run image only: no .env change and no restart (the broker finds the image when a run asks for it).
+# ==============================================================================
+if $FLAG_ADD_CLAUDE_CODE; then
+  header "Claude Code"
+  engines_compose_files
+  export COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
+  claude_code_add "$CLAUDE_CODE_BINARY" || die "$ENGINES_FAIL"
+  exit 0
 fi
 
 if $FLAG_ENABLE_ENGINES; then
