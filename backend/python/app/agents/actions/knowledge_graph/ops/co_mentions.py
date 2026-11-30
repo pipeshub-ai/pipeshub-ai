@@ -201,10 +201,11 @@ async def _organization_names(
     if not records:
         return {}
     try:
-        linked = await asyncio.wait_for(
-            asyncio.gather(*(graph.get_record_organizations(r, context.org_id) for r in records)),
-            timeout=_NAME_SECONDS,
-        )
+        # A task group, not gather: one lookup that fails must cancel the others, not leave
+        # them running past the budget.
+        async with asyncio.timeout(_NAME_SECONDS), asyncio.TaskGroup() as group:
+            tasks = [group.create_task(graph.get_record_organizations(r, context.org_id)) for r in records]
+        linked = [task.result() for task in tasks]
     except Exception:
         # Only the heading and the self-rows depend on them: the listing stands without them.
         logger.warning("find_co_mentioned_entities: organisation name lookup failed", exc_info=True)
@@ -349,7 +350,11 @@ async def _fill_readable(
     )
     for entity_id in untyped:
         typed = next(((t, found[(t, entity_id)]) for t in _OTHER_TYPES if (t, entity_id) in found), None)
-        if typed is not None and await _add_page(graph, context, entity_id, typed[0], str(typed[1]), readable, seen) is None:
+        if typed is None:
+            # It may be an id the deadline stopped before its readable record was found, so
+            # the records listed may not be all of them. Said for every such id alike.
+            readable.complete = False
+        elif await _add_page(graph, context, entity_id, typed[0], str(typed[1]), readable, seen) is None:
             return
 
 

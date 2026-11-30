@@ -15,6 +15,8 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     EntityRecordPage,
 )
+from tests.support.settle import settle
+
 
 ACME = "e-acme"
 
@@ -466,3 +468,46 @@ async def test_every_organisation_not_shown_is_named_from_its_own_record(
     body = await _two_accounts(listing, state)
     assert "ne-vandelay" not in body and "ne-globex" not in body and "Initech" in body
     assert [c.args for c in state["graph_provider"].get_record_organizations.await_args_list] == [("r1", "org")]
+
+
+async def test_one_failed_name_lookup_cancels_the_others(listing: AsyncMock) -> None:
+    """A lookup left running after another failed would outlive the names' budget."""
+    cancelled = asyncio.Event()
+
+    async def _lookup(record: str, org: str) -> list[dict[str, Any]]:
+        if record == "r1":
+            raise RuntimeError("down")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return []
+
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=_lookup)
+    readable = co_mentions._Readable(
+        types={ACCOUNT: "organization", "org-globex": "organization"},
+        first_record={ACCOUNT: "r2", "org-globex": "r1"},
+    )
+    names = await settle(co_mentions._organization_names(
+        state["graph_provider"], MagicMock(org_id="org"), [ACCOUNT, "org-globex"], readable,
+    ))
+    assert names == {} and cancelled.is_set()
+
+
+async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe leaves out an id its deadline stopped, as it does one with no readable
+    record: either way the records listed may not be all of them, and both read alike."""
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("named_entity", ACME): [_record("r1"), _record("r2")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME, ACCOUNT])
+    assert ok and "counted over a sample of 2 readable records" in body
+    # One id, or every id typed: nothing undecided, so the count stays whole.
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
+    assert ok and "counted over all 2 readable records" in body
