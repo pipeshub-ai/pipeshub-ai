@@ -105,6 +105,17 @@ describe('a deleted organisation\'s token on the routers that read models or run
     container.bind('Logger').toConstantValue(logger)
     const aiBackend = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
     container.bind('AppConfig').toConstantValue({ aiBackend, cmBackend: aiBackend, connectorBackend: aiBackend, jwtSecret: SECRET, scopedJwtSecret: SECRET, frontendUrl: aiBackend })
+    // A build whose conversation routes resolve guards and turn dependencies when they are built binds stand-ins (the
+    // guards let every request through: this test is about the token, not about what a conversation allows).
+    const typesPath = '../../../src/modules/enterprise_search/services/conversation/conversation.types'
+    try {
+      const { CONVERSATION_TYPES } = await import(typesPath)
+      const through = () => (_req: unknown, _res: unknown, next: () => void) => next()
+      container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ authorize: through, listScope: through, caller: through, runLease: through })
+      container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue({})
+    } catch {
+      // this build has no such module
+    }
     const server = express()
     server.use(express.json())
     server.use('/api/v1/openai', createOpenAICompatRouter(container))
@@ -118,7 +129,7 @@ describe('a deleted organisation\'s token on the routers that read models or run
   afterEach(async () => {
     sinon.restore()
     setOrgRepository()
-    await new Promise<void>((r) => void app.close(() => r()))
+    if (app) await new Promise<void>((r) => void app.close(() => r()))
   })
 
   const call = async (method: string, path: string, tok: string, body?: unknown) => {

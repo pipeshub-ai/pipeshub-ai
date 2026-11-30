@@ -18,6 +18,10 @@ const ALLOWED: Record<string, string> = {
   'libs/repositories/agent-harness/durable-transaction/mongo.ts': 'agent-harness run rows only',
   'libs/repositories/agent-harness/audit/mongo.ts': 'agent-harness audit rows only',
   'libs/repositories/control-plane/control-plane-transaction/mongo.ts': 'control-plane rows only',
+  'modules/enterprise_search/controller/es_controller.ts': 'conversation rows only',
+  'modules/enterprise_search/services/conversation/sharing/conversation-sharing.ts': 'conversation rows only',
+  'modules/enterprise_search/services/conversation/turn/fenced-write.ts': 'conversation rows only',
+  'modules/enterprise_search/services/conversation/turn/turn-run.ts': 'conversation rows only',
 }
 
 // Code under an extension directory that mirrors this tree is checked by its own test next to its sources.

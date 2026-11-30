@@ -59,7 +59,7 @@ describe('AuthMiddleware binds the OrgContext', () => {
     sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org_a' })
     sinon.stub(Users, 'findOne').returns(query({ _id: 'u1', orgId: 'org_a', isDeleted: false }))
     sinon.stub(UserActivities, 'findOne').returns(query(null))
-    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000) } as any)
+    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() } as any)
     const refused = new Error('refused')
     const admit = sinon.stub(edition, 'admitRequest').resolves(refused)
     const req: any = { headers: { authorization: 'Bearer t' }, get: sinon.stub() }

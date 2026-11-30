@@ -11,6 +11,7 @@ import { authJwtGenerator, refreshTokenJwtGenerator } from '../../../src/libs/ut
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
 import { setOrgRepository } from '../../../src/libs/repositories/org'
 import { userActivitiesType } from '../../../src/libs/utils/userActivities.utils'
+import { sessionNow, setSessionClockSource, syncSessionClock } from '../../../src/libs/utils/session-clock'
 
 // After a sign-out, or anything else that ends a session, every token of that session is refused at once: the access
 // token, the refresh token, and any token minted from them while the sign-out was happening. A session ends when an
@@ -21,6 +22,13 @@ const ORG = 'org1'
 const ORG_OTHER = 'org2'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A session starts and ends on the shared session clock, so the rows this test stores are stamped on it too, and the
+// clock is measured before each test: left to measure itself on first use, its offset arrives between the sign-out and
+// the sign-in, and under load it is several milliseconds behind, which put the sign-in before the sign-out.
+const waitUntilAfter = async (ms: number): Promise<void> => {
+  while (sessionNow() <= ms) await sleep(1)
+}
 
 function query(value: unknown) {
   const q: any = { select: sinon.stub(), sort: sinon.stub(), lean: sinon.stub(), exec: sinon.stub().resolves(value) }
@@ -41,7 +49,7 @@ describe('a sign-out, or any other ending of a session, revokes it at once', () 
     authJwtGenerator(SECRET, `${userId}@x.test`, userId, orgId, 'Name', 'individual', 'member')
   const refresh = (userId: string, orgId = ORG) => refreshTokenJwtGenerator(userId, orgId, SECRET)
   const record = (userId: string, activityType: string, orgId = ORG) => {
-    store.push({ userId, orgId, activityType, createdAt: new Date() })
+    store.push({ userId, orgId, activityType, createdAt: new Date(sessionNow()) })
   }
 
   async function authenticate(token: string): Promise<Error | undefined> {
@@ -69,12 +77,14 @@ describe('a sign-out, or any other ending of a session, revokes it at once', () 
     }
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    setSessionClockSource(async () => Date.now())
+    await syncSessionClock()
     store = []
     orgActive = true
     setOrgRepository({ isActive: async () => orgActive } as never)
     sinon.stub(UserActivities, 'create').callsFake((async (entry: any) => {
-      store.push({ ...entry, createdAt: new Date() })
+      store.push({ ...entry, createdAt: new Date(sessionNow()) })
       return {}
     }) as never)
     sinon.stub(UserActivities, 'findOne').callsFake(((filter: any) => {
@@ -93,6 +103,7 @@ describe('a sign-out, or any other ending of a session, revokes it at once', () 
   afterEach(() => {
     sinon.restore()
     setOrgRepository()
+    setSessionClockSource(async () => Date.now())
   })
 
   it('refuses the access token straight after the sign-out, however soon after it was issued', async () => {
@@ -122,7 +133,7 @@ describe('a sign-out, or any other ending of a session, revokes it at once', () 
 
   it('accepts a sign-in made after the sign-out, in the same second', async () => {
     await signOut('u1')
-    await sleep(3)
+    await waitUntilAfter(store[store.length - 1].createdAt.getTime())
     expect(await authenticate(access('u1'))).to.equal(undefined)
     expect(await refreshRefusal(refresh('u1'))).to.equal(undefined)
   })
