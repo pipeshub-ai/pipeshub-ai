@@ -194,6 +194,11 @@ class QdrantPodTest(unittest.TestCase):
         self.assertEqual(command[:2], ["/bin/sh", "-c"])
         self.assertEqual(command[2].strip(), script.strip())
         self.assertEqual(command[3:], ["qdrant-storage-guard", "--record-opened"])
+        # The drain scan on 1.16 must fit the probe: a probe its timeout kills never becomes ready.
+        self.assertEqual(probe["timeoutSeconds"], 30)
+        tuned = container(workload(helm("--set", "qdrant.readinessProbe.timeoutSeconds=90"), "ci-pipeshub-ai-qdrant"),
+                          "qdrant")["readinessProbe"]
+        self.assertEqual(tuned["timeoutSeconds"], 90)
 
 
 if __name__ == "__main__":

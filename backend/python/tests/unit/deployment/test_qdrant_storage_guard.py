@@ -644,7 +644,105 @@ def test_the_store_lane_accepts_the_image_the_integration_compose_pins() -> None
     """Compose pulls tag@digest, which leaves no plain tag on the host, so the lane must look for that reference."""
     lane = (REPO / "backend" / "python" / "tests" / "integration" / "store_lane.py").read_text()
     candidates = re.search(r'"qdrant": \(([^)]*)\)', lane).group(1)
-    pinned = yaml.safe_load((COMPOSE_DIR / "docker-compose.integration.vector-db.yml").read_text())
+    pinned = yaml.safe_load((COMPOSE_DIR / "integration" / "docker-compose.integration.vector-db.yml").read_text())
     image = next(svc["image"] for svc in pinned["services"].values() if str(svc.get("image", "")).startswith("qdrant/"))
     assert f'"{image}"' in candidates
     assert f'"qdrant/qdrant:v{_server()}"' in candidates
+
+
+# --- 1.16's move off RocksDB: checked on the volume when 1.17 is admitted, and the probe kept cheap -----------------
+
+
+def _segment(storage: Path, collection: str, files: dict[str, str]) -> None:
+    seg = storage / "collections" / collection / "0" / "segments" / "s1"
+    seg.mkdir(parents=True, exist_ok=True)
+    for name, body in files.items():
+        (seg / name).write_text(body)
+
+
+def _admit(tmp_path: Path, storage: Path, image: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """The guard's check for a start of ``image`` on ``storage`` (the chart's init container: no arguments)."""
+    work = _qdrant_dir(tmp_path, image)
+    return subprocess.run(["sh", str(GUARD)], cwd=work, capture_output=True, text=True, check=False, timeout=20,
+                          env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage), **(env or {})})
+
+
+def _at_1_16(tmp_path: Path) -> Path:
+    """A volume whose records say Qdrant 1.16.3 started and finished opening it, as an older chart's probe wrote them."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.16.3\n")
+    (storage / OPENED).write_text("1.16.3\n")
+    return storage
+
+
+@pytest.mark.parametrize("files", [{"000001.sst": "x"}, {"MANIFEST-000001": "m", "000003.log": "entry"}])
+def test_1_17_is_refused_on_a_volume_1_16_has_not_moved_off_rocksdb_whatever_the_record_says(
+        tmp_path: Path, files: dict[str, str]) -> None:
+    """The opened record may come from a probe of an older chart, or a loop that resumed past 1.16: the volume decides."""
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "records", files)
+    out = _admit(tmp_path, storage, "1.17.1")
+    assert out.returncode == 78 and "has not finished moving this volume off RocksDB" in out.stderr
+    assert _recorded(storage) == "1.16.3"
+
+
+def test_1_17_is_admitted_once_1_16_has_drained(tmp_path: Path) -> None:
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})  # 1.16 leaves an empty RocksDB directory
+    out = _admit(tmp_path, storage, "1.17.1")
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage) == "1.17.1"
+
+
+def test_1_17_is_refused_when_the_volume_cannot_be_inspected(tmp_path: Path) -> None:
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    out = _admit(tmp_path, storage, "1.17.1", env=_failing(tmp_path, "find", "maxdepth"))
+    assert out.returncode == 78 and "Could not inspect" in out.stderr
+    assert _recorded(storage) == "1.16.3"
+
+
+@pytest.mark.parametrize("log", ["", "entry"])
+def test_a_newline_in_a_collection_name_does_not_split_the_scan(tmp_path: Path, log: str) -> None:
+    """Qdrant 1.15 allows a newline in a collection name; split on it, the scan would look in a path that is not there."""
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "docs\none", {"MANIFEST-000001": "m", "000003.log": log})
+    out = _admit(tmp_path, storage, "1.17.1")
+    assert (out.returncode == 0) is (log == ""), out.stderr
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_probe_whose_release_is_recorded_is_ready_without_scanning(tmp_path: Path) -> None:
+    """Once 1.16 has recorded its finished open, the readiness probe reads the records only: a slow or failing scan
+    cannot turn a Ready pod NotReady."""
+    storage = _at_1_16(tmp_path)
+    _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port, **_failing(tmp_path, "find", "collections"))
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_the_recorder_writes_the_finished_open_only_under_the_start_lock(tmp_path: Path) -> None:
+    """A start reads the marker and the finished record together, under the lock: the recorder waits for it, and
+    records nothing while a start holds it."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.19.2\n")
+    (storage / OPENED).write_text("1.18.3\n")
+    ready = _Readyz(200)
+    holder = _holder(storage / LOCK, 4)
+    try:
+        held = _record_opened(storage, ready.port, PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS="1")
+        assert held.returncode != 0 and _recorded(storage, OPENED) == "1.18.3"
+        holder.wait(timeout=20)
+        free = _record_opened(storage, ready.port)
+    finally:
+        holder.kill()
+        ready.close()
+    assert free.returncode == 0, free.stderr
+    assert _recorded(storage, OPENED) == "1.19.2"

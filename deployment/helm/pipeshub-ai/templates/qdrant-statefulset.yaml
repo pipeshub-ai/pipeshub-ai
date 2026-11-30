@@ -218,7 +218,7 @@ spec:
                 - --record-opened
             initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: {{ ((.Values.qdrant).readinessProbe).timeoutSeconds | default 30 }}
             failureThreshold: 5
           resources:
             {{- toYaml .Values.qdrant.resources | nindent 12 }}
