@@ -83,6 +83,24 @@ class ChartDocsTest(unittest.TestCase):
         section = readme[readme.index("### Qdrant and io_uring"):]
         self.assertIn("Linux 5.1 or later", section[:section.index("\n## ")])
 
+    def test_the_chart_warns_that_it_does_not_enforce_the_kernel_floor(self) -> None:
+        """The profiles allow ptrace and process_vm_* unconditionally, which Docker gates on the kernel: an operator must
+        be told, next to the setting and in the README, that the chart leaves pinning Qdrant to 5.1+ nodes to them."""
+        chart = target("amd64").parents[1]
+        readme = (chart / "README.md").read_text(encoding="utf-8")
+        section = readme[readme.index("### Qdrant and io_uring"):]
+        section = section[:section.index("\n## ")]
+        warning = section[section.index("> [!WARNING]"):section.index("\n1. ")]
+        for phrase in ("Linux 5.1 or later", "ptrace", "process_vm_readv", "does not check the node's kernel",
+                       "qdrant.nodeSelector", "runtime's default profile"):
+            with self.subTest(doc="README", phrase=phrase):
+                self.assertIn(phrase, warning)
+        values = (chart / "values.yaml").read_text(encoding="utf-8")
+        comment = values[:values.index("  ioUring:\n    localhostProfile:")].rsplit("readinessProbe:", 1)[1]
+        for phrase in ("WARNING", "Linux 5.1 or later", "ptrace", "does not check the node's kernel", "qdrant.nodeSelector"):
+            with self.subTest(doc="values.yaml", phrase=phrase):
+                self.assertIn(phrase, comment)
+
     def test_the_chart_tells_operators_to_copy_its_oci_profiles_not_composes(self) -> None:
         chart = target("amd64").parents[1]
         for doc in (chart / "values.yaml", chart / "README.md"):
