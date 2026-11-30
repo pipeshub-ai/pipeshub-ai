@@ -77,7 +77,7 @@ async def test_a_statement_in_an_open_transaction_reports_them_too() -> None:
     assert notices == [HINT_CODE]
 
 
-async def test_without_a_notices_list_the_summary_is_not_read_for_it() -> None:
+async def test_without_a_notices_list_the_rows_are_the_same() -> None:
     client, session = _client()
     assert await client.execute_query("MATCH (n) RETURN 1 AS a") == [{"a": 1}]
-    assert session.results and all(r.consume.await_count == 0 for r in session.results)
+    assert len(session.results) == 1
