@@ -23,7 +23,7 @@ has finished returns and does not start another pass by itself. Readers notice t
 
 A point is marked only if it has no ``blockType``, as the writer writes symbol points: the text, table, JSON, YAML and CSV points of a
 file the indexer read as source but did not split into symbols carry one and stay unmarked. A text point of such a file written before
-block types were recorded has none and is marked; it is left out of a ``summary`` search until its record is indexed again.
+block types were recorded has none and is marked; it is left out of a ``summary`` search, and indexing the record again does not change that for a block whose content is unchanged (delete the record's points first).
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ NON_CODE_BLOCK_TYPES: tuple[str, ...] = tuple(sorted(
 ))
 
 
-def reads_as_code(record: Any) -> bool:  # noqa: ANN401
+def reads_as_code(record: Any, extension: str | None = None) -> bool:  # noqa: ANN401
     """Whether the indexer reads ``record`` as source, so it has symbol points: the writer's own decision (``EventProcessor._read_plan``),
     from the labels the record's event carries (``extension``, and a code file record's ``file_path``)."""
     from app.events.events import EventProcessor
@@ -81,7 +81,7 @@ def reads_as_code(record: Any) -> bool:  # noqa: ANN401
     path = text(getattr(record, "file_path", None))      # a code file record's; a file record's event carries none
     _, _, reads = EventProcessor._read_plan(
         text(getattr(record, "record_type", None)), text(getattr(record, "mime_type", None)) or "",
-        text(getattr(record, "extension", None)), path, text(getattr(record, "record_name", None)) or "", None,
+        extension or text(getattr(record, "extension", None)), path, text(getattr(record, "record_name", None)) or "", None,
     )
     return bool(reads)
 
@@ -94,27 +94,44 @@ def symbol_points_of(org_id: str, virtual_record_ids: list[str]) -> FilterExpres
     )
 
 
-async def _position(config_service: Any) -> dict[str, str]:  # noqa: ANN401
+async def _position(config_service: Any, collections: list[str]) -> dict[str, str]:  # noqa: ANN401
+    """The saved position, only if it was made for these very collections: a collection that joined later has not seen the earlier pages."""
     try:
         saved = await config_service.get_config(POSITION_KEY, None, use_cache=False, raise_on_error=True)
     except Exception:
         return {}
-    return {k: v for k, v in saved.items() if k in ("org", "after") and isinstance(v, str)} if isinstance(saved, dict) else {}
+    if not isinstance(saved, dict) or saved.get("collections") != sorted(collections):
+        return {}
+    return {k: v for k, v in saved.items() if k in ("org", "after") and isinstance(v, str)}
 
 
 class LeaseLostError(RuntimeError):
     """The leader lease was lost while a pass ran: expected when a replica is slow or a deploy rolls; the next pass resumes."""
 
 
-async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> Any:  # noqa: ANN401
-    """The base record (no type document), or None when the graph does not give it either."""
+# the mimes that say nothing about what a file is: with no extension to go by, whether such a record is source cannot be told
+_UNINFORMATIVE_MIMES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+
+
+async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> tuple[Any, str | None] | None:
+    """The base record (no type document in the typed batch) and the extension of its file document when the graph has one, or None when
+    the record cannot be read, or its way of being read cannot be told: no extension to go by and a mime that says nothing. The caller
+    then holds the marker back; it does not guess."""
     from app.models.entities import Record
 
     try:
         doc = await graph_provider.get_document(record_id, "records", raise_on_error=True)
-        return Record.from_arango_base_record(doc) if doc else None
+        if not doc:
+            return None
+        record = Record.from_arango_base_record(doc)
+        file_doc = await graph_provider.get_document(record_id, "files", raise_on_error=True)
     except Exception:
         return None
+    extension = file_doc.get("extension") if isinstance(file_doc, dict) else None
+    mime = getattr(getattr(record, "mime_type", None), "value", getattr(record, "mime_type", None))
+    if not extension and not reads_as_code(record) and (mime or "") in _UNINFORMATIVE_MIMES:
+        return None
+    return record, extension
 
 
 async def backfill_symbol_unit_kind(
@@ -131,8 +148,9 @@ async def backfill_symbol_unit_kind(
         # a deactivated organisation is visited too: if it is switched on again, its old symbol points must not pass the scope
         listed = [*await graph_provider.get_all_orgs(raise_on_error=True), *await graph_provider.get_all_orgs(active=False, raise_on_error=True)]
         orgs = sorted({str(o.get("_key") or o.get("id") or "") for o in listed} - {""})      # a stable order: the position is an org key
-    saved = await _position(config_service)
+    saved = await _position(config_service, collections)
     done = 0
+    extensions: dict[str, str | None] = {}
     skipped: list[str] = []
     holds_position = False      # once a record was left out, the saved position stops where it was, so the next pass looks at it again
     for org_id in (o for o in orgs if o >= saved.get("org", "")):
@@ -150,9 +168,9 @@ async def backfill_symbol_unit_kind(
                         if base is None:
                             page_skipped.append(record_id)
                             continue
-                        records[record_id] = base
+                        records[record_id], extensions[record_id] = base
                 skipped += page_skipped
-                vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r)})
+                vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r, extensions.get(r.id))})
                 if vrids:
                     flt = symbol_points_of(org_id, vrids)
                     for collection in collections:
@@ -160,7 +178,7 @@ async def backfill_symbol_unit_kind(
                     done += len(vrids)
                 after = ids[-1]
                 holds_position = holds_position or bool(page_skipped)
-                if not holds_position and not await config_service.set_config(POSITION_KEY, {"org": org_id, "after": after}):
+                if not holds_position and not await config_service.set_config(POSITION_KEY, {"org": org_id, "after": after, "collections": sorted(collections)}):
                     raise RuntimeError("the position of the symbol unit kind back-fill could not be saved")
                 if lease is not None and not await lease.refresh():
                     raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
@@ -198,6 +216,10 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
                         vector_db=pipeline.vector_db_service, collections=list(collections), graph_provider=graph_provider,
                         config_service=config_service, logger=logger, lease=lock,
                     )
+                    if sorted(await pipeline.collection_locator.all_collections(fresh=True, strict=True)) != sorted(collections):
+                        # a collection joined while the pass ran: it has not been through the earlier pages, and the saved position (made for
+                        # the old set) is ignored by the next pass, which starts over with all of them
+                        raise RuntimeError("the vector collections changed during the symbol unit kind back-fill; the marker is not set")
                     await mark_backfilled(config_service)
                     return
             except asyncio.CancelledError:

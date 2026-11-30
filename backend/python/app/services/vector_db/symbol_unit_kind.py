@@ -11,7 +11,7 @@ from typing import Any
 
 from app.services.vector_db.const.const import VECTOR_DB_COLLECTION_NAME
 
-MARKER_KEY = f"/services/vector-db/{VECTOR_DB_COLLECTION_NAME}/symbolUnitKindBackfilled"
+MARKER_KEY = f"/services/vectordb/{VECTOR_DB_COLLECTION_NAME}/symbolUnitKindBackfilled"      # under /services/vectordb/, which indexing may read and write (platform_0016) and every service may read
 
 POSITION_KEY = f"{MARKER_KEY}/position"      # where the back-fill is: {"org": ..., "after": ...}, so a restart goes on from it
 _SEEN = "_symbol_units_marked_seen"

@@ -322,7 +322,13 @@ class _VectorDBContractTests:
                 return len(await names(FilterExpression(must=[FieldCondition("metadata.orgId", org)]))) == 6
 
             await wait_for(settled, timeout=VISIBILITY_TIMEOUT)
-            assert await names(scope) == {"summary", "old-symbol", "old-text", "text"}      # the two points of a kind are out; a missing kind stays
+
+            async def scoped() -> bool:
+                # a Redis index that was just given a field fills it in the background and refuses a read that needs it until it has
+                # (IndexBackfilling, which wait_for retries): the test waits for the index, it does not assume it is idle
+                return await names(scope) == {"summary", "old-symbol", "old-text", "text"}      # the two points of a kind are out; a missing kind stays
+
+            await wait_for(scoped, timeout=VISIBILITY_TIMEOUT)
 
             symbols = FilterExpression(
                 must=[FieldCondition("metadata.orgId", org), FieldCondition("metadata.virtualRecordId", "code")],

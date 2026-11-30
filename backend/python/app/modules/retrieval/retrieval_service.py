@@ -115,7 +115,7 @@ from app.services.vector_db.models import (
     HybridSearchRequest,
     SearchFailureKind,
 )
-from app.services.vector_db.redis.errors import IndexBackfilling
+from app.services.vector_db.redis.errors import FilterFieldNotIndexed, IndexBackfilling
 from app.services.vector_db.search_retry import (
     VectorSearchUnavailableError,
     query_nearest_points_with_retry,
@@ -1736,6 +1736,13 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except FilterFieldNotIndexed as exc:
+            if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
+                log_failure(self.logger, "search.failed", exc, include_error_text=False)
+                return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+            # A Redis index made before the field existed has not been given it yet (the registry adds it at start): the scope cannot be
+            # answered, and is refused as while the marker is unset, not a server error.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
         except IndexBackfilling:
             # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
             # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.

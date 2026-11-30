@@ -23,7 +23,7 @@ def _rec(rid: str, vrid: str | None, *, record_type: str = "CODE_FILE", mime: st
 
 def _graph(
     orgs: dict[str, list[SimpleNamespace]], *, untyped: dict[str, dict | None] | None = None, inactive: dict[str, list[SimpleNamespace]] | None = None,
-    org_order: list[str] | None = None,
+    org_order: list[str] | None = None, files: dict[str, dict] | None = None,
 ) -> MagicMock:
     """``untyped``: ids the typed batch leaves out, each with the base document the graph gives for it (None: not even that).
     ``inactive``: records of deactivated orgs. ``org_order``: the order the graph lists the active orgs in."""
@@ -36,6 +36,8 @@ def _graph(
         return [{"_key": o} for o in names]
 
     async def document(key: str, collection: str, **_: object) -> dict | None:
+        if collection == "files":      # the type document of a file record: its extension
+            return (files or {}).get(key)
         assert collection == "records"
         return untyped[key]
 
@@ -143,7 +145,7 @@ async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_t
         await _run(graph, db, config, ["col"])
 
     assert sorted(v for c in db.set_payload.call_args_list for v in _vrids_of(c)) == ["va", "vb", "vd", "ve"]      # the rest was marked
-    assert store[POSITION_KEY] == {"org": "o", "after": "b"}                                                      # but the position stayed before it
+    assert store[POSITION_KEY] == {"org": "o", "after": "b", "collections": ["col"]}                                                      # but the position stayed before it
     assert MARKER_KEY not in store
 
 
@@ -168,7 +170,7 @@ async def test_a_deactivated_org_is_visited_and_orgs_are_taken_in_key_order_what
 async def test_a_run_resumed_after_an_org_skips_the_orgs_before_it_though_the_graph_lists_them_last() -> None:
     graph = _graph({"o2": [_rec("b", "vb")], "o1": [_rec("a", "va")]}, org_order=["o2", "o1"])
     db, (config, store) = _vector_db(), _config()
-    store[POSITION_KEY] = {"org": "o2", "after": ""}
+    store[POSITION_KEY] = {"org": "o2", "after": "", "collections": ["c"]}
 
     await _run(graph, db, config, ["c"])
 
@@ -214,7 +216,7 @@ async def test_pages_are_walked_to_the_end_and_the_position_is_kept_after_each(m
 
     assert await _run(graph, db, config, ["c"]) == 5
     assert len(db.set_payload.call_args_list) == 3                       # 2 + 2 + 1 records
-    assert store[POSITION_KEY] == {"org": "o", "after": "r4"}
+    assert store[POSITION_KEY] == {"org": "o", "after": "r4", "collections": ["c"]}
 
 
 async def test_a_run_that_is_interrupted_goes_on_from_its_position_not_from_the_first_org(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,7 +233,7 @@ async def test_a_run_that_is_interrupted_goes_on_from_its_position_not_from_the_
     db.set_payload = AsyncMock(side_effect=failing_third_update)
     with pytest.raises(RuntimeError, match="store down"):
         await _run(graph, db, config, ["c"])
-    assert store[POSITION_KEY] == {"org": "o1", "after": "a2"}          # o1 done; o2's first page was in flight
+    assert store[POSITION_KEY] == {"org": "o1", "after": "a2", "collections": ["c"]}          # o1 done; o2's first page was in flight
 
     seen.clear()
     db.set_payload = AsyncMock()
@@ -245,7 +247,7 @@ async def test_a_run_that_is_interrupted_goes_on_from_its_position_not_from_the_
 async def test_a_position_inside_an_org_resumes_after_its_key() -> None:
     graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(4)]})
     db, (config, store) = _vector_db(), _config()
-    store[POSITION_KEY] = {"org": "o", "after": "r1"}
+    store[POSITION_KEY] = {"org": "o", "after": "r1", "collections": ["c"]}
 
     await _run(graph, db, config, ["c"])
 
@@ -364,3 +366,82 @@ async def test_a_lease_lost_during_a_pass_is_a_warning_that_says_the_next_pass_r
     lost = [r for r in caplog.records if "lost its lease" in r.getMessage()]
     assert [r.levelno for r in lost] == [logging.WARNING] and "resumes" in lost[0].getMessage() and lost[0].exc_info is None
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_an_untyped_file_record_is_read_by_the_extension_of_its_file_document() -> None:
+    """A FILE whose mime says nothing is source by its extension; the base record has none, so the file document supplies it."""
+    graph = _graph(
+        {"o": [_rec("f", "vr-f", record_type="FILE", mime="application/octet-stream", name="blob")]},
+        untyped={"f": _base_doc("f", "vr-f", recordType="FILE", mimeType="application/octet-stream", recordName="blob")},
+        files={"f": {"extension": "py"}},
+    )
+    db, (config, _) = _vector_db(), _config()
+
+    await _run(graph, db, config, ["c"])
+
+    (call,) = db.set_payload.call_args_list
+    assert _vrids_of(call) == ["vr-f"]
+
+
+async def test_an_untyped_file_record_whose_way_of_being_read_cannot_be_told_holds_the_marker_back() -> None:
+    """No file document and a mime that says nothing: the back-fill does not guess that it is not source."""
+    graph = _graph(
+        {"o": [_rec("f", "vr-f", record_type="FILE", mime="application/octet-stream", name="blob")]},
+        untyped={"f": _base_doc("f", "vr-f", recordType="FILE", mimeType="application/octet-stream", recordName="blob")},
+    )
+    db, (config, store) = _vector_db(), _config()
+
+    with pytest.raises(RuntimeError, match="could not read 1 record"):
+        await _run(graph, db, config, ["c"])
+    assert MARKER_KEY not in store
+
+
+async def test_an_untyped_pdf_is_decided_by_its_mime_and_does_not_hold_the_marker_back() -> None:
+    graph = _graph(
+        {"o": [_rec("p", "vr-p", record_type="FILE", mime="application/pdf", name="a.pdf")]},
+        untyped={"p": _base_doc("p", "vr-p", recordType="FILE", mimeType="application/pdf", recordName="a.pdf")},
+    )
+    db, (config, _) = _vector_db(), _config()
+
+    assert await _run(graph, db, config, ["c"]) == 0
+
+
+async def test_a_position_made_for_other_collections_is_not_resumed_from() -> None:
+    """A collection that joined after the position was saved has not seen the earlier pages: the pass starts over, for all of them."""
+    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(3)]})
+    db, (config, store) = _vector_db(), _config()
+    store[POSITION_KEY] = {"org": "o", "after": "r1", "collections": ["old"]}
+
+    await _run(graph, db, config, ["old", "new"])
+
+    assert next(after for _, _, after in graph.pages) is None
+    assert sorted(c.args[0] for c in db.set_payload.call_args_list) == ["new", "old"]
+    assert sorted(_vrids_of(db.set_payload.call_args_list[0])) == ["v0", "v1", "v2"]
+
+
+async def test_the_marker_is_not_set_when_a_collection_joined_while_the_pass_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    config: dict[str, object] = {}
+    service = MagicMock()
+    service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
+    service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    container = MagicMock()
+    container.config_service = lambda: service
+    container.logger = lambda: LOG
+    listings = iter([["a"], ["a", "b"], ["a", "b"], ["a", "b"]])
+    pipeline = SimpleNamespace(vector_db_service=MagicMock(), collection_locator=MagicMock(all_collections=AsyncMock(side_effect=lambda **_: next(listings))))
+    lock = MagicMock(try_acquire=AsyncMock(return_value=True), release=AsyncMock(), close=AsyncMock())
+    ran = AsyncMock(return_value=1)
+    monkeypatch.setattr(mod, "backfill_symbol_unit_kind", ran)
+    monkeypatch.setattr(mod, "_resolve_indexing_pipeline", AsyncMock(return_value=pipeline))
+    monkeypatch.setattr(mod, "VectorMembershipBackfillLeaderLock", lambda *a, **k: lock)
+    monkeypatch.setattr(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_startup_grace_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_interval_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+
+    await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
+
+    assert ran.await_count == 2                                         # the first pass saw one collection, the set grew: run again
+    assert [c.kwargs["collections"] for c in ran.call_args_list] == [["a"], ["a", "b"]] and config[MARKER_KEY] is True

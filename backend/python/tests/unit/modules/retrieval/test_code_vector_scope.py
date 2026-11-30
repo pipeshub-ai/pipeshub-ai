@@ -356,3 +356,18 @@ async def test_a_deleted_marker_is_noticed_by_a_reader_that_had_seen_it_set(monk
     assert await mod.is_backfilled(service) is True and service.get_config.await_count == 1      # still cached
     now[0] += 2
     assert await mod.is_backfilled(service) is False and service.get_config.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("containers", [True, False], ids=["container path", "record-id path"])
+async def test_a_redis_index_without_the_unit_kind_field_gives_the_not_ready_answer_not_a_server_error(containers: bool) -> None:
+    from app.services.vector_db.redis.errors import FilterFieldNotIndexed
+
+    store = _Store()
+    store.query_nearest_points = AsyncMock(side_effect=FilterFieldNotIndexed("records_idx", {"metadata_unitKind"}))      # type: ignore[method-assign]
+    store.transient_search_error = lambda _error: None      # type: ignore[attr-defined]
+    service = _service(store, _graph(ACCESS), containers=containers)
+
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=40, code_vector_scope="summary")
+
+    assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422 and response["searchResults"] == []
