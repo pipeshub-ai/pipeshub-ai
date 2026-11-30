@@ -1951,6 +1951,11 @@ echo "== The Qdrant walk runs after image verification and before anything start
   helper="$(grep -n '^prepare_mongo_for_launch() {' "$INNER_INSTALLER" | cut -d: -f1)"
   [[ -n "$helper" && "$first_mongo_fix" -gt "$helper" ]] \
     && pass "and nothing runs them outside that helper" || fail "and nothing runs them outside that helper"
+  # The walk can be declined at its backup prompt ("nothing was changed"); MongoDB's conversion cannot be undone, so it
+  # runs only once the walk has gone ahead, in each path.
+  set -- $walks; w1="$1" w2="$2"; set -- $mongos
+  [[ "$w1" -lt "$1" && "$w2" -lt "$2" ]] && pass "the walk runs before MongoDB's fixes in each launch path" \
+    || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

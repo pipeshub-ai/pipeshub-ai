@@ -4767,9 +4767,10 @@ if $_USE_BUILD; then
   # A local build has no registry digest or release signature to pin.
   env_file_set PIPESHUB_APP_PINNED ""
   env_file_set PIPESHUB_SANDBOX_PINNED ""
-  prepare_mongo_for_launch
-  # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded.
+  # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
+  # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   upgrade_qdrant_storage
+  prepare_mongo_for_launch
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -4815,10 +4816,11 @@ else
     fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
-  prepare_mongo_for_launch
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
-  # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded).
+  # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
+  # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
   upgrade_qdrant_storage
+  prepare_mongo_for_launch
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
