@@ -3,11 +3,11 @@
 #
 #   scripts/migrate-to-postgres.sh --offline       open the import login, stop the application, preflight, copy and verify
 #                                                  (migrate --offline), close the import login
-#   scripts/migrate-to-postgres.sh --online        needs docker-compose.mongo-replica-set.yml and docker-compose.docstore-shadow.yml
-#                                                  in PIPESHUB_COMPOSE_OVERRIDES: makes MongoDB a replica set (its key file
-#                                                  first) and restarts the application in shadow mode, then opens the import
-#                                                  login, preflight, copies while the application runs (migrate --online)
-#                                                  and follows MongoDB until Ctrl+C (or a signal to its process group). The
+#   scripts/migrate-to-postgres.sh --online        needs docker-compose.docstore-shadow.yml in PIPESHUB_COMPOSE_OVERRIDES
+#                                                  (MongoDB is already the replica set rs0 that the change stream needs):
+#                                                  restarts the application in shadow mode, then opens the import login,
+#                                                  preflight, copies while the application runs (migrate --online) and
+#                                                  follows MongoDB until Ctrl+C (or a signal to its process group). The
 #                                                  login stays open: cutover, reverse and rollback --online write as it
 #   scripts/migrate-to-postgres.sh --close-login   close the import login (after an online move, or when `status` warns)
 #   scripts/migrate-to-postgres.sh --reset         empty the copied tables after a failed copy, so it can run again
@@ -38,33 +38,15 @@ done
 if [ "$MODE" = --close-login ]; then import_login_close; exit; fi
 
 if [ "$MODE" = --online ]; then
-  missing=""
-  for f in docker-compose.mongo-replica-set.yml docker-compose.docstore-shadow.yml; do
-    has_override "$f" || missing="${missing:+$missing:}$f"
-  done
-  if [ -n "$missing" ]; then
+  if ! has_override docker-compose.docstore-shadow.yml; then
     {
-      echo "The online move needs MongoDB as a replica set (its change stream) and the application in shadow mode with the write fence."
-      echo "Missing from PIPESHUB_COMPOSE_OVERRIDES:"
-      case ":$missing:" in *:docker-compose.mongo-replica-set.yml:*) echo "  docker-compose.mongo-replica-set.yml   MongoDB as a one-member replica set" ;; esac
-      case ":$missing:" in *:docker-compose.docstore-shadow.yml:*) echo "  docker-compose.docstore-shadow.yml     DOC_STORE=shadow and DOC_STORE_FENCE=on for the application" ;; esac
-      echo "Set it in $ENV_FILE, then run $0 --online again (it makes the key file and restarts MongoDB and the application):"
-      echo "  PIPESHUB_COMPOSE_OVERRIDES=${_ov:+$_ov:}$missing"
+      echo "The online move needs the application in shadow mode with the write fence: docker-compose.docstore-shadow.yml"
+      echo "(DOC_STORE=shadow and DOC_STORE_FENCE=on) is missing from PIPESHUB_COMPOSE_OVERRIDES."
+      echo "Set it in $ENV_FILE, then run $0 --online again (it restarts the application):"
+      echo "  PIPESHUB_COMPOSE_OVERRIDES=${_ov:+$_ov:}docker-compose.docstore-shadow.yml"
     } >&2
     exit 1
   fi
-  # The key file the replica set's members authenticate with, made in MongoDB's own volume: mode 0400 and owned by mongod, as
-  # mongod requires; it is never printed.
-  "${DC[@]}" run --rm --no-deps -T --entrypoint sh mongodb -c \
-    'umask 077; [ -s /data/db/rs.key ] || head -c 756 /dev/urandom | base64 -w0 > /data/db/rs.key; chown mongodb:mongodb /data/db/rs.key; chmod 400 /data/db/rs.key' >&2
-  "${DC[@]}" up -d --wait mongodb >&2
-  # Signs in with the container's own root login, from its environment, so no password is on a command line.
-  "${DC[@]}" exec -T mongodb mongosh --quiet mongodb://localhost:27017/admin --eval '
-    if (process.env.MONGO_INITDB_ROOT_USERNAME) db.auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD);
-    let ok = 0; try { ok = rs.status().ok } catch (e) {}
-    if (!ok) rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongodb:27017" }] });
-    for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) sleep(1000);
-    if (!db.hello().isWritablePrimary) { print("MongoDB did not become the primary of replica set rs0"); quit(1) }' >&2
   "${DC[@]}" up -d pipeshub-ai >&2
 fi
 

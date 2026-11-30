@@ -64,12 +64,9 @@ case "$args" in
   *" stop "*) step="stop:${*: -1}" ;;
   # a read-only lookup, not a step: answers from STUB_VOLUMES
   *" volume inspect "*) echo "  argv: $*" >>"$ARGV"; [[ " ${STUB_VOLUMES:-} " == *" ${*: -1} "* ]]; exit ;;
-  *" run "*" mongodb -c "*)
-    step=mongo-keyfile
-    # run the key-file script for real, on a stand-in for MongoDB's volume (no root here, so no chown)
-    script=${*: -1}; script=${script//\/data\/db/$MONGO_DATA}; script=${script//chown mongodb:mongodb/true}
-    mkdir -p "$MONGO_DATA"; sh -c "$script" ;;
-  *" exec "*mongosh*) step=rs-init ;;
+  # MongoDB is the base Compose file's replica set: the scripts must not touch its key, restart it or initiate it
+  *" run "*" mongodb "*) step=MONGO_RUN ;;
+  *" exec "*mongosh*) step=MONGO_EXEC ;;
   *" up -d "*) step="up:${*: -1}" ;;
   *docstore-migrate.js*)
     tool=${args#*docstore-migrate.js }; tool=${tool% }; step="tool:$tool"
@@ -93,7 +90,7 @@ case "$args" in
     fi
     [[ -n "${STUB_FAIL:-}" && "$tool" == "$STUB_FAIL"* ]] && { echo "$step" >>"$CALLS"; echo "  argv: $*" >>"$ARGV"; exit "${STUB_RC:-1}"; } ;;
 esac
-case "$step" in up:*|stop:*|mongo-keyfile|rs-init) echo "#1 [internal] compose output for $step" ;; esac
+case "$step" in up:*|stop:*) echo "#1 [internal] compose output for $step" ;; esac
 echo "$step" >>"$CALLS"
 echo "  argv: $*" >>"$ARGV"
 exit 0
@@ -123,7 +120,7 @@ new_install() {
     for l in "$@"; do echo "$l"; done
   } >"$ENVF"
   chmod 600 "$ENVF"
-  export CALLS="$INST/calls" ARGV="$INST/argv" SQL="$INST/sql" IMPORT_URLS="$INST/urls" MONGO_DATA="$INST/mongo-data"
+  export CALLS="$INST/calls" ARGV="$INST/argv" SQL="$INST/sql" IMPORT_URLS="$INST/urls"
   : >"$CALLS"; : >"$ARGV"; : >"$SQL"; : >"$IMPORT_URLS"
 }
 # run_script <script> [args...]: runs it against $ENVF with the stub; sets OUT (stdout+stderr) and RC
@@ -222,12 +219,12 @@ no_secret_shown "without showing it" "left_by_a_killed_run_42"
 check_eq "and closes the login" "$(import_pw)" ""
 
 echo
-echo "== online: replica set and shadow first, then open the login, preflight, copy, follow; the login stays open =="
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+echo "== online: the app in shadow mode first, then open the login, preflight, copy, follow; the login stays open =="
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
 run_script "$MIGRATE" --online
 check_eq "exits 0 when the follower stops" "$RC" 0
 check_eq "steps in order" "$(steps)" \
-  "mongo-keyfile up:mongodb rs-init up:pipeshub-ai verifier login-open tool:preflight --allow-clients tool:migrate --online tool:follow run"
+  "up:pipeshub-ai verifier login-open tool:preflight --allow-clients tool:migrate --online tool:follow run"
 pw="$(import_pw)"
 check_not "the import password stays in the env file for cutover and reverse" "x${pw}x" "xx"
 no_secret_shown "and is never shown" "$pw"
@@ -236,11 +233,11 @@ check "it says how to close the login" "$OUT" "--close-login"
 run_script "$MIGRATE" --online
 check "a second run reuses the open login's password" "$(sort -u "$IMPORT_URLS" | wc -l | tr -d ' ')" 1
 
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
 STUB_FAIL="migrate --online" run_script "$MIGRATE" --online
 check_eq "a failed online copy exits 1" "$RC" 1
 check_eq "and closes the login (nothing runs that needs it)" "$(steps)" \
-  "mongo-keyfile up:mongodb rs-init up:pipeshub-ai verifier login-open tool:preflight --allow-clients tool:migrate --online login-close"
+  "up:pipeshub-ai verifier login-open tool:preflight --allow-clients tool:migrate --online login-close"
 
 echo
 echo "== --close-login and --reset =="
@@ -301,7 +298,7 @@ check_eq "and the stub saw the tool run" "$(steps)" "tool:status"
 echo
 echo "== stdout carries only the tool's reports; Compose's own output goes to stderr =="
 for path in --online --offline; do
-  new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+  new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
   STDOUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" \
             "$BASH_UNDER_TEST" "$MIGRATE" "$path" 2>/dev/null)"
   check_eq "migrate $path: stdout is only the tool's JSON lines" "$(printf '%s\n' "$STDOUT" | grep -v '^{"ok": true}$' | grep -c .)" 0
@@ -312,7 +309,7 @@ STDOUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRAT
 check_eq "rollback (offline): stdout is only the tool's JSON lines" "$(printf '%s\n' "$STDOUT" | grep -v '^{"ok": true}$' | grep -c .)" 0
 
 echo "== online: Ctrl+C reaches the follower, and the script still says how to close the login =="
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
 SIGS="$INST/signals"
 # Ctrl+C signals the whole foreground process group; job control gives the script its own group to signal
 (
@@ -340,7 +337,7 @@ check_eq "and opens and closes the login" "$(steps)" \
   "verifier login-open stop:pipeshub-ai tool:preflight tool:migrate --offline login-close"
 check_eq "the password is removed with BSD sed" "$(import_pw)" ""
 check_eq "the env file stays 0600" "$(mode_of "$ENVF")" 600
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
 mv "$ENVF" "$INST/real.env"; ln -s real.env "$ENVF"
 OUT="$(PATH="$BSD_BIN:$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" "$BASH_UNDER_TEST" "$MIGRATE" --online 2>&1)"; RC=$?
 check_eq "online with BSD sed exits 0" "$RC" 0
@@ -351,33 +348,33 @@ left="$(shopt -s nullglob; f=("$INST"/*.env.* "$INST"/.env.*); echo ${f[@]+"${f[
 if [[ -z "$left" ]]; then pass "no temporary or backup file is left beside the env file"; else fail "no temporary or backup file is left beside the env file: $left"; fi
 
 echo
-echo "== online: refuses without the replica-set and shadow overrides, naming each and the fix =="
+echo "== online: refuses without the shadow override, naming it and the fix =="
 new_install
 run_script "$MIGRATE" --online
 check_eq "exits 1" "$RC" 1
-check "names the replica-set override" "$OUT" "docker-compose.mongo-replica-set.yml"
 check "names the shadow override" "$OUT" "docker-compose.docstore-shadow.yml"
-check "says how to add them" "$OUT" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+check "says how to add it" "$OUT" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
+check_not "asks for no MongoDB override (the base service is already replica set rs0)" "$OUT" "mongo-replica-set"
 check_eq "before docker is called" "$(steps)" ""
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.parsing.yml:docker-compose.mongo-replica-set.yml"
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.parsing.yml"
 run_script "$MIGRATE" --online
-check_eq "with one of them: exits 1" "$RC" 1
-check "names the missing one" "$OUT" "docker-compose.docstore-shadow.yml"
-check_not "not the one in use" "$(printf '%s\n' "$OUT" | grep -A9 'Missing' | grep -v PIPESHUB_COMPOSE_OVERRIDES)" "docker-compose.mongo-replica-set.yml"
-check "and keeps the overrides already listed" "$OUT" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.parsing.yml:docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+check_eq "with another override only: exits 1" "$RC" 1
+check "and keeps the overrides already listed" "$OUT" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.parsing.yml:docker-compose.docstore-shadow.yml"
 
 echo
-echo "== online: the replica-set key file is private to mongod and never shown =="
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:docker-compose.docstore-shadow.yml"
+echo "== online: MongoDB stays as the base Compose file runs it =="
+new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
 run_script "$MIGRATE" --online
-check_eq "exits 0" "$RC" 0
-check_eq "the key file is mode 0400" "$(mode_of "$MONGO_DATA/rs.key")" 400
-key="$(cat "$MONGO_DATA/rs.key" 2>/dev/null)"
-# by length: a random base64 key can itself begin or end its first 40 characters with an x
-check_eq "the key is long enough to mean something" "$(( ${#key} >= 40 ))" 1
-no_secret_shown "the key never appears in the output or a command line" "${key:0:40}"
-run_script "$MIGRATE" --online
-check_eq "a second run keeps the same key" "$(cat "$MONGO_DATA/rs.key")" "$key"
+check_eq "exits 0 with the shadow override alone" "$RC" 0
+check_not "no key file is written into MongoDB's volume" "$(steps)" "MONGO_RUN"
+check_not "no rs.initiate through mongosh" "$(steps)" "MONGO_EXEC"
+check_not "MongoDB is not restarted" "$(steps)" "up:mongodb"
+check_not "and no file replaces its command or healthcheck" "$(cat "$ARGV")" "mongo-replica-set"
+if [[ -e "$COMPOSE_DIR/docker-compose.mongo-replica-set.yml" ]]; then
+  fail "no replica-set override ships beside the base file"
+else
+  pass "no replica-set override ships beside the base file"
+fi
 
 echo
 echo "== preflight measures the PostgreSQL volume when it exists, and never creates it =="
@@ -426,14 +423,16 @@ MIGRATE_PW="$saved_m"; NODE_PW="$saved_n"
 
 echo
 echo "== the online overrides count in any spelling of their path =="
-new_install "PIPESHUB_COMPOSE_OVERRIDES=./docker-compose.mongo-replica-set.yml:$COMPOSE_DIR/docker-compose.docstore-shadow.yml"
-run_script "$MIGRATE" --online
-check_eq "./ and absolute forms: proceeds" "$RC" 0
-check "and runs the move" "$(steps)" "tool:migrate --online"
-new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.mongo-replica-set.yml:$TMP_ROOT/elsewhere/docker-compose.docstore-shadow.yml"
+for form in "./docker-compose.docstore-shadow.yml" "$COMPOSE_DIR/docker-compose.docstore-shadow.yml"; do
+  new_install "PIPESHUB_COMPOSE_OVERRIDES=$form"
+  run_script "$MIGRATE" --online
+  check_eq "$form: proceeds" "$RC" 0
+  check "and runs the move ($form)" "$(steps)" "tool:migrate --online"
+done
+new_install "PIPESHUB_COMPOSE_OVERRIDES=$TMP_ROOT/elsewhere/docker-compose.docstore-shadow.yml"
 run_script "$MIGRATE" --online
 check_eq "a file of that name in another directory does not count" "$RC" 1
-check "and is named as missing" "$OUT" "docker-compose.docstore-shadow.yml     DOC_STORE=shadow"
+check "and is named as missing" "$OUT" "docker-compose.docstore-shadow.yml"
 
 echo
 echo "== a failed online rollback keeps the import login the reverse follower uses =="
@@ -487,14 +486,6 @@ rm -f "$ENVF"
 run_script "$MIGRATE" --offline
 check_eq "a missing env file exits 1" "$RC" 1
 check_eq "before docker is called" "$(steps)" ""
-
-echo "== online: MongoDB gets a start period before 'up --wait' gives up on it =="
-# `up --wait mongodb` stops at the first `unhealthy`, and the base check marks it so after 5 x 5 s, while a large volume still opens;
-# the override's own healthcheck (it replaces the base one) keeps the test and adds the grace period.
-RS="$(cat "$COMPOSE_DIR/docker-compose.mongo-replica-set.yml")"
-check "the replica-set override has its own healthcheck" "$RS" "healthcheck:"
-check "with the base test" "$RS" "db.adminCommand('ping')"
-check "and a start period" "$RS" "start_period: 300s"
 
 echo
 P=$(wc -l <"$PASS_FILE" | tr -d ' '); F=$(wc -l <"$FAIL_FILE" | tr -d ' ')

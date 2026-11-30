@@ -230,7 +230,7 @@ export async function preflight(
         red.push({
           check: 'change_streams',
           message:
-            'MongoDB is a standalone server: the online path needs a replica set (change streams). Use the offline cut (scripts/migrate-to-postgres.sh --offline)',
+            'MongoDB is a standalone server: the online path needs a replica set (change streams). The bundled MongoDB runs as replica set rs0 once ./install.sh has converted its volume; for a standalone external server, use the offline cut (scripts/migrate-to-postgres.sh --offline)',
         });
     }
   } catch (e) {
