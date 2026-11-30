@@ -34,6 +34,7 @@ from app.modules.parsers.pptx.chat_presentation import (
 )
 from app.modules.transformers.image_description import DEFAULT_MAX_IMAGES_PER_RECORD
 from app.services.resource_governor.kinds import ParseKind
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
@@ -216,6 +217,8 @@ async def read_presentation(
                 _POOL, presentation_to_blocks, content, CAPS,
                 label=f"chat attachment {record_id}", size=len(content),
                 timeout=max(1.0, deadline - loop.time()), kind=_PARSE_KIND,
+                # Capacity gets what the worker gate gets: a deck that has not started by then is told "busy".
+                admission_timeout=max(0.0, deadline - _PARSE_RESERVE_S - loop.time()),
             )
     except PresentationRefused as refused:
         _log_phase("parse", record_id, started, len(content), outcome=refused.reason, cause=refused.cause or "-")
@@ -253,9 +256,9 @@ async def read_presentation(
 
 
 def _log_phase(phase: str, record_id: str, started: float, size: int, *, outcome: str, **facts: object) -> None:
-    extra = "".join(f" {key}={value}" for key, value in facts.items())
-    level = logging.DEBUG if outcome in ("ok", "cancelled") else logging.INFO
-    logger.log(
-        level, "chat_attachment.presentation phase=%s outcome=%s record_id=%s bytes=%d ms=%d%s",
-        phase, outcome, record_id, size, int((time.monotonic() - started) * 1000), extra,
+    log_event(
+        logger, "chat_attachment.presentation",
+        level=logging.DEBUG if outcome in ("ok", "cancelled") else logging.INFO,
+        phase=phase, outcome=outcome, record_id=record_id, size_bytes=size,
+        duration_ms=int((time.monotonic() - started) * 1000), **facts,
     )

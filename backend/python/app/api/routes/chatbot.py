@@ -1102,9 +1102,17 @@ async def _upload_chat_attachments(
         # trips with no shared transaction, so a failure partway leaves a record the
         # user can neither see nor delete. Undo the graph writes before surfacing it.
         try:
-            await write_attachment_graph(
+            writing = spawn_in_request(write_attachment_graph(
                 graph_provider, org_id, record_docs, file_docs, uploader, user_key, get_epoch_timestamp_in_ms()
-            )
+            ), name="chat-attachment-graph-write")
+            try:
+                await asyncio.shield(writing)
+            except asyncio.CancelledError:
+                # A statement the store already received commits whether or not anyone waits: the undo below must
+                # follow it, or it deletes nothing and the write lands afterwards.
+                with contextlib.suppress(Exception):
+                    await writing
+                raise
 
             sink_orchestrator = SinkOrchestrator(
                 graphdb=graphdb,
