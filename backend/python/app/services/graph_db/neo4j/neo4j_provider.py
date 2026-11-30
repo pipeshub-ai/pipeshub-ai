@@ -493,6 +493,14 @@ def _cypher_person_of_org(user: str, org: str) -> str:
             f" WHERE kh_po.id = {org} }} WITH {user} ORDER BY CASE WHEN {user}.orgId = {org} THEN 0 ELSE 1 END LIMIT 1")
 
 
+def _cypher_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App node) is org ``org``'s (a Cypher expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an ORG_APP_RELATION to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    return (f"({app}.orgId = {org} OR (coalesce({app}.orgId, '') = ''"
+            f" AND EXISTS {{ MATCH (kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) WHERE kh_ao.id = {org} }}))")
+
+
 def _cypher_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` set) lets ``user`` through, whatever edges exist: CREATOR only the user
     whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a BELONGS_TO of entityType
@@ -9157,9 +9165,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # reaches its own hidden KB — is honoured as-is.
             kb_filter_clause = ""
             if kb_ids:
-                kb_filter_clause = " WHERE kb.id IN $kb_ids AND kb.orgId = $orgId"
+                kb_filter_clause = " WHERE kb.id IN $kb_ids"
             else:
-                kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false AND kb.orgId = $orgId"
+                kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false"
+            kb_filter_clause += f" AND {_cypher_app_of_org('kb', '$orgId')}"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
@@ -9200,7 +9209,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
                 WHERE ute.type = "USER"
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
-                WHERE tke.type = "TEAM" AND kb.orgId = $orgId {' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
+                WHERE tke.type = "TEAM" AND {_cypher_app_of_org('kb', '$orgId')} {' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -9267,7 +9276,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         CALL {
             WITH userDoc
             OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {type: "KB"})
-            WHERE __KB_EDGE_OK__ AND kb.orgId = $orgId AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+            WHERE __KB_EDGE_OK__ AND __KB_OF_ORG__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS directIds
         }
 
@@ -9276,7 +9285,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
             WHERE ute.type = "USER"
             OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {type: "KB"})
-            WHERE tke.type = "TEAM" AND kb.orgId = $orgId AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+            WHERE tke.type = "TEAM" AND __KB_OF_ORG__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS teamIds
         }
 
@@ -9284,7 +9293,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         UNWIND ids AS kbId
         WITH kbId WHERE kbId IS NOT NULL
         RETURN DISTINCT kbId AS kbId
-        """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__ANCHOR__", anchor)
+        """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__ANCHOR__", anchor).replace(
+            "__KB_OF_ORG__", _cypher_app_of_org("kb", "$orgId"))
         results = await self.client.execute_query(
             query, parameters={"userId": user_id, "orgId": org_id, "includeHidden": include_hidden}
         )
@@ -9357,8 +9367,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
               // The request org's apps only: the person's node may be another org's, holding that org's edges.
-              AND app.orgId = $org_id
-              AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
+              AND __APP_OF_ORG__
+              AND (app.accessLimit IS NULL OR (app.orgId = $org_id AND __LIMIT_ADMITS__))
             RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
         }
 
@@ -9448,7 +9458,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         RETURN u.id AS user_key, apps, record_group_ids
         """.replace("__INHERIT_DEPTH__", str(CONTAINER_INHERIT_MAX_DEPTH)).replace(
-            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u"))
+            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
+            "__APP_OF_ORG__", _cypher_app_of_org("app", "$org_id"))
         rows = await self.client.execute_query(
             query,
             parameters={
@@ -19708,10 +19719,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         MATCH (u:User {{userId: $user_id}})
         {_cypher_person_of_org("u", "$org_id")}
         OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {{scope: $team_scope}})
-        WHERE a1.orgId = $org_id AND a1.accessLimit IS NULL
+        WHERE a1.accessLimit IS NULL AND {_cypher_app_of_org("a1", "$org_id")}
         WITH u, collect(DISTINCT a1.id) AS direct_ids
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {{scope: $team_scope}})
-        WHERE a2.orgId = $org_id AND a2.accessLimit IS NULL
+        WHERE a2.accessLimit IS NULL AND {_cypher_app_of_org("a2", "$org_id")}
         WITH u, direct_ids, collect(DISTINCT a2.id) AS team_ids
         OPTIONAL MATCH (a3:App {{scope: $team_scope}})
         WHERE a3.orgId = $org_id AND a3.accessLimit IS NOT NULL AND {_cypher_limit_admits("a3", "u")}
