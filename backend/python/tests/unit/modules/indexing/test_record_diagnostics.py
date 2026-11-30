@@ -608,6 +608,8 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/indexing/record_diagnostics.py", "<module>"): (1, "a field list"),
             ("modules/indexing/record_diagnostics.py", "write_with_revision_rule"): (2, "the rule itself"),
             ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies"): (2, "match conditions of a compare-and-set that writes the extraction status and the owed markers only"),
+            ("modules/pipeline/followers.py", "FollowerJobHandler._handle"): (1, "the classification the stage state holds, given to the heal as a read-only stand-in for a sibling; no record write"),
+            ("modules/pipeline/followers.py", "FollowerEnrichment.heal_after_legacy"): (1, "the classification the stage state holds, given to the heal as a read-only stand-in for a sibling; no record write"),
             ("modules/pipeline/followers.py", "FollowerEnrichment._snapshot_current"): (1, "a read: compares a sibling's fields with a snapshot"),
             ("modules/pipeline/owed_repair.py", "_mark_group"): (1, "a field left out of the update it builds"),
             ("modules/pipeline/owed_repair.py", "_mark"): (1, "a match condition of a compare-and-set that writes the extraction status and the owed markers only"),

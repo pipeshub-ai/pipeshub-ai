@@ -366,6 +366,23 @@ class FollowerEnrichment:
             self.counters["finalised_reowed"] += marked
         return marked
 
+    def legacy_finalised(self) -> int:
+        """How many copies legacy settles have finalised without an enrichment so far (a sweep or a page compares before and after)."""
+        return self.counters["legacy_no_twin"] + self.counters["legacy_final_outcome"]
+
+    async def heal_after_legacy(self, org_id: str, vrid: str, rev: str) -> None:
+        """Once for a group a legacy pass finalised copies of: the twin may have been classified between the pass's last read and its writes, and
+        its own follower may have looked for owing copies before those writes. The classification is taken from the stage state when that is
+        COMPLETED, as the follower does. Best effort: the copies stay as the legacy settle left them, which is what they were before the heal."""
+        try:
+            state = await self._states.get(f"{vrid}:{rev}:classify") if vrid and rev else None
+            giver = None
+            if state is not None and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED:
+                giver = {"extractionStatus": ProgressStatus.COMPLETED.value, "contentRev": rev}
+            _ = await self.reowe_finalised_copies(org_id, vrid, rev, giver=giver)
+        except Exception:
+            self._logger.warning("followers.reowe_after_legacy_failed vrid=%s", vrid, exc_info=True)
+
     async def settle_legacy(self, row: Mapping[str, Any], stage: str, group: LegacyGroup | None = None) -> SettleResult:
         """Settle a copy of a revision the stage runtime never recorded (content indexed before it existed, or a twin
         with no ``contentRev``). Nothing can be redriven for such a revision, so the copy takes its sibling twin's
@@ -805,8 +822,11 @@ class FollowerJobHandler:
         if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
             # Never recorded by the stage runtime: nothing to redrive, the copies take their twin's outcome.
             group = await self._enrichment.read_legacy_group(job.virtual_record_id) if rows else None
+            finalised = self._enrichment.legacy_finalised()
             for row in rows:
                 _ = await self._enrichment.settle_or_defer(row, job.stage, revision, legacy=True, group=group)
+            if job.stage == "classify" and self._enrichment.legacy_finalised() != finalised:
+                await self._enrichment.heal_after_legacy(job.org_id, job.virtual_record_id, job.rev)
             if more and not job.row:
                 await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
             return
@@ -928,8 +948,11 @@ class FollowerSweep:
             # Never recorded by the stage runtime (legacy content, or a twin with no revision): each copy takes its
             # twin's outcome. A copy that cannot be settled now is deferred by ``settle_or_defer``.
             group = await self._enrichment.read_legacy_group(vrid)
+            finalised = self._enrichment.legacy_finalised()
             for row in members:
                 _ = await self._enrichment.settle_or_defer(row, stage, revision, legacy=True, group=group)
+            if stage == "classify" and self._enrichment.legacy_finalised() != finalised:
+                await self._enrichment.heal_after_legacy(org_id, vrid, rev)
             return
         attempted = covered = False
         for row in members:

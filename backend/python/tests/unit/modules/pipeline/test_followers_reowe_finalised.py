@@ -91,3 +91,54 @@ async def test_the_heal_does_not_depend_on_the_twins_headline_being_written_befo
     assert world.enrichment.counters["finalised_reowed"] == 1
     row = world.graph.rows["copy"]
     assert row["extractionStatus"] == "COMPLETED" and not row.get("classifyOwed"), row
+
+
+@pytest.mark.asyncio
+async def test_a_copy_a_legacy_pass_finalises_after_the_twins_follower_looked_is_given_the_classification() -> None:
+    """The legacy settle has checked its snapshot and is about to write; the twin is classified, and its follower reads the group and then the owing
+    copies before that write lands. The copy is finalised SKIPPED on the old snapshot, and nothing looks at it again unless the pass heals it."""
+    import asyncio
+
+    world = World(copies=0)
+    world.graph.rows["twin"] = {
+        "id": "twin", "orgId": "org-1", "virtualRecordId": VRID, "contentRev": REV, "indexingStatus": "COMPLETED",
+        "extractionStatus": "SKIPPED", "reason": "nothing_to_classify",
+    }
+    world.add_copy("copy")
+    world.graph.rows["copy"]["classifyOwed"] = True
+    world.graph.rows["copy"]["classifyOwedDueAt"] = 0
+
+    async def never_seen(vrid: str, rev: str) -> bool:
+        return False
+
+    world.redriver.has_seen_revision = never_seen  # type: ignore[method-assign]
+    checked, release = asyncio.Event(), asyncio.Event()
+    real_snapshot = world.enrichment._snapshot_current
+
+    async def snapshot_then_wait(group, final):  # noqa: ANN202
+        current = await real_snapshot(group, final)
+        checked.set()
+        await release.wait()
+        return current
+
+    world.enrichment._snapshot_current = snapshot_then_wait  # type: ignore[method-assign]
+    sweep = asyncio.create_task(world.sweep.run_org("org-1"))
+    await checked.wait()
+    world.graph.rows["twin"].update(extractionStatus="COMPLETED", lastExtractionTimestamp=5, reason=None)
+    world.seed_state(ProgressStatus.COMPLETED, followers_due=True)
+    real_owed = world.graph.owed_copies_for_revision
+    first = True
+
+    async def owed_after_the_legacy_write(*args, **kwargs):  # noqa: ANN202
+        nonlocal first
+        if first:
+            first = False
+            release.set()
+            await sweep      # the legacy settle writes its outcome after the follower read the group and before it reads the owing copies
+        return await real_owed(*args, **kwargs)
+
+    world.graph.owed_copies_for_revision = owed_after_the_legacy_write  # type: ignore[method-assign]
+    await world.publisher.publish_terminal("org-1", VRID, REV, "classify", 1)
+    await world.drain()
+    row = world.graph.rows["copy"]
+    assert row["extractionStatus"] != "SKIPPED" or row.get("classifyOwed"), f"the copy stayed finalised on the old snapshot: {row}"
