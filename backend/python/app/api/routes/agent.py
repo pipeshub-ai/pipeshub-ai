@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
     GATED_AGENT_NEEDS_HARNESS,
@@ -23,12 +24,11 @@ from app.agents.agent_gates import (
     agent_gates,
     stored_agent_gates,
 )
-from app.agents.agent_loop.cancellation.registry import RunOwner
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
-from app.agents.agent_loop.skills.graph_store import SkillVisibility
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
@@ -63,6 +63,7 @@ from app.agents.versions import (
     definition_digest,
     pinned_agent,
 )
+from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     connection_limit,
     is_request_admin,
@@ -70,6 +71,11 @@ from app.api.middlewares.auth import (
     require_service_token,
 )
 from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
+from app.api.middlewares.identified_caller import (
+    refuse_unidentified_caller,
+    require_identified_caller,
+    require_live_person,
+)
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -105,7 +111,6 @@ from app.core.org_context import bound_org_id, current_org_id
 from app.harness.agent_deletion import agent_deletion_state
 from app.harness.agent_names import MAX_AGENT_KEYS, agent_names, latest_versions
 from app.harness.credentials.sources import configured_llm_entries
-from app.harness.knowledge.caller import UNRESOLVED_CALLER
 from app.harness.legacy.resolved_request import (
     bind_resolved_stages,
     bound_installations,
@@ -152,6 +157,7 @@ from app.modules.retrieval.selection_scope import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above
 )
+from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
 from app.services.featureflag.platform_settings import is_agent_harness_on
 from app.services.graph_db.common.utils import (
@@ -184,8 +190,13 @@ from app.utils.attachment_utils import (
 from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_lookup import get_caller_user, get_org_or_503, get_user_or_503
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.user_lookup import (
+    get_caller_user,
+    get_org_or_503,
+    get_user_or_503,
+    is_live_identity,
+)
 from app.utils.user_messages import action_failed
 from app.web.config import resolve_web_search
 from app.web.search import PROVIDERS as WEB_SEARCH_PROVIDERS
@@ -263,7 +274,7 @@ class ChatQuery(BaseModel):
     # reasoning_effort param; absent/None means no explicit override (the LLM
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
-    timezone: str | None = None
+    timezone: UserTimeZone = None
     currentTime: str | None = None
     conversationId: str | None = None
     # Author-set instructions from the Project this conversation is linked
@@ -271,8 +282,8 @@ class ChatQuery(BaseModel):
     # own prompt section, never merged into the agent's system_prompt/
     # instructions, so a real Agent Builder agent's identity is untouched.
     projectInstructions: str | None = Field(default=None, max_length=8000)
-    # End-user display name when JWT userId is synthetic (e.g. Slack) — see
-    # _merge_end_user_into_service_account_user_info.
+    # Accepted so existing clients keep working, and ignored: a run's identity
+    # is the authenticated caller's own record, never a name or email in the body.
     callerDisplayName: str | None = None
     callerEmail: str | None = None
     attachments: list[dict[str, Any]] = []
@@ -316,8 +327,8 @@ class ChatQuery(BaseModel):
     # never copies it from the client's request. It only narrows the turn: a body
     # that names other sources, or leaves it out, reaches no record beyond the
     # identity the turn retrieves as, as in a chat outside any project. That is the
-    # caller, except for a service-account agent, which retrieves as its creator
-    # or bound account.
+    # caller, except for a service-account agent, which retrieves as its bound
+    # account, else its creator.
     allowedFilters: dict[str, Any] | None = None
 
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
@@ -463,8 +474,13 @@ def _get_user_context(request: Request) -> dict[str, Any]:
         "email": user.get("email"),
         "domain": domain_from_email(user.get("email")),
         "isServiceAccount": bool(user.get("isServiceAccount", False)),
+        "isScopedToken": is_service_token(user),
+        "principalKind": user.get("principalKind"),
         "sendUserInfo": request.query_params.get("sendUserInfo", True),
     }
+
+
+_require_live_person = require_live_person
 
 
 def _apply_user_context_gate(user_info: dict[str, Any], *, enabled: bool) -> None:
@@ -472,98 +488,6 @@ def _apply_user_context_gate(user_info: dict[str, Any], *, enabled: bool) -> Non
     if not enabled:
         user_info["sendUserInfo"] = False
 
-
-
-def _merge_end_user_into_service_account_user_info(
-    creator_enriched: dict[str, Any],
-    caller_display_name: str | None,
-    caller_email_override: str | None = None,
-) -> dict[str, Any]:
-    """Overlay end-user name/email for LLM context; keep creator userId/orgId for retrieval ACL.
-
-    ``caller_*`` values are expected pre-validated (e.g. via ``ChatQuery``). Empty strings
-    after strip are treated as absent.
-    """
-    out = creator_enriched.copy()
-    caller_email = (caller_email_override or "").strip()
-    caller_name = (caller_display_name or "").strip()
-    if caller_email:
-        out["userEmail"] = caller_email
-        out["email"] = caller_email
-    if caller_name:
-        for k in ("fullName", "displayName", "firstName", "lastName", "name"):
-            out.pop(k, None)
-        out["fullName"] = caller_name
-        out["displayName"] = caller_name
-
-    return out
-
-
-async def _resolve_service_account_caller_identity(
-    enriched_user_info: dict[str, Any],
-    chat_query: ChatQuery,
-    user_context: dict[str, Any],
-    graph_provider: IGraphDBProvider,
-    logger: Logger,
-) -> dict[str, Any]:
-    """Resolve the actual caller's name/email for a service-account agent chat.
-
-    Priority:
-      1. Explicit callerDisplayName / callerEmail from the request (e.g. Slack sends these).
-      2. Fall back to the requesting user's document (platform-UI users have a real userId
-         in the JWT, so we can look them up).
-
-    Retrieval ACL stays on the agent creator — only the LLM-visible name/email changes. The requesting user is
-    kept as ``callerUserId``: with knowledge publications on it bounds the creator's scope (D21, P2.13).
-    """
-    requesting_user = user_context.get("userId")
-    enriched_user_info["callerUserId"] = (
-        requesting_user if isinstance(requesting_user, str) and requesting_user else UNRESOLVED_CALLER
-    )
-    caller_name = chat_query.callerDisplayName
-    caller_email = chat_query.callerEmail
-
-    if not caller_name and not caller_email:
-        requesting_user_id = user_context.get("userId")
-        if requesting_user_id:
-            try:
-                requesting_user_doc = await _get_user_document(requesting_user_id, graph_provider, logger)
-                if requesting_user_doc and isinstance(requesting_user_doc, dict):
-                    raw_name = requesting_user_doc.get("fullName") or requesting_user_doc.get("displayName") or ""
-                    raw_email = requesting_user_doc.get("email") or ""
-                    caller_name = raw_name if isinstance(raw_name, str) else None
-                    caller_email = raw_email if isinstance(raw_email, str) else None
-            except Exception:
-                logger.debug(
-                    "Could not look up requesting user %s for service-account caller context"
-                    " (expected for Slack/synthetic callers)",
-                    requesting_user_id,
-                )
-
-    if caller_name or caller_email:
-        return _merge_end_user_into_service_account_user_info(
-            enriched_user_info, caller_name, caller_email,
-        )
-    return enriched_user_info
-
-
-async def _service_account_artifact_owner(
-    user_context: dict[str, Any], graph_provider: IGraphDBProvider, org_id: str,
-) -> str | None:
-    """The caller who owns what a service-account agent makes in their chat.
-
-    The agent runs as its creator, but the conversation is the caller's, and so
-    are the files made in it. Only a signed-in user of the agent's org can own
-    them: a service JWT (the Slack bot's) has no user to grant them to, so
-    they stay the creator's, as do those of a caller who is not found.
-    """
-    if user_context.get("isServiceAccount"):
-        return None
-    caller_id = user_context.get("userId")
-    caller = await get_user_or_503(graph_provider, caller_id)
-    if not caller or str(caller.get("orgId") or "") != str(org_id or ""):
-        return None
-    return caller_id
 
 
 async def _get_user_document(user_id: str, graph_provider: IGraphDBProvider, logger: Logger) -> dict[str, Any]:
@@ -632,24 +556,7 @@ async def _owner_user_id(agent: dict[str, Any], graph_provider: IGraphDBProvider
     return user_id if isinstance(user_id, str) and user_id else None
 
 
-def _is_live_identity(node: dict[str, Any]) -> bool:
-    """False once an account has been removed or switched off.
-
-    Two separate signals, because they are written by different things.
-    Soft-delete leaves the user node and clears `isActive`
-    (`entity.py` `_handle_user_deleted`). Disabling is its own field, carried
-    from user management on the update event, and deliberately not stored in
-    `isActive` — a rename sets that one back to true, so a disable kept there
-    would not survive one.
-
-    Absence is read as live for both. Nodes written before these fields
-    existed carry neither, and treating those as dead would cut off agents
-    that work today.
-    """
-    return (
-        node.get("isActive", True) is not False
-        and node.get("isDisabled", False) is not True
-    )
+_is_live_identity = is_live_identity
 
 
 async def _resolve_service_account_binding(
@@ -792,135 +699,89 @@ async def _checked_service_account_binding(
     )
 
 
-async def _enrich_user_info_for_service_account_agent_chat(
+_AGENT_IDENTITY_GONE = {
+    "creator": (
+        "This agent's creator has been removed or switched off, so it can't search its knowledge. "
+        "An administrator needs to bind it to a service account."
+    ),
+    "switched off": (
+        "This agent is bound to a service account that has been switched off. Switch it back on, "
+        "or point the agent at another one."
+    ),
+    "deleted": (
+        "This agent is bound to a service account that has been deleted. An administrator needs "
+        "to point it at another one."
+    ),
+    "not service": (
+        "This agent is bound to something that is no longer a service account. An administrator "
+        "needs to point it at one again."
+    ),
+}
+
+
+async def _service_agent_knowledge_user_id(
     agent: dict[str, Any],
     graph_provider: IGraphDBProvider,
     logger: Logger,
     caller_org_id: str,
-) -> dict[str, Any]:
-    """
-    The identity a service agent searches knowledge as.
+) -> str:
+    """The ``userId`` a service-account agent's knowledge is searched and read as.
 
-    A service agent is invoked with a synthetic JWT (e.g. the Slack bot), which
-    is not a principal the permission graph knows, so retrieval has to run as
-    someone. Which someone is what this decides.
+    Its bound service account when it names one, whose reach is what an
+    administrator shared with it; otherwise its creator. Only knowledge: the
+    run itself (skills, run ownership, artifacts, audit) stays the person
+    asking, and the agent's actions use the connections stored on the agent.
 
-    A bound service account, when the agent names one. Its reach is whatever an
-    administrator has shared with it, usually through group membership, so what
-    the agent can see is something granted rather than inherited.
-
-    Otherwise the agent's creator, which is where every agent made before
-    binding existed still stands. A service agent is shared with the whole
-    organisation, so what it may search is limited to what is shared with the
-    whole organisation: the org's team connectors, never its creator's personal
-    ones, and collections only when it is bound (``service_account_knowledge``,
-    applied on every run and when the agent is saved).
-
-    Either way the identity must belong to the caller's own organisation. This
-    path skips check_agent_permission, so that is checked here instead.
+    Checked on every run, since an account can be moved, removed or switched
+    off after it was bound or after the agent was made: the identity must be a
+    live account of the caller's org, and a binding must still be a service
+    account. A binding that stopped working is refused rather than replaced by
+    the creator, which would widen the agent's reach.
     """
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
-    what = "service account" if bound else "creator"
     identity_key = binding_user_id or agent.get("createdBy")
-
     if not identity_key:
         raise HTTPException(
             status_code=500,
             detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
         )
-    # A binding stores the account's `userId`, which is what the
-    # service-accounts API speaks; `createdBy` stores the graph node's own key.
-    # Two different identifiers, so two different lookups.
+    # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
-        await graph_provider.get_user_by_user_id(str(identity_key), raise_on_error=True)
+        # Scoped to the caller's org: a `userId` can have a row in more than one org.
+        await graph_provider.get_user_by_user_id(str(identity_key), raise_on_error=True, org_id=caller_org_id)
         if bound
         else await graph_provider.get_document(
-            str(identity_key), CollectionNames.USERS.value
+            str(identity_key), CollectionNames.USERS.value, raise_on_error=True,
         )
     )
     if not identity_doc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Agent {what} user not found; cannot resolve knowledge permissions.",
-        )
-    identity_user_id = identity_doc.get("userId")
-    if not identity_user_id:
-        logger.error(
-            "Service account agent %s %s %s has no userId field",
-            agent.get("_key"),
-            what,
-            identity_key,
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=f"Agent {what} is missing userId; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["deleted" if bound else "creator"])
     identity_org = str(identity_doc.get("orgId") or "").strip()
     caller_org = str(caller_org_id or "").strip()
-    # Empty or mismatched org must not let a caller run retrieval as another
-    # tenant's identity. A binding is validated when it is set, but an account
-    # can be moved or removed afterwards, so it is checked again on every run.
+    # Empty or mismatched org must never let a caller read as another org's identity.
     if not identity_org or not caller_org or identity_org != caller_org:
         raise AgentNotFoundError(str(agent.get("_key") or identity_key))
-    # A binding that is no longer a service account is refused rather than
-    # quietly used: whatever it has become, it was not what an administrator
-    # chose. Falling back to the creator here would be worse — it would widen
-    # the agent's reach at the moment the narrower identity stopped working.
     if bound and identity_doc.get("kind") != "service":
+        logger.error("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["not service"])
+    if not _is_live_identity(identity_doc):
+        # Deleted wins when both are set: soft-delete clears `isActive` and leaves `isDisabled` as it was.
+        switched_off = identity_doc.get("isDisabled") is True and identity_doc.get("isActive") is not False
         logger.error(
-            "Agent %s is bound to %s, which is no longer a service account",
-            agent.get("_key"),
-            identity_key,
+            "Agent %s: its %s %s has been %s", agent.get("_key"), "binding" if bound else "creator",
+            identity_key, "switched off" if switched_off else "deleted",
         )
+        key = ("switched off" if switched_off else "deleted") if bound else "creator"
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
+    identity_user_id = identity_doc.get("userId")
+    if not identity_user_id:
         raise HTTPException(
             status_code=500,
-            detail=(
-                "This agent is bound to something that is no longer a service "
-                "account. An administrator needs to point it at one again."
-            ),
+            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
         )
-    # Checked on every run, not only when the binding was set: an account can
-    # be removed or switched off long after an administrator bound it, and
-    # neither reaches here any other way. Falling back to the creator would be
-    # worse for the same reason as above — it widens the agent's reach at the
-    # moment the narrower identity stopped being allowed.
-    if bound and not _is_live_identity(identity_doc):
-        # Deleted wins when both are set. Soft-delete only merges `isActive`
-        # and leaves `isDisabled` as it found it, so an account switched off
-        # and then removed still carries the flag — and telling an
-        # administrator to switch it back on would send them after something
-        # that cannot work, since the account is gone from the list too.
-        switched_off = (
-            identity_doc.get("isDisabled") is True
-            and identity_doc.get("isActive") is not False
-        )
-        logger.error(
-            "Agent %s is bound to %s, which has been %s",
-            agent.get("_key"),
-            identity_key,
-            "switched off" if switched_off else "deleted",
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                # Said separately, because what an administrator should do
-                # differs: a switched-off account can be switched back on and
-                # this agent works again, a deleted one cannot.
-                "This agent is bound to a service account that has been "
-                "switched off. Switch it back on, or point the agent at "
-                "another one."
-                if switched_off
-                else "This agent is bound to a service account that has been "
-                "deleted. An administrator needs to point it at another one."
-            ),
-        )
-    synthetic = {
-        "userId": str(identity_user_id),
-        "orgId": identity_org,
-        "email": (identity_doc.get("email") or "").strip(),
-    }
-    return await _enrich_user_info(synthetic, identity_doc)
+    return str(identity_user_id)
 
 
 async def _assert_agent_belongs_to_caller_org(
@@ -929,22 +790,27 @@ async def _assert_agent_belongs_to_caller_org(
     caller_org_id: str,
     agent_id: str,
 ) -> None:
-    """404 unless the agent's creator org matches the caller. Used before any
+    """404 unless the agent belongs to the caller's org. Used before any
     exists-vs-type distinction so other orgs cannot probe agent keys.
 
-    TODO: persist orgId on the agent instance and backfill existing docs.
-    Creator org is the only proxy today; a deleted or moved creator makes
-    the agent unreachable to its own org, and each SA chat pays a USERS lookup.
+    The org is the one the agent document names, else its creator's. A creator
+    who was removed or switched off still names their org, so that is no reason
+    to refuse; only an agent that cannot be placed in an org is refused.
+
+    TODO: persist orgId on the agent instance and backfill existing docs. The
+    creator's org is the only proxy for older agents, and costs a USERS lookup.
     """
-    creator_key = agent.get("createdBy")
     caller_org = str(caller_org_id or "").strip()
-    if not creator_key or not caller_org:
-        raise AgentNotFoundError(agent_id)
-    creator_doc = await graph_provider.get_document(
-        str(creator_key), CollectionNames.USERS.value
-    )
-    creator_org = str((creator_doc or {}).get("orgId") or "").strip()
-    if not creator_org or creator_org != caller_org:
+    agent_org = str(agent.get("orgId") or "").strip()
+    if not agent_org:
+        creator_key = agent.get("createdBy")
+        if not creator_key or not caller_org:
+            raise AgentNotFoundError(agent_id)
+        creator_doc = await graph_provider.get_document(
+            str(creator_key), CollectionNames.USERS.value
+        )
+        agent_org = str((creator_doc or {}).get("orgId") or "").strip()
+    if not agent_org or not caller_org or agent_org != caller_org:
         raise AgentNotFoundError(agent_id)
 
 
@@ -1955,10 +1821,10 @@ def _assert_no_personal_toolsets(
 async def _assert_service_account_knowledge(
     connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, user_id: str, *, bound: bool,
 ) -> None:
-    """A service-account agent is run by anyone in the organisation on one identity, so it may
-    only be given sources shared with the whole organisation: no personal connector, and a
-    collection only when it runs as a bound service account. A source that is not the
-    organisation's (or no longer exists) is refused too. The run applies the same rule."""
+    """A service-account agent may be used by anyone in the organisation, so it may only be
+    given sources shared with the whole organisation: no personal connector, and a collection
+    only when it is bound to a service account. A source that is not the organisation's (or no
+    longer exists) is refused too. The run applies the same rule."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
@@ -2554,10 +2420,41 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
+# What an agent shows of a skill on it that the caller cannot see: which skill it runs, and
+# whether that skill still works (the builder warns on a disabled or replaced one). The skill's
+# content, resources, usage and the rest of its metadata stay with its owner.
+_SKILL_FIELDS_SHOWN_WITH_AN_AGENT = ("name", "description", "status", "replacedBy")
+
+
+async def _skills_as_the_caller_may_see_them(
+    skills: list[dict[str, Any]],
+    user_key: str,
+    graph_provider: IGraphDBProvider,
+) -> list[dict[str, Any]]:
+    """The agent's skill entries, each skill the caller cannot see (the skill store's read in
+    the bound org, scoped to the caller, or no longer readable) cut to
+    `_SKILL_FIELDS_SHOWN_WITH_AN_AGENT`."""
+    if not skills:
+        return []
+    org_id = current_org_id()
+    try:
+        teams = [str(r["teamId"]) for r in await graph_provider.get_user_team_roles(user_key, org_id) or []]
+    except Exception:
+        teams = []  # an unreadable membership shows no team's skill
+    store = GraphSkillStore(graph_provider, org_id, user_key, visibility=SkillVisibility.of([user_key], teams=teams))
+    shown: list[dict[str, Any]] = []
+    for skill in skills:
+        name = skill.get("name")
+        if name and await store.exists(name):
+            shown.append(skill)
+        else:
+            shown.append({field: skill.get(field) for field in _SKILL_FIELDS_SHOWN_WITH_AN_AGENT})
+    return shown
+
+
 async def _create_skill_edges(
     agent_key: str,
     skill_names: list[str],
-    org_id: str,
     user_key: str,
     graph_provider: IGraphDBProvider,
     logger: Logger,
@@ -2568,9 +2465,8 @@ async def _create_skill_edges(
     never creates a skill node: skills are owned by the Skills management
     API, this only links to ones that already exist.
 
-    A name is only linked when it resolves to an existing skill in this org
-    that the acting user's own `SkillVisibility` allows (their skill or a
-    builtin): assignment is how a custom skill is shared, so only its owner
+    A name is only linked when the skill store, scoped to the acting user in
+    the bound org, reads it as theirs or a builtin: assignment is how a custom skill is shared, so only its owner
     can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
@@ -2578,22 +2474,19 @@ async def _create_skill_edges(
     if not skill_names:
         return []
 
-    assignable = SkillVisibility.of([user_key])
+    org_id = current_org_id()
+    store = GraphSkillStore(graph_provider, org_id, user_key)
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
     linked_names: list[str] = []
 
     for name in skill_names:
-        skill_key = f"{org_id}_{name}"
-        skill_doc = await graph_provider.get_document(skill_key, skills_collection, transaction=transaction)
-        if not skill_doc or skill_doc.get("orgId") != org_id:
-            log_event(logger, "agent.skill.skipped", reason="unknown", skill=name)
+        status = await store.get_status(name, transaction=transaction)
+        if status is None:
+            log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
-        if not assignable.allows(skill_doc):
-            log_event(logger, "agent.skill.skipped", reason="not_owned", skill=name)
-            continue
-        if (skill_doc.get("status") or "active") != "active":
+        if status != SkillStatus.ACTIVE.value:
             # Mirrors the picker (`GET /skills?status=active`, see
             # `SkillsApi.listAssignableSkills`) — closes the gap where a
             # direct API call could still newly assign a disabled or
@@ -2602,7 +2495,7 @@ async def _create_skill_edges(
             continue
         edges.append({
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
-            "_to": f"{skills_collection}/{skill_key}",
+            "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
             "createdAtTimestamp": time,
             "updatedAtTimestamp": time,
@@ -3405,7 +3298,7 @@ async def _create_agent(request: Request, planned: dict[str, Any] | None) -> dic
                 # skill node, only edges to skills that already exist.
                 if skill_names:
                     linked_skills = await _create_skill_edges(
-                        agent_key, skill_names, org_key, user_key, graph_provider, logger,
+                        agent_key, skill_names, user_key, graph_provider, logger,
                         transaction=transaction_id,
                     )
 
@@ -3465,69 +3358,16 @@ async def _create_agent(request: Request, planned: dict[str, Any] | None) -> dic
     except Exception as e:
         raise _route_failure(request, e, "create this agent", writes_body=True) from e
 
+
+# Admins only: these answer "which agents still use this?" before an admin deletes a
+# web search provider or a model, and they list every agent in the org by name and
+# creator, private ones included. A member must not learn about agents they can't open.
 @router.get(
-    "/{agent_id}/internal/service-account",
-    dependencies=[
-        _AGENT_ID_LOG,
-        Depends(
-            require_scopes(
-                OAuthScopes.AGENT_READ,
-                service_scopes=(TokenScopes.CONVERSATION_CREATE,),
-            )
-        )
-    ],
+    "/web-search-usage/{provider}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
 )
-async def get_agent_internal(request: Request, agent_id: str) -> JSONResponse:
-    """
-    Internal route: verify that an agent is a service account and return its
-    data.  Called by the Node.js gateway after hydrating a Slack scoped token
-    into a regular user JWT (the hydrated user is the org admin, who always has
-    access to any org-shared agent).
-
-    Returns 403 if the agent exists in the caller's org but is NOT a service
-    account, 404 if the agent is missing or belongs to another org (same 404
-    so other orgs cannot probe keys).  Service account agents are always
-    org-wide by invariant, so the standard get_agent() permission check will
-    pass for the hydrated admin user.
-    """
-    try:
-        services = await get_services(request)
-
-        agent = await services["graph_provider"].get_agent(agent_id)
-        if not agent:
-            raise AgentNotFoundError(agent_id)
-
-        org_key = _get_user_context(request)["orgId"]
-        await _assert_agent_belongs_to_caller_org(
-            agent, services["graph_provider"], org_key, agent_id
-        )
-
-        # Guard: this internal route is exclusively for service account agents.
-        if not agent.get("isServiceAccount"):
-            raise HTTPException(
-                status_code=403,
-                detail="This endpoint is only accessible for service account agents.",
-            )
-
-        await _enrich_agent_models(agent, services["config_service"], services["logger"])
-        agent.pop("modelsEnriched", None)
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "success",
-                "message": "Agent retrieved successfully",
-                "isServiceAccount": True,
-            },
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise _route_failure(request, e, "load this agent") from e
-
-
-@router.get("/web-search-usage/{provider}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
 async def get_web_search_provider_usage(request: Request, provider: str) -> JSONResponse:
-    """Return agents in the org that use a specific web search provider."""
+    """Return agents in the org that use a specific web search provider. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -3554,9 +3394,12 @@ async def get_web_search_provider_usage(request: Request, provider: str) -> JSON
         raise _route_failure(request, e, "check where this web search provider is used") from e
 
 
-@router.get("/model-usage/{model_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+@router.get(
+    "/model-usage/{model_key}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
+)
 async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
-    """Return agents in the org that use a specific AI model."""
+    """Return agents in the org that use a specific AI model. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -3613,6 +3456,9 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = None
 
         agent.update(perm)
+        agent["skills"] = await _skills_as_the_caller_may_see_them(
+            agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
+        )
         if versioning is not None:
             agent["versioning"] = versioning
 
@@ -3722,7 +3568,15 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
         found = await AgentVersionStore(services["graph_provider"]).get(current_org_id(), agent_id, version)
         if found is None:
             raise HTTPException(status_code=404, detail="This agent has no such version")
-        return JSONResponse(status_code=200, content={"version": found.wire()})
+        wire = found.wire()
+        if wire["definition"].get("skills"):
+            graph = services["graph_provider"]
+            user_doc = await _get_user_document(user_context["userId"], graph, services["logger"])
+            wire["definition"]["skills"] = await _skills_as_the_caller_may_see_them(
+                [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
+                user_doc["_key"], graph,
+            )
+        return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
     except Exception as e:
@@ -4064,14 +3918,9 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
     "/{agent_id}/run-definition",
     # The stream's own rule (main #4220): the universal agent with conversation:chat, a named one with agent:execute.
     dependencies=[
-        Depends(
-            require_scopes(
-                OAuthScopes.AGENT_EXECUTE,
-                OAuthScopes.CONVERSATION_CHAT,
-                service_scopes=(TokenScopes.CONVERSATION_CREATE,),
-            )
-        ),
+        Depends(require_scopes(OAuthScopes.AGENT_EXECUTE, OAuthScopes.CONVERSATION_CHAT)),
         Depends(require_agent_execute_for_named_agents),
+        Depends(require_identified_caller),
     ],
 )
 async def get_agent_run_definition(
@@ -4092,9 +3941,8 @@ async def get_agent_run_definition(
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
-    chat route's: a service-account agent may be run by anyone of its creator's
-    org (the Slack bot's service token included), any other agent needs
-    ``check_agent_permission``; no access is a 404.
+    chat route's: an identified, live person whom ``check_agent_permission``
+    admits; no access is a 404.
     """
     from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
     from app.agents.mcp.service import is_mcp_enabled
@@ -4113,6 +3961,7 @@ async def get_agent_run_definition(
         graph_provider = services["graph_provider"]
         config_service = services["config_service"]
         user_context = _get_user_context(request)
+        refuse_unidentified_caller(user_context)
         org_key = current_org_id()
 
         if agent_id == ASSISTANT_AGENT_KEY:
@@ -4125,18 +3974,13 @@ async def get_agent_run_definition(
         agent = await graph_provider.get_agent(agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
-        user_doc: dict[str, Any] = {}
-        # Whose own skills the run is offered when the agent assigns none (FIX-SKILLS): a service account has none.
-        viewers: tuple[str | None, ...] = ()
-        if agent.get("isServiceAccount", False):
-            await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
-        elif is_service_token(getattr(request.state, "user", None)) or user_context["isServiceAccount"]:
+        await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
+        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
+        _require_live_person(user_doc)
+        if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
             raise AgentNotFoundError(agent_id)
-        else:
-            user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
-            if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
-                raise AgentNotFoundError(agent_id)
-            viewers = (user_context["userId"], user_doc.get("_key"))
+        # Whose own skills the run is offered when the agent assigns none (FIX-SKILLS).
+        viewers = (user_context["userId"], user_doc.get("_key"))
 
         store = AgentVersionStore(graph_provider)
         pinned = await store.get(org_key, agent_id, version) if version is not None else None
@@ -4222,6 +4066,7 @@ async def _assistant_run_definition(
         is_mcp_enabled(config_service),
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
+    _require_live_person(user_doc)
     assistant, _ = await get_assistant_agent(
         user_context["userId"], current_org_id(), config_service, graph_provider,
         getattr(request.app.state, "toolset_registry", None), logger,
@@ -5003,7 +4848,7 @@ async def _write_draft(
             )
             if skill_names:
                 await _create_skill_edges(
-                    agent_id, skill_names, org_key, user_key, graph_provider, logger,
+                    agent_id, skill_names, user_key, graph_provider, logger,
                     transaction=transaction_id,
                 )
             await graph_provider.commit_transaction(transaction_id)
@@ -5247,6 +5092,7 @@ UNIVERSAL_AGENT_ID = "agentIdPlaceholder"
     dependencies=[
         Depends(require_scopes(OAuthScopes.AGENT_EXECUTE, OAuthScopes.CONVERSATION_CHAT)),
         Depends(require_agent_execute_for_named_agents),
+        Depends(require_identified_caller),
     ],
 )
 async def chat(request: Request, agent_id: str) -> JSONResponse:
@@ -5484,13 +5330,10 @@ async def _resolve_mcp_server_configs(
     "/{agent_id}/chat/stream",
     dependencies=[
         Depends(
-            require_scopes(
-                OAuthScopes.AGENT_EXECUTE,
-                OAuthScopes.CONVERSATION_CHAT,
-                service_scopes=(TokenScopes.CONVERSATION_CREATE,),
-            )
+            require_scopes(OAuthScopes.AGENT_EXECUTE, OAuthScopes.CONVERSATION_CHAT)
         ),
         Depends(require_agent_execute_for_named_agents),
+        Depends(require_identified_caller),
     ],
 )
 async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
@@ -5508,6 +5351,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         reranker_service = None  # reranking is not wired; the slot is kept for call signatures
         config_service = services["config_service"]
         user_context = _get_user_context(request)
+        refuse_unidentified_caller(user_context)
         org_key = user_context["orgId"]
         body = _parse_request_body(await request.body())
         try:
@@ -5590,6 +5434,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 _get_user_document(user_context["userId"], graph_provider, logger),
                 is_user_context_enabled(config_service),
             )
+            _require_live_person(user_doc)
             # Built inside the stream below: this is the expensive half of the
             # request (toolset + MCP + knowledge fan-out) and nothing above it
             # needs the result, so it must not delay the response headers.
@@ -5600,8 +5445,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             enriched_user_info = await _enrich_user_info(user_context, user_doc)
             _apply_user_context_gate(enriched_user_info, enabled=user_context_enabled)
             perm = {"can_edit": False, "can_share": False, "role": "viewer"}
-            is_service_account = False
-            artifact_owner_user_id = None
+            knowledge_user_id = user_context["userId"]
 
         else:
             actions_enabled = mcp_enabled = None
@@ -5613,38 +5457,31 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             )
             if not agent:
                 raise AgentNotFoundError(agent_id)
-            is_service_account = agent.get("isServiceAccount", False)
-            artifact_owner_user_id = None
-
-            if is_service_account:
-                enriched_user_info = await _enrich_user_info_for_service_account_agent_chat(
-                    agent, graph_provider, logger, org_key
-                )
-                enriched_user_info = await _resolve_service_account_caller_identity(
-                    enriched_user_info, chat_query, user_context, graph_provider, logger,
-                )
-                artifact_owner_user_id = await _service_account_artifact_owner(
-                    user_context, graph_provider, org_key,
-                )
+            # Every agent runs as the person asking (skills, run ownership,
+            # artifacts, audit), whom the agent must be shared with. A
+            # service-account agent's actions use the connections stored on
+            # the agent, and its knowledge is read as its bound service
+            # account, else its creator: see `_service_agent_knowledge_user_id`.
+            await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
+            user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], logger)
+            _require_live_person(user_doc)
+            enriched_user_info = await _enrich_user_info(user_context, user_doc)
+            if resolved is not None and resolved.access_run:
+                # Node's agent directory holds a current "may run" for this caller (CPD-10).
                 perm = {"can_edit": False, "can_share": False, "role": "viewer"}
-                logger.debug(
-                    "Loaded service account agent %s (retrieval runs as user %s)",
-                    agent_id,
-                    enriched_user_info.get("userId"),
-                )
             else:
-                # Standard user path: look up the user document and verify permissions.
-                user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], logger)
-                enriched_user_info = await _enrich_user_info(user_context, user_doc)
-                if resolved is not None and resolved.access_run:
-                    # Node's agent directory holds a current "may run" for this caller (CPD-10).
-                    perm = {"can_edit": False, "can_share": False, "role": "viewer"}
-                else:
-                    perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
-                    if not perm:
-                        raise AgentNotFoundError(agent_id)
+                perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
+                if not perm:
+                    raise AgentNotFoundError(agent_id)
             agent = await agent_for_chat(
                 agent, graph_provider, org_key, agent_id, config_service, resolved=resolved is not None,
+            )
+            # The agent record's own flag, never the request's. Resolved on the definition the turn runs:
+            # the binding is versioned, so an unpublished draft's binding must not decide whose knowledge it reads.
+            knowledge_user_id = (
+                await _service_agent_knowledge_user_id(agent, graph_provider, logger, org_key)
+                if agent.get("isServiceAccount", False)
+                else user_context["userId"]
             )
             if stored_agent_gates(agent.get(AGENT_GATES_FIELD)) is not None:
                 # WP-31 D: only the agent harness holds a run to the agent's plan approval and checks; this loop
@@ -5672,7 +5509,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             Failures in here surface as a terminal SSE error frame rather than
             an HTTP status — the status line is long gone by then. Genuine
             auth/not-found errors are raised before this, in `chat_stream`."""
-            nonlocal agent, prefetched_toolset_auth, actions_enabled, mcp_enabled, is_service_account
+            nonlocal agent, prefetched_toolset_auth, actions_enabled, mcp_enabled
             try:
                 if agent is None:
                     agent, prefetched_toolset_auth = await get_assistant_agent(
@@ -5782,26 +5619,26 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # ============================================================================
                 # For normal agents: load toolset configs using the EXECUTING user's ID.
                 # This ensures that when a shared agent is executed, the credentials of the
-                # user making the request are used — not the agent creator's credentials.
+                # user making the request are used, never the agent creator's.
                 #
                 # For service account agents: load toolset configs using the AGENT KEY.
-                # The agent has its own credentials stored at /services/toolsets/{instanceId}/{agentKey}
-                # These credentials are shared across all users who use this agent.
+                # The agent has its own credentials stored at /services/toolsets/{instanceId}/{agentKey},
+                # set by someone who can edit the agent, and shared by everyone who may use it.
                 #
                 # SECURITY MODEL:
                 # 1. Toolset nodes in graph DB contain ONLY: instanceId, name, displayName, tools
                 # 2. NO userId is stored in toolset nodes (prevents credential leakage)
                 # 3. User credentials: /services/toolsets/{instanceId}/{userId}
                 # 4. Agent credentials: /services/toolsets/{instanceId}/{agentKey}
-                # 5. The lookup key comes from authenticated request context (user) or agent key
+                # 5. The lookup key comes from the authenticated request context or the agent record
                 # ============================================================================
 
-                is_service_account = bool(agent.get("isServiceAccount", False))
+                # The agent record's own flag, never the request's.
+                service_agent = bool(agent.get("isServiceAccount", False))
                 executing_user_id = user_context["userId"]
-                # For service account agents, credentials are keyed by agentKey not userId
-                credential_lookup_id = agent_id if is_service_account else executing_user_id
+                credential_lookup_id = agent_id if service_agent else executing_user_id
                 toolset_configs: dict = {}  # SENSITIVE: Contains user/agent credentials
-                bound = bound_installations(resolved, credential_lookup_id, service_account=is_service_account)
+                bound = bound_installations(resolved, credential_lookup_id, service_account=service_agent)
 
                 # Filter to toolsets that actually have a name or instanceId before the concurrent fetch
                 named_toolsets = [t for t in agent_toolsets if t.get("instanceId") or t.get("name")]
@@ -5819,7 +5656,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         executing_user_id=executing_user_id,
                         prefetched=prefetched_toolset_auth,
                         agent_id=agent_id,
-                        is_service_account=is_service_account,
+                        is_service_account=service_agent,
                         logger=logger,
                         bound=bound,
                     )
@@ -5834,7 +5671,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             unauth_list = ", ".join(f"'{n}'" for n in unauthenticated_toolset_display_names)
                             problem_parts.append(f"not authenticated: {unauth_list}")
 
-                        if is_service_account:
+                        if service_agent:
                             error_message = (
                                 f"This service account agent requires the following actions to be configured — "
                                 f"{'; '.join(problem_parts)}. "
@@ -5888,7 +5725,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         credential_lookup_id=credential_lookup_id,
                         executing_user_id=executing_user_id,
                         agent_id=agent_id,
-                        is_service_account=is_service_account,
+                        is_service_account=service_agent,
                         logger=logger,
                         bound=bound,
                         prefetched=prefetched_mcp,
@@ -5904,7 +5741,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             unauth_list = ", ".join(f"'{n}'" for n in unauthenticated_mcp_server_display_names)
                             problem_parts.append(f"not authenticated: {unauth_list}")
 
-                        if is_service_account:
+                        if service_agent:
                             error_message = (
                                 f"This service account agent requires the following MCP servers to be configured — "
                                 f"{'; '.join(problem_parts)}. "
@@ -5926,7 +5763,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             protocol, error_message, code="mcp_server_config_missing",
                             details={
                                 "agentId": agent_id,
-                                "serviceAccount": bool(is_service_account),
+                                "serviceAccount": service_agent,
                                 "servers": blocked_mcp_servers,
                             },
                         )
@@ -5937,12 +5774,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("mcp_cfg")
 
                 agent_knowledge = agent.get("knowledge", [])
-                # An unbound service agent would read a collection as its creator, so it reads none,
-                # the caller's project collection included (project_files_knowledge reads it from filters).
-                collections_allowed = not is_service_account or bool(agent.get("serviceAccountUserId"))
-                if is_service_account:
+                # Anyone the agent is shared with may use a service agent, so it keeps only the sources
+                # shared with the org, and a collection (the caller's project collection included) only
+                # when it is bound. Both flags are the agent record's own, never the request's.
+                collections_allowed = not service_agent or bool(agent.get("serviceAccountUserId"))
+                if service_agent:
                     agent_knowledge = await service_account_knowledge(
-                        graph_provider, agent_knowledge, enriched_user_info.get("userId", ""), org_key, logger,
+                        graph_provider, agent_knowledge, knowledge_user_id, org_key, logger,
                         bound=collections_allowed,
                     )
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
@@ -5957,7 +5795,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         logger=logger,
                         project_sources=_project_sources(chat_query.allowedFilters),
                         connection_sources=connection_limit(getattr(request.state, "user", None)),
-                        retrieval_user_id=enriched_user_info.get("userId"),
+                        retrieval_user_id=knowledge_user_id,
                         searches_knowledge=caps.internal_search,
                         admit_project_collections=collections_allowed,
                     )
@@ -5984,8 +5822,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # A project-scoped chat sets this so an empty effective
                 # apps/kb selection stays empty at retrieval time instead of
                 # `get_accessible_virtual_record_ids` falling back to
-                # "search everything the user can access".
-                if chat_query.strictScope:
+                # "search everything the user can access". A service-account
+                # agent needs the same: anyone in the org runs it as one
+                # identity, so with no source left it must read nothing, not
+                # everything that identity can read.
+                if chat_query.strictScope or service_agent:
                     filters["strictScope"] = True
 
                 agent_knowledge = _filter_knowledge_by_enabled_sources(agent_knowledge, filters)
@@ -5996,7 +5837,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     # limit too large to check must not fail it.
                     agent_knowledge = await _knowledge_within_connection(
                         graph_provider,
-                        enriched_user_info.get("userId") or user_context.get("userId", ""),
+                        knowledge_user_id,
                         org_key,
                         agent_knowledge,
                         connection_limit(getattr(request.state, "user", None)) if caps.internal_search else None,
@@ -6077,7 +5918,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     agent_id,
                 )
                 if not caps.internal_search:
-                    filters = {"apps": [], "kb": [NO_KB_SELECTED_FILTER]}
+                    # The tools that read stored records still load, so a strict scope stays.
+                    filters = {
+                        "apps": [], "kb": [NO_KB_SELECTED_FILTER],
+                        **({"strictScope": True} if filters.get("strictScope") else {}),
+                    }
                     agent_knowledge = []
 
                 # Universal Agent Mode (agentIdPlaceholder) is still Chat Assistant —
@@ -6094,9 +5939,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     graph_provider,
                     org_id=user_context["orgId"],
                     user_id=user_context["userId"],
-                    is_service_account=bool(
-                        (getattr(request.state, "user", None) or {}).get("isServiceAccount"),
-                    ),
+                    is_service_account=False,
                     attachments=chat_query.attachments,
                     previous_conversations=chat_query.previousConversations,
                     logger=logger,
@@ -6139,9 +5982,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "harnessVirtualFileSystem": getattr(
                         request.state, "harness_virtual_filesystem", None
                     ),
-                    "is_service_account": is_service_account,
+                    # Stays False for every agent: the run is the caller's (approval cards included).
+                    "is_service_account": False,
+                    "service_agent": service_agent,
                     "credentialOwner": credential_lookup_id,
-                    "artifact_owner_user_id": artifact_owner_user_id,
+                    "knowledgeUserId": knowledge_user_id,
+                    "artifact_owner_user_id": None,
                     "isPlaceholderAgent": is_placeholder,
                     "modelName": model_name,
                     "modelKey": model_key,
@@ -6161,6 +6007,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "isAssistantChat": bool(is_placeholder),
                     "chatStreaming": getattr(request.state, "chat_streaming", True) is not False,
                     "toolApproval": chat_query.toolApproval,
+                    "scheduleFiring": scheduled_turn(request.headers),
+                    "nodeAuthorization": request.headers.get("authorization"),
                 }
 
                 client_name = request.headers.get("client-name")
@@ -6185,18 +6033,6 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     is_reasoning_model=bool(llm_config.get("isReasoning", False)),
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
-                    # Service-account agents run retrieval as the agent
-                    # creator (enriched_user_info.userId), but the RUN is
-                    # owned by the authenticated caller — without this,
-                    # cancel() compares the creator's userId against the
-                    # caller's and returns 403.
-                    cancellation_owner=(
-                        RunOwner(
-                            user_id=user_context.get("userId", ""),
-                            org_id=user_context.get("orgId", ""),
-                            conversation_id=chat_query.conversationId,
-                        ) if is_service_account else None
-                    ),
                     entity_vector_store=entity_vector_store,
                 )
 

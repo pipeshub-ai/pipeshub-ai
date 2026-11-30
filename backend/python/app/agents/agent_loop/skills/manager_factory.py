@@ -33,10 +33,12 @@ one deliberate difference (what is shared through an agent) above.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import SkillSource
 from app.agent_loop_lib.modules.providers.skills.evaluator import RubricSkillEvaluator
 from app.agent_loop_lib.modules.providers.skills.extractor import LLMSkillExtractor
@@ -45,6 +47,7 @@ from app.agent_loop_lib.modules.providers.skills.governor import (
     ManualReviewGovernor,
     SkillGovernor,
 )
+from app.agent_loop_lib.modules.providers.skills.loader import iter_skill_dirs
 from app.agent_loop_lib.modules.providers.skills.manager import (
     SkillManager,
     SkillManagerConfig,
@@ -64,6 +67,7 @@ from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.offer import skill_viewers
 from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
 from app.core.org_jobs import for_each_org
+from app.services.featureflag.platform_settings import is_skills_enabled
 from app.utils.env_flags import (
     PIPESHUB_SKILLS_AUTO_APPROVE,
     PIPESHUB_SKILLS_LEARNING_ENABLED,
@@ -78,6 +82,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
     from app.agent_loop_lib.transport.registry import TransportRegistry
     from app.agents.agent_loop.context import AgentContext
+    from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = [
@@ -215,16 +220,19 @@ async def reconcile_builtin_skills(graph_provider: "IGraphDBProvider", org_id: s
     await asyncio.shield(_reconcile_task(graph_provider, org_id))
 
 
-async def reconcile_builtin_skills_for_orgs(graph_provider: "IGraphDBProvider") -> None:
-    """Service-startup reconcile for every active org (sequential: this is
-    background work and should not compete with request traffic), each in its
-    own org context. A deleted org is inactive and keeps no data, so it is not
-    seeded. Never raises: a failure is logged, and requests retry per org."""
+async def reconcile_builtin_skills_for_orgs(
+    graph_provider: "IGraphDBProvider", config_service: "ConfigurationService",
+) -> None:
+    """Service-startup reconcile for every active org with skills switched on
+    (sequential: this is background work and should not compete with request
+    traffic), each in its own org context, where its switch is read too. A
+    deleted org is inactive and keeps no data, so it is not seeded. Never raises: a failure is logged, and requests retry per org."""
+    async def reconcile(org_id: str) -> None:
+        if await is_skills_enabled(config_service):
+            await reconcile_builtin_skills(graph_provider, org_id)
+
     try:
-        await for_each_org(
-            graph_provider, "builtin_skills", lambda org_id: reconcile_builtin_skills(graph_provider, org_id), logger,
-            active=True,
-        )
+        await for_each_org(graph_provider, "builtin_skills", reconcile, logger, active=True)
     except Exception as e:
         logger.warning("skills: builtin skill seeding did not run at startup (requests will retry): %s", type(e).__name__)
 
@@ -259,6 +267,17 @@ async def sync_builtin_skills(
         await manager.refresh()
 
 
+@functools.cache
+def _reserved_skill_names() -> frozenset[str]:
+    """Names of the builtin packs: only the seeder may create a skill under one. Read from the pack
+    directories, not the loaded packs, so a pack that fails to load or validate still keeps its name. With no pack
+    directory at all the names are unknown, so creating a skill is refused (an error is not cached, so a later call
+    reads the directory again)."""
+    if not os.path.isdir(_BUILTIN_PACKS_ROOT):
+        raise RegistryError("The built-in skill packs are unavailable, so no skill can be created yet")
+    return frozenset(os.path.basename(path) for path, _category, _sub in iter_skill_dirs(_BUILTIN_PACKS_ROOT))
+
+
 async def _build_manager(
     graph_provider: "IGraphDBProvider",
     org_id: str,
@@ -270,9 +289,11 @@ async def _build_manager(
     visibility: SkillVisibility,
     rights: SharedSkillRights | None = None,
     provenance: Callable[[], SkillProvenance] | None = None,
+    is_admin: bool = False,
 ) -> SkillManager:
     store = GraphSkillStore(
         graph_provider, org_id, user_id, visibility=visibility, rights=rights, provenance=provenance,
+        is_admin=is_admin, reserved_names=_reserved_skill_names,
     )
     index = SemanticSkillIndex(retrieval_service)
     tracker = GraphUsageTracker(graph_provider, org_id, user_id)
@@ -332,13 +353,18 @@ async def build_management_skill_manager(
     *,
     visibility: SkillVisibility | None = None,
     rights: SharedSkillRights | None = None,
+    is_admin: bool = False,
 ) -> SkillManager:
     """Management profile for the REST API: creator-scoped reads (see
     `SkillVisibility`; the routes widen them to the caller's team and org
     commands), no learning-loop extractor, no
     builtin-pack seeding side effect. Never returns `None` — routes call
     this only once `graph_provider` is already known to exist (same
-    `get_services()` guard every other agent route uses)."""
+    `get_services()` guard every other agent route uses).
+
+    `is_admin` is passed only by a route that has checked the caller's live
+    organization role. An admin's manager sees every skill in the org, so it
+    can change the availability of, or delete, one a member created."""
     config = skills_manager_config()
     return await _build_manager(
         graph_provider, org_id, user_id, config,
@@ -346,4 +372,5 @@ async def build_management_skill_manager(
         extractor_transport=None,
         visibility=visibility or SkillVisibility.of([user_id]),
         rights=rights,
+        is_admin=is_admin,
     )

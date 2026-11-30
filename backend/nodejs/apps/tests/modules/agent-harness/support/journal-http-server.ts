@@ -288,6 +288,7 @@ const newWorld = (): World => {
     settings: { read: async () => world.memoryPolicy },
     access: new SharedCitationService(null),
     runs: world.store,
+    actors: scheduleActors,
     now: () => world.now,
   });
   return world;

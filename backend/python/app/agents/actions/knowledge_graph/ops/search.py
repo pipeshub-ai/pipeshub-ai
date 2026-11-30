@@ -120,6 +120,7 @@ from app.utils.pattern_match import (
     run_pattern_match_with_llm_grep,
     split_hint_entries,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
@@ -710,7 +711,7 @@ async def _execute_search(
             return json.dumps({"status": "error", "message": "Retrieval services not available"})
 
         org_id = state.get("org_id", "")
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
         is_placeholder_agent = bool(state.get("is_placeholder_agent", False))
 
         source_ids_norm = normalize_source_ids(source_ids)
@@ -1318,7 +1319,9 @@ async def _execute_search(
         record_id_shortener = get_record_id_shortener_if_enabled(state)
         ref_mapper = state.get("citation_ref_mapper")
         if not isinstance(ref_mapper, CitationRefMapper):
-            ref_mapper = CitationRefMapper()
+            # Stored at once, not after the render: the image warm-up below awaits, and a read running beside
+            # this search must mint its refs in this same mapper (see `KnowledgeService.fetch`).
+            ref_mapper = state["citation_ref_mapper"] = CitationRefMapper()
         image_budget = state.get("image_budget")
         if not isinstance(image_budget, ImageBudget):
             image_budget = state["image_budget"] = ImageBudget()

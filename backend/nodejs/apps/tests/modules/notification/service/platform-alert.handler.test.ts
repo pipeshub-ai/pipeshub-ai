@@ -2,14 +2,28 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
-import { PlatformAlertHandler } from '../../../../src/modules/notification/service/platform-alert.handler';
+import {
+  PlatformAlertHandler,
+  alertMailEventId,
+  platformAlertsBlockedByEnvelope,
+} from '../../../../src/modules/notification/service/platform-alert.handler';
 import { NotificationService } from '../../../../src/modules/notification/service/notification.service';
 import { setNotificationRepository } from '../../../../src/libs/repositories/notification';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
-import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { getCurrentOrgId, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import { DocStoreReadOnlyError } from '../../../../src/libs/repositories/errors';
 import { getEmailContent } from '../../../../src/modules/mail/utils/email-content';
-import { configureInbox, runWithEnvelope } from '../../../../src/libs/context/envelope';
+import {
+  configureEnvelope,
+  configureInbox,
+  deriveKey,
+  openConfigured,
+  runWithEnvelope,
+  signMessage,
+} from '../../../../src/libs/context/envelope';
+import { MailProducer } from '../../../../src/modules/mail/services/mail.producer';
+import { MailConsumer } from '../../../../src/modules/mail/services/mail.consumer';
+import { BrokerTopic } from '../../../../src/libs/types/messaging.types';
 import { MemInbox } from '../../../helpers/memory-inbox';
 import { NotificationConsumer } from '../../../../src/modules/notification/service/notification.consumer';
 import { isRetryableStoreError } from '../../../../src/libs/repositories/errors';
@@ -234,6 +248,138 @@ describe('notification/service/platform-alert.handler', () => {
     expect(insertOrgs).to.deep.equal([orgA, orgB]);
     expect(mailProducer.publishEvent.callCount).to.equal(2);
     expect(mailProducer.publishEvent.secondCall.args[0].payload.orgId).to.equal(orgB);
+  });
+
+  describe('with signing on and the org context enforced (the default)', () => {
+    const saved = { sign: process.env.ENVELOPE_SIGN, mode: process.env.ORG_CONTEXT_MODE };
+    beforeEach(() => {
+      process.env.ENVELOPE_SIGN = 'true';
+      delete process.env.ORG_CONTEXT_MODE;
+    });
+    afterEach(() => {
+      if (saved.sign === undefined) delete process.env.ENVELOPE_SIGN;
+      else process.env.ENVELOPE_SIGN = saved.sign;
+      if (saved.mode === undefined) delete process.env.ORG_CONTEXT_MODE;
+      else process.env.ORG_CONTEXT_MODE = saved.mode;
+    });
+    // what the consumer binds for a message whose envelope verified
+    const signedFor = (orgId: string, fn: () => Promise<void>) =>
+      runWithOrgContext({ orgId, userId: null, kind: 'service', source: 'envelope', requestId: 't' }, fn);
+
+    it("are not dropped, and each org's signed copy reaches that org's admins exactly once", async () => {
+      expect(platformAlertsBlockedByEnvelope()).to.equal(null);
+      resolveRecipients.resolves([
+        { orgId: orgA, userIds: [admin1] },
+        { orgId: orgB, userIds: [admin2] },
+      ]);
+
+      await signedFor(orgA, () => handler.handle(event({}, { orgId: orgA })));
+      await signedFor(orgA, () => handler.handle(event({}, { orgId: orgA })));   // the broker delivers it again
+      expect(insertOrgs).to.deep.equal([orgA]);
+      expect(insertMany.firstCall.args[0].map((d: any) => d.assignedTo)).to.deep.equal([admin1]);
+      expect(mailProducer.publishEvent.callCount).to.equal(1);
+
+      await signedFor(orgB, () => handler.handle(event({}, { orgId: orgB })));   // org B's own copy of the same alert
+      expect(insertOrgs).to.deep.equal([orgA, orgB]);
+      expect(mailProducer.publishEvent.callCount).to.equal(2);
+      expect(mailProducer.publishEvent.secondCall.args[0].payload.orgId).to.equal(orgB);
+    });
+    it("one alert signed for more orgs than the hourly email cap is one budget: every org's admins are mailed", async () => {
+      const orgs = Array.from({ length: 13 }, () => ({ orgId: id(), userIds: [id()] }));
+      resolveRecipients.resolves(orgs);
+      for (const o of orgs) await signedFor(o.orgId, () => handler.handle(event({}, { orgId: o.orgId })));
+      expect(insertOrgs).to.deep.equal(orgs.map((o) => o.orgId));
+      expect(mailProducer.publishEvent.callCount).to.equal(13);
+      // and it took one token: a second alert in the same hour is delivered and mailed too
+      for (const o of orgs.slice(0, 1))
+        await signedFor(o.orgId, () => handler.handle(event({}, { orgId: o.orgId, alertId: 'a2' })));
+      expect(mailProducer.publishEvent.callCount).to.equal(14);
+    });
+
+    it('a warning copy that arrives after its resolved notice reached the same org is not delivered; another org still gets it', async () => {
+      resolveRecipients.resolves([
+        { orgId: orgA, userIds: [admin1] },
+        { orgId: orgB, userIds: [admin2] },
+      ]);
+      const resolved = (orgId: string) =>
+        event(
+          { type: 'SANDBOX_CAPACITY_RESOLVED', severity: 'success', email: false },
+          { level: 'warning', alertId: 'r1', resolvesAlertId: 'a1', orgId },
+        );
+      await signedFor(orgB, () => handler.handle(resolved(orgB)));
+      await signedFor(orgB, () => handler.handle(event({}, { orgId: orgB })));    // the late warning copy for org B
+      await signedFor(orgA, () => handler.handle(event({}, { orgId: orgA })));    // org A never had the notice: delivered
+      expect(insertOrgs).to.deep.equal([orgB, orgA]);
+      expect(insertMany.secondCall.args[0][0].type).to.equal('SANDBOX_CAPACITY_WARNING');
+      expect(insertMany.firstCall.args[0][0].type).to.equal('SANDBOX_CAPACITY_RESOLVED');
+    });
+
+    it("queues each admin's email signed under the alert's org, so the enforcing mail consumer sends it once", async () => {
+      const key = deriveKey('platform-alert-mail-test');
+      configureEnvelope(async () => [key], null, key);
+      try {
+        // the broker serialises a published value as Redis Streams does: signed in the publisher's org context
+        const wire: Array<Record<string, unknown>> = [];
+        const boundAtPublish: Array<string | undefined> = [];
+        const broker = {
+          isConnected: () => true,
+          connect: async () => {},
+          publish: async (topic: string, m: { value: Record<string, unknown> }) => {
+            boundAtPublish.push(getCurrentOrgId());
+            wire.push(JSON.parse(JSON.stringify(signMessage(topic, { ...m.value }))));
+          },
+        };
+        const realMail = new MailProducer(broker as never, logger);
+        const h = new PlatformAlertHandler(logger, notificationService as unknown as NotificationService, realMail, resolveRecipients);
+
+        await signedFor(orgA, () => h.handle(event({}, { orgId: orgA })));
+
+        expect(wire).to.have.length(2);
+        expect(boundAtPublish).to.deep.equal([orgA, orgA]);
+        for (const m of wire) expect((m.ctx as { orgId?: string } | undefined)?.orgId, 'mail job signed').to.equal(orgA);
+        // each job keeps its stable event id, so a job published twice is sent once
+        const ids = await Promise.all(wire.map(async (m) => (await openConfigured(BrokerTopic.MAIL_EVENTS, m)).eventId));
+        expect(ids.sort()).to.deep.equal(
+          [alertMailEventId('a1', orgA, `${admin1}@example.com`), alertMailEventId('a1', orgA, `${admin2}@example.com`)].sort(),
+        );
+
+        // the mail consumer, behind the same envelope check the Redis Streams consumer runs, sends each in the alert's org
+        const sent: Array<{ to: string; org?: string }> = [];
+        const sender = {
+          getSmtpConfig: sinon.stub().returns({ host: 'mailpit', port: 1025, fromEmail: 'no-reply@example.com' }),
+          send: sinon.stub().callsFake(async (mail: any) => {
+            sent.push({ to: mail.sendEmailTo[0], org: getCurrentOrgId() });
+            return { status: 'sent' };
+          }),
+        };
+        let cb: ((m: { value: unknown }) => Promise<void>) | undefined;
+        const mailBroker = { isConnected: () => true, consume: async (f: typeof cb) => { cb = f; } };
+        const consumer = new MailConsumer(
+          mailBroker as never,
+          logger,
+          sender as never,
+          { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() } as never,
+          () => ({ frontendUrl: 'http://app.test', scopedJwtSecret: 's' }) as never,
+        );
+        await consumer.consume(async () => {});
+        for (const m of wire)
+          await runWithEnvelope(BrokerTopic.MAIL_EVENTS, m, (v) => cb!({ value: v }), 'mail-consumer-group');
+        expect(sent.sort((a, b) => a.to.localeCompare(b.to))).to.deep.equal(
+          [`${admin1}@example.com`, `${admin2}@example.com`].sort().map((to) => ({ to, org: orgA })),
+        );
+      } finally {
+        configureEnvelope(null);
+      }
+    });
+
+    it('a copy signed for an org that receives no installation alerts is skipped quietly, as an unsigned alert never reaches it', async () => {
+      const other = id();
+      await signedFor(other, () => handler.handle(event({}, { orgId: other })));
+      expect(insertOrgs).to.deep.equal([]);
+      expect(logger.warn.called).to.equal(false);
+      await signedFor(orgA, () => handler.handle(event({}, { orgId: orgA })));    // the installation's org still gets it
+      expect(insertOrgs).to.deep.equal([orgA]);
+    });
   });
 
   describe('with the durable consumer inbox', () => {

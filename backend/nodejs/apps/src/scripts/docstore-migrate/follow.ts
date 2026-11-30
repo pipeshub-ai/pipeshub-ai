@@ -18,7 +18,7 @@ import {
 } from './apply';
 import { Log } from './bulk';
 import type { DocDiff } from './compare';
-import { MAPPINGS } from './mapping';
+import { MAPPINGS, isMapped } from './mapping';
 import type { CollectionMapping } from './mapping/types';
 import { syncAllCredentials, syncCredentials } from './credentials';
 import { SLACK_LINKS, syncSlackLinks } from './slack-links';
@@ -27,7 +27,11 @@ import type { MigrationRuntime } from './runtime';
 import type { JobState } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carrierOfCollection, carriersOfFields } from './carry';
-import { applyCarried, resyncCarried } from './carry/run';
+import {
+  accountsChangedCarried,
+  applyCarried,
+  resyncCarried,
+} from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
 import { dropRefusals } from './refusals';
 
@@ -40,16 +44,57 @@ const USERS = MAPPINGS.find(
   (m) => m.collection === 'users',
 ) as CollectionMapping;
 
+/**
+ * The credential rows of these accounts (all of them after a deleted credential), from the credentials in MongoDB. Nothing when an
+ * edition replaced the credentials' mapping: its carrier follows them, and this would rewrite its rows in this build's shape.
+ */
+export async function syncCredentialRows(
+  rt: MigrationRuntime,
+  accounts: Set<string>,
+  all: boolean,
+): Promise<void> {
+  if (!isMapped('userCredentials')) return;
+  if (all) await syncAllCredentials(rt);
+  else await syncCredentials(rt, accounts);
+}
+
+/** The Slack user links, written again whole from MongoDB. Nothing when an edition replaced their mapping (its carrier follows them). */
+export async function syncSlackLinkRows(
+  rt: MigrationRuntime,
+  js: JobState,
+): Promise<void> {
+  if (isMapped(SLACK_LINKS)) await syncSlackLinks(rt, js);
+}
+
+/**
+ * After the follow lost its place (a resume token gone from the oplog, or a resync that did not finish): every row this build derives
+ * from a whole collection rather than event by event (credentials, Slack user links) is written again from MongoDB. A collection an
+ * edition replaced is its carrier's (resyncCarried) and is not touched here.
+ */
+export async function syncDerivedRows(
+  rt: MigrationRuntime,
+  js: JobState,
+): Promise<void> {
+  await syncCredentialRows(rt, new Set(), true);
+  await syncSlackLinkRows(rt, js);
+}
+
 /** Collection the migrator writes its own markers to (and the fence lives in): not application events. */
 export const MARKER_COLLECTION = 'docstore_migrate_marker';
 
-/** Removes the marker documents (they are only the follower's own sync points): a finished job leaves nothing in the application database. */
-export async function clearMarkers(rt: MigrationRuntime): Promise<void> {
-  await rt
-    .db()
-    .collection(MARKER_COLLECTION)
-    .drop()
-    .catch(() => undefined);
+/**
+ * Removes the marker documents (they are only the follower's own sync points): a finished job leaves nothing in the application database.
+ * '' when they are gone (a collection already absent too); otherwise the sentence that says they are left and how to remove them.
+ */
+export async function clearMarkers(rt: MigrationRuntime): Promise<string> {
+  try {
+    await rt.db().collection(MARKER_COLLECTION).drop();
+    return '';
+  } catch (e) {
+    if ((e as { codeName?: string }).codeName === 'NamespaceNotFound')
+      return '';
+    return ` The follower's markers could not be removed (${e instanceof Error ? e.message : String(e)}): drop the ${MARKER_COLLECTION} collection by hand.`;
+  }
 }
 const FENCE_COLLECTION = 'docstore_fence';
 
@@ -197,8 +242,7 @@ export async function resync(
   // the new position is saved before the compare; until the compare ends clean the next run must compare again, not follow on
   if (js.progress.follow) js.progress.follow.needsResync = true;
   await js.checkpoint();
-  await syncAllCredentials(rt);
-  await syncSlackLinks(rt, js);
+  await syncDerivedRows(rt, js);
   // the carriers' rows are written again from what MongoDB holds now: the events in between, deletes included, are not known
   await resyncCarried(carryPg(rt, js), carryMongo(rt));
   let last: VerifyReport | undefined;
@@ -356,7 +400,8 @@ export async function follow(
           if (c.upserts.size) await replaceDocs(rt, m, [...c.upserts.values()]);
           // the fields a carrier keeps elsewhere (the coding-engine choices of a user, an org, a chat) follow their document
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
+            carryMongo(rt),
             m.collection,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -366,7 +411,8 @@ export async function follow(
         }
         for (const [coll, c] of carried) {
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
+            carryMongo(rt),
             coll,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -382,9 +428,12 @@ export async function follow(
           ...(users?.deletes ?? []),
         ])
           accounts.add(id);
-        if (credentialDeleted) await syncAllCredentials(rt);
-        else await syncCredentials(rt, accounts);
-        if (slackLinksChanged) await syncSlackLinks(rt, js);
+        await syncCredentialRows(rt, accounts, credentialDeleted);
+        await accountsChangedCarried(carryPg(rt, js), carryMongo(rt), [
+          ...(users?.upserts.keys() ?? []),
+          ...(users?.deletes ?? []),
+        ]);
+        if (slackLinksChanged) await syncSlackLinkRows(rt, js);
         pending.clear();
         credentials.length = 0;
         credentialDeleted = false;

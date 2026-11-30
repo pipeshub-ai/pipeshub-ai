@@ -21,6 +21,7 @@ vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean; isInitialized: boolean }) => unknown) =>
     selector({ isAdmin: true, isInitialized: true }),
   selectIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
+  selectRefreshedIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
   selectIsProfileInitialized: (s: { isInitialized: boolean }) => s.isInitialized,
 }));
 vi.mock('@/lib/store/feature-flags-store', () => ({

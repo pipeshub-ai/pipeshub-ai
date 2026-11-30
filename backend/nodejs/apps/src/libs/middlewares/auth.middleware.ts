@@ -16,6 +16,7 @@ import { findSessionRefusal } from '../utils/user-session.utils';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
+import { withoutRetiredScopes } from '../../modules/oauth_provider/config/scopes.config';
 import { getOrgRepository } from '../repositories/org';
 import {
   getOAuthAppRepository,
@@ -33,10 +34,12 @@ import {
   AuthAttemptMethod,
   recordAuthAttempt,
   refusalOutcome,
-} from '../services/telemetry/modules/auth-metrics';
+} from '../services/telemetry/telemetry-impl';
+import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import { setContextIdentity } from '../context/request-context';
 import { recordAgentCall } from './agent-call-recorder';
+import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
   auditAuthRefusal,
@@ -132,6 +135,10 @@ export class AuthMiddleware {
       accepted = true;
       recordAuthAttempt(method, 'success');
       recordAgentCall(req, res);
+
+      // A build may refuse the request here, after its token is accepted and before it runs.
+      const refusal = await admitRequest(req, this.logger);
+      if (refusal) throw refusal;
 
       // Bind the verified token's org for the rest of the request (never a client field).
       const orgId = req.user?.orgId as string | undefined;
@@ -240,7 +247,13 @@ export class AuthMiddleware {
     // current one — pointing an app at a different service account revokes
     // the tokens it has already issued, so a disagreeing claim should not
     // arrive at all.
-    const isClientCredentials = userId === payload.client_id;
+    // Read from how the token was minted (see principal-kind.ts), the same
+    // way the Python services read it.
+    const principalKind = oauthPrincipalKind(payload);
+    if (principalKind === 'unknown') {
+      throw new UnauthorizedError('Token not recognised');
+    }
+    const isClientCredentials = principalKind === 'app';
     if (isClientCredentials) {
       try {
         const app = await getOAuthAppRepository().findLiveIdentity(
@@ -381,10 +394,12 @@ export class AuthMiddleware {
       accountType,
       role,
       isOAuth: true,
+      principalKind,
       tokenId: payload.tokenRowId,
       delegatedBy,
       oauthClientId: payload.client_id,
-      oauthScopes: tokenScopes,
+      // A token issued before config:write was retired keeps it in its claim; it no longer counts.
+      oauthScopes: withoutRetiredScopes(tokenScopes),
       oauthAudience: payload.aud,
       // The Python services take a personal access token's limit from here,
       // via /api/v1/users/me/role, because its owner can change it after the
@@ -461,17 +476,12 @@ export class AuthMiddleware {
           (scope === TokenScopes.PASSWORD_RESET ||
             scope === TokenScopes.VALIDATE_EMAIL)
         ) {
-          let userActivity: Pick<ActivityDto, 'createdAt'> | null = null;
-          try {
-            userActivity = await this.asVerified(
-              orgId,
-              userId,
-              'scoped_jwt',
-              () => getActivityRepository().latestPasswordChange(userId, orgId),
+          // A failed lookup propagates to next(error): treating it as no password
+          // change would let a used reset link through.
+          const userActivity: Pick<ActivityDto, 'createdAt'> | null =
+            await this.asVerified(orgId, userId, 'scoped_jwt', () =>
+              getActivityRepository().latestPasswordChange(userId, orgId),
             );
-          } catch (activityError) {
-            this.logger.error('Failed to fetch user activity', activityError);
-          }
 
           if (userActivity) {
             const tokenIssuedAt = decoded.iat ? decoded.iat * 1000 : 0;

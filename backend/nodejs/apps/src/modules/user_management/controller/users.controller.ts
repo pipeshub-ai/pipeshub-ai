@@ -147,6 +147,7 @@ import { AICommandOptions } from '../../../libs/commands/ai_service/ai.service.c
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import * as XLSX from 'xlsx';
 import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import { SESSION_ONLY_MESSAGE } from '../../../libs/middlewares/require-session-auth.middleware';
 import {
   NotificationProducer,
   EventType as NotificationEventType,
@@ -236,6 +237,8 @@ export const USER_DEACTIVATE_NOT_RECORDED =
   "We couldn't deactivate this user just now. Nothing was changed; please try again in a moment.";
 export const USER_REACTIVATED_MESSAGE =
   'User reactivated. Their schedules stay paused until they resume them, and their access tokens must be created again.';
+export const USER_REACTIVATE_NOT_FINISHED =
+  "The user is reactivated, but agents can't act for them yet. Deactivate and reactivate them again to finish.";
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
@@ -698,6 +701,21 @@ export class UserController {
         }
         await setAccountDisabled(orgId, userId, true);
       }
+      // On every attempt, so a retry after a failed publish still reaches the graph.
+      try {
+        await this.publishAccountDisabled(user, true);
+      } catch (publishError) {
+        this.logger.error('Deactivation not sent to the graph', {
+          userId,
+          error:
+            publishError instanceof Error
+              ? publishError.message
+              : String(publishError),
+        });
+        throw markClientSafe(
+          new ServiceUnavailableError(USER_DEACTIVATE_NOT_FINISHED),
+        );
+      }
 
       const counts = await this.stopWorkOf(orgId, userId, callerId);
       res.status(200).json({
@@ -708,6 +726,36 @@ export class UserController {
     } catch (error) {
       next(error);
     }
+  }
+
+  /**
+   * Tells the permission graph a person's account was switched off or on. The
+   * graph has no other way to learn it, and the agent checks that read it (the
+   * person asking, an agent's creator) would otherwise keep a deactivated
+   * person live. Carries the fields a profile update sends, since the
+   * consumer writes the event over the stored node.
+   */
+  protected async publishAccountDisabled(
+    user: UserDto,
+    disabled: boolean,
+  ): Promise<void> {
+    const payload: UserUpdatedEvent = {
+      orgId: user.orgId,
+      userId: user._id,
+      fullName: user.fullName,
+      ...(user.firstName ? { firstName: user.firstName } : {}),
+      ...(user.lastName ? { lastName: user.lastName } : {}),
+      ...(user.designation ? { designation: user.designation } : {}),
+      email: user.email,
+      isDisabled: disabled,
+    };
+    await this.eventService.start();
+    await this.eventService.publishEvent({
+      eventType: EventType.UpdateUserEvent,
+      timestamp: Date.now(),
+      payload,
+    });
+    await this.eventService.stop();
   }
 
   /** What a disabled person still has running or handed out; every step idempotent. */
@@ -770,6 +818,20 @@ export class UserController {
         ipAddress: req.ip ?? '',
       });
       await setAccountDisabled(user.orgId, user._id, false);
+      try {
+        await this.publishAccountDisabled(user, false);
+      } catch (publishError) {
+        this.logger.error('Reactivation not sent to the graph', {
+          userId: user._id,
+          error:
+            publishError instanceof Error
+              ? publishError.message
+              : String(publishError),
+        });
+        throw markClientSafe(
+          new ServiceUnavailableError(USER_REACTIVATE_NOT_FINISHED),
+        );
+      }
       res.status(200).json({ message: USER_REACTIVATED_MESSAGE });
     } catch (error) {
       next(error);
@@ -1457,6 +1519,15 @@ export class UserController {
             (await isUserOrgAdmin(id, orgId))));
       const promotingAdmin =
         updateFields.role === 'admin' && previousRole !== 'admin';
+      // The route refuses a token that grants admin; taking admin away only shows here, once
+      // the target's current role is known. Sending someone's current role stays open.
+      if (req.user.isOAuth === true) {
+        if (roleChanging || demotingAdmin) {
+          throw new ForbiddenError(SESSION_ONLY_MESSAGE);
+        }
+        // Not written back, so it cannot undo a promotion made since the read.
+        delete updateFields.role;
+      }
 
       if (demotingAdmin && (!id || !orgId)) {
         throw new BadRequestError('User or organization not found');

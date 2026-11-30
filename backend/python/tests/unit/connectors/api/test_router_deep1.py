@@ -712,7 +712,7 @@ class TestHandleOauthConfigCreation:
             base_url="http://localhost",
             logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_existing_id_returns_id(self):
@@ -731,7 +731,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "existing-id"
+        assert result.app_id == "existing-id"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_id_returns_none(self):
@@ -750,7 +750,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_new_config_creation(self):
@@ -776,7 +776,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         mock_create.assert_awaited_once()
 
@@ -807,7 +807,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Name didn't change, so no conflict check on update
         mock_conflict.assert_not_called()
 
@@ -838,7 +838,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         mock_conflict.assert_called_once()
         # Verify exclude_index was passed
         _, kwargs = mock_conflict.call_args
@@ -870,7 +870,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         # oauth_app_id should have been reset to None for the create call
         call_kwargs = mock_create.call_args[1]
@@ -903,7 +903,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Verify create was called with existing name
         call_kwargs = mock_create.call_args[1]
         assert call_kwargs["instance_name"] == "Existing Name" or mock_create.call_args[0][2] == "Existing Name"
@@ -932,7 +932,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
 
 
 # ============================================================================
@@ -1019,24 +1019,25 @@ class TestStreamRecordInternalEdgeCases:
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="storage-token") as mock_generate_jwt,
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"file-bytes"}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"file-bytes")) as relay,
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
             )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-bytes"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
+        assert relay.await_args.args[1] == "storage-token"
 
     @pytest.mark.asyncio
     async def test_knowledge_base_stream_dict_response(self):
-        """KB stream with dict data -> extracts buffer."""
+        """The KB stream relays what the storage helper answers, status and body untouched."""
         req, config_service, graph_provider = self._kb_setup()
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="token"),
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": {"data": [0x50, 0x44, 0x46]}}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"PDF")),
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS

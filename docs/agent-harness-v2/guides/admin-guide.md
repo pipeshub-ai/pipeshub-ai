@@ -35,8 +35,49 @@ whether durable agent runs are on, and why not.
    must allow it (FLAGS.md).
 
 Coding engines need one more operator switch, `HARNESS_ENGINE_RUNS=true`, which is off by default. On Compose,
-set it in `.env` and restart the app container; the Helm chart does not set it. They also need `SANDBOX_MODE=broker`, the shipped default
-(`backend/python/app/utils/env_flags.py`).
+`./install.sh --enable-engines` turns them on, on a new install or an existing one: it tries to install gVisor on a
+Linux Docker Engine it can administer (root or sudo), moves code execution to the sandbox broker
+(`SANDBOX_MODE=broker`; Compose starts the app with `docker` when it is unset), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
+`PIPESHUB_ENGINES=on` to `.env`, and restarts the broker and its proxies, then the app. It refuses an app image
+without the sandbox broker, an install whose app would restart with the harness off and an unhealthy broker, and a
+second run changes nothing. Engines go on even when gVisor could not be installed (no root, Docker Desktop, a failed
+download): check the run's **gVisor** line, and the warning after it, since every engine run is refused until the
+server has gVisor ([gVisor](#gvisor)).
+`./install.sh --disable-engines` turns them off again and keeps gVisor and the images. The Helm chart does not set
+`HARNESS_ENGINE_RUNS`.
+While live workers run none (the switch is off, or the sandbox broker
+could not be reached when the worker started), the coding-engine pickers grey every engine with `ENGINE_RUNS_OFF`:
+admins read the fix in the setup checklist (below), everyone else that their admin can finish setup. `ENGINE_SANDBOX_MISSING` is only for a broker that
+reports no engine sandbox on the deployment (Helm today). Pinned by
+`backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
+
+To see every check at once, run the readiness check in the app container:
+
+```bash
+docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/engine-readiness.js'   # --org <orgId>, --json, --cached
+```
+
+It lists each check (`engine_sandbox`, `engine_runs`, `isolation`, `images`, `models`, `labs`) as `ok`, `action
+needed` with its fix, or `unknown` when its source could not be read (the broker down, the worker registry
+unreadable: never read as not installed), and exits 0 when engines are ready, 1 when not and 3 when the app could not
+be asked. Ready means every org-wide check (`engine_sandbox`, `engine_runs`, `labs`) is ok and at least one engine is
+ok on every per-engine check. It asks the sandbox broker anew; it reads the worker credential itself and prints no
+secret. The `GET /api/v1/agent-harness/model-accounts/coding-engine` answer carries the same checks as `setup`: an org
+admin's names the installer command, anyone else's the guide, and an admin's `?fresh=1` asks the broker again
+instead of reusing its answer of the last 30 seconds. Pinned by
+`backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts` and `engine-setup.http.test.ts`.
+
+In the app, Workspace → **AI settings** opens with the same checks as a checklist while engines are not ready: one
+row per check, each failing one with its fix (the command with **Copy command**, **Add model**, **Turn on** in Labs,
+or the guide), and **Re-check**, which reads them with `?fresh=1`. Once every check passes it folds to one line. One
+card per engine says **Ready**, **Needs setup** (naming the checks) or **Off for your org**; ACP engines with no
+signed profile here are listed apart, collapsed. While the harness is on and no engine is ready, admins see a
+one-line banner across Workspace linking to the checklist; dismissed, it comes back only when another check fails
+(kept per org in that browser). Everyone else reads one sentence, in the pickers and in a run that fails on setup:
+"Coding engines aren't set up yet. Your admin can finish setup in AI settings." Pinned by
+`frontend/app/(main)/workspace/ai-access/__tests__/engine-setup-checklist.test.tsx`,
+`frontend/app/(main)/workspace/ai-accounts/__tests__/engine-setup-member.test.tsx` and
+`frontend/app/(main)/workspace/__tests__/engine-setup-banner.test.tsx`.
 
 ### Switches
 
@@ -64,7 +105,8 @@ release's behaviour on upgrade, true runs the hardened defaults; `install.sh` wr
 The release requires gVisor (`runsc`) for coding engines: `engineProfile.isolationMin` is `gvisor` in
 `contracts/harness/core/policy/release.json`. Without `runsc` an engine run is refused (`gvisor_unavailable`) and
 admins see "Coding engines need the gVisor sandbox runtime on this server". `run_code` and every other feature keep
-working. `./install.sh --install-gvisor` installs it ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
+working. `./install.sh --enable-engines` installs it with the rest of what engines need, and
+`./install.sh --install-gvisor` installs it alone ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 
 For development and tests only, `PIPESHUB_ENGINES_WITHOUT_GVISOR=true` (exactly `true`) runs engines on hardened
 runc, and admins see "Coding engines run without gVisor — weaker isolation". An agent whose engine profile asks

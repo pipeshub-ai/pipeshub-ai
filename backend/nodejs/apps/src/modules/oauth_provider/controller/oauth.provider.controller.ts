@@ -61,8 +61,10 @@ import {
   JWT_BEARER_GRANT,
 } from '../constants/agent-auth.constants';
 import { TokenExchangeService } from '../services/token-exchange.service';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
-import { clientTags } from '../../../libs/services/telemetry/identity';
+import {
+  clientTags,
+  recordEvent,
+} from '../../../libs/services/telemetry/telemetry-impl';
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -476,8 +478,8 @@ export class OAuthProviderController {
         }
       };
 
-      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code or the
-      // refresh token). A device poll finds the approving org itself, after the approval is claimed.
+      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code, the
+      // refresh token or the device authorization).
       const tokenResponse = await this.runGrantInOrg(
         tokenRequest,
         clientId,
@@ -509,6 +511,7 @@ export class OAuthProviderController {
       grant_type: string;
       code?: string;
       refresh_token?: string;
+      device_code?: string;
     },
     clientId: string,
     grant: () => Promise<TokenResponse>,
@@ -525,6 +528,12 @@ export class OAuthProviderController {
       orgId = await lookup.resolveRefreshOrg(tokenRequest.refresh_token);
     else if (tokenRequest.grant_type === 'client_credentials')
       orgId = (await lookup.resolveClient(clientId))?.orgId ?? null;
+    else if (
+      tokenRequest.grant_type ===
+        'urn:ietf:params:oauth:grant-type:device_code' &&
+      tokenRequest.device_code
+    )
+      orgId = await lookup.resolveDeviceOrg(tokenRequest.device_code, clientId);
     return orgId ? forOrg(orgId, 'oauth.token', grant) : grant();
   }
 

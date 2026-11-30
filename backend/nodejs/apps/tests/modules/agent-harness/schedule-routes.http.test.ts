@@ -125,6 +125,36 @@ describe('P8a schedule routes (RT)', () => {
     expect(cron.json.error.code).to.equal('HTTP_AGENT_HARNESS_SCHEDULE_INVALID');
   });
 
+  for (const principalKind of ['app', 'service_account', 'unknown']) {
+    it(`a token with no person behind it (${principalKind}) creates, resumes, repins and runs no schedule; it may pause one`, async () => {
+      const scheduleId = (await call('POST', SCHEDULES_PREFIX, BODY)).json
+        .schedule.id;
+      caller = {
+        userId: ALICE,
+        orgId: ORG,
+        isOAuth: true,
+        oauthScopes: ['agent:execute'],
+        principalKind,
+      };
+      const one = `${SCHEDULES_PREFIX}/${scheduleId}`;
+      for (const [method, path, body] of [
+        ['POST', SCHEDULES_PREFIX, BODY],
+        ['POST', `${one}/resume`, {}],
+        ['PUT', `${one}/agent-version`, { agentVersion: 'latest' }],
+        ['POST', `${one}/run`, {}],
+      ] as const) {
+        const refused = await call(method, path, body, {
+          'idempotency-key': 'k-1',
+        });
+        expect(refused.status, path).to.equal(403);
+        expect(refused.json.error.message, path).to.contain(
+          'unidentified users',
+        );
+      }
+      expect((await call('POST', `${one}/pause`, {})).status).to.equal(200);
+    });
+  }
+
   it('SYNCMAIN2: a token limited to some knowledge (main #4451) cannot schedule a run', async () => {
     caller = {
       userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:execute'],
@@ -163,6 +193,23 @@ describe('P8a schedule routes (RT)', () => {
     setting.on = false;
     const off = await call('GET', SCHEDULES_PREFIX);
     expect([off.status, off.json.error.code]).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED']);
+    expect((await call('DELETE', `${SCHEDULES_PREFIX}/${id}`)).status).to.equal(204);
+  });
+
+  it('ADR-SCH-02 D1: with the org flag off a route answers not found before it reads the body; delete still works', async () => {
+    const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;
+    setting.on = false;
+    for (const [method, path, body] of [
+      ['POST', SCHEDULES_PREFIX, {}],
+      ['POST', SCHEDULES_PREFIX, BODY],
+      ['GET', `${SCHEDULES_PREFIX}?limit=nope`, undefined],
+      ['GET', `${SCHEDULES_PREFIX}/${id}/firings`, undefined],
+      ['POST', `${SCHEDULES_PREFIX}/${id}/pause`, undefined],
+      ['PUT', `${SCHEDULES_PREFIX}/${id}/agent-version`, { agentVersion: 'nope' }],
+    ] as const) {
+      const off = await call(method, path, body);
+      expect([off.status, off.json.error.code], `${method} ${path}`).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED']);
+    }
     expect((await call('DELETE', `${SCHEDULES_PREFIX}/${id}`)).status).to.equal(204);
   });
 

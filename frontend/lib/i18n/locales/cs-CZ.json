@@ -183,7 +183,6 @@
       "historyTooLarge": "Tato konverzace je příliš dlouhá na pokračování. Pokračujte v novém chatu.",
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Obraťte se na správce.",
       "engineProfileUntrusted": "Programovací engine tohoto agenta není pro toto nasazení podepsán, takže zde nemůže běžet. Obraťte se na správce.",
-      "engineSandboxMissing": "Programovací enginy potřebují doplněk sandboxu, který v tomto nasazení není nainstalovaný. Obraťte se na správce.",
       "configUnavailable": "Nastavení vaší organizace se teď nepodařilo načíst, proto se nic nespustilo. Za chvíli zprávu odešlete znovu.",
       "placement": "Tento agent zde pro vaši organizaci nemůže běžet. Obraťte se na správce.",
       "accountMissing": "Účet modelu tohoto agenta tu není nastaven. Požádejte svého správce, ať v Modelech AI nastaví model pro tento engine, a odešlete znovu.",
@@ -226,7 +225,6 @@
       "sandboxUnavailable": "Pro spuštění této úlohy nebyl volný žádný sandbox, proto se nic neprovedlo. Zkuste to za pár minut znovu; pokud se to opakuje, obraťte se na správce.",
       "storeUnavailable": "Úložiště souborů nebylo několik minut dostupné, proto se tato úloha zastavila. Zkuste to za pár minut znovu; pokud se to opakuje, obraťte se na správce.",
       "eventFlood": "Programovací nástroj posílal mnohem víc aktualizací, než úloha zvládne, proto byl zastaven. Pošlete zprávu znovu; pokud se to opakuje, obraťte se na správce.",
-      "gvisorUnavailable": "Programovací enginy potřebují na tomto serveru běhové prostředí sandboxu gVisor. Požádejte správce, aby ho nainstaloval — návod k instalaci: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "Programovací engine se nemohl spojit s nástroji PipesHub, proto se tato úloha zastavila dřív, než ji dokončil. Odešlete zprávu znovu; pokud se to opakuje, obraťte se na správce.",
       "egressVolumeExceeded": "Tato úloha přenesla více dat, než jedna úloha na tomto serveru smí, a proto byla zastavena. Zadejte menší úlohu nebo se na limit zeptejte svého správce.",
       "secretBlocked": "PipesHub zablokoval požadavek této úlohy, protože vypadal, že obsahuje tajný údaj (klíč API nebo přístupový token), a úloha se zastavila. Odstraňte tajný údaj ze zprávy nebo souborů a pošlete ji znovu.",
@@ -240,7 +238,8 @@
       "operatorStoppedEgress": "Správce vypnul přístup k internetu pro programovací sandboxy, a proto se tato úloha zastavila. Odešlete zprávu znovu; asistent odpoví bez programovacího enginu.",
       "imageUntrusted": "Image sandboxu tohoto agenta není podepsán klíčem, kterému tento server důvěřuje, takže se nic nespustilo. Obraťte se na správce.",
       "outOfMemory": "Této úloze došla paměť a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
-      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu."
+      "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
+      "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI."
     },
     "toolFailure": {
       "unavailable": "{{tool}} není dostupný.",
@@ -794,8 +793,9 @@
     "moreOptions": "Další možnosti",
     "docs": "Dokumentace",
     "enterprise": {
-      "label": "K dispozici v EE",
-      "tooltip": "Součást edice PipesHub Enterprise"
+      "label": "K dispozici v Enterprise",
+      "tooltip": "Součástí edice PipesHub Enterprise",
+      "short": "EE"
     },
     "errorBoundary": {
       "title": "Něco se pokazilo",
@@ -1192,6 +1192,7 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Načítání…",
     "sharedAgentChat": "Sdílený chat s agentem",
+    "sharedAgentChatNotice": "Lidé, se kterými tento chat sdílíte, ho mohou číst, ale agenta neotevřou, pokud s nimi nesdílíte i agenta.",
     "myAgents": "Moji agenti",
     "moreAgents": "Další agenti",
     "agentHeaderMenuAria": "Možnosti agenta",
@@ -1853,6 +1854,45 @@
         "declined": "Zamítli jste {{tool}}",
         "expired": "{{tool}} se nespustil: platnost požadavku vypršela",
         "allowedNotRun": "Povolili jste {{tool}}, ale nespustil se"
+      },
+      "schedule": {
+        "notice": {
+          "create": {
+            "expired": "Plán nebyl nastaven: žádost vypršela. Pokud ho stále chcete, požádejte znovu.",
+            "passed": "Plán nebyl schválen, takže nebyl nastaven.",
+            "waiting": "Tento plán čeká na schválení vlastníkem konverzace."
+          },
+          "update": {
+            "expired": "Plán nebyl změněn: žádost vypršela. Pokud to stále chcete, požádejte znovu.",
+            "passed": "Změna nebyla schválena, takže plán nebyl změněn.",
+            "waiting": "Tato změna plánu čeká na schválení vlastníkem konverzace."
+          },
+          "delete": {
+            "expired": "Plán nebyl smazán: žádost vypršela. Pokud to stále chcete, požádejte znovu.",
+            "passed": "Smazání plánu nebylo schváleno, takže zůstává.",
+            "waiting": "Smazání tohoto plánu čeká na schválení vlastníkem konverzace."
+          }
+        },
+        "receipt": {
+          "create": {
+            "allowed": "Povolili jste plán",
+            "declined": "Zamítli jste plán",
+            "expired": "Plán nebyl nastaven: žádost vypršela",
+            "allowedNotRun": "Povolili jste plán, ale nebyl nastaven"
+          },
+          "update": {
+            "allowed": "Povolili jste změnu plánu",
+            "declined": "Zamítli jste změnu plánu",
+            "expired": "Plán nebyl změněn: žádost vypršela",
+            "allowedNotRun": "Povolili jste změnu, ale plán nebyl změněn"
+          },
+          "delete": {
+            "allowed": "Povolili jste smazání plánu",
+            "declined": "Zamítli jste smazání plánu",
+            "expired": "Plán nebyl smazán: žádost vypršela",
+            "allowedNotRun": "Povolili jste smazání plánu, ale nebyl smazán"
+          }
+        }
       }
     },
     "selectedAlone": "{{name}} (pouze tato položka)",
@@ -2051,11 +2091,17 @@
       "unnamedFile_many": "{{count}} z přiložených souborů",
       "unnamedFile_other": "{{count}} z přiložených souborů"
     },
-    "archiveChatTitle": "Archivovat tento chat?"
+    "archiveChatTitle": "Archivovat tento chat?",
+    "scheduleOrigin": {
+      "startedBy": "Spuštěno plánem",
+      "startedByUnnamed": "Spuštěno jedním z plánů",
+      "manage": "Spravovat plány"
+    }
   },
   "workspaceMenu": {
     "appearance": "Vzhled",
     "language": "Jazyk",
+    "personalSettings": "Osobní nastavení",
     "workspaceSettings": "Nastavení pracovního prostoru",
     "logOut": "Odhlásit se",
     "system": "Systém",
@@ -2279,7 +2325,7 @@
       "title": "Skupiny",
       "subtitle": "Vytvářejte a spravujte skupiny pro řízení přístupu a oprávnění",
       "enterpriseTitle": "Oprávnění skupin jsou k dispozici v edici Enterprise",
-      "enterpriseMessage": "Chcete-li používat oprávnění skupin, přejděte na edici Enterprise.",
+      "enterpriseMessage": "Řízení přístupu podle skupin: přístup celé skupině najednou.",
       "createGroup": "Vytvořit skupinu",
       "searchPlaceholder": "Hledat...",
       "emptyTitle": "Zatím jste nevytvořili žádné skupiny",
@@ -2363,18 +2409,168 @@
       }
     },
     "enterprise": {
-      "contact": "Promluvit s obchodem",
+      "contact": "Napište nám",
       "scim": {
-        "heading": "Zřizování SCIM je k dispozici v edici Enterprise",
-        "message": "Nechte Okta nebo Microsoft Entra ID automaticky přidávat, aktualizovat a vypínat lidi ve vašem pracovním prostoru."
+        "heading": "SCIM provisioning je k dispozici v edici Enterprise",
+        "message": "Automatické zřizování a rušení uživatelů z Okta nebo Microsoft Entra ID.",
+        "benefits": {
+          "providers": "Funguje s Okta a Microsoft Entra ID přes SCIM 2.0",
+          "offboarding": "Zrušení uživatelé automaticky ztratí přístup",
+          "noManualWork": "Žádné ruční zvaní a odebírání uživatelů"
+        }
       },
       "auditLogs": {
         "heading": "Protokoly auditu jsou k dispozici v edici Enterprise",
-        "message": "Podívejte se, kdo co ve vašem pracovním prostoru udělal a kdy."
+        "message": "Podívejte se, kdo co ve vašem pracovním prostoru udělal a kdy.",
+        "benefits": {
+          "everyEvent": "Každá akce s aktérem, časem, IP adresou, cílem a výsledkem",
+          "filters": "Filtrování podle uživatele, akce nebo výsledku",
+          "alerts": "Nastavení upozornění a export protokolů pro kontroly souladu"
+        }
       },
       "usage": {
-        "heading": "Využití, kredity a fakturace jsou k dispozici v edici Enterprise",
-        "message": "Zjistěte náklady na AI podle osob, agentů, konektorů a modelů, spravujte kredity, tarif a faktury a v Nastavení kreditů nastavte upozornění na útratu."
+        "heading": "Využití a fakturace jsou k dispozici v edici Enterprise",
+        "message": "Sledujte a řiďte útratu za AI. Sledujte ji podle uživatele, agenta, konektoru a modelu, určete, kolik může každý uživatel utratit, a spravujte kredity a faktury.",
+        "benefits": {
+          "breakdown": "Útrata za AI podle uživatele, agenta, konektoru a modelu",
+          "billing": "Kredity a faktury na jednom místě",
+          "alerts": "Upozornění, když útrata za AI překročí váš limit"
+        }
+      },
+      "benefitsTitle": "Co je součástí",
+      "relatedTitle": "V edici Enterprise také",
+      "tenants": {
+        "heading": "Multitenance je k dispozici v edici Enterprise",
+        "message": "Každý tým, region nebo zákazník dostane vlastní organizaci, vše v jedné instalaci.",
+        "benefits": {
+          "separate": "Každý tenant má vlastní uživatele, skupiny, konektory, kolekce a agenty",
+          "inherit": "Vyberte, která nastavení tenanti zdědí, třeba modely AI, e-mail a přihlašování",
+          "manage": "Všechny tenanty vytvoříte a spravujete na jednom místě"
+        }
+      },
+      "groups": {
+        "benefits": {
+          "grantOnce": "Přístup celé skupině najednou",
+          "teams": "Do skupiny přidáte celé týmy i jednotlivé uživatele",
+          "builtIn": "Začněte s vestavěnými skupinami Admin a Všichni"
+        }
+      },
+      "seeWhatsInEnterprise": "Co nabízí edice Enterprise",
+      "sidebarCard": {
+        "title": "Edice Enterprise",
+        "body": "Multitenance, SSO, SCIM provisioning, protokoly auditu a další.",
+        "action": "Zobrazit, co obsahuje",
+        "dismiss": "Skrýt kartu edice Enterprise"
+      },
+      "overview": {
+        "currentEdition": "Aktuální edice: Community",
+        "title": "Edice Enterprise",
+        "subtitle": "Vše z edice Community a navíc multitenance, SSO, SCIM provisioning, protokoly auditu a kontrola nákladů.",
+        "seePreview": "Náhled",
+        "seePreviewLabel": "Náhled: {{name}}",
+        "plans": {
+          "community": {
+            "name": "Edice Community",
+            "yourPlan": "Aktuální edice",
+            "summary": "Zdarma, open source, na vlastním serveru",
+            "lead": "Součástí edice Community",
+            "items": {
+              "search": "Hledání a chat napříč propojenými aplikacemi",
+              "agents": "AI agenti, akce a servery MCP",
+              "people": "Uživatelé a týmy",
+              "signIn": "Přihlášení heslem, jednorázovým kódem e-mailem, přes Google a Microsoft"
+            },
+            "current": "Vaše aktuální edice"
+          },
+          "enterprise": {
+            "name": "Edice Enterprise",
+            "summary": "Pro větší organizace. Cena na vyžádání.",
+            "lead": "Vše z edice Community a navíc:",
+            "seeAll": "Zobrazit všechny funkce"
+          }
+        },
+        "compare": {
+          "title": "Srovnání edic",
+          "feature": "Funkce",
+          "community": "Community",
+          "enterprise": "Enterprise",
+          "pricing": "Cena na vyžádání",
+          "included": "Součástí",
+          "notIncluded": "Není součástí",
+          "communityHas": {
+            "scim": "Ruční správa uživatelů",
+            "collaborativeChat": "Sdílení chatu ke čtení",
+            "groups": "Týmy",
+            "sso": "Heslo, jednorázový kód e-mailem, Google a Microsoft"
+          }
+        },
+        "faq": {
+          "title": "Otázky",
+          "free": {
+            "question": "Zůstane edice Community zdarma?",
+            "answer": "Ano. Zůstane open source a zdarma."
+          },
+          "preview": {
+            "question": "Můžu si funkci nejdřív prohlédnout?",
+            "answer": "Ano. Funkce označené „{{label}}“ otevřou stránku, kde by byly, s náhledem obrazovky."
+          },
+          "get": {
+            "question": "Jak získám edici Enterprise?",
+            "answer": "{{contact}}. Probereme, co vaše organizace potřebuje a jak vše nastavit."
+          }
+        },
+        "groups": {
+          "scale": "Škálování",
+          "governance": "Přístup a správa",
+          "security": "Zabezpečení a soulad",
+          "cost": "Náklady a indexování"
+        },
+        "items": {
+          "tenants": {
+            "name": "Multitenance",
+            "description": "Oddělené organizace pro každý tým, region nebo zákazníka v jedné instalaci."
+          },
+          "scim": {
+            "name": "Zřizování SCIM",
+            "description": "Automatické zřizování a rušení uživatelů z Okta nebo Microsoft Entra ID."
+          },
+          "collaborativeChat": {
+            "name": "Společný chat",
+            "description": "Chatujte společně v jedné konverzaci a sdílejte ji s týmy a skupinami."
+          },
+          "groups": {
+            "name": "Oprávnění skupin",
+            "description": "Řízení přístupu podle skupin: přístup celé skupině najednou."
+          },
+          "toolApprovals": {
+            "name": "Zásady schvalování nástrojů",
+            "description": "Nastavte pro každý nástroj agentů pravidla pro celou organizaci: spustit, žádat o schválení, nebo blokovat."
+          },
+          "actOnBehalf": {
+            "name": "Jednání jménem osoby",
+            "description": "Servisní účet jedná jako konkrétní uživatel (delegovaný přístup). Každý pokus se zaznamená."
+          },
+          "peoplesOwnApps": {
+            "name": "Správa uživatelských aplikací",
+            "description": "Kontrolujte a odebírejte aplikace OAuth, akce a servery MCP, které uživatelé připojí."
+          },
+          "sso": {
+            "name": "Jednotné přihlašování (SSO)",
+            "description": "Přihlašování přes Okta, OneLogin nebo jiného poskytovatele SAML 2.0 či OpenID Connect (OIDC)."
+          },
+          "auditLogs": {
+            "name": "Protokoly auditu",
+            "description": "Sledujte každou akci podle aktéra, času, IP adresy a výsledku. Filtrování, upozornění a export."
+          },
+          "usage": {
+            "name": "Využití a fakturace",
+            "description": "Přehled a kontrola nad útratou za AI: sledujte ji podle uživatele, agenta, konektoru a modelu a určete, kolik může každý uživatel utratit."
+          },
+          "indexingPriority": {
+            "name": "Priorita indexování",
+            "description": "Vyberte, které záznamy, kolekce a nahrané soubory se indexují jako první."
+          }
+        }
       }
     },
     "teams": {
@@ -2750,6 +2946,8 @@
       "configSaveErrorFallback": "Nepodařilo se uložit konfiguraci modelu",
       "configSaveOutboundError": "PipesHub se k tomuto poskytovateli modelů nedostane zevnitř kontejneru. Cloudoví poskytovatelé vyžadují odchozí připojení k internetu — viz deployment/docker-compose/ADVANCED_DEPLOYMENT.md#container-outbound-connectivity.",
       "configSaveTimeoutError": "Během ověřování modelu vypršel časový limit požadavku. Cloudoví poskytovatelé vyžadují odchozí připojení k internetu z kontejneru PipesHub — viz deployment/docker-compose/ADVANCED_DEPLOYMENT.md#container-outbound-connectivity.",
+      "configSaveCredentialReentry": "Zadejte přihlašovací údaje znovu, abyste mohli použít tento nový koncový bod.",
+      "configForwardingCredentialsCleared": "Přihlašovací údaje pro přeposílání byly odstraněny, protože se změnil koncový bod. Znovu je přidejte v části Předávání identity.",
       "configNoConfigRequired": "Tento poskytovatel nevyžaduje žádnou konfiguraci.",
       "configDefaultModelNotice": "Systém bude ve výchozím nastavení používat \"{{modelName}}\".",
       "configSectionModelConfiguration": "Konfigurace modelu",
@@ -2865,6 +3063,7 @@
       "rotateCredentialsPlaceholder": "Nový API klíč",
       "rotateCredentialsSave": "Aktualizovat klíč",
       "rotateCredentialsFailed": "Klíč se nepodařilo aktualizovat",
+      "connectionEndpointsDiffer": "Tyto modely v připojení používají jiný koncový bod než {{reference}}: {{models}}. Nastavte všem modelům připojení stejný koncový bod a zkuste to znovu.",
       "batchStatus": {
         "pending": "Čeká",
         "checking": "Kontrola",
@@ -2984,7 +3183,10 @@
       "sections": {
         "overview": "Přehled",
         "workspace": "Pracovní prostor",
-        "usageAndCredits": "Využití a kredity",
+        "ai": "AI",
+        "integrations": "Integrace",
+        "system": "Systém",
+        "usageAndCredits": "Využití a fakturace",
         "security": "Zabezpečení",
         "personal": "Osobní",
         "people": "Lidé",
@@ -3018,17 +3220,19 @@
         "groups": "Skupiny",
         "scim": "SCIM",
         "auditLogs": "Protokoly auditu",
-        "usage": "Využití a kredity",
+        "usage": "Využití a fakturace",
         "teams": "Týmy",
         "webSearch": "Vyhledávání na webu",
         "tenants": "Tenanti",
         "superOrgs": "Organizace",
         "oauthApps": "OAuth aplikace konektorů",
         "serviceAccounts": "Servisní účty",
+        "enterprise": "Edice Enterprise",
         "aiAccounts": "Účty AI",
         "schedules": "Plány",
         "memories": "Vzpomínky",
-        "aiSettings": "Nastavení AI"
+        "aiSettings": "Nastavení AI",
+        "agentActivity": "Aktivita agentů"
       }
     },
     "actions": {
@@ -3295,6 +3499,11 @@
         "message": "Pokud změny zahodíte, vaše úpravy nebudou uloženy",
         "confirm": "Zahodit",
         "cancel": "Pokračovat v úpravách"
+      },
+      "edition": {
+        "title": "Edice",
+        "name": "Edice Community",
+        "description": "Open source a na vlastním serveru. Edice Enterprise přidává multitenanci, SSO, SCIM provisioning, protokoly auditu a další."
       }
     },
     "mcpAccess": {
@@ -3477,6 +3686,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Konzistentní odpovědi díky sémantické mezipaměti",
+        "description": "Opakovaně využívá výsledky dřívějšího podobného hledání pro konzistentní odpovědi a rychlejší opakovaná hledání. Každé využití se kontroluje podle toho, co smí daná osoba vidět."
+      },
       "title": "Konfigurace platformy",
       "subtitle": "Změny nastavení platformy se týkají všech uživatelů a projeví se okamžitě.",
       "manageSubtitle": "Spravujte nastavení platformy",
@@ -3642,9 +3855,13 @@
         "createSuccess": "Instance konektoru '{{name}}' byla úspěšně vytvořena",
         "authSaveError": "Konfiguraci ověřování se nepodařilo uložit",
         "configSaveError": "Konfiguraci se nepodařilo uložit",
-        "oauthAppUnavailableTitle": "Pro tento konektor nejsou k dispozici žádné OAuth aplikace",
-        "oauthAppUnavailableDescription": "Požádejte správce pracovního prostoru, aby nejprve vytvořil OAuth aplikaci pro {{name}}, a poté to zkuste znovu.",
-        "thisConnectorFallback": "tento konektor"
+        "syncTurningOn": "Zapínání synchronizace pro {{name}}",
+        "syncTurningOnDescription": "Kontroluje se připojení k {{source}}. Může to trvat několik sekund.",
+        "syncTurningOff": "Vypínání synchronizace pro {{name}}",
+        "syncTurnedOn": "Synchronizace pro {{name}} je zapnutá",
+        "syncTurnedOff": "Synchronizace pro {{name}} je vypnutá",
+        "syncToggleFailed": "Synchronizaci pro {{name}} se nepodařilo změnit",
+        "syncToggleFailedDescription": "Zkuste to znovu. Pokud to stále selhává, zkontrolujte nastavení konektoru."
       },
       "tabs": {
         "authenticate": "Ověřit instanci",
@@ -3780,6 +3997,8 @@
         "oauthAppNameLabel": "Název OAuth aplikace",
         "oauthAppNamePlaceholder": "např. {{name}} OAuth",
         "oauthAppNameHelper": "Tento název se uloží spolu s registrací OAuth a zobrazí se, když uživatelé vybírají uloženou aplikaci pro jiné instance.",
+        "oauthAppNameHelperPersonal": "Tuto aplikaci OAuth vidíte a používáte jen vy. Můžete ji znovu vybrat pro své další konektory tohoto typu.",
+        "oauthAppYours": "{{name}} · Vaše",
         "oauthAppNameRequired": "Zadejte název nové OAuth aplikace.",
         "oauthAppChangeReauthWarning": "Po změně OAuth aplikace nebo jejích přihlašovacích údajů bude nutné konektor znovu ověřit."
       },
@@ -3901,7 +4120,8 @@
             "time_limit": "Vypršel časový limit; příští synchronizace naváže",
             "stalled": "Web přestal odpovídat; příští synchronizace naváže",
             "rate_limited": "Web opakovaně žádal o méně požadavků; příští synchronizace naváže",
-            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu"
+            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu",
+            "graph_busy": "Databáze byla příliš vytížená, aby uložila všechny položky; příští synchronizace to zkusí znovu"
           },
           "pagesSaved": "Uložené stránky: {{count}}",
           "failed": "Neúspěšné stránky: {{count}}",
@@ -3944,7 +4164,9 @@
         "removing": "Tento konektor se odebírá.",
         "configureFirst": "Před povolením synchronizace dokončete konfiguraci.",
         "authenticateFirst": "Před povolením synchronizace tento konektor ověřte.",
-        "selected": "Vybráno: {{field}}"
+        "selected": "Vybráno: {{field}}",
+        "turningOn": "Zapínání…",
+        "turningOff": "Vypínání…"
       },
       "instanceStatus": {
         "setup": {
@@ -4379,6 +4601,10 @@
           "other": "Na oprávnění tohoto konektoru se musí někdo podívat.",
           "unreadable": "Seznam složek čekajících na aktualizaci nelze přečíst. Požádejte provozovatele PipesHub o opětovné vytvoření indexu oprávnění tohoto konektoru. Vyhledávání mezitím kontroluje každý výsledek."
         }
+      },
+      "enterprise": {
+        "userOAuthAppsTitle": "Vlastní aplikace OAuth uživatelů",
+        "userOAuthAppsDescription": "Zkontrolujte a odeberte aplikace OAuth, které si lidé ve vaší organizaci přidali pro své vlastní konektory."
       },
       "userAccess": {
         "connect": "Připojit",
@@ -5066,6 +5292,7 @@
         "deleteTitle": "Smazat \"{{name}}\"?",
         "deleteBody": "Opravdu chcete tuto dovednost smazat? Tuto akci nelze vrátit zpět.",
         "cannotDeleteTitle": "Tuto dovednost nelze smazat",
+        "notVisibleCount": "{{count}}, které nevidíte",
         "requiredBy": "Tuto dovednost vyžadují jiné dovednosti: {{names}}. Místo toho ji označte jako zastaralou, aby se závislé dovednosti stále daly vyhodnotit.",
         "usedByAgents": "Tato dovednost je přiřazena: {{names}}. Smazáním jim bude odebrána."
       },
@@ -5589,7 +5816,7 @@
     },
     "tenants": {
       "title": "Tenanti",
-      "subtitle": "Vytvářejte a spravujte organizace tenantů v rámci pracovního prostoru",
+      "subtitle": "Vytvářejte a spravujte organizace tenantů v této instalaci",
       "createTenant": "Vytvořit tenanta",
       "searchPlaceholder": "Hledat tenanty...",
       "emptyTitle": "Zatím nebyli vytvořeni žádní tenanti",
@@ -6072,6 +6299,29 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
+    },
+    "agentActivity": {
+      "title": "Aktivita agentů",
+      "subtitle": "Volání v tomto pracovním prostoru provedená s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny, od nejnovějších. Úspěšná čtení jsou seskupena po minutách. Volání z přihlášeného panelu se nezaznamenávají a záznamy se uchovávají 30 dní.",
+      "filterKind": "Typ tokenu",
+      "filterStatus": "Stav",
+      "allKinds": "Všechny typy tokenů",
+      "allStatuses": "Všechny stavy",
+      "kindPat": "Osobní přístupový token",
+      "kindOauth": "Aplikace OAuth",
+      "kindDelegated": "Servisní token",
+      "columnUser": "Uživatel",
+      "columnToken": "Token",
+      "columnRequest": "Požadavek",
+      "columnStatus": "Stav",
+      "columnTime": "Čas",
+      "scopeDenied": "Chybí oprávnění",
+      "rolledUp": "Volání: {{calls}}",
+      "loadMore": "Načíst další",
+      "retry": "Zkusit znovu",
+      "loadError": "Aktivitu agentů se nepodařilo načíst.",
+      "emptyTitle": "Zatím žádná volání",
+      "emptyDescription": "Zde se zobrazí volání provedená s přístupovými tokeny."
     }
   },
   "filePreview": {
@@ -6103,7 +6353,7 @@
     "createdBy": "Vytvořil(a)",
     "agentNamePlaceholder": "např. Bot podpory",
     "serviceAgentBadge": "Servisní agent",
-    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem svého autora, takže všichni, kdo ho používají, vidí výsledky z toho, co může číst autor.",
+    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem servisního účtu, se kterým je svázán, nebo s přístupem svého autora, pokud svázán není, takže všichni, kdo ho používají, vidí stejné výsledky.",
     "convertToServiceAgentTooltip": "Trvalé: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s přístupem autora. Nelze vrátit zpět.",
     "convertToServiceAgentTooltipNewAgent": "Vytvoří tohoto agenta jako servisního agenta: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s vaším přístupem.",
     "convertToServiceAgentTooltipNoOrg": "Trvalé: sady nástrojů na úrovni agenta a vyhledávání ve znalostech s přístupem autora. Pomocí tlačítka Sdílet určete, kdo k němu má přístup. Nelze vrátit zpět.",
@@ -6303,6 +6553,8 @@
     "notAuthenticatedReason": "neověřeno",
     "manageAgentCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tuto sadu nástrojů",
     "setAgentCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tuto sadu nástrojů",
+    "setAgentMcpCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tento MCP server",
+    "manageAgentMcpCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tento MCP server",
     "notConfiguredTooltip": "Nenakonfigurováno (pouze položka registru)",
     "configureToolsetTooltip": "Nastavit sadu nástrojů",
     "authenticateToolsetTooltip": "Ověřit tuto sadu nástrojů",
@@ -6319,10 +6571,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(bez názvu)",
     "svcAcctKnowledgeTitle": "Zdroje znalostí",
-    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci — nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
+    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci, nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
     "svcAcctKnowledgeNote2": "Uživatelé ve vaší organizaci mohou vidět odpovědi čerpané z obsahu, ke kterému máte v těchto zdrojích přístup vy, i když by k němu sami běžně přístup neměli.",
     "svcAcctToolsetsTitle": "Sady nástrojů používají přihlašovací údaje agenta",
-    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji — nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
+    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji, nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
     "svcAcctToolsetsNote2Convert": "Před převodem odeberte z plátna všechny uzly sad nástrojů, které stále používají přihlášení jednotlivých uživatelů. Poté je přidejte zpět a pomocí ikony klíče uložte přihlašovací údaje pro tohoto agenta.",
     "svcAcctOrgTitle": "Přístup v celé organizaci",
     "svcAcctOrgDesc": "Kdokoli ve vaší organizaci může tohoto agenta najít, otevřít a spustit. Neexistuje žádná samostatná soukromá kopie.",
@@ -7059,6 +7311,9 @@
     }
   },
   "errorToast": {
+    "reconnecting": "Znovu se připojuje…",
+    "reconnectingDescription": "Právě nemůžeme zkontrolovat vaše přihlášení. Zůstáváte přihlášeni. Několik minut to budeme zkoušet znovu, potom až se vrátíte nebo znovu připojíte.",
+    "sessionUnavailable": "Právě nemůžeme zkontrolovat vaše přihlášení. Znovu se připojuje…",
     "accessDenied": "Přístup odepřen",
     "invalidRequest": "Neplatný požadavek",
     "notFound": "Nenalezeno",
@@ -7201,6 +7456,35 @@
       "hidden": "Některé znaky by zde byly neviditelné nebo by změnily pořadí textu, proto se zobrazují jako kódy, například ⟨U+202E⟩. Zkontrolujte, že chcete odeslat právě toto.",
       "host": "{{ascii}} míchá abecedy a vypadá jako {{unicode}}. Zobrazuje se ve skutečné podobě, protože to nemusí být web, kterým se zdá být.",
       "markerTitle": "Znak, který by jinak byl neviditelný nebo by změnil pořadí textu"
+    },
+    "schedule": {
+      "name": "Název",
+      "when": "Kdy",
+      "ask": "Na co se každý běh zeptá",
+      "notify": "Upozornit přes",
+      "where": "Každý běh zahájí vlastní konverzaci. Kdykoli ho pozastavte nebo smažte v části Workspace > Plány.",
+      "manage": "Spravujte ho kdykoli v Pracovní prostor > Plány.",
+      "change": {
+        "ask": "Na co se ptá",
+        "notifyNone": "Nikam",
+        "title": {
+          "change": "Změnit {{name}}",
+          "move": "Přesunout {{name}}",
+          "pause": "Pozastavit {{name}}",
+          "resume": "Obnovit {{name}}",
+          "skip_next": "Přeskočit příští běh plánu {{name}}",
+          "run_now": "Spustit {{name}} hned",
+          "delete": "Smazat {{name}}"
+        },
+        "note": {
+          "edit": "Změny platí od příštího běhu; běh, který už probíhá, se nemění.",
+          "pause": "Nepoběží, dokud ho neobnovíte.",
+          "resume": "Znovu poběží od svého příštího času; časy zmeškané během pozastavení se přeskočí.",
+          "skip_next": "Přeskočí se jen příští běh; potom poběží jako obvykle.",
+          "run_now": "Teď jednou poběží; jeho plán zůstane stejný.",
+          "delete": "Přestane běžet a jeho historie se smaže. Konverzace, které jeho běhy zahájily, zůstanou."
+        }
+      }
     }
   },
   "codeTaskCard": {
@@ -7731,6 +8015,7 @@
       "engine_unavailable": "Tento programovací engine není na tomto nasazení nainstalován.",
       "engine_profile_untrusted": "Profil tohoto enginu není pro toto nasazení podepsán.",
       "engine_sandbox_missing": "Programovací enginy potřebují doplněk sandboxu, který v tomto nasazení není nainstalovaný.",
+      "engine_runs_off": "Programovací enginy jsou na tomto serveru vypnuté.",
       "engine_profile_widening": "Vaše organizace to nepovoluje."
     },
     "agent": {
@@ -7769,11 +8054,15 @@
         "engine_unavailable": "V tomto nasazení není nainstalován",
         "engine_profile_untrusted": "Profil není pro toto nasazení podepsán",
         "engine_sandbox_missing": "Programovací enginy potřebují doplněk sandboxu, v tomto nasazení není nainstalovaný",
+        "engine_runs_off": "Programovací enginy jsou na tomto serveru vypnuté",
         "offering_not_permitted": "Není k dispozici v tomto druhu instalace s modely vaší organizace",
         "engine_profile_widening": "Vaše organizace už ho nepovoluje",
         "engine_isolation_unavailable": "Vyžaduje na tomto serveru běhové prostředí sandboxu gVisor",
         "engine_group_required": "Mohou ho používat jen některé skupiny ve vaší organizaci"
       },
+      "notInstalledHow": "{{engine}} není na tomto serveru nainstalován, takže ho zatím nelze vybrat. Nejde o nastavení: kdo spravuje váš server PipesHub, ho nainstaluje příkazem {{command}} a pak ho tu půjde vybrat.",
+      "notInstalledClaudeCode": "{{engine}} není na tomto serveru nainstalovaný, takže ho zatím nelze vybrat. Vyžaduje Claude Code {{version}} sestavený z vaší vlastní binárky claude – viz {{command}}.",
+      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. V Docker Compose spusťte ./install.sh --enable-engines. Jinak nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
       "isolation": {
         "required": "Kódovací enginy vyžadují na tomto serveru běhové prostředí sandboxu gVisor —",
         "guide": "návod k instalaci",
@@ -7781,7 +8070,66 @@
         "noSyscallFilter": "Programovací enginy běží v gVisoru bez jeho vlastního filtru systémových volání — o jednu vrstvu ochrany méně.",
         "syscallFilterGuide": "jak ho zapnout"
       },
-      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný."
+      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný.",
+      "setup": {
+        "title": "Nastavení enginů",
+        "count": "{{ok}} z {{total}} připraveno",
+        "ready": "Programovací enginy jsou připravené: {{engines}}",
+        "showChecks": "Zobrazit kontroly",
+        "hideChecks": "Skrýt kontroly",
+        "recheck": "Zkontrolovat znovu",
+        "rechecking": "Kontroluje se…",
+        "recheckFailed": "Kontroly teď nešlo spustit znovu. Zkuste to za chvíli.",
+        "state": {
+          "ok": "V pořádku",
+          "action_needed": "Vyžaduje akci",
+          "unknown": "Nešlo zkontrolovat"
+        },
+        "names": {
+          "engine_sandbox": "Sandbox enginů",
+          "engine_runs": "Běh enginů",
+          "isolation": "Izolace sandboxu",
+          "images": "Image enginů",
+          "models": "Přístup k modelům",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "Tento server nemá sandbox pro enginy.",
+          "engine_runs": "Žádný worker na tomto serveru nespouští programovací enginy.",
+          "isolation": "Běhové prostředí sandboxu, které tyto enginy potřebují, není nainstalované: {{engines}}.",
+          "images": "Nenainstalováno nebo nepodepsáno pro tento server: {{engines}}.",
+          "models": "Žádný z AI modelů vaší organizace nelze použít pro: {{engines}}.",
+          "labs": "Agent harness je v Labs vypnutý."
+        },
+        "unknown": "Teď to nešlo zkontrolovat. Nejde o selhání; zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "copyCommand": "Kopírovat příkaz",
+        "copied": "Příkaz zkopírován",
+        "copyFailed": "Příkaz nešlo zkopírovat. Označte ho a zkopírujte sami.",
+        "addModel": "Přidat model",
+        "turnOn": "Zapnout",
+        "openPage": "Otevřít",
+        "readGuide": "Přečíst návod",
+        "adminNotReady": "Programovací enginy ještě nejsou nastavené.",
+        "finishSetup": "Dokončit nastavení v Nastavení AI",
+        "notSetUpReason": "Zatím nenastaveno"
+      },
+      "cards": {
+        "title": "Enginy",
+        "ready": "Připraveno",
+        "needsSetup": "Vyžaduje nastavení",
+        "offForOrg": "Pro vaši organizaci vypnuto",
+        "version": "Verze {{version}}",
+        "needs": "Vyžaduje: {{checks}}",
+        "claudeCodeByo": "Claude Code běží z vašeho vlastního binárního souboru claude: jeho image se sestaví na vašem serveru z binárky, kterou dodáte.",
+        "adminGuide": "Příručka pro adminy",
+        "unavailableGroup": "Na tomto serveru nedostupné",
+        "unavailableHelp": "Tyto enginy nemají pro tento server podepsaný profil, takže tu nemohou běžet."
+      },
+      "banner": {
+        "notReady": "Programovací enginy ještě nejsou připravené.",
+        "openChecklist": "Otevřít kontrolní seznam nastavení",
+        "dismiss": "Zavřít"
+      }
     },
     "org": {
       "title": "Nastavení AI organizace",
@@ -8003,7 +8351,8 @@
     "status": {
       "active": "Aktivní",
       "paused": "Pozastaveno",
-      "disabled": "Vypnuto"
+      "disabled": "Vypnuto",
+      "ranOnce": "Proběhl jednou"
     },
     "trigger": {
       "cron": "Cron",
@@ -8015,7 +8364,9 @@
       "resume": "Obnovit",
       "runNow": "Spustit nyní",
       "history": "Historie",
-      "delete": "Smazat"
+      "delete": "Smazat",
+      "edit": "Upravit",
+      "editNamed": "Upravit {{name}}"
     },
     "delete": {
       "title": "Smazat {{name}}?",
@@ -8026,7 +8377,8 @@
         "cron": "Naplánováno",
         "manual": "Spustit nyní",
         "event": "Vyvoláno událostí",
-        "cronCaughtUp": "Plánované (dohnané)"
+        "cronCaughtUp": "Plánované (dohnané)",
+        "once": "Jednorázově"
       },
       "openConversation": "Otevřít konverzaci",
       "admitted": "Spuštěno",
@@ -8036,7 +8388,9 @@
       "skippedQueueFull": "Přeskočeno: jeden běh už čekal",
       "waitingForLastRun": "Čeká na dokončení předchozího běhu",
       "pending": "Spouští se…",
-      "none": "Zatím žádné běhy."
+      "none": "Zatím žádné běhy.",
+      "classic": "Běželo v klasickém chatu",
+      "classicCapIgnored": "Běželo v klasickém chatu; limit nákladů neplatí"
     },
     "create": {
       "title": "Nový plán",
@@ -8079,7 +8433,17 @@
       "notifyUnknown": "Momentálně nedostupné.",
       "notifyCheckFailed": "Nepodařilo se ověřit, které kanály můžete použít, proto je nabízen jen PipesHub.",
       "webhookCantSign": "Volající nemůže podepisovat. Použít místo toho token v hlavičce",
-      "webhookCantSignHint": "Kdokoli, kdo token uvidí, ho může zavolat. Podepisování je bezpečnější."
+      "webhookCantSignHint": "Kdokoli, kdo token uvidí, ho může zavolat. Podepisování je bezpečnější.",
+      "kindOnce": "Jednou, v zadané datum a čas",
+      "onceAt": "Datum a čas",
+      "onceAtHint": "Ve vašem časovém pásmu ({{timeZone}}). Nejdříve za minutu, nejpozději za rok.",
+      "onceNotExisting": "Tento čas ve vašem časovém pásmu v ten den neexistuje: hodiny ho přeskočí. Vyberte jiný čas.",
+      "onceTooSoon": "Vyberte čas nejdříve za minutu.",
+      "onceTooFar": "Vyberte čas nejpozději za rok.",
+      "discardTitle": "Zahodit tento plán?",
+      "discardMessage": "To, co jste sem zadali, není uložené a ztratí se.",
+      "discardConfirm": "Zahodit",
+      "keepEditing": "Pokračovat v úpravách"
     },
     "webhook": {
       "title": "Váš webhook",
@@ -8104,8 +8468,13 @@
       "scheduleDisabled": "Tento plán byl vypnut, protože ho jeho vlastník už nemůže spouštět.",
       "limit": "Dosáhli jste povoleného počtu plánů. Nejprve jeden smažte.",
       "budgetCeiling": "Rozpočet na jedno spuštění je příliš vysoký.",
-      "unavailable": "Plánované běhy vyžadují trvalý chat s agentem, který je ve vaší organizaci vypnutý.",
-      "triggerTokenInvalid": "Spouštěcí token webhooku nesouhlasí. Zkopírujte aktuální token z plánu a zkuste to znovu."
+      "unavailable": "Plánované běhy teď pro vaši organizaci nelze nastavit. Zkuste to později.",
+      "triggerTokenInvalid": "Spouštěcí token webhooku nesouhlasí. Zkopírujte aktuální token z plánu a zkuste to znovu.",
+      "ranOnce": "Tento plán už jednou proběhl. Znovu neproběhne; můžete ho smazat.",
+      "notApproved": "Tento plán nebyl schválen, proto nebyl vytvořen.",
+      "approvalUsed": "Toto schválení už vytvořilo plán, který byl smazán. Požádejte znovu a nastavte nový.",
+      "changed": "Tento plán se během vašich úprav změnil jinde. Teď ukazuje uložený stav; proveďte svou změnu znovu.",
+      "storeUnavailable": "Plánované běhy potřebují nastavení databáze, které tento server nemá. Požádejte správce, aby spustil MongoDB jako sadu replik."
     },
     "reason": {
       "scheduledRunsDisabled": "plánované běhy byly pro organizaci vypnuty",
@@ -8114,6 +8483,7 @@
       "actorNotPerson": "jeho vlastník není osoba",
       "orgInactive": "organizace je neaktivní",
       "agentForbidden": "jeho vlastník už tohoto agenta nemůže používat",
+      "agentVersionNotLatest": "používá starší verzi svého agenta a chat bez agent harness spouští jen nejnovější: upravte ho, aby sledoval nejnovější verzi",
       "agentDeleted": "jeho agent byl smazán",
       "narrowing": "nastavení agenta už tento běh nepovoluje",
       "rolloutLegacy": "trvalé prostředí agenta je pro organizaci vypnuté",
@@ -8141,6 +8511,31 @@
       "latest": "Vždy používat aktivní verzi",
       "latestHint": "Každé spuštění použije to, co bylo publikováno naposledy.",
       "save": "Uložit"
+    },
+    "ranOnce": "Proběhl jednou. Znovu už neproběhne.",
+    "when": {
+      "cron": "{{cron}} (cron)",
+      "everyMinute": "Každou minutu",
+      "everyMinutes": "Každých {{count}} minut",
+      "hourly": "Každou hodinu v :{{minute}}",
+      "daily": "Každý den v {{time}}",
+      "weekdays": "Každý pracovní den v {{time}}",
+      "weekly": "Každý {{day}} v {{time}}",
+      "monthly": "Každý měsíc {{day}}. dne v {{time}}",
+      "onceToday": "Jednou, dnes v {{time}}",
+      "onceTomorrow": "Jednou, zítra v {{time}}",
+      "onceOn": "Jednou, {{date}}",
+      "withZone": "{{when}} ({{timeZone}})"
+    },
+    "budgetNotApplied": "Jeho limit nákladů {{amount}} USD neplatí: běhy vaší organizace používají klasický chat, který limit nákladů nemá.",
+    "lastChangedFrom": "Naposledy změněno z chatu",
+    "skippedNext": "Příští běh přeskočen",
+    "skippedNextAt": "Běh v {{date}} bude přeskočen",
+    "edit": {
+      "title": "Upravit plán",
+      "submit": "Uložit",
+      "fixedHint": "Agent, jeho rozpočet, lhůta a to, co se stane s překrývajícími se nebo zmeškanými běhy, zůstávají, jak byly nastaveny. Chcete-li je změnit, vytvořte nový plán.",
+      "discardTitle": "Zahodit změny?"
     }
   },
   "unknownEffectCard": {
@@ -8165,6 +8560,7 @@
   },
   "memoryChip": {
     "saved": "Uloženo do vašich vzpomínek",
+    "waiting": "Čeká na tvou kontrolu",
     "review": "Zkontrolovat"
   },
   "activityPanel": {
@@ -8995,7 +9391,19 @@
       "install_packages_one": "Nainstalovat balíčky",
       "install_packages_few": "Nainstalovat balíčky {{count}}krát",
       "install_packages_many": "Nainstalovat balíčky {{count}}krát",
-      "install_packages_other": "Nainstalovat balíčky {{count}}krát"
+      "install_packages_other": "Nainstalovat balíčky {{count}}krát",
+      "scheduleCreate_one": "Nastavit plán",
+      "scheduleCreate_few": "Nastavit {{count}} plány",
+      "scheduleCreate_many": "Nastavit {{count}} plánů",
+      "scheduleCreate_other": "Nastavit {{count}} plánů",
+      "scheduleUpdate_one": "Změnit plán",
+      "scheduleUpdate_few": "Změnit {{count}} plány",
+      "scheduleUpdate_many": "Změnit {{count}} plánů",
+      "scheduleUpdate_other": "Změnit {{count}} plánů",
+      "scheduleDelete_one": "Smazat plán",
+      "scheduleDelete_few": "Smazat {{count}} plány",
+      "scheduleDelete_many": "Smazat {{count}} plánů",
+      "scheduleDelete_other": "Smazat {{count}} plánů"
     },
     "engineWants": "{{engine}} chce:",
     "childWants": "Programovací úloha chce:",
@@ -9093,7 +9501,10 @@
     "waitingForOwner_many": "Čeká se, až vlastník konverzace rozhodne o {{count}} kroku",
     "waitingForOwner_other": "Čeká se, až vlastník konverzace rozhodne o {{count}} krocích",
     "denyAllLabel": "Zamítnout vše: {{title}}",
-    "titleSiteUpload": "Povolit v tomto běhu nahrávání na {{destination}}?"
+    "titleSiteUpload": "Povolit v tomto běhu nahrávání na {{destination}}?",
+    "titleSchedule": "Nastavit plán",
+    "titleScheduleUpdate": "Změnit plán",
+    "titleScheduleDelete": "Smazat plán"
   },
   "engineSignIn": {
     "title": "Přihlášení do programovacích enginů",

@@ -223,6 +223,7 @@ describe('AuthMiddleware', () => {
       sinon
         .stub(Users, 'findOne')
         .returns(createMockQuery({ _id: 'user1', orgId: 'org1', isDisabled: true }))
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
       tokenService = { verifyToken: sinon.stub(), verifyScopedToken: sinon.stub() } as any
       authMiddleware = new AuthMiddleware(logger as unknown as Logger, tokenService as unknown as AuthTokenService)
       tokenService.verifyToken.resolves({
@@ -248,6 +249,7 @@ describe('AuthMiddleware', () => {
       sinon
         .stub(Users, 'findOne')
         .returns(createMockQuery({ _id: 'user1', orgId: 'org1', kind: 'service' }))
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
       tokenService = { verifyToken: sinon.stub(), verifyScopedToken: sinon.stub() } as any
       authMiddleware = new AuthMiddleware(logger as unknown as Logger, tokenService as unknown as AuthTokenService)
       tokenService.verifyToken.resolves({
@@ -418,7 +420,7 @@ describe('AuthMiddleware', () => {
       expect(error).to.be.instanceOf(UnauthorizedError)
     })
 
-    it('should still authenticate if UserActivities.findOne throws (non-fatal)', async () => {
+    it('should refuse (next(error), not a pass) if UserActivities.findOne throws', async () => {
       const decoded = {
         userId: 'user1',
         orgId: 'org1',
@@ -437,9 +439,11 @@ describe('AuthMiddleware', () => {
 
       await authMiddleware.authenticate(req, res, next)
 
-      // Should still proceed since activity check failure is caught
+      // A failed read must not read as "no logout recorded": that would revive ended sessions.
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(Error)
+      expect(error).to.not.be.instanceOf(UnauthorizedError)
     })
 
     it('should skip activity check when userId or orgId are missing', async () => {
@@ -809,6 +813,80 @@ describe('AuthMiddleware', () => {
       expect(req.user.userId).to.equal('real-owner-id')
     })
 
+    it("marks a service account's own token as no person, keeping the account as the user", async () => {
+      // Minted against the org's svc-system: client with userId = the account and
+      // no act claim. Its userId differs from client_id, so comparing those two
+      // fields alone would call it a person.
+      sinon.stub(jwt, 'decode').returns({
+        tokenType: 'oauth',
+        client_id: 'svc-system:org1',
+        iss: 'https://example.com',
+      })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'the-service-account',
+        orgId: 'org1',
+        client_id: 'svc-system:org1',
+        scope: 'conversation:chat',
+        createdBy: 'the-admin',
+      })
+      const appLookup = sinon.stub(OAuthApp, 'findOne')
+      sinon.stub(Users, 'findOne').returns(
+        createMockQuery({ email: 'svc@example.com', fullName: 'Sync', role: 'member', kind: 'service' }),
+      )
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.principalKind).to.equal('service_account')
+      expect(req.user.userId).to.equal('the-service-account')
+      expect(appLookup.called).to.equal(false)
+    })
+
+    it('marks a client_credentials token as an app', async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123',
+        orgId: 'org1',
+        client_id: 'client123',
+        scope: 'kb:read',
+        createdBy: 'real-owner-id',
+        accountType: 'premium',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'real-owner-id' }))
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'owner@example.com', fullName: 'Owner' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.principalKind).to.equal('app')
+    })
+
+    for (const act of [{}, 'the-service-account', null, { sub: 'the-person' }]) {
+      it(`refuses a token whose act claim no minting path produces (${JSON.stringify(act)})`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({
+          userId: 'the-person',
+          orgId: 'org1',
+          client_id: 'svc-system:org1',
+          scope: 'kb:read',
+          act,
+        })
+        const users = sinon.stub(Users, 'findOne')
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token not recognised')
+        expect(users.called).to.equal(false)
+      })
+    }
+
     it('authenticates a delegated token as the person, not the service account', async () => {
       // The keystone of delegation. The issued token names the person in
       // `userId`, so it travels this path as an ordinary user token and every
@@ -855,6 +933,7 @@ describe('AuthMiddleware', () => {
 
       expect(next.firstCall.args).to.have.length(0)
       expect(req.user.userId).to.equal('the-person')
+      expect(req.user.principalKind).to.equal('human')
       // `createdBy` names the service account on a delegated token, and must
       // not be substituted the way a client_credentials token's is. That
       // substitution happens only when userId === client_id, which is the
@@ -1485,7 +1564,7 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args).to.have.length(0)
     })
 
-    it('should still authenticate if UserActivities lookup throws for PASSWORD_RESET scope', async () => {
+    it('should refuse (next(error), not a pass) if UserActivities lookup throws for PASSWORD_RESET scope', async () => {
       const decoded = {
         userId: 'user1',
         orgId: 'org1',
@@ -1505,9 +1584,9 @@ describe('AuthMiddleware', () => {
 
       await middleware(req, res, next)
 
-      // Non-fatal: should still call next without error
+      // A used reset link must not work while the password-change lookup fails.
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
     })
   })
 })

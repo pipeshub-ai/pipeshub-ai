@@ -103,8 +103,10 @@ import {
   type SessionReplayAudit,
 } from '../session-replay-audit';
 import { orgLifecycle } from '../../../libs/org-lifecycle';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
-import { domainFromEmail } from '../../../libs/services/telemetry/identity';
+import {
+  domainFromEmail,
+  recordEvent,
+} from '../../../libs/services/telemetry/telemetry-impl';
 import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
@@ -130,7 +132,7 @@ import {
   recordAuthAttempt,
   refusalOutcome,
   signInMethod,
-} from '../../../libs/services/telemetry/modules/auth-metrics';
+} from '../../../libs/services/telemetry/telemetry-impl';
 import {
   executeConnectorCommand,
   handleBackendError,
@@ -1632,19 +1634,11 @@ export class UserAccountController {
     if (!userId || !orgId) {
       return;
     }
-    let activity: { activityType?: string; createdAt?: Date } | null = null;
-    try {
-      activity = await getActivityRepository().latestSessionEnding(
-        userId,
-        orgId,
-      );
-    } catch (activityError) {
-      this.logger.error(
-        'Failed to fetch session-invalidating activity on refresh',
-        { error: activityError },
-      );
-      return;
-    }
+    // A failed read propagates (the route answers with a server error and mints
+    // nothing): treating it as no logout would hand a new access token to a
+    // refresh token issued before the logout.
+    const activity: { activityType?: string; createdAt?: Date } | null =
+      await getActivityRepository().latestSessionEnding(userId, orgId);
     if (activity && activityEndsSession(activity, issuedAtSeconds)) {
       const deleted = activity.activityType === ACCOUNT_DELETED;
       throw authRefusal(
