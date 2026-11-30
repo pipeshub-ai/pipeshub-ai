@@ -268,8 +268,12 @@ async def test_a_64_mb_fallback_in_the_real_parse_pool_leaves_the_event_loop_fre
     unpickle = _unpickle_time()
     gc.collect()  # start from a collected heap, as a service that has run a while is, without freezing anything
     gaps = await _heartbeat_gaps(read)
-    assert max(gaps) < 40 * unpickle, (
-        f"longest interval {max(gaps) / unpickle:.0f} times this host's unpickling of 20,000 small blocks"
+    # The reference is itself timed: on a host slow or busy enough to make it 30 ms, 40 of them would let a whole
+    # second through, so the bound never passes half a second.
+    bound = min(40 * unpickle, 0.5)  # wall-clock-ok: five times the longest pause CI has shown (~95 ms)
+    assert max(gaps) < bound, (
+        f"longest interval {max(gaps) * 1000:.0f} ms, bound {bound * 1000:.0f} ms "
+        f"({max(gaps) / unpickle:.0f} times this host's unpickling of 20,000 small blocks)"
     )
 
 
