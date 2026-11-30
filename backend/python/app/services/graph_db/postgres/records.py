@@ -480,7 +480,7 @@ class RecordsMixin(PgBase):
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
-        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0028 hold only numeric ones); no marker."""
+        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0029 hold only numeric ones); no marker."""
         if not rows:
             return 0
         org = current_org_id()
@@ -504,7 +504,7 @@ class RecordsMixin(PgBase):
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0028 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
+        """Pages of the vetted read of graph_0029 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
         several calls. A failure raises: an empty page reads as "nothing left"."""
         if kind not in WAITING_SPLIT_KINDS:
             raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")

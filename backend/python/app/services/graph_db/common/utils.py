@@ -734,9 +734,9 @@ TRASHED_EXTERNAL_ID_PREFIX = "trashed:"
 # taken up, which a retried restore and the stranded sweep both act on.
 RESTORED_AT_FIELD = "restoredAtTimestamp"
 
-# ArangoDB has no partial index, so the sweep's due index there is a sparse index whose first non-key attribute is this flag: true while a record waits (QUEUED or
-# NOT_STARTED), null otherwise, so only waiting records are in it, and the index is ordered by the record's own queue time (queuedAtTimestamp) after it. It is derived from the
-# status by the provider on every write that carries one, never by a caller. A flag and not a copy of the queue time: a copy would have to follow every write of the time.
+# ArangoDB has no partial index, so the sweep's due seek there is an index whose leading fields are equalities on org, connector, status and this flag: true while a record waits
+# (QUEUED or NOT_STARTED), null otherwise. The seek then orders on the record's own queue time (queuedAtTimestamp). It is derived from the status by the provider on every write that
+# carries one, never by a caller. A flag and not a copy of the queue time: a copy would have to follow every write of the time.
 WAITING_MARKER_FIELD = "waitingMarker"
 
 

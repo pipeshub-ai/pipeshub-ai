@@ -732,7 +732,7 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
         ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
 
-  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0028: p_kind 'due' (a connector's records with a numeric queue time at or
+  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0029: p_kind 'due' (a connector's records with a numeric queue time at or
   # before p_bound, in (queue time, id) order after (p_after_clock, p_after)), 'deferral' (the records whose rate-limit wait is pending and ends at or before p_bound, by when it
   # ends), 'upload' (a connector's uploads the sweep may re-send, by id after p_after). The cursor is the last row's clock and id; the first page passes p_after_clock 0.
   - name: graph.records_waiting_split

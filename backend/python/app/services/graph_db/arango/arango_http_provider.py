@@ -1051,15 +1051,13 @@ _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
 # {name: (fields, sparse)}. The due and deferral indexes are DENSE: on 3.12 a sparse persistent index is used only when every one of its fields is tested by equality, and
 # their seeks need a range on the clock; a dense index holds every record, which costs a little on each write (measured in the pull request). The upload index is sparse (every
-# field is an equality, the key a range). The names are new: an earlier build named the due and deferral indexes records_waiting_due / _deferral as sparse ones, which no
-# seek could use; they are dropped where they exist.
+# field is an equality, the key a range). The names are new: an earlier build of this branch (never released) had sparse indexes named records_waiting_due / _deferral, which no seek could use.
 _WAITING_SPLIT_INDEXES = {
     "records_due_seek": (["orgId", "connectorId", "indexingStatus", "waitingMarker", "queuedAtTimestamp", "_key"], False),
     "records_deferral_seek": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], False),
     "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
 }
 _WAITING_SPLIT_INDEX_OF_KIND = {"due": "records_due_seek", "deferral": "records_deferral_seek", "upload": "records_waiting_upload"}
-_WAITING_SPLIT_OBSOLETE_INDEXES = ("records_waiting_due", "records_waiting_deferral")
 _MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
 # Waiting this long for the purge's exclusive locks means syncs are busy; the next tick tries again.
@@ -1863,9 +1861,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
         for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
             await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
-        for index in await self.http_client.get_indexes(CollectionNames.RECORDS.value):
-            if index.get("name") in _WAITING_SPLIT_OBSOLETE_INDEXES:
-                await self.http_client.drop_index(index["id"])
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not
@@ -3783,11 +3778,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind["connector_id"] = connector_id
             bind["clock"] = clock
             bind["bound"] = bound
-            query = (
-                f"LET at_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} == @clock AND r._key > @after SORT r._key LIMIT @limit RETURN r) "
-                f"LET after_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} > @clock AND r.{clock_field} <= @bound SORT r.{clock_field}, r._key LIMIT @limit RETURN r) "
-                "FOR r IN APPEND(at_clock, after_clock) LIMIT @limit RETURN r"
-            )
+            at_clock = (f"FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} == @clock AND r._key > @after SORT r._key LIMIT @limit RETURN r")
+            if clock >= bound:
+                # Nothing is left after the cursor's clock within the bound (the page before ended on a row at the bound): that range is empty, the optimizer proves it so and drops the
+                # index, and the forced hint then fails; only the rows at the cursor's clock remain.
+                query = at_clock
+            else:
+                query = (
+                    f"LET at_clock = ({at_clock}) "
+                    f"LET after_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} > @clock AND r.{clock_field} <= @bound SORT r.{clock_field}, r._key LIMIT @limit RETURN r) "
+                    "FOR r IN APPEND(at_clock, after_clock) LIMIT @limit RETURN r"
+                )
+            if clock >= bound:
+                bind.pop("bound")
         try:
             rows = await self.http_client.execute_aql(query, bind)
         except Exception as e:

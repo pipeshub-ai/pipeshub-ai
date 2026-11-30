@@ -418,6 +418,23 @@ async def test_a_connector_saving_a_waiting_record_again_does_not_move_its_due_t
         assert await _walk_split(world, "due", QUEUED, c, float(t0 + 1), 100) == [key], "the save moved the record's due time"
 
 
+async def test_a_walk_whose_page_ends_on_a_row_at_the_bound_still_reads_the_rest_of_that_clock_on_every_store(world: World) -> None:  # noqa: F811
+    """Three due rows share the bound's clock, the page holds two: the second page starts at a cursor whose clock is the bound, so nothing lies after it within the bound. On ArangoDB
+    that empty range made the optimizer drop the index and the forced hint fail, which ended the walk with the third row unread until the next pass."""
+    c = world.connector("atbound")
+    bound = int(time.time() * 1000) - 3_600_000
+    rows = [record_doc(world.key(f"b{i}"), world.org, c, QUEUED, queuedAtTimestamp=bound - 5) for i in range(1)]
+    rows += [record_doc(world.key(f"t{i}"), world.org, c, QUEUED, queuedAtTimestamp=bound) for i in range(3)]
+    rows += [record_doc(world.key("late"), world.org, c, QUEUED, queuedAtTimestamp=bound + 1)]
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        for r in rows:
+            assert await world.provider.update_node(r["id"], RECORDS, {"indexingStatus": QUEUED, "queuedAtTimestamp": r["queuedAtTimestamp"]})
+    want = [world.key("b0"), *sorted(world.key(f"t{i}") for i in range(3))]
+    for limit in (1, 2, 3):
+        assert await _walk_split(world, "due", QUEUED, c, float(bound), limit) == want, limit
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

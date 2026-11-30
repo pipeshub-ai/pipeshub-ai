@@ -409,7 +409,7 @@ record_schema = {
             # (restored or pushed): the keys of the sweep's two seeks.
             "deferralPending": {"type": ["boolean", "null"]},
             # True while a record waits (QUEUED, NOT_STARTED), null once it has left: derived by the provider from the status on every write that
-            # carries one; the key of the sweep's sparse index.
+            # carries one; a field of the sweep's due index.
             "waitingMarker": {"type": ["boolean", "null"]},
             "strandRepublish": {"type": ["boolean", "null"]},
             "rateLimitedSince": {"type": ["number", "null"]},
