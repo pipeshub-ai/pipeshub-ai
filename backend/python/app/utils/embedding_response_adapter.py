@@ -24,11 +24,16 @@ _Model = TypeVar("_Model")
 
 
 def _expected_count(kwargs: dict[str, Any]) -> int | None:
-    """How many vectors a request asks for: a string is one input, a list holds one input per item."""
+    """How many vectors a request asks for: a string is one input, a flat list of token ids is one input, and any other list holds one input per item."""
     inputs: object = kwargs.get("input")
     if isinstance(inputs, str):
         return 1
-    return len(cast("list[Any]", inputs)) if isinstance(inputs, list) and inputs else None
+    if not isinstance(inputs, list) or not inputs:
+        return None
+    items = cast("list[Any]", inputs)
+    if all(isinstance(item, int) and not isinstance(item, bool) for item in items):
+        return 1
+    return len(items)
 
 
 def _decode(body: bytes, expected: int | None) -> dict[str, Any]:
