@@ -197,8 +197,7 @@ def scoped_types(index: SymbolIndex, file_path: str, name: str, qualifier: str |
     (`oatpp::base::Environment`, `ns.Inner`) keeps only the types whose qualified name ends with it, when
     that leaves any; several left are narrowed to the nearest path."""
     files = _visible(index, file_path)
-    found = [cid for cid in index.candidates(name)
-             if cid in index.type_blocks and index.rows[cid].file_path in files]
+    found = [cid for cid in index.type_candidates(name) if index.rows[cid].file_path in files]
     if qualifier and len(found) > 1:
         tail = "." + qualifier.replace("::", ".").strip(".")
         named = [cid for cid in found if ("." + _path_of(index.rows[cid].qualified_name)).endswith(tail)]

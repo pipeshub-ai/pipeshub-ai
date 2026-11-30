@@ -874,9 +874,10 @@ class SpillMulti(SpillDict):
             self.late_sets += 1
         if self._s.units:
             self.unit_writes += 1
-        self._pending_rows.append((_enc(key), item))
+        enc = key if key.__class__ is str else _enc(key)
+        self._pending_rows.append((enc, item))
         if self._bloom is not None:
-            self._bloom.add(_enc(key))
+            self._bloom.add(enc)
         if len(self._pending_rows) >= 4000:
             self.flush()
         current = dict.get(self, key)

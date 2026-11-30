@@ -1901,9 +1901,8 @@ class _Builder:
         if family == "py" and self._imported_from_outside(call_file, type_name):
             return []
         type_candidates = [
-            cid for cid in self.index.candidates(type_name)
-            if cid in self.index.type_blocks
-            and (family is None or self._family_of(cid) == family)
+            cid for cid in self.index.type_candidates(type_name)
+            if family is None or self._family_of(cid) == family
         ]
         type_candidates = self._by_arity(type_candidates, arity, family)
         if len(type_candidates) > 1:

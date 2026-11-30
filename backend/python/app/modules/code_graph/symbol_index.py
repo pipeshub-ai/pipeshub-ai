@@ -278,6 +278,7 @@ class SymbolIndex:
     # A spilled index keeps, in each ``by_name`` entry, what the filters read about the candidate (``Cand``).
     denormalised: bool = False
     _cands: dict[str, list] = field(default_factory=dict)
+    _type_cands: dict[str, list] = field(default_factory=dict)
     _cand_items: int = 0
     # While a scanned page is added: the names and references it gives each record, merged into the tables once per record (a record's
     # blocks are spread over the scan, and each merge into a spilled table is a read and a write).
@@ -324,6 +325,21 @@ class SymbolIndex:
                 self._cand_items = 0
             self._cands[name] = found
             self._cand_items += len(found)
+        return found
+
+    def type_candidates(self, name: str) -> list[str]:
+        """The candidates named *name* that are types, in ``candidates`` order. A spilled index answers from a per-name cache (the
+        ladder asks the same names again and again, and each ``in type_blocks`` is a Python call): the scan is over by then, so
+        what is a type does not change."""
+        if not self.denormalised:
+            return [cid for cid in (self.by_name[name] or ()) if cid in self.type_blocks]
+        found = self._type_cands.get(name)
+        if found is None:
+            types = self.type_blocks
+            found = [cid for cid in self.candidates(name) if cid in types]
+            if len(self._type_cands) > _CAND_CACHE_ITEMS // 4:
+                self._type_cands.clear()
+            self._type_cands[name] = found
         return found
 
     def add_docs(self, docs: Iterable[dict[str, Any]], paths: dict[str, str],
