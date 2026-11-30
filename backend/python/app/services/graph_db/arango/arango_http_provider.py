@@ -17528,7 +17528,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if not await self.kb_exists(kb_id):
                 self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
-            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org() or user.get('orgId'))
+            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org())
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(

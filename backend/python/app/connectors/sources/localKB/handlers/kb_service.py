@@ -542,7 +542,7 @@ class KnowledgeBaseService:
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
         # The request's org, else the org of the user node just resolved (a job binds none): never the org of a team or collection
-        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org() or user.get('orgId'))
+        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org())
 
         if not user_role:
             # No permission edge at all → 404 (do NOT reveal whether the KB exists;
@@ -1869,7 +1869,7 @@ class KnowledgeBaseService:
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(
-            kb_context.get("kb_id"), user_key, org_id=_ambient_org() or user.get("orgId")
+            kb_context.get("kb_id"), user_key, org_id=_ambient_org()
         )
         if not user_role:
             # No role on the KB → hide existence (404), consistent with the read path.
