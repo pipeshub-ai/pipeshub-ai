@@ -51,6 +51,7 @@ secretManagement:
       secretKeyNext: ""  # Only while SECRET_KEY is rotated (see secretKeyNext below)
       secretKeyPrevious: ""
       sandboxBrokerComponentKey: ""  # ADR-KEY-02: the sandbox broker's own key (config.sandboxMode=broker)
+      sandboxBrokerComponentKeyPrevious: ""  # Only while that key is rotated (see sandboxBrokerComponentKeyPrevious below)
       dockerProxyBrokerToken: ""  # R38IDENT-FU-1: the broker's credential at the docker-proxy sidecar
       dockerProxyToken: ""  # SEC-A-04: the app's credential at the docker-proxy sidecar (config.sandboxMode=docker)
       mongodbUsername: ""
@@ -926,6 +927,11 @@ secretKeyAsFile: true
 # chart generates one and keeps it across upgrades. With existingSecrets or externalSecrets, put it in the app secret
 # as sandbox-broker-component-key (openssl rand -base64 32).
 sandboxBrokerComponentKey: ""
+# Only while sandboxBrokerComponentKey is rotated (docs/agent-harness-v2/guides/runbooks.md "Rotating a component
+# key"): the key it replaced. The app re-seals the broker's document from it and keeps its Redis user until this is
+# cleared; the broker itself holds only the new key. With existingSecrets or externalSecrets, put it in the app secret
+# as sandbox-broker-component-key-previous instead.
+sandboxBrokerComponentKeyPrevious: ""
 # The Docker API policy proxy's callers' credentials (R38IDENT-FU-1, SEC-A-04): the sandbox broker's at the proxy in its
 # pod, and the app's at the proxy in the app pod with config.sandboxMode=docker. Empty, the chart generates each once and
 # keeps it across upgrades. With existingSecrets or externalSecrets, put them in the app secret as

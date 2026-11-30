@@ -674,7 +674,7 @@ export interface LastSyncSummary {
   deferred?: number;
   pruned?: number;
   sitemapUrls?: number;
-  stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | null;
+  stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
 }
 
