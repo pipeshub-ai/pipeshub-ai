@@ -53,12 +53,14 @@ from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
+    PushedFacts,
     PushedLinks,
     PushedPeople,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
+    LINKED_PER_ROW,
     CandidateKey,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -334,7 +336,7 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
     for edges in (
         C.ENTITY_RELATIONS.value, C.IS_OF_TYPE.value, C.RECORD_LINKS.value, C.NODE_RELATIONS.value,
         C.BELONGS_TO.value, C.INHERIT_PERMISSIONS.value, C.PERMISSION.value, C.USER_APP_RELATION.value,
-        C.BELONGS_TO_TOPIC.value,
+        C.BELONGS_TO_TOPIC.value, C.ORG_APP_RELATION.value,
     ):
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
@@ -420,15 +422,14 @@ def _holds(g: Graph, name: str, pushed: Pushdown, within: list[dict[str, list[st
         return False
     if "record_types" in pushed and row["recordType"] not in pushed["record_types"]:
         return False
-    if "containers" in pushed:
-        groups = _descendants([n for n in GROUP_PARENT if g.gid(n) in pushed["containers"]])
-        if spec.group is None or g.gid(spec.group) not in {g.gid(x) for x in groups} | set(pushed["containers"]):
+    for clause in pushed.get("containers", []):
+        groups = {g.gid(x) for x in _descendants([n for n in GROUP_PARENT if g.gid(n) in clause])} | set(clause)
+        if spec.group is None or g.gid(spec.group) not in groups:
             return False
     for key, value in (("created", row["createdAt"]), ("updated", row["updatedAt"])):
         start, end = pushed.get(key, [None, None])
-        if (start is not None or end is not None) and value is None:
-            return False
-        if (start is not None and value < start) or (end is not None and value > end):
+        # A record without the date stays a candidate: the evaluator counts it unknown.
+        if value is not None and ((start is not None and value < start) or (end is not None and value > end)):
             return False
     for person in pushed.get("people", []):
         if not any(p["id"] in person["ids"] and p["role"] in person["edges"] for p in row["people"]):
@@ -485,7 +486,7 @@ async def _all_windows(g: Graph, pushed: Pushdown, *, window: int = 2, scan_cap:
         ids = [k.id for k in keys[start:start + window]]
         found = await g.graph.get_record_query_rows(g.org, record_ids=ids, pushdown=pushed, timeout_seconds=30)
         by_id = {r["_key"]: r for r in found}
-        assert set(by_id) == set(ids)
+        assert len(found) == len(ids) and set(by_id) == set(ids)
         rows += [by_id[i] for i in ids]
     return rows, capped
 
@@ -507,10 +508,13 @@ def _cases(g: Graph) -> dict[str, Pushdown]:
         "nothing": Pushdown(),
         "sources": Pushdown(sources=["ZENDESK", "SALESFORCE"]),
         "record_types": Pushdown(record_types=["DEAL", "FILE"]),
-        "containers_root_nested": Pushdown(containers=[g.gid("root")]),
-        "containers_child": Pushdown(containers=[g.gid("child"), g.gid("jira")]),
+        "containers_root_nested": Pushdown(containers=[[g.gid("root")]]),
+        "containers_child": Pushdown(containers=[[g.gid("child"), g.gid("jira")]]),
+        "containers_a_group_and_its_subgroup": Pushdown(containers=[[g.gid("root")], [g.gid("child")]]),
+        "containers_apart": Pushdown(containers=[[g.gid("child")], [g.gid("jira")]]),
         "created_window": Pushdown(created=[2_000, 5_000]),
         "created_open_end": Pushdown(created=[None, 3_000]),
+        "created_open_start": Pushdown(created=[3_000, None]),
         "updated_open_start": Pushdown(updated=[45_000, None]),
         "people_assignee": Pushdown(people=[PushedPeople(edges=list(ROLE_EDGES["assignee"]), ids=[ann])]),
         "people_any_role_person_node": Pushdown(people=[PushedPeople(edges=list(PERSON_EDGES), ids=[pete])]),
@@ -530,14 +534,14 @@ def _cases(g: Graph) -> dict[str, Pushdown]:
         "entity_topic": Pushdown(entities=[{"type": "topic", "id": g.topic}]),
         "entity_topic_from_a_source": Pushdown(entities=[{"type": "topic", "id": g.topic}], sources=["JIRA"]),
         "entity_topic_in_container": Pushdown(entities=[{"type": "topic", "id": g.topic}],
-                                              containers=[g.gid("jira")]),
-        "organizations_in_container": Pushdown(organizations=[[g.nid("acme")]], containers=[g.gid("jira")]),
+                                              containers=[[g.gid("jira")]]),
+        "organizations_in_container": Pushdown(organizations=[[g.nid("acme")]], containers=[[g.gid("jira")]]),
         "entity_record": Pushdown(entities=[{"type": "record", "id": g.rid("t4")}]),
         "entity_record_group": Pushdown(entities=[{"type": "record_group", "id": g.gid("child")}]),
         "entity_person": Pushdown(entities=[{"type": "person", "id": bob}]),
         "entity_person_outsider": Pushdown(entities=[{"type": "person", "id": pete}]),
         "combined": Pushdown(
-            sources=["ZENDESK", "JIRA"], record_types=["TICKET"], containers=[g.gid("root"), g.gid("jira")],
+            sources=["ZENDESK", "JIRA"], record_types=["TICKET"], containers=[[g.gid("root"), g.gid("jira")]],
             created=[1_000, None], updated=[None, 85_000],
             people=[PushedPeople(edges=list(PERSON_EDGES), ids=[ann, bob])],
         ),
@@ -569,7 +573,7 @@ async def test_each_pushdown_equals_the_reference(seeded: Graph, case: str) -> N
     pushed = _cases(seeded)[case]
     expected = _reference(seeded, pushed)
     if case not in ("nothing_matches", "empty_choice", "people_foreign_member", "organizations_foreign",
-                    "records_foreign"):
+                    "records_foreign", "containers_apart"):
         assert expected, f"case {case} selects nothing; it would not test the key"
     await _assert_matches(seeded, pushed)
 
@@ -588,10 +592,14 @@ async def test_the_reference_cases_select_what_they_say(seeded: Graph) -> None:
     assert keys("organizations") == ["t1", "u3", "u2", "u1", "d1", "d2"]
     assert keys("organizations_in_container") == ["u3", "u2", "u1"]
     assert keys("containers_root_nested") == ["t4", "t2", "t1"]
+    assert keys("containers_a_group_and_its_subgroup") == ["t4", "t1"]
+    assert keys("containers_apart") == []
     assert keys("people_assignee") == ["t4", "t1"]
     assert keys("people_any_role_person_node") == ["t1", "d2"]
     assert keys("links_either_direction") == ["t3"]
-    assert keys("created_open_end") == ["t2", "t1", "t3"]
+    # t5 has no created time: a candidate either way, counted unknown by the evaluator.
+    assert keys("created_open_end") == ["t2", "t1", "t3", "t5"]
+    assert keys("created_open_start") == ["t4", "t3", "u3", "u2", "u1", "t5", "d1", "f1", "d2"]
 
 
 async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
@@ -970,10 +978,23 @@ def _carried(g: Graph) -> dict[str, frozenset[str]]:
     return {k: frozenset(v) for k, v in out.items()}
 
 
+async def _forget_role_carriers(g: Graph, app_ids: list[str]) -> None:
+    """Drops the pairs the seeding writes noted, so only the backfill can bring them back."""
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query("MATCH (a:App) WHERE a.id IN $ids REMOVE a.roleCarriers",
+                                           parameters={"ids": app_ids})
+        return
+    await g.graph.http_client.execute_aql(
+        f"FOR a IN {C.APPS.value} FILTER a._key IN @ids UPDATE a WITH {{roleCarriers: null}} IN {C.APPS.value} "
+        "OPTIONS {keepNull: false}", {"ids": app_ids},
+    )
+
+
 async def test_role_carriers_are_unknown_until_backfilled_then_exact(seeded: Graph) -> None:
     g = seeded
     apps = g.connector_ids
     assert await g.graph.get_role_carriers(g.org, apps) == dict.fromkeys(apps)
+    await _forget_role_carriers(g, apps)
     for app in apps:
         # A page of one record at a time: the set is exact only once the last page is read, never after the first.
         pages = 1
@@ -982,11 +1003,21 @@ async def test_role_carriers_are_unknown_until_backfilled_then_exact(seeded: Gra
             pages += 1
         assert pages > 1 or app == g.connectors[SALESFORCE], app
     stored = await g.graph.get_role_carriers(g.org, apps)
-    expected = _carried(g)
-    # The writes note other-org records too; the backfill counts this org's only. Both only add.
-    assert all(expected[a] <= stored[a] for a in apps), (stored, expected)
+    # Every pair here was found by the backfill, which reads this org's records only.
+    assert stored == _carried(g)
     assert "TICKET:ASSIGNED_TO" in stored[g.connectors[ZENDESK]]
     assert not any(p.startswith("TICKET:") for p in stored[g.connectors[SALESFORCE]])
+
+
+@contextlib.asynccontextmanager
+async def _closed_on_failure(g: Graph, txn: str) -> AsyncIterator[None]:
+    """Rolls ``txn`` back when a write in it fails, so the cleanup does not wait on its locks."""
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await g.graph.rollback_transaction(txn)
+        raise
 
 
 async def _backfilled(g: Graph, app: str) -> frozenset[str]:
@@ -1023,11 +1054,12 @@ async def test_a_new_pair_written_in_a_transaction_is_noted_with_it(seeded: Grap
         )
         spec = Spec("deal", SALESFORCE, None, 5_000, 5_000, deal={"amount": 1, "closeDate": None,
                                                                    "isWon": False, "isClosed": False})
-        await g.graph.batch_upsert_records([_record(g, name, spec)], transaction=txn)
-        await g.graph.batch_create_entity_relations([
-            {"_from": f"{C.RECORDS.value}/{g.rid(name)}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
-             "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
-        ], transaction=txn)
+        async with _closed_on_failure(g, txn):
+            await g.graph.batch_upsert_records([_record(g, name, spec)], transaction=txn)
+            await g.graph.batch_create_entity_relations([
+                {"_from": f"{C.RECORDS.value}/{g.rid(name)}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+                 "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
+            ], transaction=txn)
         await (g.graph.commit_transaction(txn) if commit else g.graph.rollback_transaction(txn))
 
     await write("d-rolled-back", commit=False)
@@ -1046,10 +1078,98 @@ async def test_a_new_pair_written_in_a_transaction_that_writes_only_the_record_a
     txn = await g.graph.begin_transaction(read=[], write=[C.RECORDS.value, C.DEALS.value, C.IS_OF_TYPE.value, C.ENTITY_RELATIONS.value])
     spec = Spec("deal", SALESFORCE, None, 5_000, 5_000, deal={"amount": 1, "closeDate": None,
                                                                "isWon": False, "isClosed": False})
-    await g.graph.batch_upsert_records([_record(g, "d-narrow", spec)], transaction=txn)
-    await g.graph.batch_create_entity_relations([
-        {"_from": f"{C.RECORDS.value}/{g.rid('d-narrow')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
-         "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
-    ], transaction=txn)
+    async with _closed_on_failure(g, txn):
+        await g.graph.batch_upsert_records([_record(g, "d-narrow", spec)], transaction=txn)
+        await g.graph.batch_create_entity_relations([
+            {"_from": f"{C.RECORDS.value}/{g.rid('d-narrow')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
+             "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1},
+        ], transaction=txn)
     await g.graph.commit_transaction(txn)
     assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"DEAL:REVIEWED_BY"}
+
+
+async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(seeded: Graph) -> None:
+    g = seeded
+    foreign, legacy = f"{g.other}-app-zendesk", f"{g.org}-app-legacy"
+    await g.graph.batch_upsert_nodes([
+        {"id": foreign, "orgId": g.other, "name": "Zendesk", "type": "Zendesk", "appGroup": "Zendesk", "scope": "team",
+         "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+        # Written before apps carried their org: only the org's edge says whose it is.
+        {"id": legacy, "name": "Jira", "type": "Jira", "appGroup": "Jira", "scope": "team",
+         "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+    ], C.APPS.value)
+    await g.graph.batch_upsert_nodes([{"id": g.org, "name": "Org", "accountType": "individual", "isActive": True}],
+                                     C.ORGS.value)
+    await g.graph.batch_create_edges([{"from_id": g.org, "from_collection": C.ORGS.value, "to_id": legacy,
+                                       "to_collection": C.APPS.value, "createdAtTimestamp": 1}],
+                                     C.ORG_APP_RELATION.value)
+    assert await g.graph.get_role_carriers(g.org, [foreign, legacy]) == {legacy: None}
+    # Another org's app is neither read nor marked complete by this org's backfill.
+    assert await g.graph.backfill_role_carriers(g.org, foreign) is True
+    assert await g.graph.get_role_carriers(g.other, [foreign]) == {foreign: None}
+    assert await g.graph.backfill_role_carriers(g.org, legacy) is True
+    assert await g.graph.get_role_carriers(g.org, [legacy]) == {legacy: frozenset()}
+
+
+async def test_a_shortcut_to_a_nested_group_does_not_hide_it(seeded: Graph) -> None:
+    # A non-hierarchy edge from root straight to grandchild: the walk must still reach grandchild through child.
+    g = seeded
+    await g.graph.batch_create_edges([{"from_id": g.gid("root"), "from_collection": C.RECORD_GROUPS.value,
+                                       "to_id": g.gid("grandchild"), "to_collection": C.RECORD_GROUPS.value,
+                                       "relationshipType": "RELATED", "createdAtTimestamp": 1}],
+                                     C.NODE_RELATIONS.value)
+    pushed = Pushdown(containers=[[g.gid("root")]])
+    assert [r["_key"].removeprefix(f"{g.org}-") for r in _reference(g, pushed)] == ["t4", "t2", "t1"]
+    await _assert_matches(g, pushed)
+
+
+WIDE = LINKED_PER_ROW + 20
+
+
+async def test_the_edges_a_query_decides_on_are_read_whole(seeded: Graph) -> None:
+    """A record with more people, accounts and links than a row lists: the ones the query names are always read."""
+    g = seeded
+    wide, people, accounts, others = g.rid("wide"), [g.nid(f"w{i}") for i in range(WIDE)], \
+        [g.nid(f"wa{i}") for i in range(WIDE)], [f"wide-{i}" for i in range(WIDE)]
+    await g.graph.batch_upsert_nodes([
+        Person(id=pid, org_id=g.org, email=f"w{i}@outside.test", full_name=f"W {i}").to_arango_person()
+        for i, pid in enumerate(people)
+    ], C.PEOPLE.value)
+    await g.graph.batch_upsert_nodes([
+        {"id": oid, "name": f"WA {i}", "accountType": "individual", "isActive": True, "isExternal": True,
+         "parentOrgId": g.org} for i, oid in enumerate(accounts)
+    ], C.ORGS.value)
+    await g.graph.batch_upsert_records([
+        _record(g, name, Spec("file", JIRA, "jira", 9_000, 9_000)) for name in ["wide", *others]
+    ])
+    await g.graph.batch_create_entity_relations([
+        {"_from": f"{C.RECORDS.value}/{wide}", "_to": f"{C.PEOPLE.value}/{pid}", "edgeType": "INVOLVED_IN",
+         "createdAtTimestamp": 1} for pid in people
+    ] + [
+        {"_from": f"{C.RECORDS.value}/{wide}", "_to": f"{C.ORGS.value}/{oid}", "edgeType": "MENTIONS",
+         "createdAtTimestamp": 1} for oid in accounts
+    ])
+    await g.graph.batch_create_edges([
+        {"from_id": wide, "from_collection": C.RECORDS.value, "to_id": g.rid(o), "to_collection": C.RECORDS.value,
+         "relationshipType": "RELATED", "createdAtTimestamp": 1} for o in others
+    ], C.RECORD_LINKS.value)
+
+    async def row(pushed: Pushdown) -> dict[str, Any]:
+        rows = await g.graph.get_record_query_rows(g.org, record_ids=[wide], pushdown=pushed, timeout_seconds=30)
+        assert len(rows) == 1
+        return rows[0]
+
+    plain = await row(Pushdown())
+    assert (len(plain["people"]), len(plain["organizations"]), len(plain["links"])) == (LINKED_PER_ROW,) * 3
+    unseen_people = sorted(set(people) - {p["id"] for p in plain["people"]})[:3]
+    unseen_accounts = sorted(set(accounts) - {o["id"] for o in plain["organizations"]})[:3]
+    unseen_links = sorted({g.rid(o) for o in others} - {lk["id"] for lk in plain["links"]})[:3]
+    decided = await row(Pushdown(facts=PushedFacts(people=unseen_people, organizations=unseen_accounts,
+                                                   links=unseen_links)))
+    assert set(unseen_people) <= {p["id"] for p in decided["people"]}
+    assert set(unseen_accounts) <= {o["id"] for o in decided["organizations"]}
+    assert set(unseen_links) <= {lk["id"] for lk in decided["links"]}
+    assert len(decided["people"]) == LINKED_PER_ROW + 3
+    # Grouping reads its edges whole too.
+    grouped = await row(Pushdown(facts=PushedFacts(person_edges=["INVOLVED_IN"], all_organizations=True)))
+    assert (len(grouped["people"]), len(grouped["organizations"]), len(grouped["links"])) == (WIDE, WIDE, LINKED_PER_ROW)

@@ -48,6 +48,15 @@ class TestNeo4j:
         assert p.client.execute_query.await_count == 1
 
 
+    async def test_only_the_orgs_own_apps_are_read_or_marked(self) -> None:
+        p = _neo4j([{"after": None, "done": None}], [{"done": True}], [])
+        await p.backfill_role_carriers("org", "app")
+        await p.get_role_carriers("org", ["app"])
+        for call in p.client.execute_query.await_args_list:
+            assert "a.orgId = $org_id" in call.args[0] and "ORG_APP_RELATION" in call.args[0]
+            assert call.kwargs["parameters"]["org_id"] == "org"
+
+
 class TestArango:
     async def test_a_first_page_reads_from_the_start_and_stops_at_the_limit(self) -> None:
         p = _arango([{"after": None, "done": False}], [False])
@@ -67,3 +76,11 @@ class TestArango:
         p = _arango(cursor)
         assert await p.backfill_role_carriers("org", "app") is True
         assert p.http_client.execute_aql.await_count == 1
+
+    async def test_only_the_orgs_own_apps_are_read_or_marked(self) -> None:
+        p = _arango([{"after": None, "done": False}], [True], [])
+        await p.backfill_role_carriers("org", "app")
+        await p.get_role_carriers("org", ["app"])
+        for call in p.http_client.execute_aql.await_args_list:
+            assert "a.orgId == @org_id" in call.args[0] and "orgAppRelation" in call.args[0]
+            assert call.args[1]["org_id"] == "org"
