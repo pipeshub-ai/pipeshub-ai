@@ -41,16 +41,16 @@ async def test_the_real_classify_stage_parks_when_its_own_model_call_is_refused_
     wrapped.__cause__ = refusal
 
     class IO:
-        async def current_record_ids(self, job):
-            return list(job.record_ids)
+        async def current_record_ids(self, job: object) -> list[str]:
+            return list(job.record_ids)  # type: ignore[attr-defined]
 
-        async def load_blocks(self, job):
+        async def load_blocks(self, job: object) -> object:
             return object()
 
-        async def departments(self, org):
+        async def departments(self, org: str) -> list[str]:
             return []
 
-        async def classify(self, *args):
+        async def classify(self, *args: object) -> object:
             raise wrapped
 
     result = await RealClassifyStage.run(object.__new__(RealClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
@@ -63,16 +63,16 @@ async def test_the_extraction_services_budget_answer_parks_the_job_too() -> None
     from app.modules.pipeline.stages.classify import ClassifyStage
 
     class IO:
-        async def current_record_ids(self, job):
-            return list(job.record_ids)
+        async def current_record_ids(self, job: object) -> list[str]:
+            return list(job.record_ids)  # type: ignore[attr-defined]
 
-        async def load_blocks(self, job):
+        async def load_blocks(self, job: object) -> object:
             return object()
 
-        async def departments(self, org):
+        async def departments(self, org: str) -> list[str]:
             return []
 
-        async def classify(self, *args):
+        async def classify(self, *args: object) -> object:
             raise ExtractionBudgetRefusedError(message="Document classification call failed: the budget is spent")
 
     result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
