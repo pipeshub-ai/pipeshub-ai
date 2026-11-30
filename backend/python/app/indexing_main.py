@@ -164,6 +164,7 @@ from app.utils.loop_lag_monitor import LoopLagMonitor
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
+from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
@@ -3290,6 +3291,12 @@ async def _bind_fleet_state(app_container: Any, logger: logging.Logger) -> Fleet
     # Trial leases are renewed from this (main) loop, so a stall of the worker loop cannot lapse one.
     get_trial_renewer().start()
     logger.info("Fleet breaker and pause budget bound to Redis (namespace %r)", fleet.namespace)
+    if uses_pg_state():
+        # The state Redis is in-process here (PostgreSQL as KV store and broker): the send budget is this process's own.
+        logger.warning(
+            "The per-document send cap is kept in this process (REDIS_MODE=postgres): with several indexing replicas "
+            "each allows its own 3 sends, and a restart starts every document's budget again"
+        )
     return fleet
 
 
@@ -3865,6 +3872,8 @@ async def health_check(request: Request) -> JSONResponse:
                 container.logger().warning("Resource governor stats failed: %s", stats_error)
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
+
+        content["spool"] = spool_status()
 
         if parse_wiring.classes_enabled():
             # Per cost class: how many wait, how many run, how long the oldest waiter has waited.

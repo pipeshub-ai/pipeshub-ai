@@ -10,7 +10,7 @@ is in test_replay_delivery_id_kafka.py, and the PostgreSQL queue leg (a nack of 
 tests/integration/pg_runtime/test_replay_delivery_id_pg.py.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d redis-messaging-it
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d redis-messaging-it
 """
 from __future__ import annotations
 

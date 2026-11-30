@@ -246,6 +246,7 @@ them too); dependencies are in the hashed locks ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.
 | An org's model provider key | AI models settings | Rotate at the provider, then save the new key in Workspace → **AI models** |
 | Personal access tokens | users' settings | The user revokes the token and makes a new one |
 | `SECRET_KEY` (the platform cipher of every configuration secret and OAuth client secret, the root of the key-encryption key, the egress proxy's sealed state, run-key digests) | `.env` / the chart's secret | Two restarts and one command, below: [Rotating `SECRET_KEY`](#rotating-secret_key) (ADR-KEY-01) |
+| `EGRESS_PROXY_COMPONENT_KEY`, `SANDBOX_BROKER_COMPONENT_KEY` (the egress proxy's and the sandbox broker's own keys: they open the component's sealed document and derive its Redis login, ADR-KEY-02) | `.env` / the chart's secret (`sandbox-broker-component-key`) | Two Node restarts around the component's, with the old key as `<VARIABLE>_PREVIOUS` between them, below: [Rotating a component key](#rotating-a-component-key) |
 | The release signing key | the owner's | Re-sign `vendor_rules.json` and `vendor_hosts.json` with `scripts/engines/sign_vendor_rules.py`, then rebuild the release (the release build signs `acp_agents.json` with `--acp-out`, ADR-SEC-01 D7) (owner item OB-1 in the project tracker) |
 
 **Act.**
@@ -258,6 +259,64 @@ them too); dependencies are in the hashed locks ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.
   has already applied changes nothing, so a rotation never repeats by accident.
 - After rotating, `authority.refused` in Node's log names callers still holding the old credential once the 15
   minutes have passed; restart them.
+
+### Rotating a component key
+
+The egress proxy and the sandbox broker each hold their own key, and Node holds both (ADR-KEY-02). Rotate one key
+at a time. As with `SECRET_KEY` (ADR-KEY-01), Node holds the old key beside the new one while the deployment moves,
+in `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` or `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS`; the component itself only ever
+holds one key.
+
+1. Make a new key with `openssl rand -hex 32` (64 hex characters). Write it in place of the old key, and the old key
+   as the previous one:
+   - Compose: in `.env`, `SANDBOX_BROKER_COMPONENT_KEY=<new>` and `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS=<old>` (or
+     `EGRESS_PROXY_COMPONENT_KEY` and `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS`).
+   - Helm: `sandboxBrokerComponentKey=<new>` and `sandboxBrokerComponentKeyPrevious=<old>` (or, in your existing or
+     external secret, `sandbox-broker-component-key` and `sandbox-broker-component-key-previous`).
+2. Recreate the app container (Node): `docker compose up -d --force-recreate pipeshub-ai`, or roll the app pods.
+   Each restarted replica re-seals the component's document under the new key (`agent_harness.component_document_replaced`,
+   `reason: previous_key`) and sets the component's Redis users for both keys, so the component, still on the old key,
+   keeps its store login. A replica not yet rolled cannot open the new document and leaves it alone
+   (`agent_harness.component_document_foreign_key`) until it rolls.
+3. Recreate that component: `docker compose up -d --force-recreate egress-proxy` or `sandbox-broker`, or roll its
+   pods. Between steps 2 and 3 the component still on the old key cannot open its new document, so sandbox egress
+   (the proxy) or new sandboxes (the broker) pause until it is recreated.
+4. Remove the `_PREVIOUS` variable (Helm: clear the value or the secret key) and recreate or roll Node again. Node
+   then deletes the old key's Redis user (`agent_harness.component_login_retired`).
+
+`agent_harness.component_publish_failed` in Node's log means the publish did not complete; Node retries every five
+minutes. `agent_harness.component_document_foreign_key` means the stored document opens under neither key this
+replica holds; its `action` says what to do:
+
+- The old key was not set as `_PREVIOUS` (or was set wrongly): set it and recreate Node.
+- The old key is lost: delete the document (`/services/agentHarness/components/egressProxy` or `.../sandboxBroker`)
+  from the configuration store. Node writes it again under the new key at its next publish (within five minutes, or
+  at once on a restart). The old key's Redis user is then not retired on its own: delete it (below), if you can
+  still name it.
+
+Two more exceptions:
+
+- A store that refuses `ACL SETUSER` (some managed Redis offerings): create the new user with the lines
+  `node dist/scripts/component-acl.js` prints, and delete the old user yourself (`ACL DELUSER`) after step 3; Node
+  manages no user there. Run the script while the `_PREVIOUS` variable is still set: it then also prints the old
+  key's user (`previous user pipeshub-<component>-<fingerprint>`), which is the one to delete. First check that no
+  other install on the same Redis was given the same component key: the user name comes from the key alone, so
+  installs sharing a key share the user, and deleting it cuts theirs off too.
+- Node deletes only the users it recorded applying, in the set `harness:component-logins:<kvPrefix><component>`
+  under the install's key namespace (`REDIS_KEY_NAMESPACE`, then `REDIS_KV_PREFIX`, default `pipeshub:kv:`); the
+  previous key's user is recorded in step 2. Delete a user by hand only when you know it is this install's: it is
+  in that set (`SMEMBERS`), or it is the `previous user` `component-acl.js` printed for the key you rotated away
+  from, **and** no other install on the same Redis was given that component key. A user name comes from the key
+  alone, so installs that share a key share the user: deleting it cuts the other install's component off, and leave
+  it in place if one does. Give every install its own component keys (`install.sh` generates them per install; never
+  copy them from another install's `.env`), or each install's Node would also retire the other's user when it
+  rotates. The set never shrinks, so a name in it with no user behind it is normal: a user Node already retired, or one
+  whose create failed or stopped after the name was recorded (the next publish creates it, or retires it if its key
+  is no longer configured). Leave every other `pipeshub-<component>-<fingerprint>` user that `ACL LIST` shows alone: user names carry
+  only a fingerprint of the key, so on a Redis that other installs share (lane stacks on one host, a shared managed
+  Redis) it may be another install's, and deleting it cuts that install's component off its store. A user left by
+  a rotation on a release before this record existed, which you can no longer name, stays: it has rights only to
+  that install's component document and egress state, under a password derived from a key you retired.
 
 ### Rotating `SECRET_KEY`
 

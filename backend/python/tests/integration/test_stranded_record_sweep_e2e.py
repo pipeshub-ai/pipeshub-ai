@@ -18,8 +18,8 @@ nothing is recovered.
 
 Needs Docker services, and skips each one whose variable is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.messaging.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml \
     up -d --wait neo4j-graph-it arango-graph-it redis-messaging-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 REDIS_IT_HOST=localhost \
     pytest tests/integration/test_stranded_record_sweep_e2e.py -m integration
