@@ -53,11 +53,15 @@ async def connect(store: str):
 async def main(args: argparse.Namespace) -> int:
     provider = await connect(args.store)
     key = f"gcm-bench-{uuid.uuid4().hex[:8]}"
-    await provider.batch_upsert_nodes([{"_key": key, "orgId": "bench", "email": f"{key}@example.com", "fullName": "B",
-                                         "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "sourceKey": key}], PEOPLE)
+    seeded = await provider.batch_upsert_nodes([{"_key": key, "orgId": "bench", "email": f"{key}@example.com", "fullName": "B",
+                                                  "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "sourceKey": key}], PEOPLE)
+    if seeded is False:  # the ArangoDB write answers False on failure; the Neo4j one answers None on success
+        raise SystemExit("cannot seed the benchmark document")
+    if not await provider.get_document(key, PEOPLE, raise_on_error=True):
+        raise SystemExit("the benchmark document is not there after the seed")
     pairs: list[tuple[float, float]] = []
     for attempt in range(args.attempts):
-        pairs += await measure_overhead(lambda: provider.get_document(key, PEOPLE), key, pairs=args.pairs)
+        pairs += await measure_overhead(lambda: provider.get_document(key, PEOPLE, raise_on_error=True), key, pairs=args.pairs)
         print(f"attempt {attempt + 1}: {len(pairs)} block pairs so far", file=sys.stderr)
     await provider.disconnect()
     on = statistics.median(p[0] for p in pairs)

@@ -162,6 +162,7 @@ async def test_sink_is_bounded_and_rotated(tmp_path, monkeypatch: pytest.MonkeyP
         await provider.get_widget("w")
     gcm.reset()
     assert (tmp_path / f"calls.{os.getpid()}.jsonl.1").exists()
+    gcm.flush()
     assert not sink.exists() or sink.stat().st_size < 4096
 
 
@@ -286,3 +287,107 @@ async def test_a_client_coroutine_run_as_its_own_task_is_marked_unattributed() -
     await asyncio.gather(client.run("RETURN 1", {}), client.run("RETURN 2", {}))
     (row,) = gcm.snapshot()["statements"]
     assert row["statement"] == "unattributed.run" and row["count"] == 2
+
+
+async def test_a_write_that_names_the_record_is_no_read_of_it_on_any_backend() -> None:
+    """A client says before the call that it writes (PostgreSQL, ArangoDB); the Neo4j client says so from the reply."""
+    counters = gcm.RecordGraphCounters("rec-w")
+    token = gcm.bind_counters(counters)
+    try:
+        for writes in (True, None):
+            with gcm.graph_call("postgres", "execute", name="t", values=("rec-w",), writes=writes) as call:
+                call.set_rows([])
+    finally:
+        gcm.unbind_counters(token)
+    assert counters.calls == 2 and counters.record_reads == 1
+
+
+def test_postgres_statements_are_classified_by_kind_and_by_dml() -> None:
+    from app.core.db.uow import _writes
+
+    assert _writes("execute", "SELECT 1") is True
+    assert _writes("executemany", "x") is True
+    assert _writes("fetchrow", "INSERT INTO t (a) VALUES ($1) RETURNING a") is True
+    assert _writes("fetch", 'UPDATE "t" SET a = 1 WHERE id = $1 RETURNING id') is True
+    assert _writes("fetch", "SELECT * FROM t WHERE note = 'update x set'") is None
+    assert _writes("fetchval", "/* delete from t */ SELECT count(*) FROM t") is None
+
+
+def test_every_arango_write_operation_declares_it() -> None:
+    from app.services.graph_db.arango import arango_http_client as client
+
+    assert {"create_document", "update_document", "delete_document", "batch_insert_documents", "batch_upsert_documents",
+            "batch_delete_documents", "create_edge"} == set(client._WRITE_OPS)
+
+
+def test_a_graph_call_waits_for_no_sink_write_and_neither_does_the_health_snapshot(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call is made on the event loop: the file is written by a thread of its own."""
+    import threading
+
+    _sink_file(tmp_path, monkeypatch)
+    in_write, release = threading.Event(), threading.Event()
+
+    def slow_write(self: object, sample: object) -> None:
+        in_write.set()
+        release.wait(10)
+
+    monkeypatch.setattr(gcm._Registry, "_write_sink", slow_write)
+    sample = gcm.GraphCallSample(
+        backend="b", statement="s", wall_ms=1.0, server_ms=None, pool_ms=None, loop_late_ms=0.0, client_ms=1.0, rows=1,
+        error=None, writes=None, counters=None, scope="background",
+    )
+    try:
+        done = threading.Event()
+        threading.Thread(target=lambda: (gcm._REGISTRY.record(sample), gcm._REGISTRY.record(sample), gcm.snapshot(), done.set())).start()
+        assert done.wait(2), "a call or the snapshot waited for the sink write"
+        assert in_write.wait(5)
+    finally:
+        release.set()
+        gcm.flush()
+
+
+
+async def test_the_overhead_benchmark_stops_when_the_seed_or_a_timed_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run whose operations failed must not pass its budget on the timings of the failures."""
+    import argparse
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.perf import bench_graph_call_metrics_overhead as bench
+
+    args = argparse.Namespace(store="arango", attempts=1, pairs=1, max_relative=1.0, max_absolute_us=1.0, history="")
+
+    def provider(seed: object, document: object) -> MagicMock:
+        p = MagicMock()
+        p.batch_upsert_nodes = AsyncMock(return_value=seed)
+        p.get_document = AsyncMock(return_value=document)
+        p.disconnect = AsyncMock()
+        return p
+
+    for seed, document, message in ((False, {"_key": "k"}, "cannot seed"), (True, None, "not there after the seed")):
+        monkeypatch.setattr(bench, "connect", AsyncMock(return_value=provider(seed, document)))
+        with pytest.raises(SystemExit, match=message):
+            await bench.main(args)
+
+    seeded = provider(None, {"_key": "k"})  # the Neo4j write answers None on success: the run goes on, and its reads raise on failure
+    monkeypatch.setattr(bench, "connect", AsyncMock(return_value=seeded))
+
+    async def one_pair(read, key: str, pairs: int) -> list[tuple[float, float]]:
+        await read()
+        return [(1.0, 1.0)]
+
+    monkeypatch.setattr(bench, "measure_overhead", one_pair)
+    await bench.main(args)
+    assert seeded.get_document.await_args.kwargs == {"raise_on_error": True}
+
+
+def test_only_statements_on_the_graph_schema_are_graph_calls() -> None:
+    """The unit of work also carries the broker, the KV store and pgvector: they are no graph calls."""
+    from app.core.db.uow import _on_graph
+
+    assert _on_graph("SELECT * FROM graph.nodes WHERE id = $1")
+    assert _on_graph('INSERT INTO "graph"."edges" (a) VALUES ($1)')
+    assert _on_graph("SELECT graph.get_neighbors_for_nodes_by_relationship_types($1)")
+    assert not _on_graph("SELECT * FROM kv_store WHERE key = $1")
+    assert not _on_graph("INSERT INTO queue_messages (a) VALUES ($1)")
+    assert not _on_graph("SELECT 1 /* graph.nodes */ -- graph.edges")
+    assert not _on_graph("SELECT 'graph.nodes'")

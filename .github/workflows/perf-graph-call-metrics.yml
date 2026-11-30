@@ -54,7 +54,7 @@ jobs:
         run: |
           service=neo4j-graph-it
           [ "${{ matrix.store }}" = arango ] && service=arango-graph-it
-          docker compose -f docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 "$service"
+          docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 "$service"
 
       - name: Measure the overhead
         working-directory: backend/python
@@ -71,7 +71,7 @@ jobs:
       - name: Tear down
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.graph-db.yml down -v
+        run: docker compose -f integration/docker-compose.integration.graph-db.yml down -v
 
   # A weekly run nobody reads is not a guard: one issue is kept open and updated, rather than a new one every week.
   notify:

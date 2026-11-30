@@ -904,8 +904,9 @@ class Neo4jClient:
         rows = await self._rows(result, plain=plain)
         try:
             _note_summary(call, await result.consume(), run_ms)
-        except Exception:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
-            self.logger.debug("Neo4j result summary unavailable", exc_info=True)
+        except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
+                                    op="result_summary", include_error_text=False)
         return rows
 
     @staticmethod

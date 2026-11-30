@@ -91,6 +91,26 @@ _GRAPH_DML = re.compile(r'\b(?:insert\s+into|update(?:\s+only)?|delete\s+from(?:
 _TXN_CONTROL = re.compile(r"(begin|commit|rollback|end|abort|savepoint|release|start\s+transaction|prepare\s+transaction)\b")
 # Comments, dollar-quoted bodies (DO blocks, function bodies) and string literals are blanked before looking at statements.
 _SQL_NOISE = re.compile(r"/\*.*?\*/|--[^\n]*|(\$[A-Za-z_]*\$).*?\1|'(?:[^']|'')*'", re.S)
+
+_WRITE_SQL = re.compile(r"\b(?:insert\s+into|update\s+(?:only\s+)?[\"\w]|delete\s+from|merge\s+into)", re.I)
+
+
+_GRAPH_SQL = re.compile(r'\bgraph"?\s*\.\s*"?[a-z_]', re.I)
+
+
+def _on_graph(sql: str) -> bool:
+    """Whether a statement names the ``graph`` schema (its tables and functions), the only ones the graph call metrics count."""
+    return bool(_GRAPH_SQL.search(_SQL_NOISE.sub(" ", sql)))
+
+
+def _writes(op: str, sql: str) -> bool | None:
+    """Whether a statement changes data, for the graph call metrics (a write that names a record is not a read of it): ``execute`` and
+    ``executemany`` do by their kind, a ``fetch*`` does when it is a DML with ``RETURNING``. A plain read is left unclassified."""
+    if op in ("execute", "executemany"):
+        return True
+    return True if _WRITE_SQL.search(_SQL_NOISE.sub(" ", sql)) else None
+
+
 COMMIT_PROBE = True  # ask the server before COMMIT whether the transaction is still alive (write units)
 _current_tx: contextvars.ContextVar[Tx | None] = contextvars.ContextVar("pg_current_tx", default=None)
 _COLTYPE = re.compile(r"[a-z][a-z0-9_ ]{0,40}(\(\d{1,4}(,\d{1,4})?\))?(\[\])?")
@@ -186,7 +206,12 @@ class Tx:
         site = _site(sql)
         t0 = time.perf_counter()
         try:
-            with graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args) as call:
+            # Only the graph's own statements are graph calls: the unit of work also carries the broker, the KV store and pgvector.
+            measure = (
+                graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args, writes=_writes(op, sql))
+                if _on_graph(sql) else graph_call_metrics.not_measured()
+            )
+            with measure as call:
                 result = await getattr(self._con, op)(sql, *args)
                 call.set_rows(result)
         except BaseException as e:  # a cancelled statement also aborts the transaction; it is no failed query and writes nothing

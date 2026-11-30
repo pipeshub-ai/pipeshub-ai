@@ -18,12 +18,13 @@ from tests.unit.utils._graph_call_client import FakeGraphClient
 def foreign_leak() -> Iterator[None]:
     # no unbind in the test, as an untidy test would; both context variables, so the fixture must reset each
     token = gcm.bind_counters(gcm.RecordGraphCounters("foreign-leak"))
-    call_token = gcm._CALL.set(gcm.GraphCall("foreign", "foreign-leak", ()))
+    call = gcm.GraphCall("foreign", "foreign-leak", ())  # the constructor sets _CALL; its token is the one that restores the old value
     try:
         yield
     finally:
-        gcm._CALL.reset(call_token)
+        gcm._CALL.reset(call._token)
         gcm._COUNTERS.reset(token)
+        assert gcm._CALL.get() is None and gcm._COUNTERS.get() is None, "the fixture left a binding in the test's context"
 
 
 def test_a_binding_left_by_an_earlier_test_is_not_seen(foreign_leak: None, clean_graph_metrics: None) -> None:  # noqa: F811

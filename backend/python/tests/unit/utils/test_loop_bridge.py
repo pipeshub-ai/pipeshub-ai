@@ -46,3 +46,34 @@ async def test_reply_that_arrived_during_a_freeze_is_returned(owner_loop) -> Non
 async def test_a_reply_that_never_comes_names_the_operation(owner_loop) -> None:
     with pytest.raises(TimeoutError, match="_never"):
         await run_on_loop(owner_loop, _never(), timeout=0.1)
+
+
+async def test_a_coroutine_cancelled_before_the_owning_loop_starts_it_is_closed() -> None:
+    """The handed-over coroutine is the task's own, so a task cancelled before its first step closes it (no 'never awaited')."""
+    import inspect
+    import threading
+
+    from app.utils.loop_bridge import _hand_over
+
+    owner = asyncio.new_event_loop()
+    thread = threading.Thread(target=owner.run_forever)
+    thread.start()
+    blocked, release = threading.Event(), threading.Event()
+    owner.call_soon_threadsafe(lambda: (blocked.set(), release.wait(10)))  # the loop is busy: nothing it is handed has started
+    assert blocked.wait(5)
+
+    async def work() -> None:
+        raise AssertionError("it must never start")
+
+    coro = work()
+    try:
+        future = _hand_over(coro, owner)
+        future.cancel()
+        release.set()
+        await asyncio.sleep(0.2)
+        assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
+    finally:
+        release.set()
+        owner.call_soon_threadsafe(owner.stop)
+        thread.join(5)
+        owner.close()

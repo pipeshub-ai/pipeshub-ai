@@ -43,6 +43,7 @@ import json
 import logging
 import math
 import os
+import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -79,6 +80,7 @@ _SINK_PATH_ENV = "GRAPH_CALL_METRICS_SINK"
 _SINK_MAX_MB_ENV = "GRAPH_CALL_METRICS_SINK_MAX_MB"
 _DEFAULT_SINK_MAX_MB = 64.0
 _SINK_FLUSH_EVERY = 64
+_SINK_QUEUE_MAX = 10_000
 
 #: Frames that only forward a call: the statement is named after whoever called them.
 _PASSTHROUGH = frozenset({"execute_query", "_execute_hinted", "execute_aql", "_kh_query"})
@@ -302,6 +304,13 @@ def _sink_max_bytes() -> int:
 class _Registry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # The sink's file I/O has a lock of its own: `snapshot()` (the health endpoint, on the event loop) takes `_lock` and must never
+        # wait for a disk write another thread is making.
+        self._sink_lock = threading.Lock()
+        # The file is written by a thread of its own (`_drain`): a graph call is made on the event loop, which must not wait for a
+        # disk. Best effort, bounded: a sample that finds the queue full is not written.
+        self._sink_queue: queue.Queue[GraphCallSample] = queue.Queue(maxsize=_SINK_QUEUE_MAX)
+        self._sink_thread: threading.Thread | None = None
         self._stats: dict[tuple[str, str], _Stat] = {}
         self._background = RecordGraphCounters()
         self._listeners: list[Callable[[GraphCallSample], None]] = []
@@ -317,12 +326,37 @@ class _Registry:
             stat.add(sample)
             if sample.scope == "background":
                 self._background.add(sample)
-            self._write_sink(sample)
+        if os.environ.get(_SINK_PATH_ENV, "").strip():
+            self._queue_for_sink(sample)
         for listener in tuple(self._listeners):
             try:
                 listener(sample)
             except Exception:  # a hook never breaks the query; one that must fail a test records and asserts later
                 _logger.warning("graph call listener %r raised", listener, exc_info=True)
+
+    def _queue_for_sink(self, sample: GraphCallSample) -> None:
+        with self._sink_lock:
+            if self._sink_thread is None or not self._sink_thread.is_alive():
+                self._sink_thread = threading.Thread(target=self._drain, name="graph-call-sink", daemon=True)
+                self._sink_thread.start()
+        with contextlib.suppress(queue.Full):
+            self._sink_queue.put_nowait(sample)
+
+    def _drain(self) -> None:
+        while True:
+            sample = self._sink_queue.get()
+            try:
+                with self._sink_lock:
+                    self._write_sink(sample)
+            except Exception:  # the sink never breaks anything; _write_sink has said what failed
+                _logger.debug("graph call sink sample dropped", exc_info=True)
+            finally:
+                self._sink_queue.task_done()
+
+    def flush(self) -> None:
+        """Wait until every queued sample has been written (a test reads the file; a process ends)."""
+        if self._sink_thread is not None and self._sink_thread.is_alive():
+            self._sink_queue.join()
 
     def _write_sink(self, sample: GraphCallSample) -> None:
         base = os.environ.get(_SINK_PATH_ENV, "").strip()
@@ -365,15 +399,18 @@ class _Registry:
             }
 
     def reset(self) -> None:
+        self.flush()
         with self._lock:
             self._stats.clear()
             self._background = RecordGraphCounters()
+        with self._sink_lock:
             if self._sink is not None:
                 self._sink.close()
             self._sink = self._sink_key = None
 
     def close_sink(self) -> None:
-        with self._lock:
+        self.flush()
+        with self._sink_lock:
             if self._sink is not None:
                 self._sink.close()
 
@@ -385,6 +422,11 @@ atexit.register(_REGISTRY.close_sink)
 def snapshot(top: int = 25) -> dict[str, object]:
     """Per-statement aggregates of this process, largest total time first, for ``/health``."""
     return _REGISTRY.snapshot(top)
+
+
+def flush() -> None:
+    """Wait until the sink has written every sample handed to it."""
+    _REGISTRY.flush()
 
 
 def reset() -> None:
@@ -456,6 +498,11 @@ class _NoCall:
 
 
 _NOOP = _NoCall()
+
+
+def not_measured() -> _NoCall:
+    """The stand-in for a statement that is not a graph call (it is used like :func:`graph_call`'s result)."""
+    return _NOOP
 
 
 class GraphCall:
@@ -530,26 +577,31 @@ class GraphCall:
 
 def graph_call(
     backend: str, op: str, *, skip: tuple[str, ...] = (), name: str | None = None, values: tuple[object, ...] = (),
+    writes: bool | None = None,
 ) -> GraphCall | _NoCall:
     """Measure the statement run inside the ``with``.
 
     ``skip``: module names of the client between the caller and here (as for :func:`db_query_log.query_ended`).
     ``name``: a more specific name for one of several statements a method runs. ``values``: the call's arguments, looked at (not
-    kept) to tell whether it mentions the bound record's id.
+    kept) to tell whether it mentions the bound record's id. ``writes``: what the client knows before the call is made (a statement that
+    changes data is not a read of the record, whichever backend runs it); a client that learns it from the reply sets it with
+    :meth:`GraphCall.note_updates` instead.
     """
     if not metrics_enabled():
         return _NOOP
-    return GraphCall(backend, _statement_name(skip, op, name), values)
+    call = GraphCall(backend, _statement_name(skip, op, name), values)
+    call.writes = writes
+    return call
 
 
 def measured(
-    backend: str, op: str, *, skip: tuple[str, ...] = (),
+    backend: str, op: str, *, skip: tuple[str, ...] = (), writes: bool | None = None,
 ) -> Callable[[Callable[..., Awaitable[_T]]], Callable[..., Awaitable[_T]]]:
     """Decorate an async client method: its calls are measured, its result and exceptions pass through unchanged."""
     def wrap(method: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
         @functools.wraps(method)
         async def run(self: Any, *args: object, **kwargs: object) -> _T:  # noqa: ANN401
-            with graph_call(backend, op, skip=skip, values=(*args, *kwargs.values())) as call:
+            with graph_call(backend, op, skip=skip, values=(*args, *kwargs.values()), writes=writes) as call:
                 result = await method(self, *args, **kwargs)
                 call.set_rows(result)
                 return result

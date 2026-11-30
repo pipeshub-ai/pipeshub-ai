@@ -144,9 +144,16 @@ def describe_arango_error(error: Exception) -> tuple[int | None, str, dict[str, 
     return (nums[0] if nums else None), cls, ({"status": status} if status is not None else {}), True
 
 
+# The operations that change data: a call to one of them is no read of the record whose id it mentions (graph_call_metrics).
+_WRITE_OPS = frozenset({
+    "create_document", "update_document", "delete_document", "batch_insert_documents", "batch_upsert_documents",
+    "batch_delete_documents", "create_edge",
+})
+
+
 def _logged(op: str):  # noqa: ANN202
     logged = query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
-    timed = graph_call_metrics.measured("arango", op, skip=_SKIP)
+    timed = graph_call_metrics.measured("arango", op, skip=_SKIP, writes=True if op in _WRITE_OPS else None)
     return lambda method: logged(timed(method))
 
 
