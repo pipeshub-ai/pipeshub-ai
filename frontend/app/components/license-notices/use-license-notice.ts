@@ -9,8 +9,14 @@ export interface LicenseNotice {
   /**
    * Set while no license key is in force and the upgrade grace runs. `key`: none installed (`missing`),
    * one dated ahead (`startsLater`, `keyDate` its start) or one that ended inside the grace (`ended`, `keyDate` its end).
+   * `keyIncludesSync`: the key dated ahead turns permission sync on; without it, its start lifts no limit.
    */
-  upgradeGrace: { endsAt: string; key: 'missing' | 'startsLater' | 'ended'; keyDate: string | null } | null;
+  upgradeGrace: {
+    endsAt: string;
+    key: 'missing' | 'startsLater' | 'ended';
+    keyDate: string | null;
+    keyIncludesSync: boolean;
+  } | null;
   permissionSync: boolean;
   notForProduction: boolean;
   connectors: {
