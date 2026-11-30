@@ -369,7 +369,7 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
                 [r async for r in result]
                 plan = (await result.consume()).profile
             operators = _operators_with_details(plan)
-            assert not any("Record" in d and "NodeIndexScan" in o for o, d in operators), (seed, operators)
+            assert not any(":Record(" in d and "NodeIndexScan" in o for o, d in operators), (seed, operators)          # ``:Record(`` exactly: RecordGroup is another label
             assert any("NodeIndexSeek" in o and "Codefiles" in d and "orgId" in d for o, d in operators), (seed, operators)
             assert not any(o.startswith("NodeIndexScan") and "Codefiles" in d for o, d in operators), (seed, operators)          # a seek, never a scan of the whole index
             assert _db_hits(plan) < 3 * per_org, (seed, _db_hits(plan))          # the org's own code files, once or twice: never records times files
@@ -420,3 +420,49 @@ async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store)
         await driver.close()
         for label in ("Record", "Codefiles"):
             await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})
+
+
+
+async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None:
+    """The size QA saw the planner start from the records at (3 orgs x 100,000 code files and records, written in bulk and not analysed): both statements still
+    seek, the pending check on the org's code files and the page fill on its 20 ids. One world, built in batches and removed with batched plain DELETEs."""
+    import uuid as _uuid
+
+    from neo4j import AsyncGraphDatabase
+
+    from app.services.graph_db.neo4j.neo4j_provider import (
+        cypher_scope_fill,
+        cypher_scope_pending,
+    )
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    g, _ = store
+    orgs, fresh = [_uuid.uuid4().hex[:24] for _ in range(3)], _uuid.uuid4().hex[:24]
+    page = [f"{fresh}-{i}" for i in range(20)]
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    try:
+        for org in orgs:
+            await g.client.execute_query(
+                "CALL { UNWIND range(1, 100000) AS i CREATE (:Record {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c', recordType: 'CODE_FILE'}) "
+                "CREATE (:Codefiles {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c'}) } IN TRANSACTIONS OF 25000 ROWS", {"o": org})
+        await g.client.execute_query(
+            "UNWIND $page AS id CREATE (:Record {id: id, orgId: $o, connectorId: 'c'}) CREATE (:Codefiles {id: id, orgId: $o})", {"page": page, "o": fresh})
+        async with driver.session() as session:
+            pending = await session.run("PROFILE " + cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True), {"org": orgs[0]})
+            [r async for r in pending]
+            pending_plan = (await pending.consume()).profile
+            fill = await session.run("PROFILE " + cypher_scope_fill("Codefiles", "Record"), {"ids": page})
+            fill_rows = [r async for r in fill]
+            fill_plan = (await fill.consume()).profile
+    finally:
+        await driver.close()
+        for label in ("Record", "Codefiles"):
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DELETE c }} IN TRANSACTIONS OF 50000 ROWS", {"orgs": [*orgs, fresh]})
+    pending_ops, fill_ops = _operators_with_details(pending_plan), _operators_with_details(fill_plan)
+    assert any("NodeIndexSeek" in o and "Codefiles(orgId, id)" in d for o, d in pending_ops), pending_ops
+    assert not any(o.startswith("NodeIndexScan") or o.startswith("NodeByLabelScan") for o, _ in pending_ops), pending_ops
+    assert fill_rows[0]["updated"] == 20
+    assert any("UniqueIndexSeek" in o and "Codefiles(id)" in d for o, d in fill_ops), fill_ops
+    assert not any(o.startswith("NodeIndexScan") or o.startswith("NodeByLabelScan") for o, _ in fill_ops), fill_ops
+    assert _db_hits(fill_plan) < 1000, _db_hits(fill_plan)
+    assert _db_hits(pending_plan) < 3 * 100000 + 2000, _db_hits(pending_plan)          # the org's own 100,000 files once, never records times files
