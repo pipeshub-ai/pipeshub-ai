@@ -146,8 +146,10 @@ if TYPE_CHECKING:
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
@@ -155,6 +157,14 @@ if TYPE_CHECKING:
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
+
+
+def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, **options: object) -> "GraphSkillStore":
+    """The agent skill store a request or the builtin seeder opens. OSS: the graph store, whose builtins
+    are builtin-sourced skills and whose other skills are their creator's."""
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+
+    return GraphSkillStore(graph_provider, org_id, user_id, **options)
 
 
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
