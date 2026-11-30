@@ -24789,7 +24789,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def ensure_record_group_walk_index(self) -> None:
         await self.client.execute_query(
             f"CREATE INDEX {self._RECORD_GROUP_WALK_INDEX} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)")
-        await self.client.execute_query("CALL db.awaitIndexes(600)")
+        await self.client.execute_query("CALL db.awaitIndex($name, 600)", parameters={"name": self._RECORD_GROUP_WALK_INDEX})
 
     async def drop_record_group_walk_index(self) -> None:
         await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")

@@ -4468,6 +4468,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    _RECORD_GROUP_WALK_FIELDS = ["orgId", "recordGroupId", "_key"]
+
+    async def ensure_record_group_walk_index(self) -> None:
+        """For the one-time repository browse migration's walk: a keyset page of one record group's records, in key order, is a seek of it
+        (the standing index of the collection ends in the status, so it orders nothing by key)."""
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, self._RECORD_GROUP_WALK_FIELDS, name="records_org_group_key")
+
+    async def drop_record_group_walk_index(self) -> None:
+        for index in await self.http_client.get_indexes(CollectionNames.RECORDS.value):
+            if index.get("fields") == self._RECORD_GROUP_WALK_FIELDS and index.get("name") == "records_org_group_key":
+                await self.http_client.drop_index(index["id"])
+
     async def update_node(
         self,
         key: str,

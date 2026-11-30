@@ -15,6 +15,7 @@ flagged last, and a failure leaves the flag unset so the next start runs it agai
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,7 @@ from app.services.graph_db.page_budget import (
     rows_per_page,
 )
 from app.services.permissions.structure_generation import note_org_structure_change
+from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -250,8 +252,8 @@ async def run_local_repo_browse_migration(
         # A run that stops anywhere finds it again (it is built only where absent) and the next start builds nothing twice.
         await graph_provider.ensure_record_group_walk_index()
     except Exception as e:
-        logger.error(f"Local repository browse migration could not build its index: {e}", exc_info=True)
-        return {"success": False, "error": str(e), **totals}
+        error_class.log_failure(logger, "migration.local_repo_browse.failed", e, include_error_text=False, op="build_walk_index")
+        return {"success": False, "error": type(e).__name__, **totals}
 
     async def work(org_id: str) -> None:
         for key, value in (await migrate_org(graph_provider, org_id, logger, page_size=page_size, publish=publish_membership)).items():
@@ -260,8 +262,8 @@ async def run_local_repo_browse_migration(
     try:
         failed = await for_each_org(graph_provider, "local_repo_browse", work, logger, raise_on_error=True)
     except Exception as e:
-        logger.error(f"Local repository browse migration failed: {e}", exc_info=True)
-        return {"success": False, "error": str(e), **totals}
+        error_class.log_failure(logger, "migration.local_repo_browse.failed", e, include_error_text=False, op="walk")
+        return {"success": False, "error": type(e).__name__, **totals}
     if failed:
         return {"success": False, "error": f"failed for {len(failed)} org(s)", **totals}
     if not await note_org_structure_change(graph_provider, None, logger):
@@ -269,9 +271,11 @@ async def run_local_repo_browse_migration(
     try:
         await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, **totals, "timestamp": get_epoch_timestamp_in_ms()})
     except Exception as e:
-        logger.warning(f"Failed to set the local repository browse flag: {e}; it will re-run (harmlessly)")
+        error_class.log_failure(logger, "migration.local_repo_browse.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                op="set_flag")      # it will re-run (harmlessly)
     try:
         await graph_provider.drop_record_group_walk_index()
     except Exception as e:
-        logger.warning(f"Could not drop the local repository browse migration's index: {e}; a later start drops it")
+        error_class.log_failure(logger, "migration.local_repo_browse.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                op="drop_walk_index")      # a later start drops it
     return {"success": True, **totals}

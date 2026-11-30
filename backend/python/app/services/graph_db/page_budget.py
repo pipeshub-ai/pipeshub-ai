@@ -87,6 +87,7 @@ def _cgroup_in_use(limit_file: Path) -> int:
 def process_memory_budget(*, meminfo: str = "/proc/meminfo", cgroup_limits: tuple[str, ...] = _CGROUP_LIMITS) -> int:
     """A share of the memory this process can still use, in bytes (its cgroup's limit less what the group holds that cannot be dropped); 0 when it cannot be read."""
     available = 0
+    exhausted = False
     try:
         for line in Path(meminfo).read_text().splitlines():
             if line.startswith("MemAvailable:"):
@@ -101,8 +102,10 @@ def process_memory_budget(*, meminfo: str = "/proc/meminfo", cgroup_limits: tupl
             continue
         if limit > 0:
             limit = max(0, limit - _cgroup_in_use(Path(path)))
+            exhausted = exhausted or limit == 0
             available = min(available, limit) if available else limit
-    return available // _PROCESS_SHARE
+    # A group with nothing left to give is a readable budget of nothing, not an unreadable one: the smallest page, not the caller's default.
+    return max(1, available // _PROCESS_SHARE) if exhausted else available // _PROCESS_SHARE
 
 
 def rows_per_page(budget_bytes: int, row_bytes: int, *, fallback: int) -> int:

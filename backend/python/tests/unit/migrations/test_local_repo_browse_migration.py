@@ -319,3 +319,12 @@ async def test_a_crash_between_the_flag_and_the_drop_is_cleaned_up_by_the_next_s
     assert await run_local_repo_browse_migration(provider, config, LOGGER) == {"success": True, "skipped": True}
     provider.drop_record_group_walk_index.assert_awaited_once()
     provider.ensure_record_group_walk_index.assert_not_awaited()
+
+
+async def test_a_failure_is_logged_without_the_drivers_text(world) -> None:
+    provider, config, _ran = world
+    provider.ensure_record_group_walk_index = AsyncMock(side_effect=RuntimeError("password=hunter2 at bolt://db"))
+    logger = MagicMock()
+    out = await run_local_repo_browse_migration(provider, config, logger)
+    assert out["success"] is False and "hunter2" not in str(out)
+    assert "hunter2" not in str(logger.method_calls)

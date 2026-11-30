@@ -131,6 +131,9 @@ def test_the_neo4j_walk_index_of_a_record_group_is_built_for_the_walk_and_not_wi
     statements = [c.args[0] for c in p.client.execute_query.await_args_list]
     assert "CREATE INDEX record_org_group_id IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)" in statements
     assert "DROP INDEX record_org_group_id IF EXISTS" in statements
+    # the wait is for this index, not for every index of the database (an unrelated failed one would fail the migration)
+    waits = [c for c in p.client.execute_query.await_args_list if "awaitIndex" in c.args[0]]
+    assert [(c.args[0], c.kwargs["parameters"]) for c in waits] == [("CALL db.awaitIndex($name, 600)", {"name": "record_org_group_id"})]
 
 
 def test_a_cgroup_that_is_nearly_full_leaves_a_share_of_what_is_left_not_of_its_limit(tmp_path) -> None:
@@ -143,3 +146,34 @@ def test_a_cgroup_that_is_nearly_full_leaves_a_share_of_what_is_left_not_of_its_
     # file cache the group can drop is not in use
     (tmp_path / "memory.stat").write_text(f"anon 1\ninactive_file {1 << 30}\n")
     assert process_memory_budget(meminfo=str(meminfo), cgroup_limits=(str(limit),)) == ((64 << 20) + (1 << 30)) // 64
+
+
+def test_a_cgroup_with_nothing_left_is_the_smallest_page_not_the_default_one(tmp_path) -> None:
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemAvailable: {8 << 20} kB\n")
+    limit = tmp_path / "memory.max"
+    limit.write_text(str(2 << 30))
+    (tmp_path / "memory.current").write_text(str(2 << 30))      # everything in use
+    budget = process_memory_budget(meminfo=str(meminfo), cgroup_limits=(str(limit),))
+    assert budget == 1
+    assert rows_per_page(budget, 1000, fallback=5000) == 1      # not the fallback an unreadable budget gets
+    assert process_memory_budget(meminfo=str(tmp_path / "none"), cgroup_limits=()) == 0
+
+
+def test_the_arango_walk_index_is_the_groups_records_in_key_order_and_is_dropped_by_name() -> None:
+    import asyncio
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+    p = ArangoHTTPProvider(logging.getLogger("t"), MagicMock())
+    p.http_client = AsyncMock()
+    p.http_client.get_indexes.return_value = [
+        {"id": "records/1", "name": "other", "fields": ["orgId", "recordGroupId", "indexingStatus"]},
+        {"id": "records/2", "name": "records_org_group_key", "fields": ["orgId", "recordGroupId", "_key"]},
+    ]
+    asyncio.run(p.ensure_record_group_walk_index())
+    asyncio.run(p.drop_record_group_walk_index())
+    p.http_client.ensure_persistent_index.assert_awaited_once_with("records", ["orgId", "recordGroupId", "_key"], name="records_org_group_key")
+    p.http_client.drop_index.assert_awaited_once_with("records/2")
