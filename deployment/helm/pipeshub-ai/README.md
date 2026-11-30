@@ -384,7 +384,10 @@ there.
 ```bash
 NS=pipeshub REL=pipeshub-ai
 FLAGS=(-f my-values.yaml)   # the -f files and --set values you install with
-running="$(kubectl -n "$NS" get statefulset "$REL-qdrant" \
+# A run stopped after helm upgrade but before its rollout finished has the next template applied already: wait for
+# it, so the release read below is the one the pods run, not one they have yet to reach.
+running="$(kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h >&2 &&
+  kubectl -n "$NS" get statefulset "$REL-qdrant" \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="qdrant")].image}')"
 from="$(printf '%s' "$running" | sed -n 's/.*:v\{0,1\}1\.\([0-9]*\)\..*/\1/p')"
 echo "running $running (minor ${from:?not a Qdrant 1.x tag})"
@@ -394,10 +397,25 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
             v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b \
             v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277; do
   minor="${step#v1.}"; minor="${minor%%.*}"
-  [ "$minor" -gt "$from" ] || continue
+  # From the minor already running: that release is applied again first, so every pod runs this chart's guard and
+  # readiness probe before any newer release is submitted.
+  [ "$minor" -ge "$from" ] || continue
   helm upgrade "$REL" deployment/helm/pipeshub-ai -n "$NS" "${FLAGS[@]}" \
     --set qdrant.image.tag="${step%@*}" --set qdrant.image.digest="${step#*@}" || break
   kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h || break
+  if [ "$minor" -eq 16 ]; then
+    # 1.17 opens only storage 1.16 has moved off RocksDB: every pod's volume must record that move before 1.17 is
+    # submitted, or one replica could reach 1.17 while another is refused.
+    release="${step#v}"; release="${release%%-*}"
+    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')"
+    undrained=""
+    for i in $(seq 0 $(( replicas - 1 ))); do
+      kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
+        '[ "$(head -n 1 /qdrant/storage/.pipeshub-qdrant-drained 2>/dev/null)" = "$1" ]' _ "$release" \
+        || undrained="$undrained $REL-qdrant-$i"
+    done
+    [ -z "$undrained" ] || { echo "not yet moved off RocksDB:$undrained; wait for those pods to become ready, then run this again" >&2; break; }
+  fi
 done
 ```
 
@@ -425,7 +443,33 @@ Two checks keep a release from skipping a step:
   `--record-opened`, ready while `/readyz` answers 200) records in `/qdrant/storage/.pipeshub-qdrant-opened` the
   release that finished opening it. The probe writes the record before it reports the pod ready, so once
   `kubectl rollout status` returns, the release is recorded and the next step may start (except in recovery mode,
-  below, which reports ready and records nothing). The guard refuses an image older than the started release (an older patch
+  below, which reports ready and records nothing). Qdrant 1.16.3 answers `/readyz` before it has moved the storage
+  off RocksDB, which 1.17.1 needs finished, so on 1.16 the probe also waits until no segment holds RocksDB data (an
+  `.sst` file or a non-empty RocksDB log): the pod stays not ready, and the loop's `rollout status` waits, until then.
+  The probe scans only until it has recorded that, so a pod that is ready stays ready without scanning again. The record alone is not trusted for that move: when a
+  later release is to start on a volume at 1.16, the init container scans the volume itself and refuses while
+  RocksDB data remains, so a record written by an earlier chart's probe, or a loop rerun that finds the StatefulSet
+  already on 1.16 and goes straight to 1.17.1, cannot start 1.17 on storage 1.16 has not finished. Readiness on 1.16 requires a third record,
+  `/qdrant/storage/.pipeshub-qdrant-drained`, which only a successful scan by this chart's guard writes: an opened
+  record an older chart's probe wrote, without scanning, is not taken as proof of the move. The probe never scans
+  inline: it starts the scan beside itself and answers not ready until the scan has recorded the drain, so a volume that
+  takes longer to scan than `qdrant.readinessProbe.timeoutSeconds` still becomes ready once the scan ends. The loop above
+  checks that record on every pod before it submits 1.17.1. If a 1.17.1 start is refused anyway (a pod in
+  `Init:CrashLoopBackOff` whose guard log names RocksDB, for example after an upgrade outside the loop), go back to
+  1.16.3. The StatefulSet then names 1.17.1, so the chart's upgrade check would refuse the step back: turn it off for
+  that one upgrade, then run the loop again:
+
+  ```bash
+  helm upgrade "$REL" deployment/helm/pipeshub-ai -n "$NS" "${FLAGS[@]}" \
+    --set qdrant.image.tag=v1.16.3-unprivileged \
+    --set qdrant.image.digest=sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92 \
+    --set qdrant.storageGuard.checkRunningImage=false
+  ```
+
+  A pod whose volume Qdrant 1.17.1 has already opened is never taken back: its guard refuses 1.16.3 on a volume that
+  records a newer release, and the loop's drain check keeps any pod from reaching 1.17.1 while another still needs 1.16.
+
+  The guard refuses an image older than the started release (an older patch
   included), more than one minor newer, or one minor newer than a release that started and never became ready
   (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
   `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,

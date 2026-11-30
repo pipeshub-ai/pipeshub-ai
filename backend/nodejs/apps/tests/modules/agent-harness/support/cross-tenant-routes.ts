@@ -331,6 +331,8 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`GET ${INTERNAL}/control-plane/orgs/:orgId/live`]: { guard: 'deployment' },
   // C9.04: the internal-only services' metrics; names no org, and no series it answers carries one (R11-MX-9).
   [`GET ${INTERNAL}/metrics`]: { guard: 'deployment' },
+  // ENGINE-SETUP: the operator's engine-readiness CLI; the deployment's worker credential answers about any org.
+  [`GET ${INTERNAL}/engine-readiness`]: { guard: 'deployment' },
   // ADR-OPS-01 D4.3: the egress proxy's stops; names no org beyond null (every org).
   // CPD-7's dual write: the query service's capabilities:sync token, its org in the token.
   [`POST ${CAPABILITY_SYNC_PATH}/`]: { guard: 'service' },
