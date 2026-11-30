@@ -412,12 +412,25 @@ echo "== install variants: deploy type and graph database choices =="
 SMOKE="$SCRIPT_DIR/published_hub_smoke.sh"
 if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else fail "published_hub_smoke.sh parses"; fi
 
-# The smoke stands in for the root install.sh, which downloads each ./seccomp/ file the compose file names; a smoke that did not copy
-# them failed every run with "opening seccomp profile ... no such file".
-if grep -q "grep -oE 'seccomp=" "$SMOKE" && grep -q 'cp "\$COMPOSE_DIR/\$sidecar"' "$SMOKE"; then pass "published_hub_smoke.sh copies the files the compose file names beside it"; else fail "published_hub_smoke.sh copies the files the compose file names beside it"; fi
-missing=0
-while IFS= read -r f; do [[ -f "$COMPOSE_DIR/$f" ]] || missing=1; done < <(grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_DIR/docker-compose.yml" | sed 's|^seccomp=\./||' | sort -u)
-if [[ "$missing" == 0 ]]; then pass "every seccomp file the compose file names is in the repository"; else fail "every seccomp file the compose file names is in the repository"; fi
+# The smoke stands in for the root install.sh, which downloads every file beside docker-compose.yml that Compose reads (a seccomp profile, a
+# bind-mounted wrapper); a smoke that did not copy them failed every run with "opening seccomp profile ... no such file". Run the smoke's own
+# copy step against a temporary directory with the real compose file, and assert each file the compose file names is there.
+SIDECAR_FN="$(sed -n '/^copy_compose_sidecars() {/,/^}/p' "$SMOKE")"
+SIDECAR_WORK="$(mktemp -d)"
+SIDECAR_WANT="$({ grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_DIR/docker-compose.yml" | sed 's|^seccomp=\./||'
+                 grep -oE '^[[:space:]]*-[[:space:]]+\./[A-Za-z0-9_./-]+:' "$COMPOSE_DIR/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'; } | sort -u)"
+if [[ -n "$SIDECAR_FN" ]] && [[ -n "$SIDECAR_WANT" ]] && bash -c "$SIDECAR_FN; copy_compose_sidecars '$COMPOSE_DIR' '$COMPOSE_DIR/docker-compose.yml' '$SIDECAR_WORK'" 2>/dev/null; then
+  missing=""
+  while IFS= read -r f; do [[ -e "$SIDECAR_WORK/$f" ]] || missing="$missing $f"; done <<< "$SIDECAR_WANT"
+  if [[ -z "$missing" ]]; then pass "the first-run smoke copies every file docker-compose.yml names beside it ($(echo "$SIDECAR_WANT" | wc -l) files)"; else fail "the first-run smoke copies every file docker-compose.yml names beside it (missing:$missing)"; fi
+else
+  fail "the first-run smoke copies every file docker-compose.yml names beside it (the copy step is missing or failed)"
+fi
+# a file the compose file names that is not beside it stops the smoke with a clear message
+SIDECAR_BAD="$(mktemp)"; printf 'services:\n  x:\n    security_opt:\n      - seccomp=./seccomp/does-not-exist.json\n' > "$SIDECAR_BAD"
+out="$(bash -c "$SIDECAR_FN; copy_compose_sidecars '$COMPOSE_DIR' '$SIDECAR_BAD' '$SIDECAR_WORK'" 2>&1)"
+check "the smoke refuses a compose file that names a file that is not beside it" "$out" "which is not beside it"
+rm -rf "$SIDECAR_WORK" "$SIDECAR_BAD"
 
 out="$(PIPESHUB_DEPLOY_TYPE=medium bash "$SMOKE" 2>&1)"
 check "first-run smoke rejects an unknown deploy type" "$out" "must be slim, full or eval"

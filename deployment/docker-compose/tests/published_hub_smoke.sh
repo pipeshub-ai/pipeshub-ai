@@ -42,6 +42,22 @@ EXPECTED_IMAGE_PREFIX="pipeshubai/pipeshub-ai"
 
 die() { echo "${LOG_PREFIX}: $*" >&2; exit 1; }
 
+# Files beside docker-compose.yml that Compose reads when it creates a container: a security_opt file (Qdrant's seccomp profile) and the
+# relative source of a bind mount (`- ./dir/file:/target`). The root install.sh downloads them from the ref it installs, so this run, which stands
+# in for it, copies every one the compose file names (a superset of what install.sh downloads, so the two cannot drift apart into a failing smoke).
+# Usage: copy_compose_sidecars SOURCE_DIR COMPOSE_FILE DEST_DIR
+copy_compose_sidecars() {
+  local src="$1" compose="$2" dest="$3" rel
+  while IFS= read -r rel; do
+    [[ -n "$rel" ]] || continue
+    [[ -e "$src/$rel" ]] || { echo "${LOG_PREFIX:-smoke}: docker-compose.yml names $rel, which is not beside it" >&2; return 1; }
+    mkdir -p "$dest/$(dirname "$rel")" && cp -R "$src/$rel" "$dest/$rel" || return 1
+  done < <({ grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$compose" | sed 's|^seccomp=\./||'
+             grep -oE '^[[:space:]]*-[[:space:]]+\./[A-Za-z0-9_./-]+:' "$compose" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'
+           } | sort -u)
+}
+
+
 if [[ ! -f "$INNER_INSTALLER" || ! -f "$COMPOSE_FILE_SRC" ]]; then
   die "missing installer or docker-compose.yml"
 fi
@@ -154,14 +170,7 @@ trap cleanup EXIT
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
 chmod +x "$WORK/install.sh"
-# Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile): the root
-# install.sh downloads the ones the compose file names, so this run, which stands in for it, copies them too.
-while IFS= read -r sidecar; do
-  [[ -n "$sidecar" ]] || continue
-  [[ -f "$COMPOSE_DIR/$sidecar" ]] || die "docker-compose.yml names $sidecar, which is not beside it"
-  mkdir -p "$WORK/$(dirname "$sidecar")"
-  cp "$COMPOSE_DIR/$sidecar" "$WORK/$sidecar"
-done < <(grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_FILE_SRC" | sed 's|^seccomp=\./||' | sort -u)
+copy_compose_sidecars "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
 echo "${LOG_PREFIX}: workdir=${WORK}"
