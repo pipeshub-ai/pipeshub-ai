@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import logging
 import random
 import re
 from collections import defaultdict
@@ -18,7 +19,6 @@ from typing import (
 )
 from urllib.parse import quote
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx  # type: ignore
 from fastapi import HTTPException
@@ -200,8 +200,13 @@ from app.sources.external.common.atlassian import (
 )
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
-from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
+from app.utils.time_conversion import (
+    datetime_to_epoch_ms,
+    get_epoch_timestamp_in_ms,
+    resolve_zone,
+)
 
 # API URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -770,15 +775,16 @@ class JiraConnector(BaseConnector):
 
         tz_name = data.get("timeZone")
         if tz_name:
-            try:
-                self._jql_timezone = ZoneInfo(tz_name)
+            zone = resolve_zone(tz_name)
+            if zone is not None:
+                self._jql_timezone = zone
                 self._jql_timezone_known = True
-            except (ZoneInfoNotFoundError, OSError) as e:
-                self.logger.warning(
-                    "Jira account timezone %r unavailable (%s); JQL datetimes fall back to UTC, "
-                    "which can skew date filters and incremental windows by the account's UTC "
-                    "offset. Ensure 'tzdata' is installed where the OS lacks a tz database.",
-                    tz_name, e,
+            else:
+                # Unknown zone: JQL datetimes fall back to UTC and are widened, since a cut can be off by the
+                # account's UTC offset. A slim image without the tz database is the usual cause: install 'tzdata'.
+                log_event(
+                    self.logger, "jira.account_time_zone_unavailable", level=logging.WARNING,
+                    value_type=type(tz_name).__name__,
                 )
 
     def _jql_datetime(self, epoch_ms: int, *, upper_bound: bool = False) -> str:

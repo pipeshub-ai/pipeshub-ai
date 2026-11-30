@@ -43,7 +43,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     before(async () => {
       process.env.DOC_STORE = 'postgres';
       process.env.MIGRATE_TEST_HOOKS = '1';
-      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true });
+      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 });
       process.env.MIGRATE_FENCE_TEST_MS = '200';
       stack = await startPgStack(bin, 'migrate_cli', { importer: true });
       mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp');
@@ -58,7 +58,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         MIGRATE_BATCH_SIZE: '2',
         // the cutover waits as long as the client could hold a write (2 minutes with the usual options); the tests shorten it
         MIGRATE_TEST_HOOKS: '1',
-        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true }),
+        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 }),
         MIGRATE_PG_FREE_BYTES: String(10 ** 12),
       };
     });
