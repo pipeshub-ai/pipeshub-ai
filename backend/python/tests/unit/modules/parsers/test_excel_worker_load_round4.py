@@ -13,6 +13,7 @@ from app.modules.parsers.excel import excel_parser as module
 from app.modules.parsers.excel import workbook_model
 from app.services.parsing.interface import ParseError
 from app.utils import user_errors
+from app.utils.cooperative_yield import CooperativeYield
 from app.utils.indexing_helpers import generate_simple_row_text
 from tests.support.excel_workbooks import MAIN_NS, load, workbook_zip
 from tests.support.table_model import count_hashed_bytes, keyed_answer
@@ -111,6 +112,9 @@ def test_llm_row_texts_are_charged_as_each_batch_arrives(monkeypatch) -> None:
     parser.get_rows_text = get_rows_text
     monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", "5000")
     parser._output.left = 10_000_000  # one batch of 50 x 100 KB x 2 is 10 MB
+    # The loop that spawns the batches yields to the event loop when its wall-clock budget is spent: on a loaded host that happens mid-spawn and lets
+    # batches finish (and be counted) before the refusal, whatever the code does. A clock that never advances makes the spawn one uninterrupted run.
+    parser._pacer = CooperativeYield(clock=lambda: 0.0)
     with pytest.raises(ParseError) as raised:
         asyncio.run(parser.get_blocks_from_workbook(MagicMock()))
     assert raised.value.message == user_errors.EXCEL_TOO_LARGE
