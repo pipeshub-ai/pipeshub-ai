@@ -40,10 +40,17 @@ def _record() -> Record:
     )
 
 
+def _pushed_rev(content_rev: str) -> str:
+    """A push's ``externalRevisionId``: tag, digest, then the content revision it names."""
+    return f"pb1:{'a' * 64}:{content_rev}"
+
+
 def _sink(status: str = "NOT_STARTED", graph: Any = None) -> Any:  # noqa: ANN401
     graph = graph or AsyncMock()
     if isinstance(graph, AsyncMock):
-        graph.get_document = AsyncMock(return_value={"id": "rec-1", "indexingStatus": status, "contentRev": "0123456789abcdef"})
+        graph.get_document = AsyncMock(return_value={
+            "id": "rec-1", "indexingStatus": status, "contentRev": "0123456789abcdef", "externalRevisionId": _pushed_rev("0123456789abcdef"),
+        })
     graph.batch_update_nodes = AsyncMock(return_value=True)
     vectors = AsyncMock()
     vectors.apply = AsyncMock(return_value=True)
@@ -183,3 +190,124 @@ async def test_end_to_end_a_ticket_is_projected_by_index_and_a_second_index_writ
         graph.reads.clear()
         await orch.index(ctx())
         assert len(graph.writes) == 1 and graph.write_calls == 1
+
+
+# --- values a push handed to the run (8c) ---------------------------------------------------------------
+
+def _pushed_values() -> Any:  # noqa: ANN401
+    from app.models.record_metadata import (
+        MetadataProvenance,
+        MetadataValue,
+        RecordMetadata,
+    )
+
+    return RecordMetadata(
+        schema_id="s1",
+        values={"status": MetadataValue(value="open", provenance=MetadataProvenance.PROVIDED, source="push")},
+    )
+
+
+async def test_values_of_an_older_revision_are_not_projected_onto_the_newer_record(projected: AsyncMock) -> None:
+    """The run downloaded revision ``OLD`` and the record names ``0123..`` by the time the sink reads it."""
+    values = _pushed_values()
+    older = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "fedcba9876543210"}
+    await _sink().index(TransformContext(record=_record(), settings=older))
+    assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED
+
+    projected.reset_mock()
+    same = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef"}
+    await _sink().index(TransformContext(record=_record(), settings=same))
+    assert projected.await_args.kwargs["provided"] is values
+
+
+async def test_values_are_not_projected_once_a_later_push_names_another_revision(projected: AsyncMock) -> None:
+    """A push moves ``externalRevisionId`` and leaves ``contentRev`` as this run wrote it: the later push is seen there."""
+    values = _pushed_values()
+    run = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef"}
+    for named in (_pushed_rev("fedcba9876543210"), None, "not-a-push-revision"):
+        orch = _sink()
+        orch.graph_provider.get_document = AsyncMock(return_value={
+            "id": "rec-1", "indexingStatus": "NOT_STARTED", "contentRev": "0123456789abcdef", "externalRevisionId": named,
+        })
+        projected.reset_mock()
+        await orch.index(TransformContext(record=_record(), settings=dict(run)))
+        assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED, named
+
+
+async def test_the_projection_write_is_fenced_on_the_push_the_values_were_accepted_under(projected: AsyncMock) -> None:
+    """The sink's read of the record is early in the run, so the id goes into the write's own condition too."""
+    values = _pushed_values()
+    accepted = _pushed_rev("0123456789abcdef")
+    run = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef",
+           projection_module.PUSHED_REVISION_ID: accepted}
+    await _sink().index(TransformContext(record=_record(), settings=dict(run)))
+    assert projected.await_args.kwargs["provided"] is values and projected.await_args.kwargs["revision_id"] == accepted
+
+    # the same bytes pushed again under a new digest before the sink's read: not the push the values came from
+    orch = _sink()
+    orch.graph_provider.get_document = AsyncMock(return_value={
+        "id": "rec-1", "indexingStatus": "NOT_STARTED", "contentRev": "0123456789abcdef",
+        "externalRevisionId": f"pb1:{'b' * 64}:0123456789abcdef",
+    })
+    projected.reset_mock()
+    await orch.index(TransformContext(record=_record(), settings=dict(run)))
+    assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED
+    assert projected.await_args.kwargs["revision_id"] is None
+
+    projected.reset_mock()   # a run that is not bound to a push has nothing to fence
+    await _sink().index(TransformContext(record=_record(), settings={projection_module.PROVIDED_PROPERTIES: values}))
+    assert projected.await_args.kwargs["revision_id"] is None
+
+
+async def test_pushed_values_reach_projection_and_none_pushed_is_none(projected: AsyncMock) -> None:
+    from app.models.record_metadata import RecordMetadata
+
+    values = _pushed_values()
+    await _sink().index(TransformContext(record=_record(), settings={projection_module.PROVIDED_PROPERTIES: values}))
+    provided = projected.await_args.kwargs["provided"]
+    assert isinstance(provided, RecordMetadata) and provided is values
+
+    projected.reset_mock()
+    await _sink().index(TransformContext(record=_record(), settings={projection_module.PROVIDED_PROPERTIES: None}))
+    assert projected.await_args.kwargs["provided"] is None
+
+
+async def test_pushed_values_are_what_the_artifact_set_stores(projected: AsyncMock) -> None:
+    values = _pushed_values()
+    orch = _sink()
+    with patch.object(sink_module, "artifact_settings", AsyncMock(return_value=ArtifactSettings(COW, "g"))):
+        await orch._write_artifacts(
+            TransformContext(record=_record(), settings={
+                projection_module.PROVIDED_PROPERTIES: values,
+                sink_module.STORED_WRITE: sink_module.StoredWrite(COW, "g", "g:run-1"),
+            }),
+            {"contentRev": "0123456789abcdef"},
+        )
+
+    assert orch.artifact_writer.write_revision.await_args.kwargs["properties"] is values
+
+
+async def test_an_empty_or_unset_pushed_value_set_stores_no_properties(projected: AsyncMock) -> None:
+    orch = _sink()
+    for settings in ({}, {projection_module.PROVIDED_PROPERTIES: None}):
+        orch.artifact_writer.write_revision.reset_mock()
+        with patch.object(sink_module, "artifact_settings", AsyncMock(return_value=ArtifactSettings(COW, "g"))):
+            await orch._write_artifacts(
+                TransformContext(record=_record(), settings={
+                    **settings, sink_module.STORED_WRITE: sink_module.StoredWrite(COW, "g", "g:run-1"),
+                }),
+                {"contentRev": "0123456789abcdef"},
+            )
+        assert orch.artifact_writer.write_revision.await_args.kwargs["properties"] is None
+
+
+async def test_a_superseded_run_projects_nothing(projected: AsyncMock) -> None:
+    """The stored write lost its compare-and-set: this run is not the newest, whatever values it holds."""
+    with patch.object(sink_module, "record_property_projection") as counted:
+        await _sink().index(TransformContext(
+            record=_record(),
+            settings={projection_module.PROVIDED_PROPERTIES: _pushed_values(), sink_module.RUN_SUPERSEDED: True},
+        ))
+
+    projected.assert_not_awaited()
+    counted.assert_called_once_with("superseded_run")

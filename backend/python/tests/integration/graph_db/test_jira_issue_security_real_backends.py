@@ -1,6 +1,6 @@
 """Jira issue security levels against a real Neo4j and ArangoDB.
 
-Requires the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml.
+Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml.
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 
 Jira shows an issue to a user who can browse its project and, when the issue has a

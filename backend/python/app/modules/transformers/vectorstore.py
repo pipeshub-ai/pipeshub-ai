@@ -35,6 +35,7 @@ from langchain_core.documents import Document
 
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
 from app.core.org_context import (
     MissingOrgContext,
     current_or_system,
@@ -98,7 +99,6 @@ from app.modules.transformers.code_units import (
 )
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
@@ -139,14 +139,15 @@ from app.services.vector_db.precision_guard import (
     PrecisionGuard,
     run_despite_cancellation,
 )
+from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import RecordContext
 from app.utils.aimodels import (
+    AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
+    _ambient_cloud_credentials_allowed,
     embedding_config_hash,
-    get_default_embedding_model,
-    get_embedding_model,
     is_local_cpu_embedding_provider,
 )
 from app.utils.embedding_gate import GateFailFast
@@ -156,10 +157,17 @@ from app.utils.embedding_retry import (
     signal_backpressure_if_rate_limited,
 )
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import innermost_type
+from app.utils.error_class import innermost_type, log_failure
 from app.utils.image_utils import normalize_image_to_base64
 from app.utils.indexing_timing import note, stage
-from app.utils.llm import load_ai_models
+from app.utils.llm import (
+    LLMUnavailableError,
+    ModelNotAllowedError,
+    build_embeddings,
+    build_multimodal_embeddings,
+    load_ai_models,
+    require_embeddings_placement,
+)
 from app.utils.openai_hosts import is_openai_api_url
 from app.utils.precision_witness import get_precision_witness
 
@@ -305,11 +313,52 @@ _DEFAULT_SENTENCE_EMBED_MIN_WORDS = 100
 #   A (default) sentence points plus the block, one point per table row.
 #   B           one point per text block, no sentence points.
 #   C           B, and ``EMBED_TABLE_ROWS_PER_POINT`` table rows per point.
+#   W           A, with at most ``EMBED_SENTENCE_POINTS_PER_BLOCK`` sentence
+#               points a block: the sentences of a block with more are packed
+#               into that many windows.
 _POINT_POLICY_ENV = "EMBED_POINT_POLICY"
 _ROW_GROUP_META = "_rowGroup"
+# Policies that cut a block to the model's window instead of splitting it into sentences.
+_BLOCK_POLICIES = ("B", "C")
 def _point_policy() -> str:
     p = os.getenv(_POINT_POLICY_ENV, "A").strip().upper()
-    return p if p in ("A", "B", "C") else "A"
+    return p if p in ("A", "B", "C", "W") else "A"
+
+
+_DEFAULT_SENTENCE_POINTS_PER_BLOCK = 32
+
+
+def _sentence_points_per_block() -> int:
+    return _env_positive_int("EMBED_SENTENCE_POINTS_PER_BLOCK", _DEFAULT_SENTENCE_POINTS_PER_BLOCK)
+
+
+def _sentence_windows(sentences: list[str], max_points: int) -> list[str]:
+    """Policy W: a long block's *sentences* as at most *max_points* points. A block with no more sentences
+    than that keeps a point per sentence, as under A; a longer one has its consecutive sentences packed
+    into that many windows of about equal length.
+
+    On staging, 85% of A's points are sentence points, median 33 characters, from blocks with a median of
+    62 of them (lists, logs and forms flattened to text split into fragments). Packing every block's
+    sentences into windows of 300 characters cut points 2.7x but dropped long-block sentence hit@1 from
+    0.91 to 0.75: a window dilutes the sentence a query matches. A budget leaves the blocks with few
+    sentences exactly as A, and packs hardest where the fragments are most numerous and shortest.
+    """
+    if len(sentences) <= max_points:
+        return sentences
+    parts = [s.strip() for s in sentences]
+    total = sum(len(p) + 1 for p in parts)
+    # A sentence goes to the window its first character falls in, of max_points equal spans of the text,
+    # so windows come out about equal, never more than max_points, and no sentence is split.
+    windows: list[list[str]] = []
+    slot, at = -1, 0
+    for part in parts:
+        here = at * max_points // total
+        if here != slot:
+            windows.append([])
+            slot = here
+        windows[-1].append(part)
+        at += len(part) + 1
+    return [" ".join(w) for w in windows]
 
 
 @dataclass(frozen=True)
@@ -396,7 +445,7 @@ async def _model_window(embeddings: object) -> _Window | None:
     cl100k; set that variable for a hosted model with a smaller window.
     """
     ask = getattr(embeddings, "max_input_tokens", None)
-    if _point_policy() == "A" or not inspect.iscoroutinefunction(ask):
+    if _point_policy() not in _BLOCK_POLICIES or not inspect.iscoroutinefunction(ask):
         return None
     limit = await ask()
     if not isinstance(limit, int) or limit <= 0:
@@ -920,7 +969,8 @@ def _build_text_documents(
     """Sentence-split each text block into embeddable Documents.
 
     Under policies B and C a block over the model's window is cut into as few
-    windows as fit, all carrying the block's id and index.
+    windows as fit, all carrying the block's id and index. Policy W packs the
+    sentences of a block that has many into windows (``_sentence_windows``).
 
     CPU-bound (regex/rule-based sentence segmentation); callers should run
     this via ``asyncio.to_thread`` to keep the event loop responsive.
@@ -930,7 +980,7 @@ def _build_text_documents(
     # Links stay in the stored block for citations; only the embedded
     # text loses their targets.
     block_texts = [anchor_text_only(b.data or "") for b in text_blocks]
-    if policy != "A":
+    if policy in _BLOCK_POLICIES:
         window = _prefetched(window, [t for t in block_texts if t.strip()])
     for block, block_text in zip(text_blocks, block_texts, strict=True):
         # A text block can legitimately carry no text. Blob storage strips keys
@@ -950,7 +1000,7 @@ def _build_text_documents(
             "blockType": BlockType.TEXT.value,
         }
 
-        if policy != "A":
+        if policy in _BLOCK_POLICIES:
             documents.extend(
                 Document(page_content=piece, metadata={**metadata, "isBlock": i == 0})
                 for i, piece in enumerate(_window_pieces(block_text, window))
@@ -978,6 +1028,9 @@ def _build_text_documents(
 
         if _word_count(block_text) > _min_words_for_sentence_embeddings():
             sentences = split_into_sentences(block_text, language=language)
+            if policy == "W":
+                sentences = _sentence_windows(sentences, _sentence_points_per_block())
+            # One window is the whole block again: the block point below already holds it.
             if len(sentences) > 1:
                 ceiling = _embed_token_ceiling()
                 documents.extend(
@@ -1357,6 +1410,16 @@ def _bound_org() -> str | None:
         return None
 
 
+def _membership_walk_wanted(app: dict | None) -> bool:
+    """Whether a failed resync should arm a membership walk of ``app``: only one the backfill completed. A missing or clear
+    flag is a walk already pending, and an exhausted one was given up on."""
+    return bool(
+        app
+        and app.get(ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED) is True
+        and not app.get(ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED)
+    )
+
+
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
@@ -1395,6 +1458,7 @@ class VectorStore(Transformer):
         self.region_name = None
         self.aws_access_key_id = None
         self.aws_secret_access_key = None
+        self.allow_ambient_credentials = False
         self.base_url: str | None = None
 
         self._capabilities = self.vector_db_service.get_capabilities()
@@ -2302,19 +2366,56 @@ class VectorStore(Transformer):
         except LeaseLost:
             raise
         except Exception as e:
-            # Loud but non-fatal: the points are already written and correct
-            # apart from membership, so failing the whole index would discard
-            # good work. The per-connector backfill is the designed repair path,
-            # so this must be visible enough to trigger one.
-            self.logger.error(
-                "Post-index membership resync failed for %s: %s — points are "
-                "indexed but their connectorIds/recordGroupIds may be stale; "
-                "re-run the vector membership backfill for this connector",
-                virtual_record_id,
+            # Non-fatal: the points are already written and correct apart from
+            # membership, so failing the whole index would discard good work.
+            # The per-connector backfill is the designed repair path, so it is
+            # asked for here rather than left to an operator reading the log.
+            unavailable = store_unavailable(self.vector_db_service, e) is not None
+            log_failure(
+                self.logger,
+                "membership.resync_deferred" if unavailable else "membership.resync_failed",
                 e,
-                exc_info=True,
+                level=logging.WARNING if unavailable else logging.ERROR,
+                include_error_text=False,
+                virtual_record_id=virtual_record_id,
+                record_id=record_id,
             )
-            await mark_scope_stale(self.vector_db_service, self.collection_locator, virtual_record_id, self.logger)
+            # With the store out of reach the marker is unlikely to land either; its own failure line would only repeat this one.
+            await mark_scope_stale(
+                self.vector_db_service, self.collection_locator, virtual_record_id, None if unavailable else self.logger,
+            )
+            if not unavailable:
+                # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
+                # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
+                await self._request_membership_repair(record_id, virtual_record_id)
+
+    async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
+        """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
+        finds from the graph: it picks up an app whose ``vectorMembershipBackfilled`` is clear. Best effort; a failure to
+        ask is logged once. Without a record id there is no connector to name, and the line above is all that is left.
+
+        Asked only of a connector the backfill finished: one whose flag is already clear has a walk pending, which this
+        record's VRID is part of, and one the backfill gave up on (``vectorMembershipBackfillExhausted``) waits for an
+        operator, so a run of failing records arms at most one walk rather than one after every pass."""
+        if not record_id:
+            return
+        try:
+            doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+            connector_id = (doc or {}).get("connectorId")
+            if not connector_id:
+                return
+            app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+            if not _membership_walk_wanted(app):
+                return
+            await self.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED: False},
+            )
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.repair_request_failed", exc,
+                level=logging.ERROR, include_error_text=False,
+                virtual_record_id=virtual_record_id, record_id=record_id,
+            )
 
     async def _record_is_gone(self, record_id: str) -> bool:
         """True only when the graph positively reports the record as absent.
@@ -2399,6 +2500,13 @@ class VectorStore(Transformer):
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
+            # A pin saved after the client was built binds it from the next record on (MG-15).
+            await require_embeddings_placement(
+                self.config_service,
+                next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0])
+                if embedding_configs
+                else None,
+            )
             return self.is_multimodal_embedding
 
         async with self._embedding_model_lock:
@@ -2420,7 +2528,9 @@ class VectorStore(Transformer):
                 "falling back to the local embedding service."
             )
             try:
-                dense_embeddings = get_default_embedding_model()
+                dense_embeddings = await build_embeddings(self.config_service, None)
+            except (ModelNotAllowedError, LLMUnavailableError):
+                raise
             except Exception as e:
                 raise EmbeddingNotConfiguredError(
                     "No embedding model is configured for this organisation "
@@ -2433,7 +2543,7 @@ class VectorStore(Transformer):
             )
             provider = config["provider"]
             configuration = config["configuration"]
-            dense_embeddings = get_embedding_model(provider, config, sdk_retries=INDEXING_SDK_RETRIES)
+            dense_embeddings = await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
             is_multimodal = config.get("isMultimodal")
 
         try:
@@ -2484,6 +2594,9 @@ class VectorStore(Transformer):
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
             self.aws_secret_access_key = configuration.get("awsAccessSecretKey")
+        self.allow_ambient_credentials = (
+            provider in AMBIENT_MULTIMODAL_PROVIDERS and _ambient_cloud_credentials_allowed(config)
+        )
         self.is_multimodal_embedding = bool(is_multimodal)
         self._embedding_config_hash = config_hash
         return self.is_multimodal_embedding
@@ -2664,6 +2777,7 @@ class VectorStore(Transformer):
             region_name=self.region_name,
             aws_access_key_id=self.aws_access_key_id,
             aws_secret_access_key=self.aws_secret_access_key,
+            allow_ambient_credentials=self.allow_ambient_credentials,
             base_url=getattr(self, "base_url", None),
             embedding_size=self.embedding_size,
             dense_embeddings=self.dense_embeddings,
@@ -2734,7 +2848,7 @@ class VectorStore(Transformer):
         if not image_base64s:
             return []
 
-        provider = MultimodalEmbeddingFactory.create(self._multimodal_provider_config())
+        provider = await build_multimodal_embeddings(self.config_service, self._multimodal_provider_config())
         if provider is None or not provider.supports_multimodal():
             self.logger.warning(
                 f"Unsupported embedding provider for images: {self.embedding_provider}"
@@ -3130,6 +3244,8 @@ class VectorStore(Transformer):
             _point_policy(),
             str(_rows_per_point()),
             str(_max_row_points_per_table()),
+            # Only under W, so the key of every other policy, and the resume of a run it describes, stays as it was.
+            *((str(_sentence_points_per_block()),) if _point_policy() == "W" else ()),
             # The weights are not part of it, and must not be: the key is fixed for the whole attempt and every retry of
             # it, and what a batch comes back with is known only after the first one. One precision per index is held by
             # the pin, checked in front of every write, and points of another one are removed at the end of a record,
@@ -3218,6 +3334,9 @@ class VectorStore(Transformer):
             todo = documents
             present = set()
         else:
+            # An attempt stopped before its full delete leaves the older revision's points, under the ids this one wants (the id
+            # follows the block and its text, not the revision). Counted as present, they would be skipped and then fenced.
+            await self._drop_points_of_other_runs(attempt, key, virtual_record_id, collection_name, org_id)
             with stage("vector.exists"):
                 present = await self._existing_ids(collection_name, list(dict.fromkeys(point_ids)))
             todo = [d for d, pid in zip(documents, point_ids) if pid not in present]
@@ -3245,6 +3364,21 @@ class VectorStore(Transformer):
             attempt, key, point_ids, record_id, virtual_record_id, collection_name, org_id
         )
 
+    async def _drop_points_of_other_runs(
+        self, attempt: EmbedAttempt, key: str, virtual_record_id: str, collection_name: str, org_id: str | None,
+    ) -> None:
+        """Delete the virtual record's points of another revision or embedding setup; a missing field counts as different. Both
+        deletes pin the org and the virtual record."""
+        org = org_for_filter(org_id, match_bound=True)
+        with stage("vector.delete"):
+            for field, value in ((POINT_REV, attempt.rev), (POINT_KEY, key)):
+                stale = await self.vector_db_service.filter_collection(
+                    must={"orgId": org, "virtualRecordId": virtual_record_id},
+                    must_not={field: value},
+                )
+                async with _fenced("the fence of a resumed run"):
+                    await self.vector_db_service.delete_points(collection_name, stale)
+
     async def _fence_and_verify(
         self,
         attempt: EmbedAttempt,
@@ -3259,17 +3393,9 @@ class VectorStore(Transformer):
 
         A pod that lost its lease can still land a write after this run began, and points written
         before the revision and setup were recorded on them carry neither field; a missing field
-        counts as different. Both deletes pin the org and the virtual record.
+        counts as different.
         """
-        org = org_for_filter(org_id, match_bound=True)
-        with stage("vector.delete"):
-            for field, value in ((POINT_REV, attempt.rev), (POINT_KEY, key)):
-                stale = await self.vector_db_service.filter_collection(
-                    must={"orgId": org, "virtualRecordId": virtual_record_id},
-                    must_not={field: value},
-                )
-                async with _fenced("the fence of a resumed run"):
-                    await self.vector_db_service.delete_points(collection_name, stale)
+        await self._drop_points_of_other_runs(attempt, key, virtual_record_id, collection_name, org_id)
         wanted = list(dict.fromkeys(point_ids))
         with stage("vector.exists"):
             present = await self._existing_ids(collection_name, wanted)

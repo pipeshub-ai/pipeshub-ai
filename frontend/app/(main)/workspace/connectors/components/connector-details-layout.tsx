@@ -175,7 +175,7 @@ export function ConnectorDetailsLayout({
             {scopeLabel}
           </Text>
         </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-9)" />
+        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
         <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
           {connectorName}
         </Text>
@@ -327,7 +327,7 @@ export function ConnectorDetailsLayout({
           gap="2"
           style={{ paddingTop: 80 }}
         >
-          <MaterialIcon name="hub" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="hub" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.noInstances')}
           </Text>
@@ -343,7 +343,9 @@ export function ConnectorDetailsLayout({
         >
           {instances.map((instance) => (
             <InstanceCard
-              key={`${instance._key}-${instance.isAuthenticated ? '1' : '0'}`}
+              // Keyed by id alone: turning sync on also authenticates the instance, and a
+              // rebuilt card drops the keyboard focus its switch had.
+              key={instance._key}
               instance={instance}
               config={instance._key ? instanceConfigs?.[instance._key] : undefined}
               onManage={onManageInstance}

@@ -11,8 +11,23 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../../../modules/oauth_provider/constants/constants';
 import { stripNul } from '../strip-nul';
-import { Params, likeEscape, newObjectId, oidOf, inUnit } from '../pg-util';
-import { clientOrg, goodKey, inKeyUnit, inOrgUnit } from './pg-org';
+import {
+  Params,
+  fill,
+  likeEscape,
+  newObjectId,
+  oidOf,
+  inUnit,
+} from '../pg-util';
+import {
+  clientOrg,
+  goodKey,
+  inKeyUnit,
+  inOrgUnit,
+  instanceClientOrg,
+} from './pg-org';
+import { forEnumeratedOrg } from '../../context/orgContext';
+import { outsideUnit } from '../../db';
 import {
   APP_OWNER_FORMAT,
   NO_APP_CREATOR,
@@ -159,10 +174,13 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       );
       const now = new Date();
       const { rows } = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_create */ INSERT INTO oauth.apps (org_id, id, slug, client_id, client_secret_encrypted, name, description, created_by,
+        fill(
+          `/* pipeshub:oauth.app_create */ INSERT INTO oauth.apps (org_id, id, slug, client_id, client_secret_encrypted, name, description, created_by,
            redirect_uris, allowed_grant_types, allowed_scopes, status, logo_url, homepage_url, privacy_policy_url, terms_of_service_url,
            is_confidential, is_dynamic, access_token_lifetime, refresh_token_lifetime, knowledge_limit, created_at, updated_at, token_identity_user_id, owner_format)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22, $23, $24) RETURNING ${COLS}`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22, $23, $24) RETURNING @{M0}`,
+          { M0: COLS },
+        ),
         [
           k.orgId,
           newObjectId(),
@@ -206,7 +224,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       const p = new Params();
       const where = owned(p, k.orgId, user);
       const { rows } = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_find_owned */ SELECT ${COLS} FROM oauth.apps WHERE ${where} AND id = ${p.add(id)}`,
+        fill(
+          `/* pipeshub:oauth.app_find_owned */ SELECT @{M0} FROM oauth.apps WHERE @{M1} AND id = @{M2}`,
+          { M0: COLS, M1: where, M2: p.add(id) },
+        ),
         p.values,
       );
       return rows[0] ? appDto(rows[0]) : null;
@@ -230,7 +251,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       const p = new Params();
       const where = owned(p, k.orgId);
       const { rows } = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_find_in_org */ SELECT ${COLS} FROM oauth.apps WHERE ${where} AND id = ${p.add(id)}`,
+        fill(
+          `/* pipeshub:oauth.app_find_in_org */ SELECT @{M0} FROM oauth.apps WHERE @{M1} AND id = @{M2}`,
+          { M0: COLS, M1: where, M2: p.add(id) },
+        ),
         p.values,
       );
       return rows[0] ? appDto(rows[0]) : null;
@@ -261,11 +285,17 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         where += ` AND (name ILIKE ${like} OR description ILIKE ${like})`;
       }
       const total = await k.query<{ n: string }>(
-        `/* pipeshub:oauth.app_count_owned */ SELECT count(*) AS n FROM oauth.apps WHERE ${where}`,
+        fill(
+          `/* pipeshub:oauth.app_count_owned */ SELECT count(*) AS n FROM oauth.apps WHERE @{M0}`,
+          { M0: where },
+        ),
         p.values,
       );
       const page = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_list_owned */ SELECT ${COLS} FROM oauth.apps WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ${p.add(q.limit)} OFFSET ${p.add(q.skip)}`,
+        fill(
+          `/* pipeshub:oauth.app_list_owned */ SELECT @{M0} FROM oauth.apps WHERE @{M1} ORDER BY created_at DESC, id DESC LIMIT @{M2} OFFSET @{M3}`,
+          { M0: COLS, M1: where, M2: p.add(q.limit), M3: p.add(q.skip) },
+        ),
         p.values,
       );
       return {
@@ -303,7 +333,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       }
       // the row is locked first, so two replacements of an array queue instead of overwriting each other's revision
       const locked = await k.query(
-        `/* pipeshub:oauth.app_lock_owned */ SELECT 1 FROM oauth.apps WHERE ${owned(lock, k.orgId, user)} AND id = ${lock.add(id)} FOR UPDATE`,
+        fill(
+          `/* pipeshub:oauth.app_lock_owned */ SELECT 1 FROM oauth.apps WHERE @{M0} AND id = @{M1} FOR UPDATE`,
+          { M0: owned(lock, k.orgId, user), M1: lock.add(id) },
+        ),
         lock.values,
       );
       if (locked.rows.length === 0) return null;
@@ -315,7 +348,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
           ? ` AND knowledge_limit IS NOT DISTINCT FROM ${p.add(opts.overKnowledgeLimit === undefined || opts.overKnowledgeLimit === null ? null : JSON.stringify(opts.overKnowledgeLimit))}::jsonb`
           : '';
       const { rows } = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET ${sets.join(', ')} WHERE ${where}${stale} RETURNING ${COLS}`,
+        fill(
+          `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,
+          { M0: sets.join(', '), M1: where, M2: stale, M3: COLS },
+        ),
         p.values,
       );
       if (rows[0]) return appDto(rows[0]);
@@ -323,7 +359,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       // a fresh parameter list: `lock` already holds the values of the lock query
       const reread = new Params();
       const now = await k.query<AppRow>(
-        `/* pipeshub:oauth.app_get_owned */ SELECT ${COLS} FROM oauth.apps WHERE ${owned(reread, k.orgId, user)} AND id = ${reread.add(id)}`,
+        fill(
+          `/* pipeshub:oauth.app_get_owned */ SELECT @{M0} FROM oauth.apps WHERE @{M1} AND id = @{M2}`,
+          { M0: COLS, M1: owned(reread, k.orgId, user), M2: reread.add(id) },
+        ),
         reread.values,
       );
       if (opts?.ignoreStale && now.rows[0]) return appDto(now.rows[0]);
@@ -334,7 +373,8 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
   }
 
   /**
-   * The app of a client id: in the ambient org, else in the install's organisation.
+   * The app of a client id: in the ambient org, else in the install's organisation. Not found there, an instance client
+   * (`isInstanceApp`: every organisation's) is read where instance clients are stored, and only an instance client.
    */
   private async byClient(
     clientId: string,
@@ -342,20 +382,44 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     live: boolean,
     pick: (r: AppRow) => unknown,
   ): Promise<unknown> {
+    if (!goodKey(clientId)) return null;
+    const deleted = live ? ' AND NOT is_deleted' : '';
+    const searched: { org?: string } = {};
     const own = await inKeyUnit<unknown>(
       () => clientOrg(clientId),
       false,
       null,
       async (k) => {
-        if (!goodKey(clientId)) return null;
+        searched.org = k.orgId;
         const { rows } = await k.query<AppRow>(
-          `/* pipeshub:oauth.app_by_client */ SELECT ${cols} FROM oauth.apps WHERE org_id = $1 AND client_id = $2${live ? ' AND NOT is_deleted' : ''} LIMIT 1`,
+          fill(
+            `/* pipeshub:oauth.app_by_client */ SELECT @{M0} FROM oauth.apps WHERE org_id = $1 AND client_id = $2@{M1} LIMIT 1`,
+            { M0: cols, M1: deleted },
+          ),
           [k.orgId, clientId],
         );
         return rows[0] ? pick(rows[0]) : null;
       },
     );
-    return own;
+    if (own !== null) return own;
+    const home = await instanceClientOrg();
+    if (home === null || home === searched.org) return null;
+    // The server names this organisation, not the caller: bound from whatever context the caller has, in a unit of its own.
+    return outsideUnit(() =>
+      forEnumeratedOrg(home, 'oauth.instance_client', () =>
+        inOrgUnit(home, undefined, false, async (k) => {
+          const { rows } = await k.query<AppRow>(
+            fill(
+              `/* pipeshub:oauth.app_by_instance_client */ SELECT @{M0} FROM oauth.apps WHERE org_id = $1 AND client_id = $2@{M1}
+               AND (is_dynamic OR client_id = $3) LIMIT 1`,
+              { M0: cols, M1: deleted },
+            ),
+            [k.orgId, clientId, FIRST_PARTY_DEVICE_CLIENT_ID],
+          );
+          return rows[0] ? pick(rows[0]) : null;
+        }),
+      ),
+    );
   }
 
   findLiveByClientId(clientId: string): Promise<OAuthAppDto | null> {
@@ -447,10 +511,19 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     orgId: string,
     dynamicClientOrgId: string,
   ): Promise<number> {
-    // Every row stays in its org here (row-level security, primary key (org_id, id)).
+    // Every row stays in its org here (row-level security, primary key (org_id, id)): nothing moves, and an app that would is refused.
     if (dynamicClientOrgId !== orgId) {
+      const n = await inOrgUnit(orgId, undefined, false, async (k) => {
+        const { rows } = await k.query<{ n: string }>(
+          `/* pipeshub:oauth.app_instance_to_move */ SELECT count(*) AS n FROM oauth.apps
+             WHERE org_id = $1 AND ((is_dynamic AND owner_format IS NULL) OR client_id = $2)`,
+          [k.orgId, FIRST_PARTY_DEVICE_CLIENT_ID],
+        );
+        return Number(rows[0]?.n ?? 0);
+      });
+      if (n === 0) return 0;
       throw new Error(
-        'Moving OAuth apps to another organisation is not supported on PostgreSQL',
+        `Moving OAuth apps to another organisation is not supported on PostgreSQL (${String(n)} to move)`,
       );
     }
     return inOrgUnit(orgId, undefined, true, async (k) => {
@@ -489,7 +562,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     if (!id) return [];
     return inOrgUnit(orgId, undefined, false, async (k) => {
       const { rows } = await k.query<{ client_id: string }>(
-        `/* pipeshub:oauth.app_acting_as_creator */ SELECT client_id FROM oauth.apps WHERE ${ACTING_AS_CREATOR} ORDER BY created_at, id`,
+        fill(
+          `/* pipeshub:oauth.app_acting_as_creator */ SELECT client_id FROM oauth.apps WHERE @{M0} ORDER BY created_at, id`,
+          { M0: ACTING_AS_CREATOR },
+        ),
         [k.orgId, id],
       );
       return rows.map((r) => r.client_id);
@@ -506,11 +582,50 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     if (!user || !by) return;
     await inOrgUnit(orgId, undefined, true, (k) =>
       k.query(
-        `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4
-           WHERE ${ACTING_AS_CREATOR}`,
+        fill(
+          `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4
+           WHERE @{M0}`,
+          { M0: ACTING_AS_CREATOR },
+        ),
         [k.orgId, user, by, new Date()],
       ),
     );
+  }
+
+  listClientSecrets(
+    orgId: string,
+  ): Promise<Array<{ id: string; clientSecretEncrypted: string }>> {
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        client_secret_encrypted: string;
+      }>(
+        `/* pipeshub:oauth.app_client_secrets */ SELECT id, client_secret_encrypted FROM oauth.apps WHERE org_id = $1 ORDER BY id`,
+        [k.orgId],
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        clientSecretEncrypted: r.client_secret_encrypted,
+      }));
+    });
+  }
+
+  async replaceClientSecret(
+    orgId: string,
+    id: string,
+    expected: string,
+    next: string,
+  ): Promise<boolean> {
+    const appId = oidOf(id);
+    if (appId === undefined) return false;
+    return inOrgUnit(orgId, undefined, true, async (k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:oauth.app_replace_client_secret */ UPDATE oauth.apps SET client_secret_encrypted = $4
+           WHERE org_id = $1 AND id = $2::text AND client_secret_encrypted = $3`,
+        [k.orgId, appId, expected, next],
+      );
+      return rowCount === 1;
+    });
   }
 
   async transferCreatedBy(

@@ -15,7 +15,7 @@ import { readMongoFence } from '../../../src/scripts/docstore-migrate/fence';
 import { MARKER_COLLECTION, follow, followStart, resync } from '../../../src/scripts/docstore-migrate/follow';
 import { reset } from '../../../src/scripts/docstore-migrate/reset';
 import { postLoad, runMigrateJob } from '../../../src/scripts/docstore-migrate/schema';
-import { JobState, canon } from '../../../src/scripts/docstore-migrate/state';
+import { COPY_LOCK_KEY, JobState, canon } from '../../../src/scripts/docstore-migrate/state';
 import { ADMIN_A, ORG_A, ORG_B, SERVICE_A, identityDocs } from './fixtures/identity';
 
 import { haveMongod } from './mongo-harness';
@@ -95,7 +95,113 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(await rows(), 'the delete reached the row').to.equal(0);
       });
 
-      it('does not guess which organisation an outbox delete meant when two hold the same folded id: both rows stay and the clash is named', async () => {
+      it('removes the row of an outbox event copied pending once a later event shows it published (published events are not copied)', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const _id = new ObjectId();
+        await events.insertOne({ _id, topic: 'publish-probe', key: 'k', value: JSON.stringify({ payload: { orgId: String(ORG_A) } }), status: 'pending', createdAt: new Date(), updatedAt: new Date(), __v: 0 } as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        const rows = async (): Promise<number> => Number((await sql("SELECT count(*)::int AS n FROM platform.outbox WHERE topic = 'publish-probe'"))[0].n);
+        expect(await rows()).to.equal(1);
+        await events.updateOne({ _id } as never, { $set: { status: 'published', publishedAt: new Date() } });
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await rows(), 'a published event has no row, as after a fresh copy').to.equal(0);
+      });
+
+      // two events of different organisations whose ids fold to one table key (same second, same counter, other process bytes)
+      const foldedPair = (): { a: ObjectId; b: ObjectId } => {
+        const secs = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');
+        return { a: new ObjectId(`${secs}aaaaaaaaaa638f31`), b: new ObjectId(`${secs}bbbbbbbbbb638f31`) };
+      };
+      const outboxEvent = (_id: ObjectId, org: unknown, status: string): Record<string, unknown> => ({
+        _id, topic: 'fold-probe', key: 'k', value: JSON.stringify({ payload: { orgId: String(org) } }), status, createdAt: new Date(), updatedAt: new Date(), __v: 0,
+      });
+      const foldRows = async (): Promise<string[]> => (await sql("SELECT org_id FROM platform.outbox WHERE topic = 'fold-probe' ORDER BY org_id")).map((r) => r.org_id);
+
+      it('a skipped event removes only its own organisation\'s row: another organisation\'s pending event under the same folded key stays', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertOne(outboxEvent(b, ORG_B, 'pending') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows()).to.deep.equal([String(ORG_B)]);
+        await events.insertOne(outboxEvent(a, ORG_A, 'published') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows(), 'organisation B\'s event is not the published one').to.deep.equal([String(ORG_B)]);
+      });
+
+      it('a skipped event does not remove the row of another event of the same organisation under the same folded key', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertOne(outboxEvent(b, ORG_A, 'pending') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows()).to.deep.equal([String(ORG_A)]);
+        await events.insertOne(outboxEvent(a, ORG_A, 'published') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows(), 'the pending event keeps its row: the published one never had it').to.deep.equal([String(ORG_A)]);
+      });
+
+      it('a deleted event\'s row goes although a live event of the same organisation shares its folded key, and the live one is then copied', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertOne({ ...outboxEvent(a, ORG_A, 'pending'), key: 'deleted-one' } as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        await events.deleteOne({ _id: a } as never);
+        await events.insertOne({ ...outboxEvent(b, ORG_A, 'pending'), key: 'live-one' } as never);
+        const r = await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(r.applied).to.equal(2);
+        const keys = (await sql("SELECT msg_key FROM platform.outbox WHERE topic = 'fold-probe'")).map((x) => x.msg_key);
+        expect(keys, 'only the live event\'s row').to.deep.equal(['live-one']);
+        expect((await follow(w.rt, js, { untilIdleMs: 1500, log })).applied, 'the position was saved').to.equal(0);
+      });
+
+      it('an event published and a new one of the same organisation and folded key inserted before one follow: the old row goes before the new one is stored', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertOne({ ...outboxEvent(a, ORG_A, 'pending'), key: 'published-one' } as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        await events.updateOne({ _id: a } as never, { $set: { status: 'published', publishedAt: new Date() } });
+        await events.insertOne({ ...outboxEvent(b, ORG_A, 'pending'), key: 'new-one' } as never);
+        const r = await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(r.applied).to.equal(2);
+        const keys = (await sql("SELECT msg_key FROM platform.outbox WHERE topic = 'fold-probe'")).map((x) => x.msg_key);
+        expect(keys, 'the published event\'s row went, the new event is stored').to.deep.equal(['new-one']);
+        expect((await follow(w.rt, js, { untilIdleMs: 1500, log })).applied, 'the position was saved').to.equal(0);
+      });
+
+      it('a delete event does not remove another organisation\'s row under the same folded key while that event is still in MongoDB', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertOne(outboxEvent(a, ORG_A, 'published') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        await events.insertOne(outboxEvent(b, ORG_B, 'pending') as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows()).to.deep.equal([String(ORG_B)]);
+        await events.deleteOne({ _id: a } as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows(), 'the delete of organisation A\'s event leaves B\'s').to.deep.equal([String(ORG_B)]);
+        await events.deleteOne({ _id: b } as never);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows(), 'the delete of B\'s own event removes its row').to.deep.equal([]);
+      });
+
+      it('an outbox delete of one of two organisations\' events under the same folded id removes that event\'s row only, and the follower moves on', async () => {
         const js = await JobState.attach(w.rt);
         await followStart(w.rt, js);
         await bulk(w.rt, js, { log });
@@ -109,10 +215,28 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const rows = async (): Promise<number> => Number((await sql("SELECT count(*)::int AS n FROM platform.outbox WHERE topic = 'clash-probe'"))[0].n);
         expect(await rows()).to.equal(2);
         await events.deleteOne({ _id: new ObjectId(hexA) } as never);
-        let err: Error | undefined;
-        await follow(w.rt, js, { untilIdleMs: 1500, log }).catch((e: Error) => (err = e));
-        expect(err?.message).to.contain('more than one organisation').and.to.contain(String(ORG_A)).and.to.contain(String(ORG_B)).and.to.contain(hexA);
-        expect(await rows(), 'neither row was deleted').to.equal(2);
+        const r = await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(r.applied).to.equal(1);
+        const left = await sql("SELECT org_id FROM platform.outbox WHERE topic = 'clash-probe'");
+        expect(left.map((x) => x.org_id), 'the deleted event\'s row went, the other organisation\'s stayed').to.deep.equal([String(ORG_B)]);
+        expect((await follow(w.rt, js, { untilIdleMs: 1500, log })).applied, 'the position was saved').to.equal(0);
+      });
+
+      it('when two organisations hold the same folded id and one event is published, only that organisation\'s row goes, without a refusal, and the follower moves on', async () => {
+        const js = await JobState.attach(w.rt);
+        await followStart(w.rt, js);
+        await bulk(w.rt, js, { log });
+        const events = w.mongo.client.db(DB).collection('outbox_events');
+        const { a, b } = foldedPair();
+        await events.insertMany([outboxEvent(a, ORG_A, 'pending'), outboxEvent(b, ORG_B, 'pending')] as never[]);
+        await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(await foldRows()).to.deep.equal([String(ORG_A), String(ORG_B)].sort());
+        await events.updateOne({ _id: a } as never, { $set: { status: 'published', publishedAt: new Date() } });
+        const r = await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(r.applied).to.equal(1);
+        expect(await foldRows(), 'organisation A\'s published event lost its row, B\'s pending one kept it').to.deep.equal([String(ORG_B)]);
+        const again = await follow(w.rt, js, { untilIdleMs: 1500, log });
+        expect(again.applied, 'the position was saved: the published event is not applied again').to.equal(0);
       });
 
       it('a resync that cannot make the copy level fails, keeps the next run comparing, and finishes when the cause is gone', async () => {
@@ -238,6 +362,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         } finally {
           Object.assign(w.rt.cfg, { batchDelayMs: 0 });
         }
+      });
+
+      it('reset lets the slugs go under the copy lock, and one that fails there changes nothing and is finished by the next', async () => {
+        const slugs = async (): Promise<number> => Number((await sql('SELECT count(*)::int AS n FROM identity.org_slugs'))[0].n);
+        const orgs = async (): Promise<number> => Number((await sql('SELECT count(*)::int AS n FROM identity.orgs'))[0].n);
+        await bulk(w.rt, await JobState.attach(w.rt), { log });
+        expect(await slugs(), 'the copy claimed the chosen slugs').to.be.greaterThan(0);
+        const pool = w.rt.migratePool as unknown as { query: (...a: unknown[]) => Promise<unknown> };
+        const real = pool.query.bind(pool);
+        const lockFree: boolean[] = [];
+        let fail = true;
+        pool.query = async (...a: unknown[]) => {
+          if (String(a[0]).includes('pipeshub:reset.delete_side')) {
+            // a copy batch takes the copy lock shared before it writes: it cannot while reset lets the slugs go
+            lockFree.push(
+              await w.stack.admin(async (c) => {
+                const ok = (await c.query('SELECT pg_try_advisory_lock_shared($1) AS ok', [COPY_LOCK_KEY])).rows[0].ok as boolean;
+                if (ok) await c.query('SELECT pg_advisory_unlock_shared($1)', [COPY_LOCK_KEY]);
+                return ok;
+              }),
+            );
+            if (fail) throw new Error('stopped while letting the slugs go');
+          }
+          return real(...a);
+        };
+        try {
+          expect(await reset(w.rt, { force: false }).then(() => 'finished', (e: Error) => e.message)).to.equal('stopped while letting the slugs go');
+          expect(await orgs(), 'the unit rolled back: the organisations stay').to.be.greaterThan(0);
+          expect(await slugs(), 'and so do their slugs').to.be.greaterThan(0);
+          fail = false;
+          expect((await reset(w.rt, { force: false })).ok).to.equal(true);
+        } finally {
+          pool.query = real;
+        }
+        expect(lockFree, 'the copy lock was held both times').to.deep.equal([false, false]);
+        for (const [t, rows] of Object.entries(await snapshot())) expect(rows, t).to.deep.equal([]);
+        await bulk(w.rt, await JobState.attach(w.rt), { log });
+        expect(await slugs(), 'the copy claims them again').to.be.greaterThan(0);
       });
 
       it('refuses once MongoDB is marked retired, and goes ahead when forced', async () => {
