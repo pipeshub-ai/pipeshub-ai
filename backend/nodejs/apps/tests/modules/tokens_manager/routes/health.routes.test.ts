@@ -552,6 +552,65 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.services.messageBroker).to.equal('unhealthy')
     })
 
+    it('marks the message broker unhealthy when its healthCheck answers false', async () => {
+      mockKafka.healthCheck.resolves(false)
+      sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+      const res = mockRes()
+
+      await findHandler('/', 'get')({}, res, sinon.stub())
+
+      const jsonArg = res.json.firstCall.args[0]
+      expect(jsonArg.status).to.equal('unhealthy')
+      expect(jsonArg.services.messageBroker).to.equal('unhealthy')
+    })
+
+    it('answers within 5s, Redis unhealthy, when every Redis call hangs', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const never = () => new Promise(() => undefined)
+        mockAppConfig.deployment.kvStoreType = 'redis'
+        mockAppConfig.deployment.messageBrokerType = 'redis'
+        mockConfigService.readDeploymentConfig = sinon.stub().callsFake(never)
+        mockRedis.get = sinon.stub().callsFake(never)
+        mockKafka.healthCheck = sinon.stub().callsFake(never)
+        mockKV.get = sinon.stub().callsFake(never)
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        expect(res.status.calledWith(200)).to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.redis).to.equal('unhealthy')
+        expect(jsonArg.services.messageBroker).to.equal('unhealthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('marks mongodb unhealthy when its healthCheck hangs', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        mockMongo.healthCheck = sinon.stub().returns(new Promise(() => undefined))
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.mongodb).to.equal('unhealthy')
+        expect(jsonArg.services.redis).to.equal('healthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
     it('should mark mongodb as unhealthy when mongo healthCheck returns false', async () => {
       mockMongo.healthCheck.resolves(false)
       const handler = findHandler('/', 'get')

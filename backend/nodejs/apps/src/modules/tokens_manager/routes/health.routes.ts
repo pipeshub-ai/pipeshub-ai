@@ -29,6 +29,7 @@ import { configuredLocalStorageReplicaProblem } from '../../storage/utils/replic
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { precisionWaitWarningFromStore } from '../utils/precision-warning';
+import { withDeadline } from '../../storage/utils/call-deadline';
 
 /** What the health page calls the session cache: PostgreSQL, this process's memory or the Redis server. */
 function cacheDisplayName(redisMode: string): string {
@@ -40,6 +41,11 @@ function cacheDisplayName(redisMode: string): string {
 }
 
 const STORAGE_WARNING_TIMEOUT_MS = 2000;
+
+// Each store check on GET /. A Redis client keeps a command queued while it
+// reconnects, so a stopped Redis would otherwise hold the answer for good.
+// The deployment read plus one round of checks stays under the 5s Helm probe.
+const STORE_CHECK_TIMEOUT_MS = 2000;
 
 // GET /services: each Python /health answers from memory, so a slow answer
 // means that service's event loop is busy, not down. 3s marked busy services
@@ -274,7 +280,11 @@ export function createHealthRouter(
 
   async function getDeploymentConfig() {
     try {
-      const fresh = await configService.readDeploymentConfig();
+      const fresh = await withDeadline(
+        configService.readDeploymentConfig(),
+        STORE_CHECK_TIMEOUT_MS,
+        'deployment config',
+      );
       if (fresh && Object.keys(fresh).length > 0) {
         return {
           dataStoreType: fresh.dataStoreType || undefined,
@@ -343,69 +353,99 @@ export function createHealthRouter(
         serviceNames.KVStoreservice = 'etcd';
       }
 
-      let overallHealthy = true;
+      const within = <T>(call: Promise<T>, label: string): Promise<T> =>
+        withDeadline(call, STORE_CHECK_TIMEOUT_MS, label);
 
-      try {
-        await redis.get('health-check');
-        services.redis = 'healthy';
-      } catch (error) {
-        services.redis = 'unhealthy';
-        overallHealthy = false;
-      }
-
-      try {
-        await tokenEventProducer.healthCheck();
-        services.messageBroker = 'healthy';
-      } catch (error) {
-        services.messageBroker = 'unhealthy';
-        overallHealthy = false;
-      }
-
-      if (mongooseService) {
+      // Each check records its service's state and answers whether it is healthy.
+      const checkRedis = async (): Promise<boolean> => {
         try {
-          const isMongoHealthy = await mongooseService.healthCheck();
-          services.mongodb = isMongoHealthy ? 'healthy' : 'unhealthy';
-          if (!isMongoHealthy) overallHealthy = false;
+          await within(redis.get('health-check'), 'redis');
+          services.redis = 'healthy';
+          return true;
         } catch (error) {
-          services.mongodb = 'unhealthy';
-          overallHealthy = false;
+          services.redis = 'unhealthy';
+          return false;
         }
-      } else {
+      };
+
+      const checkBroker = async (): Promise<boolean> => {
+        try {
+          // The producers answer false, not an error, when the broker is down.
+          const isBrokerHealthy = await within(
+            tokenEventProducer.healthCheck(),
+            'message broker',
+          );
+          services.messageBroker = isBrokerHealthy ? 'healthy' : 'unhealthy';
+          return isBrokerHealthy;
+        } catch (error) {
+          services.messageBroker = 'unhealthy';
+          return false;
+        }
+      };
+
+      const checkDocumentStore = async (): Promise<boolean> => {
+        if (mongooseService) {
+          try {
+            const isMongoHealthy = await within(
+              mongooseService.healthCheck(),
+              'mongodb',
+            );
+            services.mongodb = isMongoHealthy ? 'healthy' : 'unhealthy';
+            return isMongoHealthy;
+          } catch (error) {
+            services.mongodb = 'unhealthy';
+            return false;
+          }
+        }
         delete services.mongodb;
         delete serviceNames.mongodb;
         // The document store is PostgreSQL: report it in the place MongoDB would have been.
+        serviceNames.postgres = 'PostgreSQL';
         try {
-          await readStoreEpoch(pgRuntime());
+          await within(readStoreEpoch(pgRuntime()), 'postgres');
           services.postgres = 'healthy';
+          return true;
         } catch {
           services.postgres = 'unhealthy';
-          overallHealthy = false;
+          return false;
         }
-        serviceNames.postgres = 'PostgreSQL';
-      }
+      };
 
       // KV Store — only check separately when using etcd
-      if (deployment.kvStoreType === 'etcd') {
+      const checkKVStore = async (): Promise<boolean> => {
+        if (deployment.kvStoreType !== 'etcd') return true;
         try {
-          const isKVServiceHealthy = await keyValueStoreService.healthCheck();
-          services.KVStoreservice = isKVServiceHealthy ? 'healthy' : 'unhealthy';
-          if (!isKVServiceHealthy) overallHealthy = false;
+          const isKVServiceHealthy = await within(
+            keyValueStoreService.healthCheck(),
+            'kv store',
+          );
+          services.KVStoreservice = isKVServiceHealthy
+            ? 'healthy'
+            : 'unhealthy';
+          return isKVServiceHealthy;
         } catch (exception) {
           services.KVStoreservice = 'unhealthy';
-          overallHealthy = false;
+          return false;
         }
-      }
+      };
 
       // Graph DB — check the one actually deployed
-      if (!deployment.dataStoreType) {
-        // Python backend hasn't written dataStoreType to KV store yet
-        services.graphDb = 'pending';
-        logger.debug('dataStoreType not yet available in deployment config — Python backend may not have started');
-      } else if (
-        deployment.dataStoreType === 'neo4j' ||
-        deployment.dataStoreType === 'arangodb' ||
-        deployment.dataStoreType === 'postgres'
-      ) {
+      const checkGraphDb = async (): Promise<boolean> => {
+        if (!deployment.dataStoreType) {
+          // Python backend hasn't written dataStoreType to KV store yet
+          services.graphDb = 'pending';
+          logger.debug(
+            'dataStoreType not yet available in deployment config — Python backend may not have started',
+          );
+          return true;
+        }
+        if (
+          deployment.dataStoreType !== 'neo4j' &&
+          deployment.dataStoreType !== 'arangodb' &&
+          deployment.dataStoreType !== 'postgres'
+        ) {
+          return true;
+        }
         try {
           // Delegate to the Python connector service which probes the graph DB
           // using the same driver the application uses (Bolt for Neo4j,
@@ -420,40 +460,50 @@ export function createHealthRouter(
             `${appConfig.connectorBackend}/health/graph-db`,
             { timeout: 5000, validateStatus: () => true },
           );
-          const state: CheckState = graphDbResp.status === 200 ? 'healthy' : 'unhealthy';
+          const state: CheckState =
+            graphDbResp.status === 200 ? 'healthy' : 'unhealthy';
           services.graphDb = state;
-          if (state !== 'healthy') overallHealthy = false;
           noteCheck('graph_db', state, probeAnswer(graphDbResp.status));
+          return state === 'healthy';
         } catch (error: unknown) {
-          overallHealthy = false;
-          const state: CheckState = connectorRefused(error) ? 'unknown' : 'unhealthy';
+          const state: CheckState = connectorRefused(error)
+            ? 'unknown'
+            : 'unhealthy';
           services.graphDb = state;
           noteCheck('graph_db', state, probeFailure(error));
+          return false;
         }
-      }
+      };
 
       // Vector DB — delegate to the Python connector service which knows the
       // configured provider (Qdrant, OpenSearch, or Redis) via VECTOR_DB_TYPE.
-      if (!deployment.vectorDbType) {
-        services.vectorDb = 'pending';
-        logger.debug('vectorDbType not yet available in deployment config — Python backend may not have started');
-      } else {
+      const checkVectorDb = async (): Promise<boolean> => {
+        if (!deployment.vectorDbType) {
+          services.vectorDb = 'pending';
+          logger.debug(
+            'vectorDbType not yet available in deployment config — Python backend may not have started',
+          );
+          return true;
+        }
         try {
           const vectorDbResp = await axios.get(
             `${appConfig.connectorBackend}/health/vector-db`,
             { timeout: 5000, validateStatus: () => true },
           );
-          const state: CheckState = vectorDbResp.status === 200 ? 'healthy' : 'unhealthy';
+          const state: CheckState =
+            vectorDbResp.status === 200 ? 'healthy' : 'unhealthy';
           services.vectorDb = state;
-          if (state !== 'healthy') overallHealthy = false;
           noteCheck('vector_db', state, probeAnswer(vectorDbResp.status));
+          return state === 'healthy';
         } catch (error) {
-          const state: CheckState = connectorRefused(error) ? 'unknown' : 'unhealthy';
+          const state: CheckState = connectorRefused(error)
+            ? 'unknown'
+            : 'unhealthy';
           services.vectorDb = state;
-          overallHealthy = false;
           noteCheck('vector_db', state, probeFailure(error));
+          return false;
         }
-      }
+      };
 
       // Warnings only: a stalled store must not hold the health answer.
       const warningWithin = async (
@@ -480,8 +530,18 @@ export function createHealthRouter(
           clearTimeout(timer);
         }
       };
-      const warnings = (
-        await Promise.all([
+
+      // Run together: one stalled store costs its own deadline, not the sum of all of them.
+      const [healthy, readWarnings] = await Promise.all([
+        Promise.all([
+          checkRedis(),
+          checkBroker(),
+          checkDocumentStore(),
+          checkKVStore(),
+          checkGraphDb(),
+          checkVectorDb(),
+        ]),
+        Promise.all([
           warningWithin(
             configuredLocalStorageReplicaProblem(keyValueStoreService),
             'the storage configuration',
@@ -490,8 +550,12 @@ export function createHealthRouter(
             precisionWaitWarningFromStore(keyValueStoreService),
             'the weight-precision state',
           ),
-        ])
-      ).filter((warning): warning is string => warning !== null);
+        ]),
+      ]);
+      const overallHealthy = healthy.every(Boolean);
+      const warnings = readWarnings.filter(
+        (warning): warning is string => warning !== null,
+      );
 
       const health: HealthStatus = {
         status: overallHealthy ? 'healthy' : 'unhealthy',
