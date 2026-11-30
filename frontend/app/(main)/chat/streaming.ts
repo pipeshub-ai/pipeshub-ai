@@ -1416,6 +1416,8 @@ export async function streamMessageForSlot(
         accumulatedContent = '';
         pendingCitationMaps = null;
         lastCitationKey = '';
+        // The run parks here, so no later flush lands trail parts still in the throttle.
+        flushContentToStore();
         useChatStore.getState().updateSlot(slotId, {
           streamingContent: '',
           streamingCitationMaps: null,
@@ -2127,6 +2129,8 @@ export async function streamRegenerateForSlot(
       accumulatedContent = '';
       pendingCitationMaps = null;
       lastCitationKey = '';
+      // The run parks here, so no later flush lands trail parts still in the throttle.
+      flushContentToStore();
       useChatStore.getState().updateSlot(slotId, {
         streamingContent: '',
         streamingCitationMaps: null,
