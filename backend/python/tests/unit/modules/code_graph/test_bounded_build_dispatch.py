@@ -176,8 +176,15 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     monkeypatch.setattr(bounded_build, "process_rss", lambda: 10**12 if loaded[0] else 0)       # trips once the facts are in
     held: list[int] = []
 
+    top: list[str] = []
+
     async def bounded(**_):  # noqa: ANN202
         held.append(tracemalloc.get_traced_memory()[0])
+        if not tracemalloc.is_tracing():
+            return EdgeBuildResult()
+        snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__)])
+        top[:] = [f"{x.size / MIB:.2f} MiB {x.traceback[0].filename.rsplit('/', 2)[-2]}/{x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
+                  for x in snap.statistics("lineno")[:8]]
         return EdgeBuildResult()
 
     monkeypatch.setattr(bounded_build, "build_partitioned_edges", bounded)
@@ -194,7 +201,7 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     finally:
         tracemalloc.stop()
     assert held, "the build never fell back"
-    assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held"
+    assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held; largest: {top}"
 
 
 @pytest.mark.asyncio
