@@ -158,7 +158,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
             : await this.erase(
                 k,
                 orgId,
-                'memory_id = $2 AND content = $3',
+                "memory_id = $2 AND doc->>'content' = $3",
                 memoryId,
                 expected.content,
               );
