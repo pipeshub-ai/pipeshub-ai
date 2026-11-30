@@ -20,7 +20,8 @@ import logging
 import re
 from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -221,10 +222,7 @@ def agent_today_start(state: Mapping[str, Any], *, now: datetime | None = None) 
     request's ``current_time`` (a naive value read in its ``timezone``), else
     this server's clock. UTC when the request has no known zone."""
     current_time, time_zone = state.get("current_time"), state.get("timezone")
-    try:
-        zone = ZoneInfo(time_zone.strip()) if isinstance(time_zone, str) and time_zone.strip() else timezone.utc
-    except (ZoneInfoNotFoundError, OSError, ValueError):
-        zone = timezone.utc
+    zone = resolve_zone(time_zone.strip() if isinstance(time_zone, str) else None) or timezone.utc
     moment: datetime | None = None
     if isinstance(current_time, str) and current_time.strip():
         text = current_time.strip()

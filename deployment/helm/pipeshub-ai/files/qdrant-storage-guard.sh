@@ -50,9 +50,42 @@ patch() {
 }
 first_line() { head -n 1 "$1" 2>/dev/null | tr -d ' \t\r'; }
 
-# The release this volume's last start wrote, recorded as finished once Qdrant answers /readyz on this host. bash has
-# /dev/tcp (the image has no curl); /readyz needs no API key.
+qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+
+# Whether Qdrant 1.16 has moved this storage off RocksDB, which 1.17 needs finished and which 1.16 does after /readyz
+# already answers: prints "data" while a segment has an .sst file or a non-empty RocksDB log, "none" once it has
+# neither (1.16 leaves an empty RocksDB directory behind), and fails when the storage cannot be read, which is neither.
+# install.sh runs this same function in its upgrade probe (QDRANT_ROCKSDB_STATE); the installer tests keep it equal.
+rocksdb_state() {
+  [ -d "$storage/collections" ] || { echo none; return 0; }
+  found="$(find "$storage/collections" -path '*/segments/*' \( -name '*.sst' -o -name 'MANIFEST-*' \) -print)" || return 2
+  state=none
+  old_ifs="$IFS"
+  IFS="$(printf '\n.')"
+  IFS="${IFS%.}"
+  set -f
+  for path in $found; do
+    case "$path" in
+      *.sst) state=data ;;
+      *)
+        logs="$(find "${path%/*}" -maxdepth 1 -name '[0-9]*.log' -size +0c -print)" || { state=error; break; }
+        [ -z "$logs" ] || state=data
+        ;;
+    esac
+  done
+  set +f
+  IFS="$old_ifs"
+  [ "$state" != error ] || return 2
+  echo "$state"
+}
+
+# Records that the release this Qdrant runs (the argument, else ./qdrant --version) finished opening the volume, once
+# Qdrant answers /readyz on this host, and succeeds only then. bash has /dev/tcp (the image has no curl); /readyz needs
+# no API key. The release is this process's own, never the marker's current value: another start may have written the
+# marker since, and its release has not finished anything.
 record_opened() {
+  release="${1:-$(qdrant_release)}"
+  is_release "$release" || return 1
   command -v bash >/dev/null 2>&1 || return 1
   bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
     _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
@@ -60,21 +93,42 @@ record_opened() {
   # The image's entrypoint.sh enters it on its own when QDRANT_ALLOW_RECOVERY_MODE is true and Qdrant is killed while it
   # initialises, setting QDRANT__STORAGE__RECOVERY_MODE for Qdrant alone, so while it is allowed, ready is no proof.
   [ -z "${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
-  started="$(first_line "$marker")"
-  [ -n "$started" ] && [ "$(first_line "$opened")" != "$started" ] || return 0
-  printf '%s\n' "$started" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"
+  # A later start on this volume wrote another release: nothing this process opened is left to record.
+  [ "$(first_line "$marker")" = "$release" ] || return 0
+  # 1.16 is ready before its move off RocksDB is done: not finished, and not ready for the chart's rollout, until it is.
+  if [ "$(major "$release")" -eq 1 ] && [ "$(minor "$release")" -eq 16 ]; then
+    [ "$(rocksdb_state)" = none ] || return 1
+  fi
+  [ "$(first_line "$opened")" != "$release" ] || return 0
+  printf '%s\n' "$release" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"
 }
 if [ "${1:-}" = "--record-opened" ]; then
   record_opened
   exit
 fi
 
+# Whether the storage holds collections. One that cannot be read refuses: taken as empty, any release would be let in
+# and recorded on a volume that may hold 1.15 collections.
 has_collections() {
-  [ -d "$storage/collections" ] && [ -n "$(ls -A "$storage/collections" 2>/dev/null)" ]
+  [ -e "$storage/collections" ] || return 1
+  entries="$(ls -A "$storage/collections")" || refuse "Could not read $storage/collections, so whether this volume holds collections is unknown."
+  [ -n "$entries" ]
 }
 
-image="$(./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+image="$(qdrant_release)"
 is_release "$image" || refuse "./qdrant --version did not name a Qdrant release."
+
+# One start checks and records at a time: two starts on the same volume could otherwise both pass the checks below
+# against the same record. The lock is flock on an open file of the volume, held by this process: the kernel releases it
+# when the holder exits, however it exits, so nothing is ever left to take over and no start can remove another's.
+mkdir -p "$storage"
+command -v flock >/dev/null 2>&1 || refuse "flock is missing from this image, so this start cannot lock the volume against another."
+lock="$storage/.pipeshub-qdrant-guard.flock"
+# Tried in a subshell first: a redirection that fails on exec ends dash at once, before refuse can say why.
+( : >>"$lock" ) 2>/dev/null || refuse "Could not open $lock."
+exec 9>>"$lock"
+flock -w "${PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS:-60}" 9 \
+  || refuse "Another Qdrant start is still checking this volume ($lock). Start this one again once it has started."
 
 recorded=""
 # Whether $recorded is known to have finished opening the volume: always for a release the operator names (it is
@@ -91,6 +145,9 @@ elif has_collections; then
     is_release "$recorded" || refuse "PIPESHUB_QDRANT_STORAGE_VERSION='$recorded' is not a Qdrant release (for example 1.19.2)."
   elif [ "$(major "$image")" -ne 1 ] || [ "$(minor "$image")" -gt 16 ]; then
     step_hint "This volume has collections but no $marker, so it was last opened by a release before the marker: Qdrant 1.15 as PipesHub shipped it, which Qdrant $image cannot open. If you know a later release opened it, set PIPESHUB_QDRANT_STORAGE_VERSION to that release."
+  else
+    # Compared as 1.15 below, so an older release is refused like any downgrade.
+    recorded="1.15"
   fi
 fi
 
@@ -113,15 +170,17 @@ if [ -n "$recorded" ] && has_collections; then
   fi
 fi
 
-mkdir -p "$storage"
 { printf '%s\n' "$image" >"$marker.tmp" && mv -f "$marker.tmp" "$marker"; } || refuse "Could not write $marker."
+# Released before Qdrant starts: the lock covers the check and the record, not the release's whole run.
+exec 9>&-
 say "volume last opened by ${recorded:-no recorded release}; starting Qdrant $image."
 [ "$#" -gt 0 ] || exit 0
-# The watcher outlives this shell's exec into Qdrant (it keeps its pid) and stops with it.
+# The watcher outlives this shell's exec into Qdrant (it keeps its pid) and stops with it. It records the release
+# this start runs, not whatever the marker says by then.
 qdrant_pid=$$
 (
   while kill -0 "$qdrant_pid" 2>/dev/null; do
-    record_opened && exit 0
+    record_opened "$image" && exit 0
     sleep "${PIPESHUB_QDRANT_OPENED_POLL_SECS:-5}"
   done
 ) </dev/null >/dev/null 2>&1 &
