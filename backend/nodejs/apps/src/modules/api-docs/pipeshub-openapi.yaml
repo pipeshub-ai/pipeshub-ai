@@ -280,7 +280,7 @@ tags:
       Files are UTF-8 text; binaries, files over the size limit and the server's default ignore list
       (`node_modules/`, lockfiles, minified files, raster images such as PNG and JPEG, archives) are rejected per file.
       An SVG file is accepted and kept as an image record that is not indexed automatically.
-      Clients should send the files git tracks; the API does not check git tracking. A pushed `.gitignore` does not hide a file that was sent from indexing, and the rejections above still apply. The limits are returned
+      Clients should send the files git tracks; the API does not check git tracking. It does not apply a pushed `.gitignore` or reject a folder by its name (`build/`, `out/`, `target/`), so build output that a client sends from a working tree is indexed. The rejections above still apply. The limits are returned
       when the repository is registered.
   - name: Semantic Search
     description: Enterprise semantic search across all indexed knowledge with relevance scoring
