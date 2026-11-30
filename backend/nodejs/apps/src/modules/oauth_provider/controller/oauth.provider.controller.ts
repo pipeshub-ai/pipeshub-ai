@@ -141,6 +141,10 @@ export class OAuthProviderController {
           },
         );
         if (details) {
+          this.logger.debug('oauth.request.refused', {
+            code: 'access_denied',
+          });
+          markRequestError(res, 'forbidden');
           res.status(403).json({
             ...details,
             error: 'access_denied',

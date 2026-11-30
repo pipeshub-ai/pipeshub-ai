@@ -76,7 +76,7 @@ const CALLER: Caller = { userId: '64d000000000000000000d0d', orgId: OWN_ORG, ema
 type Answer = { status: number | undefined; body: unknown; forwarded: unknown }
 
 // The session middleware binds the signed-in person's org; nothing is bound without one.
-function asCaller<T>(user: Caller | undefined, fn: () => T): T {
+function asCaller<T>(user: Caller | null, fn: () => T): T {
   if (!user?.orgId) return fn()
   return runWithOrgContext(makeOrgContext({ orgId: user.orgId, userId: user.userId, kind: 'user', source: 'test' }), fn)
 }
@@ -84,13 +84,14 @@ function asCaller<T>(user: Caller | undefined, fn: () => T): T {
 describe('OAuth authorize: another workspace\'s client answers as an unknown client', () => {
   let controller: OAuthProviderController
   let generateCode: sinon.SinonStub
+  let logger: ReturnType<typeof createMockLogger>
 
   beforeEach(() => {
     setOAuthAppRepository(fakeRepo)
     // The consent page names the caller's own workspace and the app's registrant.
     setOrgRepository({ getNames: async () => ({ registeredName: 'Own Inc.' }) } as unknown as OrgRepository)
     setUserRepository({ listNamesByIds: async () => [] } as unknown as UserRepository)
-    const logger = createMockLogger()
+    logger = createMockLogger()
     const scopes = new ScopeValidatorService()
     const appService = new OAuthAppService(logger, {} as any, scopes, {} as any)
     const dcr = new OAuthDcrService(logger, appService, scopes, {} as any)
@@ -116,7 +117,8 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
     sinon.restore()
   })
 
-  async function authorize(clientId: string, redirectUri: string, user: Caller | undefined = CALLER): Promise<Answer> {
+  // `null` is a request with no signed-in person (a default parameter would replace `undefined`).
+  async function authorize(clientId: string, redirectUri: string, user: Caller | null = CALLER): Promise<Answer> {
     let status: number | undefined
     let body: unknown
     let forwarded: unknown
@@ -129,13 +131,13 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
         client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'org:read', state: 's',
         code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256',
       },
-      user,
+      user: user ?? undefined,
     }
     await asCaller(user, () => controller.authorize(req as any, res as any, (e?: unknown) => { forwarded = e }))
     return { status, body, forwarded }
   }
 
-  async function consent(clientId: string, redirectUri: string, user: Caller | undefined = CALLER): Promise<Answer> {
+  async function consent(clientId: string, redirectUri: string, user: Caller | null = CALLER): Promise<Answer> {
     let status: number | undefined
     let body: unknown
     let forwarded: unknown
@@ -148,7 +150,7 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
         client_id: clientId, redirect_uri: redirectUri, scope: 'org:read', state: 's', consent: 'granted',
         code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256',
       },
-      user,
+      user: user ?? undefined,
     }
     await asCaller(user, () => controller.authorizeConsent(req as any, res as any, (e?: unknown) => { forwarded = e }))
     return { status, body, forwarded }
@@ -207,7 +209,7 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
     })
 
     it('answers a request with no signed-in person as an unknown client', async () => {
-      const answer = await authorize('foreign-client', FOREIGN_CB, undefined)
+      const answer = await authorize('foreign-client', FOREIGN_CB, null)
       expect(observed(answer)).to.deep.equal(observed(unknown))
       expectNoForeignTrace(answer)
     })
@@ -238,6 +240,7 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
       expect(member.status).to.equal(403)
       expect(member.body).to.include({ error: 'access_denied', org_id: FOREIGN_ORG })
 
+      expect(logger.debug.calledWith('oauth.request.refused', { code: 'access_denied' })).to.equal(true)
       expect(seen.map((s) => s.appOrg)).to.deep.equal([FOREIGN_ORG, FOREIGN_ORG])
       expect(seen[0]?.caller.email).to.equal(CALLER.email)
     })
@@ -285,6 +288,12 @@ describe('OAuth authorize: another workspace\'s client answers as an unknown cli
         expect(generateCode.called).to.equal(false)
       })
     }
+
+    it('refuses a request with no signed-in person as an unknown client and issues no code', async () => {
+      const answer = await consent('own-client', OWN_CB, null)
+      expect(observed(answer)).to.deep.equal(observed(unknown))
+      expect(generateCode.called).to.equal(false)
+    })
 
     it('refuses a caller with no workspace as an unknown client and issues no code', async () => {
       const answer = await consent('own-client', OWN_CB, { ...CALLER, orgId: '' })
