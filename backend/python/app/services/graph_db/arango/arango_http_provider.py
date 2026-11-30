@@ -543,6 +543,17 @@ def _aql_granted_hop(child: str, parent: str, tag: str, *, navigation: bool) -> 
 _AQL_APP_OPENS = 'kh_app.permissionModel == "APP_LEVEL" OR kh_app.type == "KB"'
 
 
+def _aql_person_of_org(user: str, org: str) -> str:
+    """A filter and sort that find ``user`` (a user document, in a ``FOR`` over users matched by userId) as a person of
+    org ``org`` (an AQL expression), followed by ``LIMIT 1``: its own orgId names that org, or it holds a belongsTo edge of
+    entityType ORGANIZATION to it (the membership the gate reads). A node whose own orgId is that org comes first, so a
+    person with one node per org is judged on that org's node."""
+    edge = (f'LENGTH(FOR kh_po IN {CollectionNames.BELONGS_TO.value} FILTER kh_po._from == {user}._id'
+            f' AND kh_po._to == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_po.entityType == "ORGANIZATION"'
+            f' LIMIT 1 RETURN 1) > 0')
+    return f"FILTER {user}.orgId == {org} OR {edge} SORT {user}.orgId == {org} ? 0 : 1 LIMIT 1"
+
+
 def _aql_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` not null) lets ``user`` (a user document) through, whatever edges exist:
     CREATOR only the user whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a
@@ -2945,9 +2956,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def _get_user_accessible_team_app_keys(
         self,
         user_id: str,
+        org_id: str,
         transaction: str | None = None,
-        *,
-        org_id: str | None = None,
     ) -> list[str]:
         """Return the ``_key`` list of team-scoped apps this user may access.
 
@@ -2980,8 +2990,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         query = f"""
         LET user_doc = FIRST(
             FOR u IN {CollectionNames.USERS.value}
+                // The person in the request org (its membership is the one the limit reads), or none.
                 FILTER u.userId == @user_id
-                LIMIT 1
+                {_aql_person_of_org("u", "@org_id")}
                 RETURN u
         )
         FILTER user_doc != null
@@ -3003,8 +3014,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_keys = (
             FOR app IN {CollectionNames.APPS.value}
-                // Of the request's org (org_id; the user's own orgId only when none is given): membership is the edge to that org.
-                FILTER app.scope == @team_scope AND app.orgId == (@org_id != null ? @org_id : user_doc.orgId) AND app.accessLimit != null
+                FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit != null
                 FILTER {_aql_limit_admits("app", "user_doc")}
                 RETURN app._key
         )
@@ -3013,7 +3023,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         results = await self.execute_query(
             query,
-            bind_vars={"user_id": user_id, "team_scope": "team", "org_id": org_id},
+            bind_vars={"user_id": user_id, "org_id": org_id, "team_scope": "team"},
             transaction=transaction,
         )
         return results or []
@@ -3104,7 +3114,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind_vars["team_scope"] = "team"
                 if not is_admin:
                     accessible_team_keys = await self._get_user_accessible_team_app_keys(
-                        user_id, transaction, org_id=org_id
+                        user_id, org_id, transaction
                     )
                     if not accessible_team_keys:
                         self.logger.info(
@@ -8793,19 +8803,20 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         org_id: str | None = None,
     ) -> dict | None:
         """
-        Get user by user ID; with ``org_id``, only a user of that organisation.
+        Get user by user ID; with ``org_id``, only a person of that organisation: its own orgId names it or it
+        holds a membership edge to it, its own org's node first.
         Note: user_id is the userId field value, not the _key.
         """
         if org_id == "":
             return None  # an empty organisation matches no user
         try:
             scoped = org_id is not None
-            org_filter = "FILTER user.orgId == @org_id" if scoped else ""
+            # With an org: the person of that org (_aql_person_of_org, which limits to one).
+            org_filter = _aql_person_of_org("user", "@org_id") if scoped else "LIMIT 1"
             query = f"""
                 FOR user IN {CollectionNames.USERS.value}
                     FILTER user.userId == @user_id
                     {org_filter}
-                    LIMIT 1
                     RETURN user
             """
             result = await self.http_client.execute_aql(
@@ -9064,7 +9075,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> list[str]:
         
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
             if not user:
                 return []
             user_key = user.get("_key") or user.get("id")
@@ -24610,8 +24621,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
 
-            # Get user document to verify user exists
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            # The user node of this org: a person in two orgs has one node in each.
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 self.logger.warning(f"User not found for userId: {user_id}")
                 return None
@@ -24652,7 +24663,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             access_query = f"""
             LET caller = FIRST(
                 FOR user IN @@users
-                FILTER user.userId == @userId
+                FILTER user._key == @userKey
                 RETURN user
             )
             LET recordDoc = DOCUMENT(CONCAT(@records, '/', @recordId))
@@ -24871,7 +24882,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """
 
             bind_vars = {
-                "userId": user_id,
+                "userKey": user_key,
                 "recordId": record_id,
                 "user_apps_ids": user_apps_ids,
                 "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
@@ -26396,9 +26407,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return total
 
     def _user_anchor_filter(self, var: str, bind_vars: dict[str, Any], org_id: str) -> str:
-        """The filter a virtual-record-id query finds the asking user by (``@userId``). Extension point: a
-        subclass that keeps one user node per org narrows it to ``org_id``, binding what it adds."""
-        return f"FILTER {var}.userId == @userId"
+        """The filter a virtual-record-id query finds the asking user by (``@userId``), as a person of ``org_id``
+        (``_aql_person_of_org``). Extension point: a subclass may narrow it further, binding what it adds."""
+        bind_vars["anchorOrgId"] = org_id
+        return f"FILTER {var}.userId == @userId {_aql_person_of_org(var, '@anchorOrgId')}"
 
     async def _get_virtual_ids_for_connector(
         self,
@@ -26832,7 +26844,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         reach" instead of two that can drift apart.
         """
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             if not user:
                 return []
             user_key = user.get("_key") or user.get("id")
@@ -26945,7 +26957,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if not user_id or not org_id or not self.http_client:
             return AccessibleContainers(fallback_reason="no_user_or_client")
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
                 return AccessibleContainers(fallback_reason="user_not_found")
@@ -27220,8 +27232,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         query = f"""
         LET userDoc = FIRST(
             FOR u IN {users}
+                // The person in the request org: its edges and membership are the ones this org reads.
                 FILTER u.userId == @user_id
-                LIMIT 1
+                {_aql_person_of_org("u", "@org_id")}
                 RETURN u
         )
         FILTER userDoc != null
