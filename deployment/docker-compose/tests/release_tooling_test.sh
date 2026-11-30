@@ -422,6 +422,12 @@ SIDECAR_WANT="$({ grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_DIR/docker-co
 if [[ -n "$SIDECAR_FN" ]] && [[ -n "$SIDECAR_WANT" ]] && bash -c "$SIDECAR_FN; copy_compose_sidecars '$COMPOSE_DIR' '$COMPOSE_DIR/docker-compose.yml' '$SIDECAR_WORK'" 2>/dev/null; then
   missing=""
   while IFS= read -r f; do [[ -e "$SIDECAR_WORK/$f" ]] || missing="$missing $f"; done <<< "$SIDECAR_WANT"
+  # The list above is derived with the smoke's own expressions, so one that missed a kind of source would miss it in both. These are
+  # named by hand (the seccomp profile, and the two bind-mounted configs): a new source is staged by the expressions, and a regression
+  # that drops one of these is caught here whatever the expressions say.
+  for f in seccomp/qdrant-io-uring.json web-readers-gateway/nginx.conf searxng/settings.yml; do
+    [[ -e "$SIDECAR_WORK/$f" ]] || missing="$missing $f"
+  done
   if [[ -z "$missing" ]]; then pass "the first-run smoke copies every file docker-compose.yml names beside it ($(echo "$SIDECAR_WANT" | wc -l) files)"; else fail "the first-run smoke copies every file docker-compose.yml names beside it (missing:$missing)"; fi
 else
   fail "the first-run smoke copies every file docker-compose.yml names beside it (the copy step is missing or failed)"
