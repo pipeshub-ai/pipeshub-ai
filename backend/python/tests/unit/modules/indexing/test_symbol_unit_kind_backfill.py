@@ -21,9 +21,26 @@ def _rec(rid: str, vrid: str | None, *, record_type: str = "CODE_FILE", mime: st
     return SimpleNamespace(id=rid, virtual_record_id=vrid, record_type=record_type, mime_type=mime, record_name=name)
 
 
-def _graph(orgs: dict[str, list[SimpleNamespace]]) -> MagicMock:
+def _graph(
+    orgs: dict[str, list[SimpleNamespace]], *, untyped: dict[str, dict | None] | None = None, inactive: dict[str, list[SimpleNamespace]] | None = None,
+    org_order: list[str] | None = None,
+) -> MagicMock:
+    """``untyped``: ids the typed batch leaves out, each with the base document the graph gives for it (None: not even that).
+    ``inactive``: records of deactivated orgs. ``org_order``: the order the graph lists the active orgs in."""
+    untyped = untyped or {}
+    orgs = {**orgs, **(inactive or {})}
     graph = MagicMock()
-    graph.get_all_orgs = AsyncMock(return_value=[{"_key": o} for o in orgs])
+
+    async def all_orgs(*, active: bool = True, raise_on_error: bool = False) -> list[dict]:
+        names = [o for o in (org_order or list(orgs)) if (o in (inactive or {})) != active]
+        return [{"_key": o} for o in names]
+
+    async def document(key: str, collection: str, **_: object) -> dict | None:
+        assert collection == "records"
+        return untyped[key]
+
+    graph.get_all_orgs = all_orgs
+    graph.get_document = document
     graph.pages: list[tuple] = []
 
     async def page(org: str, types: list[str], *, after_key: str | None = None, limit: int = 500) -> list[str]:
@@ -34,7 +51,7 @@ def _graph(orgs: dict[str, list[SimpleNamespace]]) -> MagicMock:
     async def batch(ids: list[str], *, raise_on_error: bool = False) -> dict:
         assert raise_on_error is True        # a failed read must not look like "no code records"
         by_id = {r.id: r for rs in orgs.values() for r in rs}
-        return {i: by_id[i] for i in ids}
+        return {i: by_id[i] for i in ids if i not in untyped}
 
     graph.page_record_ids_by_type = page
     graph.get_typed_records_batch = batch
@@ -84,7 +101,7 @@ async def test_a_file_record_that_reads_as_code_is_marked_and_one_that_does_not_
     graph = _graph({"o": [
         _rec("a", "vr-code-file"),
         _rec("b", "vr-drive-py", record_type="FILE", name="app.py"),
-        _rec("c", "vr-attachment-py", record_type="ATTACHMENT", name="x.py"),
+        _rec("c", "vr-upload-py", record_type="FILE", mime="application/octet-stream", name="tool.py"),
         _rec("d", "vr-pdf", record_type="FILE", mime="application/pdf", name="a.pdf"),
         _rec("e", "vr-notes", record_type="FILE", mime="text/plain", name="notes.txt"),
         _rec("f", None),
@@ -94,15 +111,100 @@ async def test_a_file_record_that_reads_as_code_is_marked_and_one_that_does_not_
     await _run(graph, db, config, ["c"])
 
     (call,) = db.set_payload.call_args_list
-    assert _vrids_of(call) == ["vr-attachment-py", "vr-code-file", "vr-drive-py"]
-    assert {t for _, types, _ in graph.pages for t in types} == {"CODE_FILE", "FILE", "ATTACHMENT"}
+    assert _vrids_of(call) == ["vr-code-file", "vr-drive-py", "vr-upload-py"]
+    assert {t for _, types, _ in graph.pages for t in types} == {"CODE_FILE", "FILE"}
+
+
+def _base_doc(rid: str, vrid: str, **extra: object) -> dict:
+    return {"_key": rid, "orgId": "o", "recordName": "x.py", "recordType": "CODE_FILE", "externalRecordId": rid, "origin": "CONNECTOR",
+            "version": 0, "mimeType": "text/x-python", "virtualRecordId": vrid,
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "connectorId": "c1", **extra}
+
+
+async def test_a_record_the_typed_batch_leaves_out_is_read_as_its_base_record_and_marked() -> None:
+    """A type document without its isOfType edge cannot be built typed; its symbol points must not be left unmarked."""
+    graph = _graph({"o": [_rec("a", "vr-a"), _rec("broken", "vr-broken")]}, untyped={"broken": _base_doc("broken", "vr-broken")})
+    db, (config, _) = _vector_db(), _config()
+
+    await _run(graph, db, config, ["c"])
+
+    (call,) = db.set_payload.call_args_list
+    assert _vrids_of(call) == ["vr-a", "vr-broken"]
+
+
+async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_the_pass_with_an_error_so_no_marker_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
+    graph = _graph({"o": [_rec("a", "va"), _rec("b", "vb"), _rec("c", "vc"), _rec("d", "vd"), _rec("e", "ve")]}, untyped={"c": None})
+    db, (config, store) = _vector_db(), _config()
+
+    with pytest.raises(RuntimeError, match="could not read 1 record"):
+        await _run(graph, db, config, ["col"])
+
+    assert sorted(v for c in db.set_payload.call_args_list for v in _vrids_of(c)) == ["va", "vb", "vd", "ve"]      # the rest was marked
+    assert store[POSITION_KEY] == {"org": "o", "after": "b"}                                                      # but the position stayed before it
+    assert MARKER_KEY not in store
+
+
+def test_a_point_with_a_block_type_is_not_marked() -> None:
+    """The writer gives a symbol point no ``blockType``; the text, table and JSON points of a file read as source have one."""
+    from app.modules.indexing.symbol_unit_kind_backfill import NON_CODE_BLOCK_TYPES
+
+    flt = symbol_points_of("o", ["vr"])
+    blocks = next(c.values for c in flt.must_not if c.key == "metadata.blockType")
+    assert set(blocks) == set(NON_CODE_BLOCK_TYPES) and {"text", "table_row", "record_summary", "sql_table"} <= set(blocks) and "code" not in blocks
+
+
+async def test_a_deactivated_org_is_visited_and_orgs_are_taken_in_key_order_whatever_the_graph_lists() -> None:
+    graph = _graph({"o2": [_rec("b", "vb")], "o1": [_rec("a", "va")]}, inactive={"o0": [_rec("z", "vz")]}, org_order=["o2", "o1", "o0"])
+    db, (config, _) = _vector_db(), _config()
+
+    await _run(graph, db, config, ["c"])
+
+    assert list(dict.fromkeys(o for o, _, _ in graph.pages)) == ["o0", "o1", "o2"]
+
+
+async def test_a_run_resumed_after_an_org_skips_the_orgs_before_it_though_the_graph_lists_them_last() -> None:
+    graph = _graph({"o2": [_rec("b", "vb")], "o1": [_rec("a", "va")]}, org_order=["o2", "o1"])
+    db, (config, store) = _vector_db(), _config()
+    store[POSITION_KEY] = {"org": "o2", "after": ""}
+
+    await _run(graph, db, config, ["c"])
+
+    assert {o for o, _, _ in graph.pages} == {"o2"} and [v for c in db.set_payload.call_args_list for v in _vrids_of(c)] == ["vb"]
+
+
+@pytest.mark.parametrize(("labels", "reads"), [
+    ({"mime_type": "text/x-python", "record_name": "blob"}, True),                                  # only the mime says it is source
+    ({"mime_type": "application/octet-stream", "record_name": "blob", "extension": "py"}, True),    # a code file record's extension
+    ({"mime_type": "application/octet-stream", "record_name": "blob", "file_path": "src/a.ts"}, True),   # and its repository path
+    ({"mime_type": "application/octet-stream", "record_name": "blob", "path": "src/a.ts"}, True),        # a file record's path
+    ({"mime_type": "application/pdf", "record_name": "a.pdf"}, False),
+    ({"mime_type": "application/octet-stream", "record_name": "blob"}, False),
+])
+def test_what_makes_a_record_read_as_source_is_what_the_writer_looks_at(labels: dict, reads: bool) -> None:
+    from app.modules.indexing.symbol_unit_kind_backfill import reads_as_code
+
+    assert reads_as_code(SimpleNamespace(record_type="FILE", **labels)) is reads
+
+
+def test_the_loop_is_started_by_the_indexing_service_and_stopped_with_it() -> None:
+    """The back-fill is wired in both start-up branches (worker loop and detached task) and both shutdown paths."""
+    import inspect
+
+    import app.indexing_main as main
+
+    source = inspect.getsource(main.lifespan)
+    assert source.count("run_symbol_unit_kind_backfill_loop(") == 2
+    assert "symbol_unit_kind_future" in source and "symbol_unit_kind_task" in source
 
 
 def test_the_points_marked_are_the_ones_that_are_not_the_summary_a_class_header_or_the_residue() -> None:
     flt = symbol_points_of("o", ["vr1", "vr2"])
     assert [(c.key, c.value, c.values) for c in flt.must] == [("metadata.orgId", "o", None), ("metadata.virtualRecordId", None, ["vr1", "vr2"])]
-    assert [(c.key, c.value, c.values) for c in flt.must_not] == [
-        (UNIT_KIND_FIELD, None, ["class", "residue"]), ("metadata.blockType", "record_summary", None)]
+    assert [(c.key, c.value) for c in flt.must_not] == [(UNIT_KIND_FIELD, None), ("metadata.blockType", None)]
+    assert flt.must_not[0].values == ["class", "residue"]
 
 
 async def test_pages_are_walked_to_the_end_and_the_position_is_kept_after_each(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,3 +332,35 @@ async def test_a_replica_without_the_lease_waits_and_a_failed_pass_leaves_no_mar
     await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
 
     assert ran.await_count == 2 and config[MARKER_KEY] is True      # not leader once, a failed pass once, then done
+
+
+async def test_a_lease_lost_during_a_pass_is_a_warning_that_says_the_next_pass_resumes_not_an_error_with_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    config: dict[str, object] = {}
+    service = MagicMock()
+    service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
+    service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    log = logging.getLogger("test.symbol_unit_kind.loop")
+    container = MagicMock()
+    container.config_service = lambda: service
+    container.logger = lambda: log
+    pipeline = SimpleNamespace(vector_db_service=MagicMock(), collection_locator=MagicMock(all_collections=AsyncMock(return_value=["c"])))
+    lock = MagicMock(try_acquire=AsyncMock(return_value=True), release=AsyncMock(), close=AsyncMock())
+    ran = AsyncMock(side_effect=[mod.LeaseLostError("lost"), 1])
+    monkeypatch.setattr(mod, "backfill_symbol_unit_kind", ran)
+    monkeypatch.setattr(mod, "_resolve_indexing_pipeline", AsyncMock(return_value=pipeline))
+    monkeypatch.setattr(mod, "VectorMembershipBackfillLeaderLock", lambda *a, **k: lock)
+    monkeypatch.setattr(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_startup_grace_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_interval_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+
+    with caplog.at_level(logging.DEBUG, logger=log.name):
+        await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
+
+    lost = [r for r in caplog.records if "lost its lease" in r.getMessage()]
+    assert [r.levelno for r in lost] == [logging.WARNING] and "resumes" in lost[0].getMessage() and lost[0].exc_info is None
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

@@ -9,9 +9,20 @@ and some not, is worse than none. The end is recorded in the configuration servi
 the points it writes again (a point whose text is unchanged keeps what it has), so it is an alternative to this job only for an operator who
 also removes those records' points first; the marker is then set by the job all the same.
 
-Runs in the indexing service under a leader lease of its own, so one replica works at a time; a lease lost mid-way ends the pass and the
-next one starts over (the update is idempotent). A replica still running the version before this one can write unmarked symbol points
-after the marker is set: finish the roll-out before relying on the scope, or mark those records again by running the job anew.
+Runs in the indexing service under a leader lease of its own, so one replica works at a time. The pass keeps its position (org and last
+record key) in the configuration service after each page, so a lease lost mid-way, a failed update or a restart goes on from there (the
+update is idempotent). A process that dies holds the lease until its TTL ends (up to ten minutes), so the next pass may wait that long.
+
+A record the graph cannot give is never skipped silently: its base record is read instead, and if even that fails the position stops
+advancing and the pass ends with an error, so the marker is not set while a record was left unexamined.
+
+A replica still running the version before this one can write unmarked symbol points after the marker is set: finish the roll-out
+before relying on the scope. To run the job again, delete the marker AND the position (``symbol_unit_kind.POSITION_KEY``): with only the
+marker gone, the saved position is past the last key and the pass sets the marker again at once.
+
+A point is marked only if it has no ``blockType``, as the writer writes symbol points: the text, table, JSON, YAML and CSV points of a
+file the indexer read as source but did not split into symbols carry one and stay unmarked. A text point of such a file written before
+block types were recorded has none and is marked; it is left out of a ``summary`` search until its record is indexed again.
 """
 from __future__ import annotations
 
@@ -21,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.core.org_context import for_org, system
+from app.models.blocks import BlockType, GroupSubType
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
     _resolve_indexing_pipeline,
@@ -45,23 +57,31 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 LEADER_KEY = "symbol_unit_kind_backfill:leader"
-# The record types a file can have: whether one is read as source is decided by its extension and mime, not by its type (a ``.py`` from a
-# drive, a folder or a knowledge base upload is a FILE and gets symbol points as a CODE_FILE does).
-CANDIDATE_RECORD_TYPES = ["CODE_FILE", "FILE", "ATTACHMENT"]
+# The record types a file can have (an attachment is a FILE): whether one is read as source is decided by its extension and mime, not by its
+# type (a ``.py`` from a drive, a folder or a knowledge base upload is a FILE and gets symbol points as a CODE_FILE does).
+CANDIDATE_RECORD_TYPES = ["CODE_FILE", "FILE"]
 _PAGE = 200
-_RECORD_SUMMARY = "record_summary"
+# The ``blockType`` of every point that is not a code symbol: the writer gives a symbol point none, and the summary, text, table, image and
+# SQL points one. A point with any of these is not marked.
+NON_CODE_BLOCK_TYPES: tuple[str, ...] = tuple(sorted(
+    {b.value for b in BlockType if b is not BlockType.CODE} | {GroupSubType.SQL_TABLE.value, GroupSubType.SQL_VIEW.value}
+))
 
 
 def reads_as_code(record: Any) -> bool:  # noqa: ANN401
-    """Whether the indexer reads ``record`` as source, so it has symbol points: the writer's own decision (``EventProcessor._read_plan``)."""
+    """Whether the indexer reads ``record`` as source, so it has symbol points: the writer's own decision (``EventProcessor._read_plan``),
+    from the labels the record's event carries (a file record's ``extension`` and ``path``, a code file's ``extension`` and ``file_path``)."""
     from app.events.events import EventProcessor
-    from app.models.entities import FileRecord
 
-    record_type = getattr(getattr(record, "record_type", None), "value", getattr(record, "record_type", None))
-    mime = getattr(getattr(record, "mime_type", None), "value", getattr(record, "mime_type", None)) or ""
-    extension = getattr(record, "extension", None) if isinstance(record, FileRecord) else None
-    path = getattr(record, "path", None) if isinstance(record, FileRecord) else None
-    _, _, reads = EventProcessor._read_plan(record_type, mime, extension, path, getattr(record, "record_name", "") or "", None)
+    def text(value: Any) -> str | None:  # noqa: ANN401
+        value = getattr(value, "value", value)
+        return value if isinstance(value, str) and value else None
+
+    path = text(getattr(record, "path", None)) or text(getattr(record, "file_path", None))
+    _, _, reads = EventProcessor._read_plan(
+        text(getattr(record, "record_type", None)), text(getattr(record, "mime_type", None)) or "",
+        text(getattr(record, "extension", None)), path, text(getattr(record, "record_name", None)) or "", None,
+    )
     return bool(reads)
 
 
@@ -69,7 +89,7 @@ def symbol_points_of(org_id: str, virtual_record_ids: list[str]) -> FilterExpres
     """The points of these code records that are symbols: not their summary, class headers or residue (so the ones without a ``unitKind``)."""
     return FilterExpression(
         must=[FieldCondition("metadata.orgId", org_id), FieldCondition("metadata.virtualRecordId", values=list(virtual_record_ids))],
-        must_not=[FieldCondition(UNIT_KIND_FIELD, values=["class", RESIDUE_UNIT_KIND]), FieldCondition(BLOCK_TYPE_FIELD, _RECORD_SUMMARY)],
+        must_not=[FieldCondition(UNIT_KIND_FIELD, values=["class", RESIDUE_UNIT_KIND]), FieldCondition(BLOCK_TYPE_FIELD, values=list(NON_CODE_BLOCK_TYPES))],
     )
 
 
@@ -79,6 +99,21 @@ async def _position(config_service: Any) -> dict[str, str]:  # noqa: ANN401
     except Exception:
         return {}
     return {k: v for k, v in saved.items() if k in ("org", "after") and isinstance(v, str)} if isinstance(saved, dict) else {}
+
+
+class LeaseLostError(RuntimeError):
+    """The leader lease was lost while a pass ran: expected when a replica is slow or a deploy rolls; the next pass resumes."""
+
+
+async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> Any:  # noqa: ANN401
+    """The base record (no type document), or None when the graph does not give it either."""
+    from app.models.entities import Record
+
+    try:
+        doc = await graph_provider.get_document(record_id, "records", raise_on_error=True)
+        return Record.from_arango_base_record(doc) if doc else None
+    except Exception:
+        return None
 
 
 async def backfill_symbol_unit_kind(
@@ -92,12 +127,14 @@ async def backfill_symbol_unit_kind(
     a restart, a lost lease or a failed update goes on from there (the update is idempotent, so the page in flight is simply done again).
     """
     with system("symbol_unit_kind_backfill"):
-        orgs = sorted(
-            (str(o.get("_key") or o.get("id") or "") for o in await graph_provider.get_all_orgs(raise_on_error=True)),
-        )
+        # a deactivated organisation is visited too: if it is switched on again, its old symbol points must not pass the scope
+        listed = [*await graph_provider.get_all_orgs(raise_on_error=True), *await graph_provider.get_all_orgs(active=False, raise_on_error=True)]
+        orgs = sorted({str(o.get("_key") or o.get("id") or "") for o in listed} - {""})      # a stable order: the position is an org key
     saved = await _position(config_service)
     done = 0
-    for org_id in (o for o in orgs if o and o >= saved.get("org", "")):
+    skipped: list[str] = []
+    holds_position = False      # once a record was left out, the saved position stops where it was, so the next pass looks at it again
+    for org_id in (o for o in orgs if o >= saved.get("org", "")):
         with for_org(org_id, job="symbol_unit_kind_backfill"):
             after: str | None = saved.get("after") if org_id == saved.get("org") else None
             while True:
@@ -105,6 +142,15 @@ async def backfill_symbol_unit_kind(
                 if not ids:
                     break
                 records = await graph_provider.get_typed_records_batch(ids, raise_on_error=True)
+                page_skipped = []
+                for record_id in ids:
+                    if record_id not in records:      # the graph cannot build it typed (no type document): read the base record instead
+                        base = await _base_record(graph_provider, record_id)
+                        if base is None:
+                            page_skipped.append(record_id)
+                            continue
+                        records[record_id] = base
+                skipped += page_skipped
                 vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r)})
                 if vrids:
                     flt = symbol_points_of(org_id, vrids)
@@ -112,13 +158,19 @@ async def backfill_symbol_unit_kind(
                         await vector_db.set_payload(collection, {UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}, flt, refresh=False)
                     done += len(vrids)
                 after = ids[-1]
-                if not await config_service.set_config(POSITION_KEY, {"org": org_id, "after": after}):
+                holds_position = holds_position or bool(page_skipped)
+                if not holds_position and not await config_service.set_config(POSITION_KEY, {"org": org_id, "after": after}):
                     raise RuntimeError("the position of the symbol unit kind back-fill could not be saved")
                 if lease is not None and not await lease.refresh():
-                    raise RuntimeError("the leader lease of the symbol unit kind back-fill was lost")
+                    raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
     for collection in collections:
         await vector_db.make_searchable(collection)      # one refresh, for the stores that do not show a write at once
     logger.info("symbol unit kind back-fill marked the code records of %d virtual record(s)", done)
+    if skipped:
+        raise RuntimeError(
+            f"the symbol unit kind back-fill could not read {len(skipped)} record(s) from the graph (first: {skipped[0]}); "
+            "the marker is not set, and the next pass looks at them again"
+        )
     return done
 
 
@@ -149,8 +201,13 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
                     return
             except asyncio.CancelledError:
                 raise
+            except LeaseLostError:
+                logger.warning("Symbol unit kind back-fill lost its lease; the next pass resumes from the saved position")
+                if lock is not None:
+                    await lock.close()
+                    lock = None
             except Exception:
-                logger.exception("Symbol unit kind back-fill failed; it starts over")
+                logger.exception("Symbol unit kind back-fill failed; the next pass resumes from the saved position")
                 if lock is not None:
                     await lock.close()
                     lock = None

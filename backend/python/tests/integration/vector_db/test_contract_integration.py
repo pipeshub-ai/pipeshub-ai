@@ -290,6 +290,7 @@ class _VectorDBContractTests:
         before the field) is kept on every store. A payload update by the dotted key sets that one value and leaves the rest of ``metadata``
         (the back-fill that marks old symbol points)."""
         from app.services.vector_db.code_scope import summary_only_for_code
+        from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
         from app.services.vector_db.models import FieldCondition, FilterExpression
 
         col = make_collection(f"{vector_service.get_service_name()}_unitkind")
@@ -303,6 +304,10 @@ class _VectorDBContractTests:
 
         try:
             await vector_service.create_collection(col, make_collection_config())
+            # As production does after it creates a collection (CollectionRegistry): a Redis index holds only the fields it was given, and a
+            # search that names ``metadata.unitKind`` on an index without it is refused.
+            for field_name, schema in PAYLOAD_KEYWORD_INDEXES:
+                await vector_service.create_index(col, field_name, schema)
             await vector_service.upsert_points(col, [
                 point("class-header", "code", unitKind="class"), point("residue", "code", unitKind="residue"),
                 point("summary", "code", blockType="record_summary"), point("old-symbol", "code"), point("old-text", "doc"),
