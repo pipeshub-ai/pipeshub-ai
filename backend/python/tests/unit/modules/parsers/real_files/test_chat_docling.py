@@ -1,8 +1,11 @@
 """A chat .docx read by ``docx_to_blocks``, the function the Docling worker runs, on real documents."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import io
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +14,10 @@ from app.models.blocks import BlockType
 from app.modules.parsers.chat_docling import DocumentRefused, docx_to_blocks
 from app.services.chat_attachments.documents import CAPS
 from tests.unit.modules.parsers.real_files.samples import make_docx
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 pytestmark = [pytest.mark.real_docling, pytest.mark.timeout(180)]
 
@@ -74,3 +81,77 @@ def test_a_deck_named_docx_is_not_a_document() -> None:
         docx_to_blocks(text_deck(1), CAPS)
 
     assert refused.value.reason == "not_document"
+
+
+def test_a_cold_worker_imports_docling_and_builds_its_converter_before_the_memory_limit(tmp_path: Path) -> None:
+    """Under the limit, Docling's imports (torch among them) would be charged to the first document on a cold worker,
+    and an import refused memory raises OSError (ENOMEM), not MemoryError."""
+    import subprocess
+    import sys
+
+    document = tmp_path / "plan.docx"
+    document.write_bytes(make_docx("Plan", ["A line."]))
+    script = (
+        "import sys\n"
+        "from app.modules.parsers import chat_docling\n"
+        "from app.services.chat_attachments.documents import CAPS\n"
+        "readers = ('docling.datamodel.base_models', 'docling.document_converter',\n"
+        "           'app.modules.parsers.pdf.docling_processor', 'app.utils.converters.docling_doc_to_blocks')\n"
+        "from app.modules.parsers.pdf import docling_processor\n"
+        "built = []\n"
+        "real = docling_processor._get_converter\n"
+        "def counted():\n"
+        "    built.append(1)\n"
+        "    return real()\n"
+        "docling_processor._get_converter = counted\n"
+        "from app.modules.parsers.excel import workbook_model\n"
+        "cold = None\n"
+        "def recorded(limit_bytes):\n"
+        "    global cold\n"
+        "    cold = [m for m in readers if m not in sys.modules] + (['converter not built'] if not built else [])\n"
+        "    return None, None\n"
+        "workbook_model._enforce_growth_limit = recorded\n"
+        "chat_docling.docx_to_blocks(open(sys.argv[1], 'rb').read(), CAPS)\n"
+        "print('the limit was never set' if cold is None else sorted(cold))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", script, str(document)], capture_output=True, text=True, timeout=170, check=True)
+
+    assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError(errno.ENOMEM, "Cannot allocate memory"), ValueError("a half-built table"), "near the limit"],
+)
+def test_a_document_that_runs_out_of_memory_is_a_memory_error_not_malformed(
+    failure: BaseException | str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """libxml2 and python-docx report a refused allocation as their own errors; at the limit, that is the limit."""
+    from app.modules.parsers import chat_docling
+    from app.modules.parsers.pdf import docling_processor
+
+    near = failure == "near the limit"
+    error = ValueError("unreadable") if near else failure
+
+    @contextlib.contextmanager
+    def limited(_limit_bytes: int) -> Iterator[Callable[[], bool]]:
+        yield lambda: near
+
+    class Converter:
+        def convert(self, *_a: object, **_k: object) -> None:
+            raise error
+
+    monkeypatch.setattr(chat_docling, "_memory_limited", limited, raising=False)
+    def converter() -> Converter:
+        return Converter()
+
+    converter.cache_clear = lambda: None  # type: ignore[attr-defined]  # the real one is an lru_cache
+    monkeypatch.setattr(docling_processor, "_get_converter", converter)
+
+    if isinstance(failure, ValueError):
+        with pytest.raises(DocumentRefused) as refused:
+            docx_to_blocks(make_docx("Plan", ["A line."]), CAPS)
+        assert refused.value.reason == "malformed"
+    else:
+        with pytest.raises(MemoryError):
+            docx_to_blocks(make_docx("Plan", ["A line."]), CAPS)

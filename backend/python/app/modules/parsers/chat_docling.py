@@ -11,6 +11,8 @@ itself a stall of most of a second.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import io
 import logging
 import zipfile
@@ -20,6 +22,7 @@ from typing import TYPE_CHECKING
 from app.modules.parsers.pptx.chat_presentation import (
     PresentationRefused as DocumentRefused,
 )
+from app.modules.parsers.pptx.chat_presentation import _memory_limited
 
 if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
@@ -81,31 +84,35 @@ def _cap_pictures(container: BlocksContainer, caps: DocumentCaps) -> None:
 def docx_to_blocks(content: bytes, caps: DocumentCaps) -> BlocksContainer:
     """Read a .docx into blocks for a chat message. Raises :class:`DocumentRefused`; past
     ``caps.memory_limit_bytes`` of growth (Linux) ``MemoryError``, after which the pool retires the worker."""
-    from app.modules.parsers.excel.workbook_model import _enforce_growth_limit
-
     package_check(content, caps)
+    # Imported, and the converter built, before the limit: on a cold worker Docling's imports (torch among them, about
+    # a gigabyte) would be charged to the document, and an import refused memory raises OSError, not MemoryError.
+    from docling.datamodel.base_models import DocumentStream
+
+    from app.modules.parsers.pdf.docling_processor import _get_converter
+    from app.utils.converters.docling_doc_to_blocks import (
+        DoclingDocToBlocksConverter,
+    )
+
+    converter = _get_converter()
     # 0 in a thread of the service (no workers): the limit would apply to the whole service.
-    restore, _ = _enforce_growth_limit(caps.memory_limit_bytes) if caps.memory_limit_bytes else (None, None)
-    try:
-        from docling.datamodel.base_models import DocumentStream
-
-        from app.modules.parsers.pdf.docling_processor import _get_converter
-        from app.utils.converters.docling_doc_to_blocks import (
-            DoclingDocToBlocksConverter,
-        )
-
+    limited = _memory_limited(caps.memory_limit_bytes) if caps.memory_limit_bytes else contextlib.nullcontext(_never)
+    with limited as near_limit:
         try:
-            result = _get_converter().convert(DocumentStream(name="attachment.docx", stream=io.BytesIO(content)))
+            result = converter.convert(DocumentStream(name="attachment.docx", stream=io.BytesIO(content)))
         except MemoryError:
             raise
         except Exception as exc:
+            if (isinstance(exc, OSError) and exc.errno == errno.ENOMEM) or near_limit():
+                raise MemoryError("the document needed more than its memory limit") from exc
             raise DocumentRefused("malformed", cause=type(exc).__name__) from exc
         if result.status.value != "success":
             raise DocumentRefused("malformed", cause=str(result.status.value))
-        converter = DoclingDocToBlocksConverter(logger=logging.getLogger(__name__), config=None)
-        container = asyncio.run(converter.convert(result.document, skip_table_enrichment=True))
+        blocks = DoclingDocToBlocksConverter(logger=logging.getLogger(__name__), config=None)
+        container = asyncio.run(blocks.convert(result.document, skip_table_enrichment=True))
         _cap_pictures(container, caps)
         return container
-    finally:
-        if restore is not None:
-            restore()
+
+
+def _never() -> bool:
+    return False
