@@ -584,7 +584,7 @@ async function isolationProbe(
   const readable = new Set(
     (
       await rt.migratePool.query<{ t: string }>(
-        "/* pipeshub:verify.readable_tables */ SELECT t FROM unnest($1::text[]) AS t WHERE has_table_privilege('pipeshub_node', t, 'SELECT')",
+        "/* pipeshub:verify.probe_tables */ SELECT t FROM unnest($1::text[]) AS t WHERE has_table_privilege('pipeshub_node', t, 'SELECT')",
         [MAPPINGS.map((m) => m.table)],
       )
     ).rows.map((r) => r.t),
