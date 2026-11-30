@@ -34,7 +34,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.services.model_identity.errors import classify_for_user
+from app.services.model_identity.errors import GatewayPolicyKind, classify_for_user, policy_error_from_exception
 from app.utils.log_redaction import URL_PATTERN, redact_secrets_in_text
 
 if TYPE_CHECKING:
@@ -360,6 +360,10 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
         # With no detail, starlette fills in the bare status phrase ("Internal Server Error").
         if isinstance(detail, str) and detail.strip() and detail != _status_phrase(exc.status_code):
             return "request_failed", detail
+    # A refusal read from the provider's own error object: an error event inside a stream has a body and no text of it.
+    refusal = policy_error_from_exception(exc)
+    if refusal is not None and refusal.kind is not GatewayPolicyKind.RATE_LIMIT:
+        return refusal.error_code, refusal.user_message()
     return classify_error(str(exc))
 
 
@@ -436,6 +440,9 @@ def classify_model_exception(exc: BaseException) -> str:
     code, _ = classify_error(str(exc))
     if code != "unknown":
         return code
+    refusal = policy_error_from_exception(exc)
+    if refusal is not None and refusal.kind is not GatewayPolicyKind.RATE_LIMIT:
+        return refusal.error_code
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:

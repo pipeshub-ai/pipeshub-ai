@@ -35,6 +35,7 @@ from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
 from app.services.parsing.interface import ParseErrorCode
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
@@ -612,6 +613,10 @@ def _provider_code(chain: list[BaseException]) -> str:
     chars") that read as status codes, and their status codes are ours.
     """
     theirs = [e for e in chain if not _ours(e)]
+    # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
+    # by gateway version), before any status advice that would blame the file or the settings.
+    if chain and is_budget_refusal(chain[0]):
+        return "budget_exceeded"
     for e in theirs:
         # Bedrock documents NotAuthorized, a missing permission, as HTTP 400,
         # which would otherwise read as a request the model could not process.

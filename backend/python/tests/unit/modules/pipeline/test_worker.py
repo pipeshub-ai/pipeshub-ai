@@ -1992,36 +1992,6 @@ async def test_failed_sends_before_a_store_pause_are_counted(fleet: FleetRedis) 
 
 
 @pytest.mark.asyncio
-async def test_the_stage_worker_parks_a_job_the_gateway_refused_for_budget_and_finishes_it_later() -> None:
-    """A 402 ``budget_exceeded`` under a VectorStoreError used to leave the worker as that error, which the consumer
-    read as terminal (402 is a 4xx) and dead-lettered. It is a wait: handed back, no attempt counted, finished once the
-    budget is back."""
-    import httpx
-    import openai
-
-    from app.exceptions.indexing_exceptions import VectorStoreError
-    from app.modules.pipeline.worker import BUDGET_REFUSAL_DELAY_S, StageWaitsForBudget
-
-    body = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
-    response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
-    refusal = openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
-    outer = VectorStoreError("Failed to store documents in vector store", details={"error": str(refusal)})
-    outer.__cause__ = refusal
-    h, job = _Harness(), _job()
-    h.seed(job)
-    h.stage.result = outer
-    with pytest.raises(StageWaitsForBudget) as caught:
-        await h.deliver(job)
-    assert BUDGET_REFUSAL_DELAY_S <= caught.value.delay_s <= BUDGET_REFUSAL_DELAY_S * 1.2
-    assert caught.value.pauses_consumer is False and caught.value.counts_toward_backstop is False
-    assert h.state(job).status is ProgressStatus.QUEUED
-
-    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
-    await h.deliver(job)
-    assert h.state(job).status is ProgressStatus.COMPLETED
-
-
-@pytest.mark.asyncio
 async def test_the_stage_worker_still_lets_an_ordinary_store_failure_reach_the_consumer() -> None:
     from app.exceptions.indexing_exceptions import VectorStoreError
 

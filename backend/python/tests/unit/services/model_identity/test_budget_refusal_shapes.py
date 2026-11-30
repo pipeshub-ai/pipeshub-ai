@@ -22,6 +22,7 @@ from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
+    is_budget_refusal,
 )
 from app.services.model_identity.errors import (
     BUDGET_EXCEEDED_CODE,
@@ -117,12 +118,14 @@ def test_an_indexing_job_refused_for_budget_is_retried_never_dead_lettered(refus
     assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TRANSIENT
 
 
-def test_a_job_whose_text_only_carries_the_budget_body_is_still_retried() -> None:
+def test_an_error_that_only_quotes_a_budget_body_is_not_a_refusal() -> None:
+    """Only a provider's own error object is read: a wrapper of ours that kept the text, or a parser quoting a document, is not."""
     wrapped = VectorStoreError(
         "Failed to store documents in vector store",
-        details={"error": "402 None. {'type': 'budget_exceeded', 'message': 'budget exceeded'}"},
+        details={"error": "402 None. {'type': 'budget_exceeded', 'message': 'budget exceeded: 1 >= 1'}"},
     )
-    assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TRANSIENT
+    assert not is_budget_refusal(wrapped)
+    assert not is_budget_refusal(ValueError("row {'type': 'budget_exceeded', 'message': 'from the CSV'}"))
 
 
 def test_a_provider_that_is_out_of_credit_is_still_terminal() -> None:
@@ -136,4 +139,80 @@ def test_a_provider_that_is_out_of_credit_is_still_terminal() -> None:
 def test_an_ordinary_402_without_a_budget_body_is_unchanged() -> None:
     exc = Exception("payment required")
     exc.status_code = 402  # type: ignore[attr-defined]
+    assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL
+
+
+NESTED = {"error": {"type": "budget_exceeded", "message": "Budget has been exceeded! Current cost: 5.1, Max budget: 5.0", "code": "400"}}
+
+
+def _nested_shapes() -> dict[str, BaseException]:
+    import litellm
+
+    response = httpx.Response(400, json=NESTED, request=httpx.Request("POST", "http://gateway/v1/chat/completions"))
+    http = httpx.Response(400, json=NESTED, request=httpx.Request("POST", "http://gateway/v1beta/models"))
+    try:
+        genai_errors.APIError.raise_for_response(http)
+    except genai_errors.APIError as gemini:
+        gemini_error: BaseException = gemini
+    return {
+        "openai": openai.BadRequestError(f"Error code: 400 - {NESTED}", response=response, body=NESTED["error"]),
+        "gemini": gemini_error,
+        "litellm": litellm.APIError(400, str(NESTED), "gemini", "gemini-flash"),
+    }
+
+
+@pytest.mark.parametrize("name", ["openai", "gemini", "litellm"])
+def test_a_budget_body_at_http_400_is_a_budget_whatever_the_status(name: str) -> None:
+    """LiteLLM's proxy nests the body and answers 400: the indexing reason must not blame the file."""
+    exc = _nested_shapes()[name]
+    wrapped = VectorStoreError("Failed to store documents in vector store", details={"error": str(exc)})
+    wrapped.__cause__ = exc
+    assert "usage limit" in user_errors.to_user_reason(wrapped)
+    assert user_errors.provider_error_code(exc) == BUDGET_EXCEEDED_CODE
+
+
+def test_a_budget_body_in_a_stream_error_event_without_a_status_is_a_budget_refusal() -> None:
+    exc = openai.APIError("Budget has been exceeded!", request=httpx.Request("POST", "http://gateway/v1"), body=NESTED["error"])
+    hit = policy_error_from_exception(exc)
+    assert hit is not None and hit.kind is GatewayPolicyKind.BUDGET
+    assert classify_exception(exc)[0] == BUDGET_EXCEEDED_CODE
+
+
+def test_a_huge_braced_error_text_is_not_parsed() -> None:
+    import time
+
+    huge = RuntimeError("upstream answered 500: " + str({"rows": [{"id": i, "text": "x" * 50} for i in range(60_000)]}))
+    started = time.perf_counter()
+    assert not is_budget_refusal(huge)
+    MessageErrorClassifier.classify_by_exception(huge)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_text_without_a_policy_marker_is_never_parsed() -> None:
+    assert classify_gateway_text("402 None. {'message': 'nothing about money here'}") is None
+    assert classify_gateway_text("{" * 100_000) is None
+
+
+def test_a_bare_429_text_with_braces_is_left_to_the_callers_that_know_the_status() -> None:
+    """Text with no OpenAI prefix and a marker word, but no budget or access refusal in it: not a policy hit."""
+    assert classify_gateway_text('429 None. {"message": "slow down; see the budget guide"}') is None
+
+
+@pytest.mark.parametrize("shape", ["openai", "gemini", "litellm"])
+def test_a_provider_out_of_credit_is_terminal_in_every_sdk_shape(shape: str) -> None:
+    import litellm
+
+    quota = {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    request = httpx.Request("POST", "http://x/v1")
+    if shape == "openai":
+        exc: BaseException = openai.RateLimitError(
+            "Error code: 429", response=httpx.Response(429, json=quota, request=request), body=quota["error"]
+        )
+    elif shape == "gemini":
+        try:
+            genai_errors.APIError.raise_for_response(httpx.Response(429, json=quota, request=request))
+        except genai_errors.APIError as err:
+            exc = err
+    else:
+        exc = litellm.APIError(429, str(quota), "gemini", "gemini-flash")
     assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL

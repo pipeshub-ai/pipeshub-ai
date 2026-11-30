@@ -252,6 +252,10 @@ class RecordView(BaseModel):
     has_images: bool
 
 
+# What a job refused for budget waits for (``StageResult.waited_for``); the pause wall's failure reason names it.
+MODEL_BUDGET = "model budget"
+
+
 class StageResult(BaseModel):
     model_config = _WIRE
 
@@ -288,6 +292,18 @@ class StageResult(BaseModel):
     waited_for: str | None = None
     # How long the run's last failed request took (seconds): a provider slow to fail is given a longer backoff.
     latency_s: float | None = Field(default=None, ge=0)
+
+    @classmethod
+    def paused_for_budget(cls, reason: str | None = None) -> "StageResult":
+        """The model gateway refused a call for budget: the job waits, as for any dependency that is down (backing off, no
+        attempt spent, ended by the pause wall with a reason that names the budget). A refused request sent no
+        paid work, so it is not a send."""
+        return cls(
+            outcome=StageOutcome.PAUSED,
+            reason=reason or f"Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget",
+            sent=False,
+            waited_for=MODEL_BUDGET,
+        )
 
     @classmethod
     def paused_for(

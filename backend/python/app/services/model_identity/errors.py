@@ -153,16 +153,37 @@ def classify_gateway_error(
     )
 
 
-def policy_error_from_exception(exc: BaseException) -> GatewayPolicyError | None:
+# A gateway's refusal is a small JSON body. Text past this length is a document, a page or a log quoted in an error.
+_MAX_TEXT_CHARS = 8192
+# Words one of which a flattened refusal always carries; an error text without one is never parsed.
+_POLICY_MARKERS = ("budget", "access")
+# The packages whose exceptions are a model provider's (or a gateway's) answer: an error raised by anything else may
+# quote document content shaped like a refusal.
+_PROVIDER_PACKAGES = ("openai", "anthropic", "google", "litellm", "httpx", "langchain_core.exceptions")
+
+
+def _is_provider_error(exc: BaseException) -> bool:
+    module = type(exc).__module__ or ""
+    return any(module == package or module.startswith(package + ".") for package in _PROVIDER_PACKAGES) or (
+        module.startswith("langchain_")
+    )
+
+
+def policy_error_from_exception(exc: BaseException, *, provider_errors_only: bool = False) -> GatewayPolicyError | None:
     """``classify_gateway_error`` for an SDK exception, whatever shape it has.
 
     OpenAI-style exceptions carry ``status_code``, ``body`` and ``response``;
     LangChain and our own wrappers flatten them into a message such as
     ``Error code: 400 - {'error': {...}}``, which is parsed as a fallback.
+
+    ``provider_errors_only`` reads the provider's own error objects and nothing else: an exception raised by our code
+    or a parser may quote a document, and a document is not a refusal. A wrapper is skipped, its cause is read.
     """
     for current in _chain(exc):
         if isinstance(current, GatewayPolicyError):
             return current
+        if provider_errors_only and not _is_provider_error(current):
+            continue
         status = getattr(current, "status_code", None)
         body = getattr(current, "body", None)
         if status is None and isinstance(getattr(current, "code", None), int):
@@ -170,19 +191,33 @@ def policy_error_from_exception(exc: BaseException) -> GatewayPolicyError | None
             status, body = current.code, getattr(current, "details", None)
         response = getattr(current, "response", None)
         headers = getattr(response, "headers", None)
-        if isinstance(status, int) and body is not None:
-            hit = classify_gateway_error(status, body, headers)
+        # An SDK's error event inside an accepted stream has a body and no status.
+        if body is not None and (isinstance(status, int) or isinstance(body, (dict, str, bytes, bytearray))):
+            hit = classify_gateway_error(status if isinstance(status, int) else None, body, headers)
             if hit is not None:
                 return hit
-        hit = classify_gateway_text(str(current))
+        try:
+            text = str(current)
+        except Exception:
+            continue
+        hit = classify_gateway_text(text)
         if hit is not None:
             return hit
     return None
 
 
 def classify_gateway_text(message: str) -> GatewayPolicyError | None:
-    """Classify an error already flattened to a string."""
+    """Classify an error already flattened to a string.
+
+    Only a bounded prefix is read, and a text with no sign of a policy refusal is not parsed at all: a gateway body is a
+    few hundred bytes, and an error that quotes a megabyte of a document must cost nothing on the event loop.
+    """
+    message = message[:_MAX_TEXT_CHARS]
     match = _ERROR_CODE_RE.search(message)
+    if match is None:
+        lowered = message.lower()
+        if not any(marker in lowered for marker in _POLICY_MARKERS):
+            return None
     # SDKs append hints ("For troubleshooting, visit ...") after the body.
     start, end = message.find("{", match.end() if match else 0), message.rfind("}")
     if start < 0 or end < start:

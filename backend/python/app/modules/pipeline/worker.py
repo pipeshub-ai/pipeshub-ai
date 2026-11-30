@@ -12,7 +12,6 @@ FAILED a terminal error that dead-letters the job.
 import asyncio
 import logging
 import os
-import random
 import socket
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -112,24 +111,6 @@ class StageWaitsForPrecision(StagePaused):
     pauses_consumer = False
 
 
-class StageWaitsForBudget(StagePaused):
-    """The model gateway refused a call of the stage for budget (HTTP 402).
-
-    The budget is raised or resets, so the job is parked and comes back later, with no delivery attempt counted and no
-    count toward the delivery backstop: it is never dead-lettered for a refusal that has nothing to do with it. Only
-    this message waits; jobs that call no refused model keep flowing.
-    """
-
-    pauses_consumer = False
-
-
-# How long a job refused for budget waits before it is delivered again: five minutes, spread by up to 20 % so a refused
-# stage does not come back all at once. Each return costs one refused call, so a budget that stays spent for a day costs
-# a job about 290 of them.
-BUDGET_REFUSAL_DELAY_S = 300.0
-_BUDGET_REFUSAL_JITTER = 0.2
-
-
 class StageInBackoff(StagePaused):
     """This job's own next send is not due yet (its backoff, or a parked document's re-check).
 
@@ -214,11 +195,6 @@ class StageJobHandler:
             # A flip of the weight precision may sit under any wrapper the stage put around it.
             flip = precision_flip_in(exc)
             if flip is None:
-                if is_budget_refusal(exc):
-                    delay = BUDGET_REFUSAL_DELAY_S * (1.0 + random.uniform(0.0, _BUDGET_REFUSAL_JITTER))
-                    raise StageWaitsForBudget(
-                        f"The model gateway refused for budget: {type(exc).__name__}", delay_s=delay
-                    ) from exc
                 raise
             raise StageWaitsForPrecision(str(flip), delay_s=flip.delay_s) from exc
         # The consumer releases the job's permit on INDEXING_COMPLETE; nothing held a parse slot.
@@ -381,17 +357,25 @@ class StageJobHandler:
             await self._commit_sends(job, run_attempt, trace)
             raise
         except Exception as exc:
-            await self._commit_sends(job, run_attempt, trace)
-            # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
-            self._count(job.stage, "error")
-            if not await self._settle(job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"):
-                # Another run owns the job now; this line is the failure's only trace.
-                log_failure(
-                    self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
-                    include_error_text=not quotes_content(exc),
-                )
-                return
-            raise
+            if is_budget_refusal(exc):
+                # The gateway refused a model call of the stage for budget (the call itself, or a write that embeds): not a
+                # failure of this job. It waits for the budget like for any dependency that is down: backed off, no attempt
+                # spent, and ended by the pause wall with a reason that names the budget.
+                result = StageResult.paused_for_budget()
+            else:
+                await self._commit_sends(job, run_attempt, trace)
+                # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
+                self._count(job.stage, "error")
+                if not await self._settle(
+                    job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"
+                ):
+                    # Another run owns the job now; this line is the failure's only trace.
+                    log_failure(
+                        self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
+                        include_error_text=not quotes_content(exc),
+                    )
+                    return
+                raise
         if result.outcome is not StageOutcome.PAUSED or result.waited_for:
             # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
             # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the

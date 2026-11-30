@@ -47,6 +47,7 @@ from app.services.base_client import (
 )
 from app.services.extraction.client import ExtractionClientError
 from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 # Bump when the classification prompt or its output mapping changes. 2: cacheable instructions
@@ -177,6 +178,9 @@ class ClassifyStage:
         except ExtractionContentFilteredError as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
+            if is_budget_refusal(exc):
+                # The gateway refused the model call for budget: no retry count helps. The job waits for the budget.
+                return StageResult.paused_for_budget()
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Classification failed: {exc}")
         except ServiceCallError as exc:
             if exc.status_code is None or exc.status_code in TRANSIENT_STATUS_CODES:

@@ -3054,12 +3054,21 @@ const throwUnlessHealthy = (
   if (typeof status === 'number') {
     const reason = (): string =>
       healthCheckFailureMessage(response?.data, fallback);
-    if (status >= 400 && status < 500) throw new BadRequestError(reason());
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. The text of `details.reason` is already in the message.
+    const code = (response?.data as { details?: { error_code?: unknown } } | undefined)
+      ?.details?.error_code;
+    const metadata = typeof code === 'string' ? { reasonCode: code } : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
     // A 5xx with no reason in it is the AI service itself failing, which is ours.
     if (response?.data) {
-      if (status === 502) throw new BadGatewayError(reason());
-      if (status === 503) throw new ServiceUnavailableError(reason());
-      if (status === 504) throw new GatewayTimeoutError(reason());
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
     }
   }
   throw withCause(new InternalServerError(fallback), { status });

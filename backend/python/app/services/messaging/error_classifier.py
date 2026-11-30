@@ -223,22 +223,17 @@ def is_expected_outcome(exc: BaseException | None) -> bool:
 
 def is_budget_refusal(exc: BaseException) -> bool:
     """Whether the model gateway refused a call in ``exc``'s chain for budget (HTTP 402, or another status by gateway
-    version). Read from each link's own response, or from the flattened text a wrapper kept of it
-    (``VectorStoreError.details``)."""
-    from app.services.model_identity.errors import (
-        GatewayPolicyKind,
-        classify_gateway_text,
-        policy_error_from_exception,
-    )
+    version).
 
-    hit = policy_error_from_exception(exc)
-    if hit is None:
-        for link in _iter_exception_chain(exc):  # type: ignore[arg-type]
-            details = getattr(link, "details", None)
-            text = details.get("error") if isinstance(details, dict) else None
-            hit = classify_gateway_text(text) if isinstance(text, str) else None
-            if hit is not None:
-                break
+    Only the provider's own error object is read (``policy_error_from_exception``), or an error of ours that says so
+    (``budget_refusal``: the extraction service's answer to a refused call). An exception that merely quotes such a body
+    (a parse error echoing a document, a failure reason built from an earlier one) is not a refusal.
+    """
+    from app.services.model_identity.errors import GatewayPolicyKind, policy_error_from_exception
+
+    if any(getattr(link, "budget_refusal", False) is True for link in _iter_exception_chain(exc)):  # type: ignore[arg-type]
+        return True
+    hit = policy_error_from_exception(exc, provider_errors_only=True)
     return hit is not None and hit.kind is GatewayPolicyKind.BUDGET
 
 

@@ -364,3 +364,24 @@ async def test_the_reason_is_length_bounded_and_masked_on_every_branch() -> None
     status, body = await _check(_status_error(openai.AuthenticationError, 401, long_words))
     assert len(body["details"]["reason"]) <= 300
     assert _KEY not in json.dumps(body)
+
+
+async def test_a_budget_body_at_http_400_is_a_budget_not_a_wrong_model_name() -> None:
+    nested = {"error": {"type": "budget_exceeded", "message": "Budget has been exceeded! Current cost: 5.1, Max budget: 5.0"}}
+    response = httpx.Response(400, json=nested, request=httpx.Request("POST", "https://gateway.example.com/v1/chat/completions"))
+    error = openai.BadRequestError(f"Error code: 400 - {nested}", response=response, body=nested["error"])
+    out = await _model_setup_failed_response("chat model", _GATEWAY_CONFIG, "gemini/x", error)  # type: ignore[arg-type]
+    body = json.loads(out.body)
+    assert out.status_code == 400 and body["details"]["error_code"] == "budget_exceeded"
+    assert "usage limit" in body["message"] and "refused these" not in body["message"]
+
+
+async def test_the_budget_and_credit_messages_read_without_a_stray_article() -> None:
+    out = await _model_setup_failed_response(  # type: ignore[arg-type]
+        "chat model", _GATEWAY_CONFIG, "m", _budget_refusal(),
+    )
+    assert "The OpenAI Compatible" not in json.loads(out.body)["message"]
+    body = {"error": {"message": "no credit", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    quota = openai.RateLimitError("x", response=httpx.Response(429, json=body, request=_REQUEST), body=body["error"])
+    out = await _model_setup_failed_response("chat model", _GATEWAY_CONFIG, "m", quota)  # type: ignore[arg-type]
+    assert "The OpenAI Compatible" not in json.loads(out.body)["message"]
