@@ -7629,7 +7629,7 @@
       },
       "restricted": {
         "title": "Kdo co vidí",
-        "description": "Kdo přidal konektor Demo, může číst většinu z ní, a Alice s Bobem mohou číst to, co jejich týmy. Nikdo další ve vaší organizaci z ní nemůže číst nic; zobrazení ukázky ve vašich odpovědích přístup nedává. Každý záznam níže mohou číst jen členové jeho skupiny, takže stejná otázka dostane jinou odpověď podle toho, kdo se ptá.",
+        "description": "Kdo přidal konektor Demo, může číst většinu z ní, a každý ukázkový účet může číst to, co jeho tým. Nikdo další ve vaší organizaci z ní nemůže číst nic; zobrazení ukázky ve vašich odpovědích přístup nedává. Každý záznam níže mohou číst jen členové jeho skupiny, takže stejná otázka dostane jinou odpověď podle toho, kdo se ptá.",
         "readers": "Mohou je otevřít: {{names}}",
         "noReaders": "Žádný ukázkový účet je nemůže otevřít."
       },
@@ -7638,7 +7638,7 @@
       },
       "accounts": {
         "title": "Ukázkové přihlašovací účty",
-        "description": "Přihlaste se v jiném prohlížeči jako Alice nebo Bob a uvidíte stejnou otázku zodpovězenou s jinými oprávněními.",
+        "description": "Přihlaste se v jiném prohlížeči k jednomu z těchto ukázkových účtů a uvidíte stejnou otázku zodpovězenou s jinými oprávněními.",
         "state": {
           "checking": "Ověřuje se…",
           "active": "Může se přihlásit",
@@ -7648,7 +7648,7 @@
         },
         "password": "Používají počáteční heslo zvolené při instalaci PipesHub (PIPESHUB_DEMO_PASSWORD). PipesHub uchovává jen jeho zašifrovanou podobu, takže ho zde nelze zobrazit.",
         "lostPassword": "Pokud ho nikdo nemá, Zapomenuté heslo nepomůže, protože adresy .example nemohou přijímat e-maily. Kdo spravuje server, může spuštěním tohoto příkazu v kontejneru PipesHub vypsat odkaz pro nastavení nového hesla:",
-        "missing": "Ukázkové účty se vytvářejí jen při instalaci, pokud je nastaveno PIPESHUB_DEMO_PERSONAS=1. Ukázka funguje i bez nich; jen se nemůžete přihlásit jako Alice nebo Bob.",
+        "missing": "Ukázkové účty se vytvářejí jen při instalaci, pokud je nastaveno PIPESHUB_DEMO_PERSONAS=1. Ukázka funguje i bez nich; jen se nemůžete přihlásit k ukázkovým účtům.",
         "retry": "Zkusit znovu"
       },
       "close": "Zavřít"

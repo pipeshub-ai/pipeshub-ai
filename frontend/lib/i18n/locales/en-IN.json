@@ -7217,7 +7217,7 @@
       },
       "restricted": {
         "title": "Who can see what",
-        "description": "The person who added the Demo connector can read most of it, and Alice and Bob can read what their teams can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
+        "description": "The person who added the Demo connector can read most of it, and each sample account can read what its team can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
         "readers": "Can open these: {{names}}",
         "noReaders": "Neither sample account can open these."
       },
@@ -7226,7 +7226,7 @@
       },
       "accounts": {
         "title": "Sample sign-in accounts",
-        "description": "Sign in as Alice or Bob in another browser to see the same question answered with different permissions.",
+        "description": "Sign in as one of these sample accounts in another browser to see the same question answered with different permissions.",
         "state": {
           "checking": "Checking…",
           "active": "Can sign in",
@@ -7236,7 +7236,7 @@
         },
         "password": "They use the starting password chosen when PipesHub was installed (PIPESHUB_DEMO_PASSWORD). PipesHub keeps only a scrambled form of it, so it can't be shown here.",
         "lostPassword": "If nobody has it, Forgot password won't help, because .example addresses can't receive email. Whoever runs the server can print a link to choose a new password by running this in the PipesHub container:",
-        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as Alice or Bob.",
+        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as the sample accounts.",
         "retry": "Try again"
       },
       "close": "Close"
