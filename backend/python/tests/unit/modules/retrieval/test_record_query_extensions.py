@@ -412,6 +412,13 @@ async def test_an_added_aggregate_sees_only_rows_the_viewer_may_open(
     assert "first name: Archive (exact)" in render(query, result)
 
 
+def test_the_edges_an_extension_resolved_to_are_read_whole() -> None:
+    query = inside("Legal")
+    person = RecordQuery.model_validate({"where": [{"person": {"role": "assignee", "ids": ["ravi"]}}]}).where[0]
+    query.where[0].resolve(Resolution(conditions=(person,)))
+    assert pushdown(query)["facts"]["people"] == ["ravi"]
+
+
 # ---------------------------------------------------------------- PostgreSQL
 
 
