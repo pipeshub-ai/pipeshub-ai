@@ -4,8 +4,8 @@ A hash of ``since_ms``, ``charged``, ``sends``, ``trials``, ``epochs``, ``due_ms
 ``pause_budget``), plus the last PAUSED outcome's note (``waited_for``, ``kept_fingerprint``, ``kept_output``;
 ``PauseNote``), each absent when empty. It is not a field of the record or of the stage state (the record node stays closed),
 it expires 8 days after its last write (longer than the 24 h wall), and only a forced redrive (or the redrive
-of a provider hold, for the budgets it owes) starts it over: a COMPLETED / SKIPPED settle releases only its own
-run's reservation, and an automatic re-dispatch keeps the budget, so content whose budget is spent cannot
+of a provider hold, for the budgets it owes) starts it over: a COMPLETED / SKIPPED settle deletes no reservation (the commit
+removes its own, and one still held is a run whose commit failed), and an automatic re-dispatch keeps the budget, so content whose budget is spent cannot
 start over by being dispatched again.
 
 Every write is one Lua script, so concurrent attempts of a job never lose an update: a PAUSED outcome adds its
@@ -196,7 +196,7 @@ return 1
 # KEYS: hash, fence  ARGV: ttl, hold episode, the state key of the record that spent it, the run's attempt (a run a forced
 # reset has fenced off finalizes nothing), the generation of the hash the verdict was reached on ('*': any). The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
 # budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
-# (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset deletes the hash (a completion or a skip releases only its run's reservation).
+# (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset deletes the hash (a completion or a skip deletes no budget).
 # Returns 0 with no budget.
 _FINALIZE = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
@@ -400,7 +400,7 @@ class PauseStore:
         )
 
     async def release_run(self, state_key: str, *, run: str) -> None:
-        """A run that settled COMPLETED or SKIPPED gives up its own reservation (``_RELEASE``); the budget stays."""
+        """A run that settled COMPLETED or SKIPPED checks its reservation (``_RELEASE``) and deletes nothing: ``_COMMIT`` removes it, and one still held is a run whose commit failed; the budget stays."""
         await self._eval(_RELEASE, [self._runs_key(state_key)], run)
 
     async def new_epoch(self, state_key: str, episode: str = "", *, max_epochs: int = 0, record: str = "") -> ResetResult:

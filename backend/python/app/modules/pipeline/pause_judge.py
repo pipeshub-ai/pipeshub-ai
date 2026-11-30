@@ -191,7 +191,7 @@ class PauseJudge:
         return verdict, fail_reason(verdict, prior, limits, waited_for=prior.waited_for or None)
 
     async def release(self, job: StageJob, *, attempt: int) -> None:
-        """The revision completed or was skipped as ``attempt``: its run gives up its reservation. The budget itself is the
+        """The revision completed or was skipped as ``attempt``: its run settles. This deletes no reservation (the commit already removed this run's, and one still held is a run whose commit failed); the budget itself is the
         content's and stays (only a user's reindex or a provider hold's redrive starts it over)."""
         try:
             # Deletes nothing: a reservation still held here is a run whose commit failed, and stays until it goes stale.
