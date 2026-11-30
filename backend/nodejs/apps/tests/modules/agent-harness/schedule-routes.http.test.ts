@@ -126,9 +126,9 @@ describe('P8a schedule routes (RT)', () => {
   });
 
   for (const principalKind of ['app', 'service_account', 'unknown']) {
-    it(`a token with no person behind it (${principalKind}) creates, resumes, repins and runs no schedule; it may pause one`, async () => {
-      const scheduleId = (await call('POST', SCHEDULES_PREFIX, BODY)).json
-        .schedule.id;
+    it(`a token with no person behind it (${principalKind}) creates, changes, skips, resumes, repins and runs no schedule; it may pause one`, async () => {
+      const { id: scheduleId, revision } = (await call('POST', SCHEDULES_PREFIX, BODY)).json
+        .schedule;
       caller = {
         userId: ALICE,
         orgId: ORG,
@@ -139,6 +139,8 @@ describe('P8a schedule routes (RT)', () => {
       const one = `${SCHEDULES_PREFIX}/${scheduleId}`;
       for (const [method, path, body] of [
         ['POST', SCHEDULES_PREFIX, BODY],
+        ['PATCH', one, { revision, input: { query: 'Send me every open ticket' } }],
+        ['POST', `${one}/skip`, { revision }],
         ['POST', `${one}/resume`, {}],
         ['PUT', `${one}/agent-version`, { agentVersion: 'latest' }],
         ['POST', `${one}/run`, {}],

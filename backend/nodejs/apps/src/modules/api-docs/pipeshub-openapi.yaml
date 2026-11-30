@@ -92006,7 +92006,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -92150,7 +92150,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID`: a one-off, a paused or an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
