@@ -58,6 +58,14 @@ def _arango(doc: dict, coll: str) -> dict:
     return d
 
 
+def _check_type_edge(collection: str, from_coll: str) -> None:
+    """An ``isOfType`` edge starts at a record. The record listings probe these edges by (org, collection, record key, ``from_coll = 'records'``) so that
+    the primary key bounds the probe on a store with no statistics; an edge from another collection would not be found by them. No constraint of
+    the schema pins it, so the writers of edges do."""
+    if collection == "isOfType" and from_coll != "records":
+        raise ValueError(f"an isOfType edge starts at a record, not at a {from_coll!r}")
+
+
 def _edge(e: dict) -> tuple[str, str, str, str, dict]:
     """(from_coll, from_id, to_coll, to_id, props) of an edge in either shape."""
     if "_from" in e and "_to" in e:

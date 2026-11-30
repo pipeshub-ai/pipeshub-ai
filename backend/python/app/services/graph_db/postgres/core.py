@@ -22,6 +22,7 @@ from app.services.graph_db.postgres.base import (
     SCOPE_FIELDS,
     PgBase,
     _arango,
+    _check_type_edge,
     _doc,
     _edge,
     _edge_scope,
@@ -424,6 +425,7 @@ class CoreMixin(PgBase):
         rows: dict[tuple, dict] = {}
         for e in edges:  # one edge per pair (MERGE): the last of a duplicate wins
             fc, fi, tc, ti, props = _edge(e)
+            _check_type_edge(collection, fc)
             _VALIDATOR.validate_edge(collection, props)
             rows[(fc, fi, tc, ti, _ekey(collection, props))] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": _ekey(collection, props), "doc": props}
         payload = _j(list(rows.values()))
