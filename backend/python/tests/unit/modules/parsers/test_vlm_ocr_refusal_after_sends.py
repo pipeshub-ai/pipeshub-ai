@@ -28,7 +28,10 @@ def _strategy(outcomes: list) -> VLMOCRStrategy:
         await asyncio.sleep(0.01 * number)
         out = outcomes[number - 1]
         if isinstance(out, BaseException):
+            if getattr(out, "sent", None) is True:
+                strat._note_page_sent()
             raise out
+        strat._note_page_sent()  # an answered page went to the provider
         return {"page_number": number, "markdown": "x", "width": 1, "height": 1}
 
     strat._preload_page_images = preload
@@ -57,12 +60,43 @@ async def test_a_refusal_after_a_page_was_answered_counts_as_sent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_after_a_page_failed_after_sending_counts_as_sent() -> None:
-    sent_failure = ProviderUnavailableError("503", provider="p", sent=True)
-    strat = _strategy([sent_failure, _refusal()])
+async def test_a_refusal_while_another_page_is_in_flight_counts_as_sent() -> None:
+    strat = _strategy(["ok", "ok"])
+    started = asyncio.Event()
+    refusal = _refusal()
+
+    async def process_page(page, number):  # noqa: ANN202
+        if number == 1:
+            strat._note_page_sent()  # page 1's request is out and has not answered
+            started.set()
+            await asyncio.Event().wait()
+        await started.wait()
+        raise refusal
+
+    strat.process_page = process_page
     with pytest.raises(ProviderUnavailableError) as raised:
         await strat._preprocess_document()
-    assert provider_refusal_wait(raised.value) is None or raised.value.sent
+    assert raised.value is refusal
+    assert refusal.sent is True  # converted: the run had a request in flight
+    assert provider_refusal_wait(raised.value) is None
+
+
+@pytest.mark.asyncio
+async def test_pages_served_from_the_stored_results_are_not_sends() -> None:
+    """Page 1 comes from the paid-result cache (no request); page 2 is refused before sending: the run stays deferrable."""
+    strat = _strategy(["ok", _refusal()])
+
+    async def process_page(page, number):  # noqa: ANN202
+        if number == 1:
+            return {"page_number": 1, "markdown": "cached", "width": 1, "height": 1}  # no _note_page_sent: nothing went out
+        await asyncio.sleep(0.01)
+        raise _refusal()
+
+    strat.process_page = process_page
+    with pytest.raises(ProviderUnavailableError) as raised:
+        await strat._preprocess_document()
+    assert raised.value.sent is False
+    assert provider_refusal_wait(raised.value) is not None
 
 
 @pytest.mark.asyncio

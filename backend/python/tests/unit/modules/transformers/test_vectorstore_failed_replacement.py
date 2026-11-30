@@ -30,3 +30,31 @@ async def test_a_failed_replacement_stays_dirty_and_is_retried(world) -> None:  
     assert len(builds) == attempts + 1, "the next record built the replacement again"
     assert vector_store._embedding_config_hash != config_hash_of_old
 
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_settings_read_does_not_replace_a_newer_client(world) -> None:  # noqa: F811
+    import asyncio
+
+    vector_store, config, store, state, builds, key = world
+    await vector_store.get_embedding_model_instance()
+    release = asyncio.Event()
+    good = store.get_key.side_effect
+
+    async def slow_read_of_a(k, **_):  # noqa: ANN202
+        await release.wait()  # R1's answer is delayed, and it carries the old settings
+        return _models("text-embedding-3-small")
+
+    store.get_key = AsyncMock(side_effect=slow_read_of_a)
+    config._invalidation_callback(key)
+    r1 = asyncio.ensure_future(vector_store.get_embedding_model_instance())
+    await asyncio.sleep(0)
+    state["models"] = _models("text-embedding-3-large")
+    store.get_key = AsyncMock(side_effect=good)
+    config._invalidation_callback(key)
+    await vector_store.get_embedding_model_instance()  # R2 reads B and builds it
+    models_after_r2 = [b["configuration"]["model"] for b in builds]
+    release.set()
+    await r1
+    assert [b["configuration"]["model"] for b in builds] == models_after_r2, "R1 rebuilt the superseded settings"
+    assert builds[-1]["configuration"]["model"] == "text-embedding-3-large"

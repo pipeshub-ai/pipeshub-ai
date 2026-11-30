@@ -390,6 +390,24 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 }
         return invoke_kwargs
 
+    def _note_page_sent(self) -> None:
+        """A request of this attempt reached the provider (a stored page result is not one)."""
+        self._attempt_sent = True
+
+    async def _send_page(self, image_base64: str, page_number: int) -> str:
+        """One paid model call for a page, noting that it went out unless the provider refused it before sending."""
+        try:
+            markdown = await self._ocr_page_with_model(image_base64, page_number)
+        except LLMUnavailableError as error:
+            if error.sent is not False:
+                self._note_page_sent()
+            raise
+        except Exception:
+            self._note_page_sent()
+            raise
+        self._note_page_sent()
+        return markdown
+
     async def _call_llm_for_markdown(self, image_base64: str, page_number: int) -> str:
         """The page's markdown: the record's stored result for this page render, or one paid model call.
 
@@ -406,10 +424,10 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             params={**self._invoke_kwargs(), "dpi": self.RENDER_DPI},
         )
         if key is None:
-            return await self._ocr_page_with_model(image_base64, page_number)
+            return await self._send_page(image_base64, page_number)
 
         async def compute() -> "str | NotCached[str]":
-            markdown = await self._ocr_page_with_model(image_base64, page_number)
+            markdown = await self._send_page(image_base64, page_number)
             return markdown if markdown else NotCached(markdown)
 
         return await paid_cache_for(self.config, self.logger).get_or_compute(key, compute)
@@ -507,6 +525,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             Dict containing pages with markdown and metadata
         """
         pages = self.doc.pages
+        self._attempt_sent = False
         self.logger.info(f"🚀 Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
 
         semaphore = asyncio.Semaphore(self.CONCURRENCY_LIMIT)
@@ -617,7 +636,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
             # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
             refusals = [o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False]
-            any_sent = bool(results) or unreadable_count > 0 or retried_after_send or any(
+            any_sent = getattr(self, "_attempt_sent", False) or unreadable_count > 0 or retried_after_send or any(
                 isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
             )
             if any_sent:

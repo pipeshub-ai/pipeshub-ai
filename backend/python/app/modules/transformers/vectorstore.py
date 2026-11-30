@@ -1163,11 +1163,9 @@ class _PointLog:
     recorded set, changed in part): the set is then left unrecorded.
     """
 
-    __slots__ = ("wrote", "carried", "recordable", "tokens", "present_at")
+    __slots__ = ("wrote", "carried", "recordable", "tokens")
 
     def __init__(self) -> None:
-        # When the orphan check last read this record and found it (monotonic), for the membership resync that follows it.
-        self.present_at: float | None = None
         # Every epoch token this run accepted a batch under, by collection (checked once more right before the record is marked indexed).
         self.tokens: dict[str, set[str]] = {}
         self.wrote: set[str] = set()
@@ -1417,16 +1415,7 @@ def _unknown_clock_seconds() -> float:
     return messaging_env.embed_record_ceiling_seconds
 
 
-def _forget_presence() -> None:
-    """A write of points makes an earlier "the record is there" answer too old to release an orphan on: the membership resync
-    after the write must read the record again (it closes the window of a delete that ran meanwhile)."""
-    log = _POINTED.get()
-    if log is not None:
-        log.present_at = None
-
-
 _WITNESS_MAX_AGE_SECONDS = 5.0
-_PRESENCE_REUSE_SECONDS = 2.0
 INT8_INTENT = "int8-w"
 
 
@@ -1478,6 +1467,8 @@ class VectorStore(Transformer):
         self._embedding_config_hash: str | None = None
         # Set by the configuration service's change event for the AI-model settings; cleared before each look at them.
         self._embedding_settings_dirty = True
+        self._embedding_read_seq = 0
+        self._embedding_published_seq = 0
         self._embedding_checked_at = float("-inf")
         self._embedding_entry: dict[str, Any] | None = None
         listen = getattr(config_service, "add_change_listener", None)
@@ -1635,7 +1626,6 @@ class VectorStore(Transformer):
                             ))
                     for i in range(0, len(writes), _REKEY_PAGE):
                         attempted = True
-                        _forget_presence()
                         await self.vector_db_service.upsert_points(collection_name, writes[i:i + _REKEY_PAGE])
                     written += len(writes)
             finally:
@@ -1890,7 +1880,6 @@ class VectorStore(Transformer):
                         dense_vector=point.dense_vector, sparse_vector=point.sparse_vector, payload={**payload, "metadata": meta},
                     ))
                 for start in range(0, len(writes), _REKEY_PAGE):
-                    _forget_presence()
                     await self.vector_db_service.upsert_points(collection_name, writes[start:start + _REKEY_PAGE])
         except VectorsNotFetchable:
             return embed_whole_record("unsupported")
@@ -2460,13 +2449,7 @@ class VectorStore(Transformer):
 
         A lookup failure returns False: not knowing is not the same as knowing it
         is gone, and the caller uses this to decide whether deleting is allowed.
-
-        The orphan check that runs just before the resync has read the record and found it; that answer, at most
-        ``_PRESENCE_REUSE_SECONDS`` old and from this same run, is used instead of a second read of the same node.
         """
-        log = _POINTED.get()
-        if log is not None and log.present_at is not None and time.monotonic() - log.present_at < _PRESENCE_REUSE_SECONDS:
-            return False
         try:
             return (
                 await self.graph_provider.get_document(
@@ -2561,6 +2544,10 @@ class VectorStore(Transformer):
             raise
 
     async def _refresh_embedding_settings(self) -> bool:
+        # Reads are numbered in the order they start: a read that was overtaken by a newer one that has already published must
+        # not build or publish what it read (it would put the older settings back, with a fresh timestamp).
+        self._embedding_read_seq += 1
+        seq = self._embedding_read_seq
 
         # Settings never saved means the default model, like an empty list.
         try:
@@ -2573,6 +2560,8 @@ class VectorStore(Transformer):
                 await require_embeddings_placement(self.config_service, self._embedding_entry)
                 return self.is_multimodal_embedding
             raise
+        if seq < self._embedding_published_seq and self.dense_embeddings is not None:
+            return self.is_multimodal_embedding
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
@@ -2584,19 +2573,22 @@ class VectorStore(Transformer):
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
             # A pin saved after the client was built binds it from the next record on (MG-15).
             await require_embeddings_placement(self.config_service, entry)
-            self._publish_embedding_check(entry)
+            self._publish_embedding_check(entry, seq)
             return self.is_multimodal_embedding
 
         async with self._embedding_model_lock:
+            if seq < self._embedding_published_seq and self.dense_embeddings is not None:
+                return self.is_multimodal_embedding  # a newer read published while this one waited for the lock
             if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
                 multimodal = self.is_multimodal_embedding
             else:
                 multimodal = await self._build_embedding_model(embedding_configs, config_hash)
-        # Only a client that is ready makes the check current: a replacement that failed leaves the settings dirty (the caller).
-        self._publish_embedding_check(entry)
+            # Only a client that is ready makes the check current: a replacement that failed leaves the settings dirty (the caller).
+            self._publish_embedding_check(entry, seq)
         return multimodal
 
-    def _publish_embedding_check(self, entry: dict[str, Any] | None) -> None:
+    def _publish_embedding_check(self, entry: dict[str, Any] | None, seq: int) -> None:
+        self._embedding_published_seq = max(self._embedding_published_seq, seq)
         self._embedding_entry = entry
         self._embedding_checked_at = time.monotonic()
 
@@ -2699,14 +2691,10 @@ class VectorStore(Transformer):
         record: Optional["Record"] = None,
     ) -> None:
         """Remove embeddings when the record was deleted and no MD5 duplicate remains."""
-        started = time.monotonic()
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
         if record_doc is not None:
-            log = _POINTED.get()
-            if log is not None:
-                log.present_at = started
             return
 
         md5_checksum = record.md5_hash if record is not None else None
@@ -2805,7 +2793,6 @@ class VectorStore(Transformer):
                 must={"orgId": org_id, "blockId": list(block_ids), "virtualRecordId": virtual_record_id}
             )
             async with _fenced("a delete of replaced blocks"):
-                _forget_presence()
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
             self.logger.info(
                 f"Deleted {len(block_ids)} blocks from vector store "
@@ -2829,7 +2816,6 @@ class VectorStore(Transformer):
                 must={"orgId": org_id, "virtualRecordId": virtual_record_id}
             )
             async with _fenced("a delete of the record's embeddings"):
-                _forget_presence()
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
             self.logger.debug(
                 f"Deleted embeddings for virtual record '{virtual_record_id}'"
@@ -2960,7 +2946,6 @@ class VectorStore(Transformer):
         # Batch image upserts to avoid holding all VectorPoints in one call
         batch_size = 500
         for i in range(0, len(points), batch_size):
-            _forget_presence()
             await self.vector_db_service.upsert_points(
                 collection_name=collection_name, points=points[i:i + batch_size]
             )
@@ -3233,7 +3218,6 @@ class VectorStore(Transformer):
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
         ]
         with stage("vector.upsert", detail=f"{len(points)} points"):
-            _forget_presence()
             await self.vector_db_service.upsert_points(
                 collection_name=collection_name, points=points
             )
@@ -3478,7 +3462,6 @@ class VectorStore(Transformer):
                     must_not={field: value},
                 )
                 async with _fenced("the fence of a resumed run"):
-                    _forget_presence()
                     await self.vector_db_service.delete_points(collection_name, stale)
 
     async def _fence_and_verify(

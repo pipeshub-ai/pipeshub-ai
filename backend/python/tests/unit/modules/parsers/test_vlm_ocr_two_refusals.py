@@ -35,6 +35,7 @@ def _strategy(plan: list) -> VLMOCRStrategy:
             await asyncio.sleep(delay)
         if isinstance(out, BaseException):
             raise out
+        strat._note_page_sent()
         return {"page_number": number, "markdown": "x", "width": 1, "height": 1}
 
     strat._preload_page_images = preload
