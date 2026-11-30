@@ -64,12 +64,6 @@ class LocalRepoConnector(FolderConnector):
 
     MAX_LINKS = store.MAX_FILE_LINKS  # one link per retained generation that shares the file, plus a staged object and one spare (all server-made)
 
-    async def _load_config(self) -> None:
-        await super()._load_config()
-        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
-        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
-        self.use_gitignore = False
-
     async def run_sync(self) -> None:
         """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root.
 
@@ -229,6 +223,9 @@ class LocalRepoConnector(FolderConnector):
 
     async def _load_config(self) -> None:
         await super()._load_config()
+        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
+        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
+        self.use_gitignore = False
         if getattr(self, "_syncing", False) and self._reads_snapshots() and getattr(self, "_lease", None) is None:
             await self._take_lease()  # once per sync, after the repository's key is known and before anything is read
 
