@@ -227,6 +227,7 @@ async def _seeded_env(
             "type": "Jira",
             "appGroup": "Atlassian",
             "scope": "team",
+            "orgId": ORG_ID,      # an app that names no org and has no org link is nobody's: the sweep reads only the org's connectors (and the legacy ones it is handed)
             "isActive": True,
             "createdAtTimestamp": now,
             "updatedAtTimestamp": now,
