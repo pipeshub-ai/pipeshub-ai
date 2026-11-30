@@ -640,6 +640,27 @@ def _aql_way_below(v: str, *, every_hop: bool = True, from_app: str = "false", a
     return gate + f" {walk} LIMIT 1 RETURN 1) > 0"
 
 
+def _aql_below_a_seed(p: str, tag: str) -> str:
+    """Whether ``p`` is a seed (a live OPEN node of this App the viewer is granted) or hangs below one over hops that each pass the hop below a seed
+    (``_aql_open_hop``): the one way a node the walk from the App does not reach lists a child by the hop below a seed, as the check reads it
+    (`below_seed`). A node the check admits by another arm (an open App's member, a declaration) lists on only the children that are seeds themselves.
+    ``@granted`` and ``@app_id`` must be in scope."""
+    v, e, t = f"kh_sv{tag}", f"kh_se{tag}", f"kh_st{tag}"
+    i, c, q = f"kh_si{tag}", f"kh_sc{tag}", f"kh_sq{tag}"
+
+    def is_seed(x: str) -> str:
+        return (f'({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
+                f" AND HAS(@granted, {x}._key))")
+
+    return (f"({is_seed(p)} OR LENGTH(FOR {v}, {e}, {t} IN 1..50 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
+            f" PRUNE {e} != null AND {e}.relationshipType NOT IN {_HIERARCHY_AQL}"
+            f' OPTIONS {{uniqueVertices: "path"}}'
+            f" FILTER {t}.edges[*].relationshipType ALL IN {_HIERARCHY_AQL} AND {is_seed(v)}"
+            f" FILTER LENGTH(FOR {i} IN 0..LENGTH({t}.edges) - 1 LET {c} = {t}.vertices[{i}] LET {q} = {t}.vertices[{i} + 1]"
+            f" FILTER NOT ({_aql_open_hop(c, q, tag + 'w')}) LIMIT 1 RETURN 1) == 0"
+            f" LIMIT 1 RETURN 1) > 0)")
+
+
 def _aql_browse_child(c: str, p: str, tag: str, from_app: str, p_member: str | None = None, *, hiding: bool = True) -> str:
     """Whether child ``c`` is listed under ``p`` when browsing: the hop where the walk from the App (or an
     open App) reaches ``p``, the hop below a seed (``_aql_open_hop``) below one, and the declared scope either way. Written once:
@@ -672,7 +693,8 @@ def _aql_browse_child(c: str, p: str, tag: str, from_app: str, p_member: str | N
     hop = f"({_aql_granted_hop(c, p, tag + 'h', navigation=True)} AND {walk} AND {below_member})"
     return (f"({_aql_read_by_app(c)} AND (({from_app} OR {member_of_open_app}) ? ({hop} ? ({from_app} ? true : {visible})"
             f" : ({_aql_in_scope(c, p)} ? {visible} : false)) : ({p}.hideChildren != true AND ((({_aql_open_hop(c, p, tag + 'o')}"
-            f" AND {walk_seeded} AND {below_member_seeded}) ? true : ({_aql_in_scope(c, p)})) ? {visible} : false))))")
+            f" AND {walk_seeded} AND {below_member_seeded} AND ({seed} OR {_aql_below_a_seed(p, tag + 'r')})) ? true"
+            f" : ({_aql_in_scope(c, p)})) ? {visible} : false))))")
 
 
 def _aql_hidden_elsewhere(c: str, p: str, tag: str) -> str:

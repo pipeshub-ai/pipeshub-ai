@@ -48,6 +48,7 @@ from .kh_worlds import (
     FLATSIDE,
     FOLDERSTUB,
     HIDESEED,
+    INHERITKID,
     KEYCLASH,
     KH_WORLDS,
     LEVELS,
@@ -657,6 +658,26 @@ async def test_generated_worlds_count_what_the_viewer_may_read(graph_layers, kin
             graph_layers, partial(check_worlds, worlds=worlds[mine.start:mine.stop], tag=f"{kind}-{seed}", first=mine.start))
         where = f"{{store}} {kind} seed {seed} worlds {mine.start}-{mine.stop - 1}"
         _assert_each_store(results, where, where)
+
+
+async def test_a_child_inheriting_from_a_node_read_as_an_open_apps_member_is_listed_only_where_it_opens(graph_layers) -> None:
+    """INHERITKID: r1 is read as a member of the open App and lists what the check admits below it. r4 inherits from r1 but is no seed's child and
+    is not reached from the App, so the oracle denies it: the browse of r1 lists nothing, and neither does any other listing."""
+    v = OracleLayer().explain(INHERITKID, "u", ["r1", "r4"])
+    assert (v["r1"].admitted, v["r4"].admitted) == (True, False)
+    for layer in graph_layers:
+        await layer.preload([INHERITKID])
+        try:
+            assert await layer.admitted(INHERITKID, "u", ["r1", "r4"]) == {"r1"}, layer.name
+            assert await children_of(layer, INHERITKID, "u", "r1", "record") == {}, layer.name
+            # the arrows and the sidebar read the same rule: r1 shows no expand arrow and its sidebar lists no container
+            assert await children_of(layer, INHERITKID, "u", "r1", "record", only_containers=True) == {}, layer.name
+            assert (await children_of(layer, INHERITKID, "u", "A", "app") or {}).get("r1") is not True, layer.name
+            assert (await children_of(layer, INHERITKID, "u", "A", "app", flattened=True) or {}).get("r4") is None, layer.name
+            bad = _bad(await check_world(layer, INHERITKID, "inheritkid"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([INHERITKID])
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

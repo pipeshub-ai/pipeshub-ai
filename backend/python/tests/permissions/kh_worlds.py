@@ -922,8 +922,23 @@ grants: [[u, d], [u, S], [u, C]]
 gates: [[u, A]]
 """))
 
+# INHERITKID: the record r1 (OPEN, inherits from the declared strict group s2) is read as a member of the open App, so a browse of it opens. Its child r4 (no rule,
+# inherits from r1, granted only to a role the viewer does not hold) hangs below r1 alone: r1 is no seed (the viewer holds no grant on it) and the walk from the
+# App stops at the declaration s2, so no arm reads r4 and the oracle denies it. The listing of r1 must not list it.
+INHERITKID = world_from_data(yaml.safe_load("""
+principals: [{id: u}, {id: g, kind: group}, {id: r, kind: role}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s0, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: s2, kind: group, connector: A, rule: STRICT, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: r1, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2], belongs: [s0, A]}
+  - {id: r4, kind: record, connector: A, parents: [r1], inherits: [r1], belongs: [s0]}
+grants: [[g, r1], [r, r4]]
+gates: [[u, A]]
+"""))
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,
-             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER]
+             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID]
