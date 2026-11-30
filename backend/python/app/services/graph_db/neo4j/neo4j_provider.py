@@ -2125,14 +2125,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self._reason_index_checked_until = now + 30.0
         return gone
 
-    async def _parked_flag_in_use(self, *, restart: bool = True) -> bool:
+    async def _parked_flag_in_use(self, *, restart: bool = True, connector: str | None = None) -> bool:
         """Whether the parked-while-off reads filter on the flag. ``restart`` is True at the first page of a walk.
 
         The verdict is read on every call and is monotone (see ``FleetVerdict``): a member below the generation, once seen, keeps the read on
         the reason until a backfill has run after the fleet is clean again, because what that member parked has no flag. A verdict that cannot
         be read changes nothing. Once the reason's index is retired no read may name it, so the flag is the only path: the backfill runs
         (it is idempotent) and the flag is used whatever the verdict says. While an older member is reported after that, it may park rows
-        without the flag at any time, so the backfill runs at the start of every walk, and once more when the fleet is clean again."""
+        without the flag at any time, so the walked connector is backfilled at the start of each of its walks (its own rows only, not every
+        connector's), and every connector once more when the fleet is clean again."""
         try:
             oldest: int | None = await self.fleet_verdict.oldest_schema_generation()
         except Exception:
@@ -2144,8 +2145,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         elif clean and self._older_member_seen:
             self._parked_flag_ready = False          # the fleet is clean again: what the older member parked since is flagged by one more pass
         gone = False if clean else await self._reason_index_gone(latch=not older)
-        if older and (oldest != self._backfilled_at or (gone and restart)):
-            self._parked_flag_ready = False          # new to us, or it may have parked since the last walk began: the next read backfills
+        if older and oldest != self._backfilled_at:
+            self._parked_flag_ready = False          # new to us: the next read backfills every connector
+        elif older and gone and restart and self._parked_flag_ready and connector:
+            # It may have parked since this connector's last walk began: that connector's rows are read again, no other's.
+            await self._backfill_parked_flag(connector=connector)
         if not clean and not gone:
             return self._parked_flag_ready if oldest is None else False
         if not self._parked_flag_ready:
@@ -2168,15 +2172,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                             op="_parked_flag_in_use", step="settle_fleet_verdict")
         return True
 
-    async def _backfill_parked_flag(self, batch: int = 5000, write_batch: int = 500) -> bool:
+    async def _backfill_parked_flag(self, batch: int = 5000, write_batch: int = 500, connector: str | None = None) -> bool:
         """Flag the records parked before the flag existed, or by a member that did not set it; True when every one was reached.
 
         Per connector, a keyset read of the rows that need it (``record_connector_status_id``: connector, status, id; no lock taken), then
         the writes in small batches that touch only those rows. A row held by a writer delays and fails its own batch (logged, left for the
-        next read), not the pass."""
+        next read), not the pass. With ``connector`` only that connector's rows are read."""
         label = collection_to_label(CollectionNames.RECORDS.value)
         complete = True
-        apps = await self.client.execute_query(f"MATCH (a:{collection_to_label(CollectionNames.APPS.value)}) RETURN a.id AS id")
+        apps = (
+            [{"id": connector}] if connector
+            else await self.client.execute_query(f"MATCH (a:{collection_to_label(CollectionNames.APPS.value)}) RETURN a.id AS id")
+        )
         for app in apps or []:
             after = ""
             while True:
@@ -2681,7 +2688,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if (
                 collection == CollectionNames.RECORDS.value and filters
                 and filters.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value and filters.get("reason") == CONNECTOR_OFF
-                and "connectorId" in filters and await self._parked_flag_in_use(restart=not after_key)
+                and "connectorId" in filters and await self._parked_flag_in_use(restart=not after_key, connector=str(filters["connectorId"]))
             ):
                 # The records parked by a connector turn-off are found by the flag (record_parked_flag), not by the reason's text. orgId
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.

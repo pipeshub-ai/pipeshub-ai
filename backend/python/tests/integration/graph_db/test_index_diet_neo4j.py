@@ -677,17 +677,27 @@ async def test_a_reason_index_an_older_member_recreates_is_read_again_and_not_la
     await neo.ensure_schema()
     assert "record_parked_while_off" not in await indexes(neo)
     try:
-        neo._reason_index_retired, neo._reason_index_checked_until = False, 0.0
-        assert await neo._reason_index_gone() and neo._reason_index_retired
+        neo._reason_index_retired, neo._reason_index_checked_until, neo._parked_flag_ready, neo._backfilled_at = False, 0.0, False, None
+        neo.fleet_verdict = Fleet(SCHEMA_GENERATION - 1)
+        assert await neo._parked_flag_in_use(), "the index is retired: the flag read serves"
+        assert neo._reason_index_retired
+        # The older member starts and re-creates the reason index it needs; while it is up, the reason read has its index again.
         await neo.client.execute_query("CREATE INDEX record_parked_while_off IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.reason, n.id)")
         await neo.client.execute_query("CALL db.awaitIndexes(60)")
-        assert await neo._reason_index_gone(latch=False) is False and not neo._reason_index_retired
+        neo._reason_index_checked_until = 0.0
+        assert not await neo._parked_flag_in_use(), "the reason read has its index again"
+        assert not neo._reason_index_retired, "the retired state follows the store while an older member is up"
     finally:
         neo.fleet_verdict = UnknownFleet()
         await neo.ensure_schema()
 
 
 async def test_an_incomplete_backfill_is_tried_again_at_the_next_walk_and_not_on_every_page(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+        record(f"p{i:04d}-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF, parkedWhileOff=True) for i in range(150)]})
     neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
     await neo.ensure_schema()
     await neo.client.execute_query("CALL db.awaitIndexes(60)")
@@ -700,19 +710,70 @@ async def test_an_incomplete_backfill_is_tried_again_at_the_next_walk_and_not_on
         attempts += 1
         return False
 
+    async def walk() -> int:
+        after, seen = "", 0
+        with for_org(org, job="test"):
+            while True:
+                page = await neo.get_documents_paginated(
+                    "records", limit=50, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+                    sort_field="_key", raise_on_error=True, after_key=after)
+                seen += len(page)
+                if len(page) < 50:
+                    return seen
+                after = page[-1]["_key"]
+
     try:
         neo._backfill_parked_flag = held
         neo.fleet_verdict = Fleet(0)                             # an older member is up, and the reason index is gone: the flag read serves
         neo._parked_flag_ready, neo._backfill_incomplete, neo._reason_index_retired, neo._backfilled_at = False, False, False, None
-        assert await neo._parked_flag_in_use(restart=True)
-        for _ in range(5):
-            assert await neo._parked_flag_in_use(restart=False)
-        assert attempts == 1, "the pages of one walk do not repeat a pass that a held row stopped"
-        assert await neo._parked_flag_in_use(restart=True)
+        assert await walk() == 150
+        assert attempts == 1, f"the three pages of one walk repeated a pass that a held row stopped: {attempts}"
+        assert await walk() == 150
         assert attempts == 2, "the next walk tries again"
     finally:
         neo._backfill_parked_flag = real
         neo.fleet_verdict = UnknownFleet()
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+        await neo.ensure_schema()
+
+
+async def test_a_walk_while_an_older_member_is_up_backfills_only_the_walked_connector(neo: Neo4jProvider) -> None:
+    run = uuid.uuid4().hex[:8]
+    org, mine, other = f"org-{run}", f"conn-a-{run}", f"conn-b-{run}"
+    await make_app(neo, org, mine, run)
+    await make_app(neo, org, other, run)
+    await neo.client.execute_query("UNWIND $rows AS r CREATE (n:Record) SET n = r", parameters={"rows": [
+        record(f"o{i:03d}-{run}", org, other, OFF, run, reason=CONNECTOR_OFF) for i in range(200)]})
+    await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"a0-{run}", org, mine, OFF, run, reason=CONNECTOR_OFF)})
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    asked: list[object] = []
+    real = neo.client.execute_query
+
+    async def watching(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        params = k.get("parameters") or (a[0] if a else None) or {}
+        if "RETURN a.id AS id" in query:
+            asked.append("<every connector>")          # the listing of the apps a pass over all of them starts with
+        elif "n.connectorId = $connector" in query and "connector" in params:
+            asked.append(params["connector"])
+        return await real(query, *a, **k)
+
+    try:
+        neo.fleet_verdict, neo._parked_flag_ready, neo._backfilled_at = Fleet(SCHEMA_GENERATION - 1), False, None
+        neo._reason_index_retired, neo._reason_index_checked_until, neo._older_member_seen = False, 0.0, False
+        assert await parked_keys(neo, org, mine) == [f"a0-{run}"]       # the first walk meets the older member and backfills every connector
+        neo.client.execute_query = watching
+        await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"a1-{run}", org, mine, OFF, run, reason=CONNECTOR_OFF)})
+        asked.clear()
+        assert await parked_keys(neo, org, mine) == [f"a0-{run}", f"a1-{run}"]
+        assert not any(x in (other, "<every connector>") for x in asked), f"more than the walked connector's rows were read for this walk: {asked}"
+        assert mine in asked, "the walked connector was backfilled"
+    finally:
+        neo.client.execute_query = real
+        neo.fleet_verdict = UnknownFleet()
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
         await neo.ensure_schema()
 
 
