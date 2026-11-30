@@ -521,7 +521,7 @@ export class CodingEngineService {
       );
     }
     if (choice !== null && choice !== NO_ENGINE) {
-      await this.assertUsable(orgId, choice);
+      await this.assertUsable(orgId, choice, agentEngines);
     }
   }
 
@@ -613,10 +613,22 @@ export class CodingEngineService {
    * its admission would give: the ceiling's `ENGINE_PROFILE_WIDENING`,
    * `ENGINE_UNAVAILABLE`, or the vendor rule's code.
    */
-  async assertUsable(orgId: string, kind: string): Promise<void> {
+  async assertUsable(
+    orgId: string,
+    kind: string,
+    agentEngines?: readonly string[],
+  ): Promise<void> {
     const ceiling = await this.ceiling(orgId);
+    // An agent's turn runs the version its profile names (CC-VERSIONS): with built versions first, the kind alone
+    // could pass on an older built one while the agent's own version is missing.
+    const engines = agentEngines?.filter(
+      (engine) => engineKindOf(engine) === kind,
+    );
     const decision = resolveEngineProfile(
-      { org: ceiling, agent: { engines: [kind] } },
+      {
+        org: ceiling,
+        agent: { engines: engines?.length ? engines : [kind] },
+      },
       await this.releasesHere(),
       acpOptInOf(this.options.ceilings),
     );

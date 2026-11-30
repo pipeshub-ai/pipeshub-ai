@@ -274,4 +274,15 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
     const view = await service.view(ORG, USER);
     expect(view.engines.find((e) => e.kind === 'claude_code')?.version).to.equal(NEW);
   });
+  it("CCV-9: a chat choice for an agent that names a version is checked against that version, not an older built one", async () => {
+    missing = new Set([ref('claude_code', NEW)]);
+    const service = engines();
+    await service.assertSessionChoice(ORG, 'claude_code', ['claude_code']);
+    const refused = await service
+      .assertSessionChoice(ORG, 'claude_code', [`claude_code@${NEW}`])
+      .catch((error: unknown) => error);
+    expect((refused as HarnessConflictError).code).to.equal('ENGINE_UNAVAILABLE');
+    expect((refused as Error).message).to.include(`Needs Claude Code ${NEW}`);
+    await service.assertSessionChoice(ORG, 'claude_code', [`claude_code@${OLD}`]);
+  });
 });
