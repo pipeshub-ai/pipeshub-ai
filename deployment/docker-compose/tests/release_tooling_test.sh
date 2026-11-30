@@ -298,7 +298,9 @@ check "refuses without PROBE_URL" "$out" "PROBE_URL is not set"
 if [[ $rc -eq 2 ]]; then pass "exits 2 on a configuration error"; else fail "exits 2 on a configuration error (got $rc)"; fi
 
 # A port nothing listens on: must fail, and must say so rather than hanging.
-out="$(PROBE_URL=http://127.0.0.1:59997 PROBE_RETRIES=1 PROBE_TIMEOUT=3 bash "$PROBE" 2>&1)"; rc=$?
+# A port nothing listens on: the kernel hands out a free one, which is released at once.
+DEAD_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+out="$(PROBE_URL=http://127.0.0.1:${DEAD_PORT} PROBE_RETRIES=1 PROBE_TIMEOUT=3 bash "$PROBE" 2>&1)"; rc=$?
 check "reports an unreachable deployment" "$out" "unreachable"
 check_not "does not emit a doubled status code" "$out" "000000"
 if [[ $rc -eq 1 ]]; then pass "exits 1 when the deployment is down"; else fail "exits 1 when the deployment is down (got $rc)"; fi
@@ -326,14 +328,18 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv = http.server.HTTPServer(("127.0.0.1", port), H)   # port 0: the kernel picks a free one
+with open(os.path.join(root, "port"), "w") as f:       # the shell reads it once the socket is listening
+    f.write(str(srv.server_port))
 srv.serve_forever()
 PY
 
-STUB_PORT=59321
 printf '%s' '{"services":{"query":"healthy","connector":"healthy","indexing":"healthy","docling":"healthy","embedding":"unhealthy"}}' >"$PROBE_DIR/health.json"
-python3 "$PROBE_DIR/stub.py" "$PROBE_DIR" "$STUB_PORT" &
+rm -f "$PROBE_DIR/port"
+python3 "$PROBE_DIR/stub.py" "$PROBE_DIR" 0 &
 STUB_PID=$!
+for _ in $(seq 1 50); do [[ -s "$PROBE_DIR/port" ]] && break; sleep 0.1; done
+STUB_PORT="$(cat "$PROBE_DIR/port")"
 for _ in $(seq 1 30); do
   curl -sf --max-time 1 "http://127.0.0.1:${STUB_PORT}/" >/dev/null 2>&1 && break
   sleep 0.2

@@ -202,10 +202,12 @@ from harness_core.kernel.task_ledger import TaskLedger
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
     MEMORY_SCOPES,
+    RECALL_MEMORIES_TOOL,
     REMEMBER_TOOL,
     MemoryContextHost,
     MemoryContextShaper,
     MemoryRecallStep,
+    RecallMemoriesTool,
     RememberTool,
 )
 from harness_core.provenance.ledger import (
@@ -226,7 +228,7 @@ from harness_core.tools.registry import ToolRegistry
 from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 
     from pydantic import JsonValue
 
@@ -1212,6 +1214,10 @@ async def load_run_tools(
     if remember is not None:
         sourced.append(remember)
         by_source["memory"] = 1
+    recall = recall_memories_tool(memory, registry, env.context.tool_state)
+    if recall is not None:
+        sourced.append(recall)
+        by_source["memory"] = by_source.get("memory", 0) + 1
     scheduling = await schedule_tools(services, run, claim, registry)
     if scheduling:
         sourced.extend(scheduling)
@@ -1663,6 +1669,24 @@ def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedT
         return None
     registry.register_tool(RememberTool(memory.source, memory.write_scopes))
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
+
+
+def recall_memories_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, tool_state: MutableMapping[str, Any]
+) -> SourcedTool | None:
+    """Registers ``recall_memories`` (ADR-MEM-03 D3) for a run with a memory pin, offered to the loop and an engine
+    alike through the run's tool gateway. Its results' labels go where the run journals the labels of earlier-written
+    content (``SKILL_LABELS_STATE``, journaled as the call's ``skillLabels``), so where the journal cannot record them
+    the tool is not offered. Its own output names no record: what it found joins the turn's label through them."""
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
+    labels = tool_state.get(SKILL_LABELS_STATE)
+    if memory is None or not isinstance(labels, list):
+        return None
+    registry.register_tool(RecallMemoriesTool(memory.source, labels))
+    return SourcedTool(
+        RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
+    )
 
 
 async def schedule_tools(

@@ -715,10 +715,20 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "KILL without" in stop_signal_gaps({**app, "init": False})[0]
 
 
+_WRAPPER_LAST_LINE = re.compile(r'(\[ "\$\$#" -eq 0 \] \|\| )?exec "\$\$@"')
+
+
 def _runs_under_a_wrapper_that_execs(given: object, command: list[str]) -> bool:
-    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process."""
-    return (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
-            and given[2].rstrip().endswith('exec "$$@"'))
+    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process.
+
+    The last line must be that exec and nothing else, so a commented one (``# exec "$$@"``) or one after a comment
+    on the same line does not pass for it.
+    """
+    if not (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
+            and isinstance(given[2], str)):
+        return False
+    lines = [line.strip() for line in given[2].splitlines() if line.strip()]
+    return bool(lines) and _WRAPPER_LAST_LINE.fullmatch(lines[-1]) is not None
 
 
 def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -738,6 +748,10 @@ def test_no_shipped_service_runs_a_command_that_exits_before_its_server() -> Non
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True, "command": wrapped}}) == {}
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
                                         "command": [*wrapped[:4], "./entrypoint.sh"]}}) != {}
+    for script in ['check\n# exec "$$@"\n', 'check\n./entrypoint.sh # exec "$$@"\n', 'exec "$$@"\ncheck\n', ""]:
+        not_wrapped = ["bash", "-c", script, "guard", "./qdrant"]
+        assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                            "command": not_wrapped}}) != {}, script
 
 
 def _local_image(ref: str) -> dict[str, Any] | None:

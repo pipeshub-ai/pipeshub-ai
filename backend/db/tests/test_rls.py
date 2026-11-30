@@ -59,7 +59,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}
@@ -807,6 +807,21 @@ def test_blind_plant_is_seen_by_the_snapshot_alone(org_db, plant):
         finally:
             c.rollback()
     assert found, "the surface snapshot did not change"
+
+
+def test_a_user_mapping_names_its_role_as_every_role_column_does(org_db):
+    """The bootstrap superuser's mapping is the fixed token, PUBLIC's is PUBLIC; read from pg_user_mappings, which the
+    migration login can read (pg_user_mapping is superuser-only)."""
+    with org_db.admin(autocommit=False) as c:
+        try:
+            c.execute("CREATE FOREIGN DATA WRAPPER fdw_um; CREATE SERVER s_um FOREIGN DATA WRAPPER fdw_um; "
+                      "CREATE USER MAPPING FOR postgres SERVER s_um; CREATE USER MAPPING FOR PUBLIC SERVER s_um; "
+                      "CREATE USER MAPPING FOR pipeshub_node SERVER s_um")
+            c.execute("SET LOCAL ROLE pipeshub_migrate")
+            lines = {x for x in surface.live_lines(c) if x.startswith("usermapping ")}
+        finally:
+            c.rollback()
+    assert lines == {f"usermapping s_um {surface.BOOTSTRAP_SUPERUSER}", "usermapping s_um PUBLIC", "usermapping s_um pipeshub_node"}
 
 
 def test_large_object_functions_are_a_warning_on_a_declared_managed_platform(org_db):
