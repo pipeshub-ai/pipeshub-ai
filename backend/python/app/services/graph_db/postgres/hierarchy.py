@@ -29,6 +29,7 @@ from app.services.graph_db.postgres.base import (
     _edge_scope,
     _ekey,
     _j,
+    _target_columns,
 )
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg.reader import seeks
@@ -38,6 +39,8 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.core.db import Tx
 
 _ORG_FIELD = "orgId"  # the org property of a graph document
@@ -89,12 +92,50 @@ HUB_ROOT_KB_CHILDREN = """/* pipeshub:graph.hub_root_kb_children */ SELECT k.id 
     WHERE r.doc->>'connectorId' = k.id AND r.doc->>'orgId' = $1 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true' AND r.doc->>'isPlaceholder' IS DISTINCT FROM 'true'
     LIMIT 1) x"""
 
+# Upwards from the asked ids, on graph.* alone (this is the reference kg's sample is held to): each node's hierarchy parents (records, by PARENT_CHILD or
+# ATTACHMENT) a level at a time, as far as the deepest level asked, and the first one that is a member of the parent. Read downwards from the parent's members,
+# a group's every record was read to answer for a page of them. Each read is a lateral subquery of its own (OFFSET 0, LIMIT 1): flattened into a join, with no
+# statistics for the organisation yet, the planner read every relation of the org and every member of the group to hash them. A node's parents are a range of
+# edges_by_target in its order (as kg.trash reads a record's parent), a node's membership a range of the primary key in its order, a group by its key in its order,
+# all with sorts off (DEPTHS_SORTS_OFF): left to the planner, with or without statistics, they took edges_by_neighbour_out bounded by the org only, the group's members
+# by edges_by_target, and the org's groups by connector. ``to_id || ''`` keeps the parent's id out of the index choice too.
+# Under these settings only the index whose order a statement asks for can answer it: each read above asks for its key's order.
+DEPTHS_SORTS_OFF = """/* pipeshub:graph.depths_sorts_off */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS was) SELECT was, set_config('enable_sort', 'off', true) FROM s"""
+DEPTHS_SORTS_BACK = "/* pipeshub:graph.depths_sorts_back */ SELECT set_config('enable_sort', $1, true)"
+DEPTHS_APP = """/* pipeshub:graph.get_node_depths_batch_app */ WITH RECURSIVE up(node, cur, k) AS (SELECT q.id, q.id, 0 FROM unnest($3::text[]) AS q(id)
+                  UNION SELECT up.node, e.from_id, up.k + 1 FROM up JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+                      AND e.to_id >= up.cur AND e.to_id <= up.cur AND e.to_coll = 'records' AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+                      ORDER BY e.to_id OFFSET 0) e ON true
+                  WHERE up.k < $4)
+                    SELECT up.node AS id, min(up.k) + 1 AS lvl FROM up CROSS JOIN LATERAL (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo'
+                        AND b.from_id >= up.cur AND b.from_id <= up.cur AND b.from_coll = 'records' AND (b.to_coll = 'apps' AND b.to_id || '' = $2 OR b.to_coll = 'recordGroups' AND EXISTS (SELECT 1 FROM graph.nodes g
+                          WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id >= b.to_id AND g.id <= b.to_id AND (g.doc->>'connectorId') || '' = $2
+                            AND NOT coalesce((g.doc->>'isDeleted')::boolean, false) ORDER BY g.id OFFSET 0))
+                        ORDER BY b.from_id LIMIT 1) m
+                    GROUP BY up.node"""
+DEPTHS_GROUP = """/* pipeshub:graph.get_node_depths_batch_group */ WITH RECURSIVE up(node, cur, k) AS (SELECT q.id, q.id, 0 FROM unnest($3::text[]) AS q(id)
+                  UNION SELECT up.node, e.from_id, up.k + 1 FROM up JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+                      AND e.to_id >= up.cur AND e.to_id <= up.cur AND e.to_coll = 'records' AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+                      ORDER BY e.to_id OFFSET 0) e ON true
+                  WHERE up.k < $4)
+                    SELECT up.node AS id, min(up.k) + 1 AS lvl FROM up CROSS JOIN LATERAL (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo'
+                        AND b.from_id >= up.cur AND b.from_id <= up.cur AND b.from_coll = 'records' AND b.to_coll = 'recordGroups' AND b.to_id || '' = $2 ORDER BY b.from_id LIMIT 1) m
+                    GROUP BY up.node"""
+DEPTHS_RECORD = """/* pipeshub:graph.get_node_depths_batch_record */ WITH RECURSIVE up(node, cur, k) AS (SELECT q.id, q.id, 0 FROM unnest($3::text[]) AS q(id)
+                  UNION SELECT up.node, e.from_id, up.k + 1 FROM up JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+                      AND e.to_id >= up.cur AND e.to_id <= up.cur AND e.to_coll = 'records' AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+                      ORDER BY e.to_id OFFSET 0) e ON true
+                  WHERE up.k < $4)
+                    SELECT up.node AS id, min(up.k) AS lvl FROM up WHERE up.cur = $2 AND up.k >= 1 GROUP BY up.node"""
+
+
 class HierarchyMixin(PgBase):
     async def _rows(self, sql: str, *args: Any, transaction: str | None = None) -> list:  # noqa: ANN401
         return await self._q(lambda tx: tx.fetch(sql, *args), transaction)
 
     async def create_edges_if_absent(
-        self, edges: list[dict], collection: str, transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], collection: str, transaction: str | None = None, *, count_created: bool = False,
+        lock_grants: Sequence[tuple[str, str, str, str]] = (), lock_held: set[str] | None = None,      # ignored: see the interface
     ) -> None:
         """Create the edges that are not there (both ends must exist); an existing edge keeps its properties."""
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
@@ -108,12 +149,24 @@ class HierarchyMixin(PgBase):
             _VALIDATOR.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE
-        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.create_edges_if_absent */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+        # as batch_create_edges: the app locks of lock_grants are taken before the first row is written
+        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.create_edges_if_absent */ WITH lt AS (SELECT t.coll, t.doc->>'connectorId' AS app FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = ANY($4::text[]) AND t.id = ANY($5::text[])
+                     AND cardinality($5::text[]) > 0      -- the arrays an index takes, then the exact pairs
+                     AND EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) AS q(c, i) WHERE q.c = t.coll AND q.i = t.id)),
+                  -- the locks of the grants' targets (common.grant_locks), in one order: the org's, exclusively, for a team or a node without a connector,
+                  -- then each app's, shared
+                  held AS (SELECT (SELECT count(pg_advisory_xact_lock(hashtextextended('grant_org:' || $1, 0)))
+                                     FROM (SELECT 1 FROM lt WHERE lt.coll = 'teams' OR lt.app IS NULL LIMIT 1) o)
+                                + (SELECT count(pg_advisory_xact_lock_shared(hashtextextended('grant_app:' || $1 || ':' || s.a, 0)))
+                                     FROM (SELECT DISTINCT lt.app AS a FROM lt WHERE lt.app IS NOT NULL AND lt.coll <> 'teams' ORDER BY 1) s) AS n)
+            INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, $2, x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
             FROM jsonb_to_recordset($3::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
-            WHERE EXISTS (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = x.fc AND f.id = x.fi)
+            WHERE (SELECT n FROM held) >= 0
+              AND EXISTS (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = x.fc AND f.id = x.fi)
               AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = x.tc AND t.id = x.ti)
-            ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, collection, _j(list(rows.values()))), transaction, write=True)
+            ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, collection, _j(list(rows.values())),
+                                            *_target_columns(lock_grants)), transaction, write=True)
 
     async def copy_document_relationships(self, source_key: str, target_key: str, transaction: str | None = None) -> bool:
         """Copy a record's taxonomy edges (departments, categories, languages, topics) to another record; an edge the target has stays."""
@@ -350,31 +403,16 @@ class HierarchyMixin(PgBase):
         rec_depth = max(1, safe - 1)
 
         async def walk(tx: Tx) -> dict[str, int]:
+            was = (await tx.fetchrow(DEPTHS_SORTS_OFF))["was"]
             if parent_type == "app":
-                rows = await tx.fetch("""/* pipeshub:graph.get_node_depths_batch_app */ WITH RECURSIVE w(id, lvl) AS (
-                      SELECT s.id, 1 FROM (SELECT b.from_id AS id FROM graph.nodes g JOIN graph.edges b ON b.org_id = g.org_id AND b.coll = 'belongsTo'
-                          AND b.to_coll = 'recordGroups' AND b.to_id = g.id AND b.from_coll = 'records'
-                        WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.doc->>'connectorId' = $2 AND NOT coalesce((g.doc->>'isDeleted')::boolean, false)
-                        UNION SELECT b.from_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'apps' AND b.to_id = $2
-                          AND b.from_coll = 'records') s
-                      UNION SELECT nx.to_id, w.lvl + 1 FROM w JOIN LATERAL (SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-                          AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.from_coll = 'records' AND e.from_id = w.id AND e.to_coll = 'records') nx ON true
-                      WHERE w.lvl <= $4)
-                    SELECT id, min(lvl) AS lvl FROM w WHERE id = ANY($3::text[]) GROUP BY id""", org, parent_id, list(node_ids), rec_depth)
+                rows = await tx.fetch(DEPTHS_APP, org, parent_id, list(node_ids), rec_depth)
             elif parent_type == "recordGroup":
-                rows = await tx.fetch("""/* pipeshub:graph.get_node_depths_batch_group */ WITH RECURSIVE w(id, lvl) AS (
-                      SELECT b.from_id, 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'recordGroups' AND b.to_id = $2
-                        AND b.from_coll = 'records'
-                      UNION SELECT nx.to_id, w.lvl + 1 FROM w JOIN LATERAL (SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-                          AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.from_coll = 'records' AND e.from_id = w.id AND e.to_coll = 'records') nx ON true
-                      WHERE w.lvl <= $4)
-                    SELECT id, min(lvl) AS lvl FROM w WHERE id = ANY($3::text[]) GROUP BY id""", org, parent_id, list(node_ids), rec_depth)
+                rows = await tx.fetch(DEPTHS_GROUP, org, parent_id, list(node_ids), rec_depth)
             else:
-                rows = await tx.fetch("""/* pipeshub:graph.get_node_depths_batch_record */ WITH RECURSIVE w(id, lvl) AS (SELECT $2::text, 0
-                      UNION SELECT nx.to_id, w.lvl + 1 FROM w JOIN LATERAL (SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-                          AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.from_coll = 'records' AND e.from_id = w.id AND e.to_coll = 'records') nx ON true
-                      WHERE w.lvl < $4)
-                    SELECT id, min(lvl) AS lvl FROM w WHERE id = ANY($3::text[]) AND lvl >= 1 GROUP BY id""", org, parent_id, list(node_ids), safe)
+                rows = await tx.fetch(DEPTHS_RECORD, org, parent_id, list(node_ids), safe)
+            # put back only after an answer: a failed read aborted the transaction, which ends the setting with it, and a statement now would fail too and hide
+            # the read's own error (a serialization failure the unit of work retries)
+            await tx.fetchval(DEPTHS_SORTS_BACK, was)
             return {r["id"]: int(r["lvl"]) for r in rows}
         got = await kg_hier.answer(self, "depths", None, lambda tx: kg_hier.depths(tx, org, parent_id, parent_type, list(node_ids), safe, rec_depth), walk=walk)
         if got is not None:
@@ -643,7 +681,8 @@ class HubMixin(PgBase):
 
     async def _hub_trail(self, tx: Tx, org: str, node_id: str) -> list[dict[str, Any]]:
         """The trail from the node up to its root, every step's parent in the trail: a record's hierarchy parent, else the group it belongs to, else the app (a
-        collection's folders); a group's group, else its app. It stops at a node with no name, and before a node it has passed."""
+        collection's folders); a group's group, else its app. Of several, the lowest id, except that a record's own group (``recordGroupId``) comes first among its
+        groups, then one with a hierarchy edge to it. It stops at a node with no name, and before a node it has passed."""
         trail: list[dict[str, Any]] = []
         seen: set[str] = set()
         cur: str | None = node_id
@@ -654,11 +693,16 @@ class HubMixin(PgBase):
                 break
             trail.append({k: info[k] for k in ("id", "name", "nodeType", "subType")})
             cur = await tx.fetchval("""/* pipeshub:graph.hub_parent */ SELECT pid FROM (
-                  SELECT 1 AS pri, e.from_id AS pid FROM graph.edges e WHERE $2 = 'records' AND e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_coll = 'records' AND e.to_id = $3
-                    AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
-                  UNION ALL SELECT 2, b.to_id FROM graph.edges b WHERE $2 <> 'apps' AND b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = $3 AND b.to_coll = 'recordGroups'
-                  UNION ALL SELECT 3, b.to_id FROM graph.edges b WHERE $2 <> 'apps' AND b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = $3 AND b.to_coll = 'apps') p
-                ORDER BY pri, pid LIMIT 1""", org, info["coll"], cur)
+                  SELECT 1 AS pri, 0 AS sub, e.from_id AS pid FROM graph.edges e WHERE $2 = 'records' AND e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_coll = 'records'
+                    AND e.to_id = $3 AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+                  UNION ALL SELECT 2, CASE WHEN $2 <> 'records' THEN 0
+                      WHEN b.to_id = (SELECT n.doc->>'recordGroupId' FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $3) THEN 0
+                      WHEN EXISTS (SELECT 1 FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'nodeRelations' AND h.to_coll = 'records' AND h.to_id = $3
+                        AND h.from_coll = 'recordGroups' AND h.from_id = b.to_id AND h.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) THEN 1 ELSE 2 END, b.to_id
+                    FROM graph.edges b WHERE $2 <> 'apps' AND b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = $3 AND b.to_coll = 'recordGroups'
+                  UNION ALL SELECT 3, 0, b.to_id FROM graph.edges b WHERE $2 <> 'apps' AND b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = $3
+                    AND b.to_coll = 'apps') p
+                ORDER BY pri, sub, pid LIMIT 1""", org, info["coll"], cur)
         return trail
 
     async def _hub_trail_kg(self, tx: Tx, org: str, node_id: str) -> list[dict[str, Any]]:
@@ -700,7 +744,9 @@ class HubMixin(PgBase):
 
     async def get_knowledge_hub_parent_node(self, node_id: str, folder_mime_types: list[str], transaction: str | None = None) -> dict[str, Any] | None:
         """The node's parent as ``{id, name, nodeType, subType}``: a group's group (by ``parentId``) else its app (by ``connectorId``); a record's hierarchy
-        parent, else the group, record or app it belongs to, else what it inherits permissions from (an app for a collection item, a group otherwise)."""
+        parent (the lowest id when several), else the group, record or app it belongs to, else what it inherits permissions from (an app for a collection
+        item, a group otherwise; the lowest id). Of several it belongs to, its own group (``recordGroupId``) comes first, then one with a hierarchy edge to it,
+        then the lowest id."""
         org = current_org_id()
 
         async def go(tx: Tx) -> dict[str, Any] | None:
@@ -723,12 +769,16 @@ class HubMixin(PgBase):
             cid = rec.get("connectorId")
             is_kb = rec.get("connectorName") == "KB" or any((x or {}).get("type") == "KB" for x in (await node("recordGroups", cid), await node("apps", cid)))
             pid = await tx.fetchval("""/* pipeshub:graph.hub_record_parent */ SELECT pid FROM (
-                  SELECT 1 AS pri, e.from_id AS pid FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_coll = 'records' AND e.to_id = $2
+                  SELECT 1 AS pri, 0 AS sub, e.from_id AS pid FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_coll = 'records' AND e.to_id = $2
                     AND e.from_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
-                  UNION ALL SELECT 2, b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = $2
+                  UNION ALL SELECT 2, CASE WHEN b.to_id = $4 THEN 0 WHEN EXISTS (SELECT 1 FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'nodeRelations'
+                      AND h.to_coll = 'records' AND h.to_id = $2 AND h.from_coll = b.to_coll AND h.from_id = b.to_id
+                      AND h.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) THEN 1 ELSE 2 END, b.to_id
+                    FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = $2
                     AND b.to_coll IN ('recordGroups', 'records', 'apps')
-                  UNION ALL SELECT 3, i.to_id FROM graph.edges i WHERE i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.from_coll = 'records' AND i.from_id = $2
-                    AND i.to_coll = CASE WHEN $3 THEN 'apps' ELSE 'recordGroups' END) p ORDER BY pri, pid LIMIT 1""", org, node_id, is_kb)
+                  UNION ALL SELECT 3, 0, i.to_id FROM graph.edges i WHERE i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.from_coll = 'records' AND i.from_id = $2
+                    AND i.to_coll = CASE WHEN $3 THEN 'apps' ELSE 'recordGroups' END) p ORDER BY pri, sub, pid LIMIT 1""",
+                                    org, node_id, is_kb, rec.get("recordGroupId"))
             if not pid:
                 return None
             if p := await node("records", pid):

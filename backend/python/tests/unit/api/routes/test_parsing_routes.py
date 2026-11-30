@@ -41,6 +41,7 @@ from app.services.resource_governor.models import ResourceSnapshot
 from app.utils.error_class import log_failure
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import SENTINELS, openai_error
+from tests.support.settle import settle
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -403,14 +404,19 @@ def test_list_providers_endpoint() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _slow_parser(release_event: asyncio.Event, hold_seconds: float = 0.0) -> MagicMock:
+def _slow_parser(
+    release_event: asyncio.Event, hold_seconds: float = 0.0, entered: asyncio.Event | None = None
+) -> MagicMock:
     """A stub IParser whose .parse() blocks until *release_event* is set (or
     *hold_seconds* elapses, whichever comes first) so tests can control
-    exactly how long a "slot" stays held.
+    exactly how long a "slot" stays held. *entered* is set once .parse() runs,
+    which the route does only while it holds the gate slot.
     """
     mock_parser = MagicMock()
 
     async def _parse(*_args: object, **_kwargs: object) -> ParseResult:
+        if entered is not None:
+            entered.set()
         try:
             await asyncio.wait_for(release_event.wait(), timeout=hold_seconds or None)
         except asyncio.TimeoutError:
@@ -433,8 +439,9 @@ async def test_second_request_waits_then_succeeds_once_slot_frees(monkeypatch: p
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 5.0)
 
     release_event = asyncio.Event()
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -446,7 +453,7 @@ async def test_second_request_waits_then_succeeds_once_slot_frees(monkeypatch: p
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the first request acquire the slot
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the first request holds the slot
 
         second = asyncio.create_task(
             client.post(
@@ -477,8 +484,9 @@ async def test_second_request_gets_429_backpressure_after_gate_timeout(
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 0.1)
 
     release_event = asyncio.Event()  # held during the assertions, then set to let the first request drain before the client closes
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=1.0))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=30.0, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -490,7 +498,7 @@ async def test_second_request_gets_429_backpressure_after_gate_timeout(
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the first request acquire the slot
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the first request holds the slot
 
         second_response = await client.post(
             "/api/v1/parse",
@@ -520,12 +528,13 @@ async def test_light_request_proceeds_while_heavy_pool_saturated(monkeypatch: py
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 5.0)
 
     heavy_release = asyncio.Event()  # held during the assertions, then set to let the heavy request drain before the client closes
+    entered = asyncio.Event()
     light_parser = MagicMock()
     light_parser.parse = AsyncMock(return_value=_ok_result())
 
     def _resolve(_mime: str, extension: str, _provider: object) -> MagicMock:
         if extension == "pdf":
-            return _slow_parser(heavy_release, hold_seconds=1.0)
+            return _slow_parser(heavy_release, entered=entered)
         return light_parser
 
     registry = MagicMock(spec=ParserRegistry)
@@ -541,16 +550,17 @@ async def test_light_request_proceeds_while_heavy_pool_saturated(monkeypatch: py
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the heavy request saturate the heavy-parse gate
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the heavy request holds the heavy-parse slot
 
-        light_response = await asyncio.wait_for(
+        light_response = await settle(
             client.post(
                 "/api/v1/parse",
                 files={"file": ("b.csv", b"a,b\n1,2", "text/csv")},
                 data={"mime_type": "text/csv", "extension": "csv", "provider": "default"},
             ),
-            timeout=1.0,
         )
+        # Answered while the heavy parse still held its slot, not after it.
+        assert not heavy_task.done()
 
         heavy_release.set()
         await heavy_task
@@ -564,8 +574,9 @@ async def test_health_stays_responsive_while_parse_in_flight() -> None:
     respond even while the single heavy-parse slot is held by an in-flight
     request."""
     release_event = asyncio.Event()
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=1.0))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -577,9 +588,10 @@ async def test_health_stays_responsive_while_parse_in_flight() -> None:
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the parse request acquire the slot and start "working"
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the parse request holds the slot
 
-        health_response = await asyncio.wait_for(client.get("/health"), timeout=1.0)
+        health_response = await settle(client.get("/health"))
+        assert not parse_task.done()
         assert health_response.status_code == 200
         assert health_response.json()["status"] == "ok"
 

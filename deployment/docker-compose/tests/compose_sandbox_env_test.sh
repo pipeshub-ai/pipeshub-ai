@@ -19,8 +19,8 @@ FILES=(
   docker-compose.prod-legacy.yml
   beta/docker-compose.build.neo4j.slim.yml
   beta/docker-compose.build.opensearch.neo4j.yml
-  docker-compose.integration.arango.yml
-  docker-compose.integration.neo4j.yml
+  integration/docker-compose.integration.arango.yml
+  integration/docker-compose.integration.neo4j.yml
 )
 
 # variable|default|override|where ("app", "proxy" or "app proxy")
@@ -77,8 +77,11 @@ VARS=(
 render() {
   local file="$1" out="$2"; shift 2
   local envf="$TMP/render.env"
-  : > "$envf"
-  (( $# )) && printf '%s\n' "$@" > "$envf"
+  # The legacy file has no fallback for these secrets, and every file refuses to render without the store
+  # credentials (SEC-D-06) and the proxy's token, so every render gets placeholders.
+  printf '%s=test\n' SECRET_KEY ARANGO_PASSWORD MONGO_PASSWORD QDRANT_API_KEY \
+    REDIS_PASSWORD KAFKA_PASSWORD NEO4J_PASSWORD DOCKER_PROXY_TOKEN > "$envf"
+  (( $# )) && printf '%s\n' "$@" >> "$envf"
   env -i PATH="$PATH" HOME="$HOME" $DOCKER compose -p sandbox-env-test -f "$COMPOSE_DIR/$file" \
     --env-file "$envf" --profile '*' config --format json > "$out"
 }

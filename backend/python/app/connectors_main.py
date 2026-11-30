@@ -108,6 +108,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.telemetry.modules.connector_metrics import set_connector_active
 from app.telemetry.setup import setup_telemetry
+from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -944,6 +945,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.config_service = app_container.config_service()
     await configure_envelope(app.state.config_service)
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+
+    await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
 
     # Resolve data_store first - this internally resolves graph_provider
     data_store = await app_container.data_store()
@@ -1088,6 +1092,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Web connector identity backfill failed: {e}", exc_info=True)
 
+    if not document_conversion_available():
+        # Without this line a missing converter only showed up as bare 500s on PPTX/DOC previews.
+        logger.warning(
+            "Document conversion is unavailable: soffice (LibreOffice) is not on PATH, "
+            "so PPT/PPTX and DOC previews will offer a download instead"
+        )
+
     logger.debug("🚀 Starting application")
 
     # Start messaging producer first
@@ -1188,6 +1199,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
         except Exception as e:
             logger.error(f"❌ Code block nameFolded backfill failed: {e}", exc_info=True)
+
+        # A path is looked up within its connector and repo once this has run; meanwhile across the org, as before.
+        try:
+            from app.migrations.code_path_scope_migration import (
+                run_code_path_scope_backfill,
+            )
+
+            await run_code_path_scope_backfill(graph_provider, logger)
+        except Exception as e:
+            error_class.log_failure(logger, "code_path_scope.backfill.failed", e, include_error_text=False)
 
         # After nameFolded: re-indexes repos whose blocks predate this code
         # graph version, once per version.
@@ -1334,6 +1355,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("✅ Accessible-records cache closed")
     except Exception as e:
         logger.error(f"❌ Error closing accessible-records cache: {e}")
+    from app.harness.mcp_hub.hub import process_mcp_hub
+
+    try:
+        await process_mcp_hub.aclose()
+    except Exception as e:
+        logger.error(f"Error closing pooled MCP sessions: {type(e).__name__}")
     try:
         from app.connectors.sources.localKB.push import api as kb_push_api
 
@@ -1427,6 +1454,7 @@ async def health_check() -> JSONResponse:
             status_code=503 if required_down else 200,
             content={
                 "status": overall,
+                "documentConversion": "available" if document_conversion_available() else "unavailable",
                 "components": components,
                 "timestamp": get_epoch_timestamp_in_ms(),
             },

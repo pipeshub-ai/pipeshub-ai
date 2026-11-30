@@ -90,13 +90,22 @@ class TestAuthentication:
         assert response.status_code == 401
         assert "Authentication required" in response.json()["detail"]
 
-    def test_oauth_token_without_agent_read_scope_is_rejected(self, graph) -> None:
+    def test_oauth_token_without_an_agent_scope_is_rejected(self, graph) -> None:
         c, _ = make_client(graph, extra_users={"app": {
-            "userId": "u-alice", "orgId": "org-1", "isOAuth": True, "oauthScopes": ["agent:write"],
+            "userId": "u-alice", "orgId": "org-1", "isOAuth": True, "oauthScopes": ["conversation:chat"],
         }})
         response = c.get("/api/v1/agent/private", headers=as_user("app"))
         assert response.status_code == 403
         assert "Insufficient scope" in response.json()["detail"]
+
+    def test_oauth_token_with_agent_write_may_read_the_agent(self, graph) -> None:
+        # A token allowed to change an agent may read it: updates and deletes read it first.
+        c, _ = make_client(graph, extra_users={"app": {
+            "userId": "u-alice", "orgId": "org-1", "isOAuth": True, "oauthScopes": ["agent:write"],
+        }})
+        response = c.get("/api/v1/agent/private", headers=as_user("app"))
+        assert response.status_code == 200
+        assert response.json()["agent"]["createdBy"] == "u-alice"
 
 
 class TestReadAgent:
@@ -759,14 +768,14 @@ class TestUpdateAttachments:
     def test_skills_link_only_to_the_callers_own_or_builtin_active_skills(self, client, graph) -> None:
         skills = [
             {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice")},
-            {"_key": "org-1_builtin", "orgId": "org-1", "source": "builtin"},
+            {"_key": "org-1_builtin", "orgId": "org-1", "source": "builtin", "createdBy": "system:builtin-seeder"},
             {"_key": "org-1_bobs", "orgId": "org-1", "createdBy": user_key("bob")},
             {"_key": "org-1_old", "orgId": "org-1", "createdBy": user_key("alice"), "status": "deprecated"},
         ]
         for s in skills:
             graph.add_node("agentSkills", s)
         # Another org's skill stored under a key that looks like ours.
-        graph.add_node("agentSkills", {"_key": "org-1_foreign", "orgId": "org-2", "source": "builtin"})
+        graph.add_node("agentSkills", {"_key": "org-1_foreign", "orgId": "org-2", "source": "builtin", "createdBy": "system:builtin-seeder"})
         response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
             "skills": [{"name": "mine"}, "builtin", "bobs", "old", "foreign", "missing", "mine", 7],
         })
@@ -897,6 +906,37 @@ class TestListAgents:
 
 
 class TestUsageLookups:
+    """The pre-delete lookups list every agent in the org, private ones included, so only admins may call them."""
+
+    @pytest.fixture(autouse=True)
+    def _admin(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        asked: list[str] = []
+
+        async def is_admin(user_id, org_id, request, config_service) -> bool:
+            asked.append(user_id)
+            return self.caller_is_admin
+
+        self.caller_is_admin = True
+        monkeypatch.setattr("app.edition_config.check_user_is_admin", is_admin)
+        return asked
+
+    @pytest.mark.parametrize("path", ["/api/v1/agent/model-usage/m1", "/api/v1/agent/web-search-usage/serper"])
+    def test_a_member_cannot_list_the_orgs_agents(self, graph, path) -> None:
+        graph.nodes[AGENTS]["private"]["models"] = ["m1"]
+        graph.nodes[AGENTS]["private"]["webSearch"] = "serper"
+        self.caller_is_admin = False
+        c, _ = make_client(graph)
+        response = c.get(path, headers=as_user("bob"))
+        assert response.status_code == 403
+        assert "private" not in response.text and "alice" not in response.text
+        assert not graph.calls_to("get_agents_by_model_key")
+        assert not graph.calls_to("get_agents_by_web_search_provider")
+
+    def test_the_role_is_checked_for_the_caller_not_an_id_in_the_request(self, graph, _admin) -> None:
+        c, _ = make_client(graph)
+        c.get("/api/v1/agent/model-usage/m1?userId=u-mallory", headers=as_user("alice"))
+        assert _admin == ["u-alice"]
+
     def test_model_usage_is_scoped_to_the_callers_org(self, graph) -> None:
         graph.nodes[AGENTS]["private"]["models"] = ["m1"]
         graph.add_agent("theirs", "mallory", models=["m1"])
@@ -1486,3 +1526,134 @@ class TestServiceAgentConversionByNonOwner:
 
         assert response.status_code == 200
         assert graph.nodes[AGENTS]["private"]["name"] == "Renamed"
+
+
+class TestUnboundServiceAgentKnowledgeByNonOwner:
+    """An unbound service agent searches as its creator, so what it can reach is
+    searched with the owner's access. Changing that is the owner's or an
+    administrator's call; resending it unchanged is an ordinary save."""
+
+    @pytest.fixture
+    def service_agent(self, graph: InMemoryGraph) -> InMemoryGraph:
+        graph.nodes[AGENTS]["shared"]["isServiceAccount"] = True
+        # A service agent may only be given the org's team connectors; the save checks they exist.
+        for key in ("conn-1", "conn-owner-only"):
+            graph.add_node("apps", {"_key": key, "name": key, "type": "DRIVE", "scope": "team", "orgId": "org-1",
+                                    "createdBy": "u-alice"})
+        graph.add_node("agentKnowledge", {"_key": "kn-1", "connectorId": "conn-1", "filters": '{"recordGroups": ["g2", "g1"]}'})
+        graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/shared", "_to": "agentKnowledge/kn-1"})
+        graph.add_edge(PERMISSION, {
+            "_from": f"{USERS_COLL}/{user_key('bob')}", "_to": f"{AGENTS}/shared", "type": "USER", "role": "WRITER",
+        })
+        return graph
+
+    @staticmethod
+    def _role(monkeypatch: pytest.MonkeyPatch, answer: CallerRole) -> list[int]:
+        asked: list[int] = []
+
+        async def lookup(_request: object, _config: object) -> CallerRole:
+            asked.append(1)
+            return answer
+
+        monkeypatch.setattr("app.api.routes.agent.fetch_caller_role", lookup)
+        return asked
+
+    @staticmethod
+    def _connectors(graph: InMemoryGraph) -> set[str]:
+        return {n["connectorId"] for n in graph.nodes.get("agentKnowledge", {}).values()}
+
+    ADDED = {"knowledge": [
+        {"connectorId": "conn-1", "filters": {"recordGroups": ["g1", "g2"]}},
+        {"connectorId": "conn-owner-only"},
+    ]}
+
+    def test_an_editor_cannot_add_a_source(self, client, service_agent, monkeypatch) -> None:
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+
+        assert response.status_code == 403
+        assert "owner or an administrator" in response.json()["detail"]
+        assert self._connectors(service_agent) == {"conn-1"}
+
+    def test_an_editor_cannot_widen_a_source(self, client, service_agent, monkeypatch) -> None:
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json={"knowledge": [{"connectorId": "conn-1"}]})
+
+        assert response.status_code == 403
+
+    def test_an_editor_cannot_drop_the_limit_of_a_source_listed_twice(self, client, service_agent, monkeypatch) -> None:
+        """Search keeps a duplicated source's limit, so sending it whole widens it."""
+        service_agent.add_node("agentKnowledge", {"_key": "kn-2", "connectorId": "conn-1", "filters": ""})
+        service_agent.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/shared", "_to": "agentKnowledge/kn-2"})
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json={"knowledge": [{"connectorId": "conn-1"}]})
+
+        assert response.status_code == 403
+
+    def test_an_editor_cannot_change_sources_by_also_naming_a_service_account(self, client, service_agent, monkeypatch) -> None:
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json={**self.ADDED, "serviceAccountUserId": "u-account"})
+
+        assert response.status_code == 403
+        assert self._connectors(service_agent) == {"conn-1"}
+        assert not service_agent.nodes[AGENTS]["shared"].get("serviceAccountUserId")
+
+    def test_an_unconfirmed_role_saves_nothing(self, client, service_agent, monkeypatch) -> None:
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.UNKNOWN))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+
+        assert response.status_code == 503
+        assert self._connectors(service_agent) == {"conn-1"}
+
+    def test_an_editor_resaving_the_same_sources_is_not_refused(self, client, service_agent, monkeypatch) -> None:
+        """The builder resends the sources on every save, as an object and in its own order."""
+        asked = self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json={
+            "name": "Renamed", "knowledge": [{"connectorId": "conn-1", "filters": {"recordGroups": ["g1", "g2"], "records": []}}],
+        })
+
+        assert response.status_code == 200
+        assert service_agent.nodes[AGENTS]["shared"]["name"] == "Renamed"
+        assert asked == []
+
+    def test_an_administrator_can_change_the_sources(self, client, service_agent, monkeypatch) -> None:
+        self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "admin"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+
+        assert response.status_code == 200
+        assert self._connectors(service_agent) == {"conn-1", "conn-owner-only"}
+
+    def test_the_owner_changes_the_sources_without_a_role_lookup(self, client, service_agent, monkeypatch) -> None:
+        asked = self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("alice"), json=self.ADDED)
+
+        assert response.status_code == 200
+        assert asked == []
+
+    def test_a_bound_service_agent_is_not_limited(self, client, service_agent, monkeypatch) -> None:
+        """A bound agent searches as its service account, not as the owner."""
+        service_agent.nodes[AGENTS]["shared"]["serviceAccountUserId"] = "u-account"
+        asked = self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+
+        assert response.status_code == 200
+        assert asked == []
+
+    def test_a_regular_agent_is_not_limited(self, client, service_agent, monkeypatch) -> None:
+        """A regular agent searches as whoever is chatting."""
+        service_agent.nodes[AGENTS]["shared"]["isServiceAccount"] = False
+        asked = self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+
+        assert response.status_code == 200
+        assert asked == []

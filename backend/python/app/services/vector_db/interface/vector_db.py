@@ -1,7 +1,8 @@
+import functools
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from typing import Dict, List, Optional, Union
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, Dict, List, Optional, Union
 
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.models import (
@@ -19,6 +20,7 @@ from app.services.vector_db.models import (
     VectorDBMemoryReport,
     VectorPoint,
 )
+from harness_core.deadline import bounded_read
 
 
 class IVectorDBService(ABC):
@@ -40,6 +42,15 @@ class IVectorDBService(ABC):
     lexical leg.  Indexing and retrieval paths branch on these flags so the
     *call-site code never hard-codes provider names*.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:  # noqa: ANN401
+        """Every backend's run-path reads are bounded by a tool call's remaining time (ERR-UX), so the next backend
+        gets the bound without code of its own."""
+        super().__init_subclass__(**kwargs)
+        for name in _RUN_PATH_READS:
+            method = cls.__dict__.get(name)
+            if method is not None:
+                setattr(cls, name, _bounded(method))
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -160,9 +171,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self) -> bool:
-        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection, deleted-but-kept rows
-        included). A read only; an org that holds none can change its embedding model."""
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
+        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
@@ -462,3 +473,15 @@ class IVectorDBService(ABC):
         mapped files and expose an explicit warmup API (e.g. OpenSearch).
         """
 
+
+
+# The reads a run's knowledge tool makes; writes (indexing) are never on a tool call's path.
+_RUN_PATH_READS = ("get_collection", "scroll", "retrieve_points", "query_nearest_points")
+
+
+def _bounded(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    @functools.wraps(method)
+    async def read(self: IVectorDBService, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return await bounded_read("vector", method(self, *args, **kwargs))
+
+    return read

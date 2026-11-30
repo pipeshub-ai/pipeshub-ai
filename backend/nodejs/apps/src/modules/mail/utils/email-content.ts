@@ -6,6 +6,8 @@ import {
   connectorAccountConnect,
   domainLimitReached,
   emailChangeNotice,
+  feedbackCopy,
+  feedbackReceived,
   isEmailChangeNoticeData,
   isSandboxCapacityAlertData,
   joinRequestDecision,
@@ -16,6 +18,8 @@ import {
   resetPassword,
   sandboxCapacityAlert,
   sandboxCapacityAlertText,
+  scheduledRunEnded,
+  supportRequest,
   suspiciousLoginAttempt,
 } from './emailTemplates';
 
@@ -65,6 +69,9 @@ export function getEmailContent(
     case EmailTemplateType.JoinRequestDecision:
       return joinRequestDecision(templateData);
 
+    case EmailTemplateType.ScheduledRunEnded as string:
+      return scheduledRunEnded(templateData);
+
     case EmailTemplateType.SandboxCapacityAlert as string:
       if (!isSandboxCapacityAlertData(templateData)) {
         throw new BadRequestError(
@@ -74,6 +81,16 @@ export function getEmailContent(
       return sandboxCapacityAlert(templateData);
     case EmailTemplateType.ConnectorAccountConnect as string:
       return connectorAccountConnect(templateData);
+
+    // `as string`: the type is a plain string here, as for every case above.
+    case EmailTemplateType.SupportRequest as string:
+      return supportRequest(templateData);
+
+    case EmailTemplateType.FeedbackReceived as string:
+      return feedbackReceived(templateData);
+
+    case EmailTemplateType.FeedbackCopy as string:
+      return feedbackCopy(templateData);
 
     default:
       throw 'Unknown Template';

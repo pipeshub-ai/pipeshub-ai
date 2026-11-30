@@ -149,6 +149,80 @@ Where the figures come from:
 There is no warning while the index itself is under 1 GiB, whatever the limit,
 so small installs never see one.
 
+## Disk and io_uring
+
+Memory decides speed while the working set fits. A query that rescores reads the
+full-precision vectors it rescores, and whatever of them (or of anything else)
+is not in memory or in the page cache is read from disk, so the disk's
+random-read rate (IOPS) sets the floor once memory runs short.
+
+- **Disk class.** Qdrant recommends local SSDs with at least 50,000 IOPS for
+  on-disk vector storage, and measured a network-mounted disk with about 6,400
+  IOPS as too slow
+  ([capacity planning](https://qdrant.tech/documentation/capacity-planning/)).
+  Default cloud volumes are a baseline, not a target: AWS gp3 starts at 3,000
+  IOPS, and a GCP `pd-balanced` volume of a few hundred GB gives about 4,000.
+  On such a disk, size memory to hold the whole working set above and treat
+  the disk as a fallback; if that is not possible, use local NVMe or an SSD
+  class provisioned for IOPS (`pd-ssd`, Hyperdisk, gp3/io2 with provisioned
+  IOPS). Measure a disk with `fio` before relying on it
+  ([optimizing Qdrant](https://qdrant.tech/documentation/ops-optimization/optimize/)).
+- **io_uring.** From Qdrant 1.19, `storage.performance.io_uring: auto` reads
+  every structure with a cold (on-disk) placement through io_uring, so a query's
+  disk reads are issued together instead of one page fault at a time; structures
+  meant to sit in RAM keep using mmap
+  ([Qdrant and io_uring](https://qdrant.tech/articles/io_uring/)). It helps only
+  when reads actually reach the disk, most on a network disk with high latency.
+  Compose sets it from `QDRANT_IO_URING` (`auto` when unset or blank, through
+  the `:-auto` default; `disabled` turns it off) and Helm sets it in
+  `qdrant.env`. Qdrant 1.15 to 1.18 ignore the key, so it takes effect once the
+  bundled image is 1.19 or later. A value that reaches Qdrant empty or unknown
+  (for example an empty `QDRANT__STORAGE__PERFORMANCE__IO_URING` in Helm's
+  `qdrant.env`) stops Qdrant 1.20 at start (`enum IoUringMode does not have
+  variant constructor`).
+- **Seccomp.** Docker's default seccomp profile refuses `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register` (they fail with EPERM). Qdrant then
+  falls back to mmap without a word: nothing in its log, even at trace level,
+  and nothing in its telemetry. Compose therefore runs Qdrant, and only Qdrant,
+  with `deployment/docker-compose/seccomp/qdrant-io-uring.json`: Docker's default
+  profile (from `moby/profiles`) plus those three calls. Every other service keeps
+  Docker's own profile. The profile is a copy, so a later Docker release that
+  changes its default does not change it.
+- **Kubernetes.** Under `hardened`, the chart gives Qdrant `seccompProfile:
+  RuntimeDefault`. The container runtime's default profile may refuse io_uring
+  as Docker's does, and some node images turn it off in the kernel
+  (`/proc/sys/kernel/io_uring_disabled` set to 2). To allow it, copy the chart's
+  profile for the node's architecture
+  (`deployment/helm/pipeshub-ai/seccomp/qdrant-io-uring-amd64.json` or `-arm64`)
+  to each node under the kubelet's seccomp root (usually
+  `/var/lib/kubelet/seccomp/`) and set `qdrant.ioUring.localhostProfile` to its
+  file name. These are the Compose profile in the OCI format the runtime reads
+  (containerd reads a `Localhost` profile as OCI JSON, which has no field for
+  Docker's per-capability and per-architecture conditions, so Docker's file
+  would allow more than it says). That applies the profile to the Qdrant
+  container only and keeps the rest of its hardened security context (chart
+  README, "Qdrant and io_uring"). A `qdrant.securityContext.seccompProfile` you
+  set yourself wins over `qdrant.ioUring.localhostProfile`: remove it, or set it
+  to `type: Localhost` with the same `localhostProfile` yourself.
+  `Unconfined` removes every syscall filter; do not use it. Neither it nor a
+  `Localhost` profile overrides the node's kernel setting: with
+  `kernel.io_uring_disabled` at 2 the kernel refuses every new ring.
+
+To check whether Qdrant uses io_uring, look for io_uring file descriptors in its
+process; their submission counters grow as searches read from disk:
+
+```bash
+docker compose exec qdrant sh -c 'for f in /proc/[0-9]*/fd/*; do
+  case "$(readlink "$f")" in *io_uring*)
+    echo "io_uring ring: $f $(grep -h SqHead "${f%/fd/*}/fdinfo/${f##*/}" 2>/dev/null)";; esac; done'
+```
+
+Each line is one ring, with its submission counter where the kernel reports one
+(Linux 5.15 does not show `SqHead`; the line is still printed). No line means no
+ring was open when you looked: most likely Qdrant reads through mmap (the image
+is older than 1.19, the setting is `disabled`, or seccomp or the kernel refuses
+io_uring), but it is not proof, so check again while searches run.
+
 ## Keeping the quantized vectors in RAM (`always_ram`)
 
 Qdrant can hold the quantized vectors in its own process memory instead of the
@@ -168,9 +242,8 @@ out-of-memory risk, so prefer that.
 
 ## Datastore memory settings on small machines
 
-The Compose deployment reads these optional variables from `.env`. Each default
-is the value used before the variable existed, so leaving them unset changes
-nothing.
+The Compose deployment reads these optional variables from `.env`. Leaving one
+unset keeps the default below.
 
 | Variable | Default | Controls |
 |---|---|---|
@@ -179,13 +252,15 @@ nothing.
 | `QDRANT_MEMORY_LIMIT` / `QDRANT_MEMORY_RESERVATION` | `6G` / `2G` (`4G` / `2G` in `docker-compose.build.neo4j.yml`) | Qdrant container limit and reservation |
 | `NEO4J_HEAP_INITIAL` / `NEO4J_HEAP_MAX` | `1G` / `2G` | Neo4j JVM heap at start and at most |
 | `NEO4J_PAGECACHE` | `1G` | Neo4j page cache |
-| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `3G` / `2G` | Neo4j container limit and reservation |
+| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `4G` / `2G` | Neo4j container limit and reservation |
 
 - Neo4j also uses memory outside the heap and page cache (thread stacks,
-  metaspace, network buffers). The defaults put heap maximum + page cache equal
-  to the 3G limit; that holds because the heap rarely grows to its maximum. When
-  you change these values, keep heap maximum + page cache clearly below the
-  container limit, or the container can be killed under load.
+  metaspace, network buffers). The default limit leaves 1G for it above heap
+  maximum + page cache. Knowledge Hub listings over a large graph do grow the
+  heap to its maximum: with the limit equal to heap maximum + page cache (3G),
+  the kernel killed Neo4j within the first minute of concurrent listings over
+  400,000 records. When you change these values, keep heap maximum + page cache
+  at least 1G below the container limit.
 - A reservation is not a cap. The container limit is what protects the rest of
   the machine, so lower the limit and the heap together.
 - The Neo4j page cache holds the graph store. If the store outgrows it, graph

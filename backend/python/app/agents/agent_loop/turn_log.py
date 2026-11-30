@@ -1,6 +1,6 @@
 """`agent_turn.end`: the one line that says how a chat turn ended (contract: docs/logging.md).
 
-Both bridges (`stream_bridge.run_agent_loop_stream`, `chat_modes.bridge.run_chat_stream`)
+Both routes (`stream_bridge.run_agent_loop_stream`, `stream_bridge.run_chat_stream`)
 count the turn with `AgentRunTiming` and end it with `AgentRunTiming.end`; route exits
 that happen before a bridge exists call `log_turn_end` directly. Ids (org, user,
 conversation, agent, run) come from the bound log context. Counts, sizes and enums
@@ -155,7 +155,7 @@ class AgentRunTiming:
             if ledger is not None:
                 usages = [usage for _source, usage in ledger.entries]
                 line |= {
-                    "llm_calls": len(usages),
+                    "llm_calls": ledger.call_count,
                     "tokens_in": sum(u.input_tokens for u in usages),
                     "tokens_out": sum(u.output_tokens for u in usages),
                     "cache_read_tokens": sum(u.cache_read_tokens for u in usages),

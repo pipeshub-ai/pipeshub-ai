@@ -6,6 +6,7 @@ import yaml
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
+    SkillConflictError,
     SkillInUseError,
     SkillMetadata,
     SkillSource,
@@ -26,6 +27,11 @@ from app.agent_loop_lib.tools.base import (
     ToolOutput,
     ToolParameter,
     error_data,
+)
+from app.agent_loop_lib.tools.tags import (
+    TAG_EFFECT_READ,
+    TAG_EFFECT_WRITE,
+    TAG_SINK_NONE,
 )
 
 if TYPE_CHECKING:
@@ -157,6 +163,10 @@ class SkillsListTool(Tool):
         return "/toolsets/skills/skills_list"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="category", type=ParameterType.STRING, required=False, description="Filter by top-level category."),
@@ -248,6 +258,10 @@ class SkillSearchTool(Tool):
         return "/toolsets/skills/skill_search"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="query", type=ParameterType.STRING, required=True, description="Search keywords."),
@@ -327,6 +341,10 @@ class LoadSkillTool(Tool):
     @property
     def path(self) -> str:
         return "/toolsets/skills/load_skill"
+
+    @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
 
     @property
     def parameters(self) -> list[ToolParameter]:
@@ -436,6 +454,10 @@ class LoadSkillResourceTool(Tool):
         return "/toolsets/skills/load_skill_resource"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="name", type=ParameterType.STRING, required=True, description="The skill's exact name."),
@@ -532,7 +554,8 @@ class SkillManageTool(Tool):
 
     @property
     def tags(self) -> list[Tag]:
-        return [Tag("category", "write")]
+        # The org's own skill library: it stays in the deployment (UX1).
+        return [Tag("category", "write"), TAG_EFFECT_WRITE, TAG_SINK_NONE]
 
     @property
     def parameters(self) -> list[ToolParameter]:
@@ -667,6 +690,8 @@ class SkillManageTool(Tool):
 
             return ToolOutput(success=False, error=f"Unknown action: {action!r}")
         except SkillInUseError as e:
+            return ToolOutput(success=False, error=str(e))
+        except SkillConflictError as e:
             return ToolOutput(success=False, error=str(e))
         except RegistryError as e:
             return ToolOutput(success=False, error=str(e))

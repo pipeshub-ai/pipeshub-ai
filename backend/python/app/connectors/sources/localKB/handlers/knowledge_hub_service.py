@@ -38,7 +38,12 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     SortField,
     SortOrder,
 )
-from app.connectors.sources.localKB.handlers.kh_search import SearchPage, search_page
+from app.connectors.sources.localKB.handlers.kh_search import (
+    SearchPage,
+    at_least_shown,
+    search_page,
+)
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingBusy,
     KnowledgeHubListingNotReady,
@@ -53,6 +58,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
     IGraphDBProvider,
 )
+from app.utils import error_class
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -62,7 +68,7 @@ from app.utils.kh_cursor import (
     encode,
 )
 from app.utils.user_lookup import get_caller_user
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 _T = TypeVar("_T")
 
@@ -414,6 +420,7 @@ class KnowledgeHubService:
         # ahead is the one the caller just came from and always exists.
         has_next = part["hasMore"] if direction == "next" else True
         has_prev = (cursor is not None) if direction == "next" else part["hasMore"]
+        total, total_capped = at_least_shown(total, seen_before + len(rows), capped=total_capped)
 
         def issue(row: dict[str, Any], next_direction: str, items_seen: int) -> str:
             return encode(
@@ -515,12 +522,16 @@ class KnowledgeHubService:
 
         if parent_id is None and flatten:
             # The search partitions by connector, so it needs the grants too; a
-            # provider that reads them per connector does so inside each page.
-            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True:
-                access = _without_apps(
-                    await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id),
-                    excluded,
-                )
+            # provider that reads them per connector does so inside each page,
+            # when it can read them there for this listing now.
+            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True \
+                    or not await self.graph_provider.kh_pages_read_grants(user_key, org_id, sorted(access["gated_app_ids"])):
+                fresh = await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+                # An App the viewer was gated into after the first read was never asked whether it is hidden (a project's own
+                # file collection): ask it now, as the first read's were, rather than list it
+                gained = sorted(set(fresh.get("gated_app_ids") or ()) - set(access.get("gated_app_ids") or ()) - excluded)
+                hidden_now = frozenset(await self.graph_provider.get_hidden_app_ids(gained)) if gained else frozenset()
+                access = _without_apps(fresh, excluded | hidden_now)
                 if within is not None:
                     access = _only_apps(access, within)
 
@@ -659,7 +670,9 @@ class KnowledgeHubService:
         for candidate in await self.graph_provider.get_knowledge_hub_warm_samples():
             user_id, org_id = candidate["userId"], candidate["orgId"]
             # An App the user has switched off (demo data) leaves their gate: every browse under it would be refused.
-            if candidate["appId"] not in await self._excluded_apps(user_id, org_id):
+            with for_org(org_id, job="kh_plan_keeper"):
+                excluded = await self._excluded_apps(user_id, org_id)
+            if candidate["appId"] not in excluded:
                 sample = candidate
                 break
         if sample is None:
@@ -680,7 +693,9 @@ class KnowledgeHubService:
                 })
         for request in requests:
             try:
-                await self.get_nodes(user_id=user_id, org_id=org_id, **request)
+                # No request bound an org here: the keeper runs on its own, so each browse is bound to its sample's org.
+                with for_org(org_id, job="kh_plan_keeper"):
+                    await self.get_nodes(user_id=user_id, org_id=org_id, **request)
             except Exception as exc:
                 self.logger.warning("knowledge hub plan warm-up request failed: %s", exc)
         return len(requests)
@@ -707,7 +722,8 @@ class KnowledgeHubService:
 
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
         """Resolve graph user node from external userId. EE overrides for org-scoped lookup."""
-        return await get_caller_user(self.graph_provider, user_id)
+        # A lookup that failed is not a missing user: the error reaches get_nodes, which answers busy or failed.
+        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
 
     async def _get_user_app_ids(
         self, user_key: str, org_id: str
@@ -1062,6 +1078,10 @@ class KnowledgeHubService:
                 # Some other statement of this request found the transaction pool spent, or the deadline passed inside the batch check:
                 # a retry, not a failure.
                 return self._refusal(parent_id, page, limit, str(busy or KnowledgeHubListingBusy()), 503)
+            if error_class.retry_later(e):
+                # The graph store dropped the connection, timed out or is restarting: the web app asks again on a 503.
+                self.logger.warning("Knowledge hub listing: the graph store could not answer (%s)", error_class.innermost_type(e))
+                return self._refusal(parent_id, page, limit, DATABASE_UNREACHABLE, 503)
             self.logger.error("❌ Failed to get nodes: %s", e, exc_info=True)
             return KnowledgeHubNodesResponse(
                 success=False,

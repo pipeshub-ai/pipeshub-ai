@@ -4,7 +4,7 @@ One parameterized contract: every case must return the same answer on both
 backends. Writes go through the production NamedEntityGraphWriter, so the
 strict Arango schemas and the Neo4j MERGE paths are exercised as shipped.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_named_entity_graph_contract.py -m integration
 """

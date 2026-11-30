@@ -86,6 +86,7 @@ from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
 from app.services.vector_db.qdrant.memory_sizing import assess_memory, parse_memory_size
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
+    MAX_TIE_READ,
     QdrantUtils,
     env_number,
 )
@@ -468,6 +469,23 @@ class QdrantService(IVectorDBService):
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_qdrant_search_error(error)
 
+    async def server_version(self) -> str | None:
+        """The version the server reports, or None when it cannot be read.
+
+        Best effort: a server that answers requests but not this one is still
+        usable, so a failure here never makes the store unhealthy.
+        """
+        client = self.client
+        if client is None:
+            return None
+        try:
+            version = (await client.info()).version
+        except Exception as e:
+            # Only the type: the client's error text can carry the host and port.
+            logger.debug("Qdrant server version unavailable (%s)", type(e).__name__)
+            return None
+        return str(version) if version else None
+
     async def health_check(self) -> VectorDBHealth:
         start = time.monotonic()
         if self.client is None:
@@ -478,16 +496,10 @@ class QdrantService(IVectorDBService):
         try:
             info = await self.client.get_collections()
             latency_ms = (time.monotonic() - start) * 1000
-            # Try to get server version
-            try:
-                version_info = await self.client.get_service_info()
-                version = getattr(version_info, "version", None)
-            except Exception:
-                version = None
             return VectorDBHealth(
                 status=HealthStatus.HEALTHY,
                 latency_ms=round(latency_ms, 2),
-                server_version=str(version) if version else None,
+                server_version=await self.server_version(),
                 message=f"{len(info.collections)} collection(s) visible",
             )
         except Exception as e:
@@ -895,20 +907,96 @@ class QdrantService(IVectorDBService):
         requests: List[HybridSearchRequest],
     ) -> List[List[SearchResult]]:
         self._assert_connected()
-        qdrant_requests = [QdrantUtils.search_request_to_qdrant(req) for req in requests]
-        raw_results = await self.client.query_batch_points(  # type: ignore
-            collection_name=collection_name,
-            requests=qdrant_requests,
+        legs = [QdrantUtils.search_request_to_qdrant(req) for req in requests]
+        # One round trip for every leg of every request, fused here, then one for the payloads.
+        flat = [leg for request_legs in legs for leg in request_legs]
+        raw_results = (
+            await self.client.query_batch_points(  # type: ignore
+                collection_name=collection_name,
+                requests=flat,
+            )
+            if flat
+            else []
         )
-        results: List[List[SearchResult]] = []
-        for req, batch_result in zip(requests, raw_results):
+        answers = [list(r.points) for r in raw_results]
+        await self._read_boundary_ties(collection_name, requests, legs, flat, answers)
+        position = iter(answers)
+        fused: list[list[tuple[str, float]]] = [
+            QdrantUtils.fuse_legs([next(position) for _ in request_legs], req.limit)
+            for req, request_legs in zip(requests, legs)
+        ]
+        payloads = await self._payloads_for(collection_name, requests, fused)
+        results: list[list[SearchResult]] = []
+        for req, ranked in zip(requests, fused):
+            found = payloads.get(_payload_key(req.with_payload), {})
             results.append(
                 [
-                    QdrantUtils.qdrant_result_to_search_result(p)
-                    for p in QdrantUtils.stable_top(batch_result.points, req.limit)
+                    # A point deleted between the search and the payload read is left out.
+                    SearchResult(id=point_id, score=score, payload=found[point_id] if req.with_payload else {})
+                    for point_id, score in ranked
+                    if not req.with_payload or point_id in found
                 ]
             )
         return results
+
+    async def _read_boundary_ties(
+        self,
+        collection_name: str,
+        requests: list[HybridSearchRequest],
+        legs: list[list[object]],
+        flat: list[object],
+        answers: list[list[object]],
+    ) -> None:
+        """Read a leg deeper while points tied at its fusion depth may go past what it returned.
+
+        Each leg asks for its depth and a margin. When the margin is all tied with
+        the point at the cut, Qdrant chose which of the tied points to return, and
+        another call could choose others. The leg is asked again for twice as many
+        until the tie ends inside the answer, or it has read ``MAX_TIE_READ`` points:
+        a tie at the cut that runs past that read is still Qdrant's choice. Rare: equal scores that many
+        are mostly keyword matches on the same words.
+        """
+        depths = [req.limit * 2 for req, request_legs in zip(requests, legs) for _ in request_legs]
+        # Each round at least doubles a leg's read, so this ends by MAX_TIE_READ.
+        while True:
+            deeper = [
+                i for i, points in enumerate(answers)
+                if flat[i].limit < MAX_TIE_READ and QdrantUtils.tie_at_cut(points, depths[i], flat[i].limit)
+            ]
+            if not deeper:
+                return
+            for i in deeper:
+                flat[i] = flat[i].model_copy(update={"limit": min(flat[i].limit * 2, MAX_TIE_READ)})
+            more = await self.client.query_batch_points(  # type: ignore
+                collection_name=collection_name,
+                requests=[flat[i] for i in deeper],
+            )
+            for i, result in zip(deeper, more):
+                answers[i] = list(result.points)
+
+    async def _payloads_for(
+        self,
+        collection_name: str,
+        requests: list[HybridSearchRequest],
+        fused: list[list[tuple[str, float]]],
+    ) -> dict[object, dict[str, dict]]:
+        """The fused points' payloads, read once per distinct payload selection."""
+        wanted: dict[object, tuple[bool | list[str], set[str]]] = {}
+        for req, ranked in zip(requests, fused):
+            if not req.with_payload or not ranked:
+                continue
+            key = _payload_key(req.with_payload)
+            wanted.setdefault(key, (req.with_payload, set()))[1].update(point_id for point_id, _ in ranked)
+        out: dict[object, dict[str, dict]] = {}
+        for key, (selection, ids) in wanted.items():
+            records = await self.client.retrieve(  # type: ignore
+                collection_name=collection_name,
+                ids=sorted(ids),
+                with_payload=selection,
+                with_vectors=False,
+            )
+            out[key] = {str(r.id): r.payload or {} for r in records}
+        return out
 
     async def upsert_points(
         self,
@@ -1090,3 +1178,8 @@ class QdrantService(IVectorDBService):
     def _assert_connected(self) -> None:
         if self.client is None:
             raise RuntimeError("Qdrant client not connected. Call connect() first.")
+
+
+def _payload_key(selection: object) -> object:
+    """A hashable key for a request's payload selection."""
+    return tuple(selection) if isinstance(selection, list) else bool(selection)

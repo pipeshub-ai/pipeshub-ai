@@ -64,6 +64,16 @@ class StagePublishError(Exception):
         self.job_id = job_id
 
 
+class StageBudgetResetError(Exception):
+    """A user's reindex could not start the stage's send budget over (the pause store was unreadable). A spent budget is kept for 90 days
+    (a sliding TTL), so letting the run go on would fail it again with no send and nothing to show the reindex did not take: the claim
+    is released and the reindex fails, for the user to retry."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"the send budget of stage job {job_id} could not be reset; the reindex did not start")
+        self.job_id = job_id
+
+
 @dataclass(frozen=True)
 class SweepReport:
     scanned: int
@@ -423,15 +433,25 @@ class Coordinator:
 
         A forced claim (a user's redrive) gives the revision a fresh pause budget; an automatic one keeps it,
         so a revision whose budget is spent cannot start over by being dispatched again."""
+        # The claim clears the stage's reason; a failed reset puts the earlier one back.
+        previous = await self._states.get(job.state_key) if job.force and self._pause_store is not None else None
         claimed = await self._claim_state(job, only_from)
         if claimed is None:
             return None
         claimed_from, claimed_attempt = claimed
         if job.force and self._pause_store is not None:
             try:
-                await self._pause_store.reset(job.state_key, attempt=claimed_attempt)
+                await self._pause_store.reset(job.budget_key, attempt=claimed_attempt, run_prefix=f"{job.state_key}@")
             except Exception:
-                self._logger.warning("Could not reset the pause budget of %s; it expires on its own", job.state_key)
+                self._logger.exception("Could not reset the pause budget of %s; releasing the claim", job.state_key)
+                try:
+                    await self._states.cas(
+                        job.state_key, expected=ProgressStatus.QUEUED, new=claimed_from,
+                        patch=StageStatePatch(reason=previous.reason) if previous is not None else None,
+                    )
+                except Exception:  # The sweeper covers an unreleased claim.
+                    self._logger.exception("Could not release the claim on stage job %s", job.job_id)
+                raise StageBudgetResetError(job.job_id) from None
         return claimed_from
 
     async def _claim_state(

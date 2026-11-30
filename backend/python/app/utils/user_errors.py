@@ -209,6 +209,23 @@ def file_too_large_to_read(extension: str | None) -> str:
     )
 
 
+# A fixed product limit of this edition, kept on purpose: PDFs over it are indexed only by the edition
+# _EDITION_TEXT names. Do not raise it, remove it, make it configurable or read it from a hook.
+MAX_INDEXED_PDF_PAGES = 500
+
+_EDITION_TEXT = "Supported in Enterprise Edition."
+
+
+def pdf_over_page_limit(pages: int) -> str:
+    return f"This PDF has {pages:,} pages; PDFs over {MAX_INDEXED_PDF_PAGES} pages are not indexed. {_EDITION_TEXT}"
+
+
+PDF_PAGE_LIMIT_NOTE = (
+    f"Indexed before the {MAX_INDEXED_PDF_PAGES}-page limit; it stays indexed until a change to its bytes is detected. "
+    f"PDFs over {MAX_INDEXED_PDF_PAGES} pages: {_EDITION_TEXT}"
+)
+
+
 # The record field for a note on how a record was indexed (shown on a COMPLETED record), kept apart
 # from `reason`, which says why a record or one of its stages was not done.
 INDEXING_NOTE_FIELD = "indexingNote"
@@ -472,7 +489,13 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-_PASSWORD_HINTS = ("password", "encrypted", "decrypt")
+# Exception types libraries raise for a locked file, by module and class name (a bare name is not enough: jwt and nats
+# also have an ``InvalidKeyError``). Only the type counts: an error's text can quote a file's name or content.
+_PASSWORD_ERROR_TYPES = frozenset({
+    "pypdf.errors.FileNotDecryptedError", "pypdf.errors.WrongPasswordError", "PyPDF2.errors.FileNotDecryptedError",
+    "PyPDF2.errors.WrongPasswordError", "pikepdf._core.PasswordError", "pikepdf.PasswordError",
+    "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
+})
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
 
@@ -691,7 +714,7 @@ def _file_problem(chain: list[BaseException]) -> str | None:
     text = " ".join(str(e) for e in chain).lower()
     if any(isinstance(e, MemoryError) for e in chain) or any(h in text for h in _TOO_LARGE_HINTS):
         return FILE_TOO_LARGE
-    if any(h in text for h in _PASSWORD_HINTS):
+    if any(f"{type(e).__module__}.{type(e).__qualname__}" in _PASSWORD_ERROR_TYPES for e in chain):
         return PASSWORD_PROTECTED
     return None
 
@@ -743,8 +766,8 @@ def is_password_protected(exc: BaseException | None) -> bool:
     ``PASSWORD_PROTECTED`` rather than ``FAILED``.
 
     Only the typed error counts, or the parsing service's PASSWORD_REQUIRED code.
-    The wording of an error does not: a reason can still read "password-protected"
-    from ``_PASSWORD_HINTS`` for a file nothing recognised as encrypted.
+    The wording of an error does not. A library's own error type can still give the reason (``_PASSWORD_ERROR_TYPES``)
+    for a file nothing recognised as encrypted.
     """
     if exc is None:
         return False

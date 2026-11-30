@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from typing import List, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -20,6 +20,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -27,6 +28,8 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.calendar.gcalendar import GoogleCalendarDataSource
+from app.utils.logging_fields import log_event
+from app.utils.time_conversion import MAX_TIME_ZONE_CHARS, resolve_zone
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +61,11 @@ def _calendar_error_message(error: Exception, action: str) -> str:
 
 
 def _calendar_failure(error: Exception, action: str) -> tuple[bool, str]:
-    logger.error("Failed to %s: %s", action, error)
+    if isinstance(error, _CalendarInputError):
+        # Expected, caller-supplied input: not an error, and its text may carry the caller's value.
+        log_event(logger, "calendar.input_rejected", action=action)
+    else:
+        logger.error("Failed to %s: %s", action, error)
     return False, json.dumps({"error": _calendar_error_message(error, action)})
 
 
@@ -85,13 +92,15 @@ def _parse_time(value: str, zone: ZoneInfo) -> datetime:
 
 def _zone(name: str | None) -> tuple[str, ZoneInfo]:
     zone_name = (name or "UTC").strip() or "UTC"
-    try:
-        return zone_name, ZoneInfo(zone_name)
-    except (ZoneInfoNotFoundError, ValueError):
+    zone = resolve_zone(zone_name)
+    if zone is None:
+        # The model supplied the name and needs it to correct itself; a long or unprintable one is not echoed.
+        shown = f"'{zone_name}'" if len(zone_name) <= MAX_TIME_ZONE_CHARS and zone_name.isprintable() else "That value"
         raise _CalendarInputError(
-            f"'{name}' is not a time zone Google Calendar understands. Use an IANA name such as "
+            f"{shown} is not a time zone Google Calendar understands. Use an IANA name such as "
             "'America/New_York', 'Europe/London' or 'UTC'."
-        ) from None
+        )
+    return zone_name, zone
 
 
 def _event_times(start: str, end: str, zone_name: str | None, *, all_day: bool = False) -> tuple[dict, dict]:
@@ -245,7 +254,7 @@ class CreateMeetLinkInput(BaseModel):
 
 
 # Register Google Calendar toolset
-@ToolsetBuilder("Calendar")\
+@ToolsetBuilder("Calendar", provider=ToolProvider.CONNECTOR)\
     .in_group("Google Workspace")\
     .with_description("Google Calendar integration for event management and scheduling")\
     .with_category(ToolsetCategory.APP)\
@@ -320,7 +329,7 @@ class GoogleCalendar:
             ToolParameter(name="show_deleted", type=ParameterType.BOOLEAN, description="Include deleted events", required=False),
             ToolParameter(name="time_zone", type=ParameterType.STRING, description="Time zone used in the response", required=False),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
             f'Searching calendar: "{args["query"]}"' if args.get("query") else "Fetching calendar events"
         ),
@@ -402,7 +411,7 @@ class GoogleCalendar:
             ToolParameter(name="event_timezone", type=ParameterType.STRING, description="The timezone for the event", required=False, default="UTC"),
             ToolParameter(name="event_all_day", type=ParameterType.BOOLEAN, description="Whether the event is an all-day event", required=False, default=False),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
         args_summary=lambda args: (
             f'Creating calendar event "{args["event_title"]}"' if args.get("event_title") else "Creating calendar event"
         ),
@@ -510,7 +519,7 @@ class GoogleCalendar:
             ToolParameter(name="event_timezone", type=ParameterType.STRING, description="The new timezone for the event", required=False, default="UTC"),
             ToolParameter(name="event_all_day", type=ParameterType.BOOLEAN, description="Whether the event should be an all-day event", required=False, default=False),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def update_calendar_event(
         self,
@@ -624,7 +633,7 @@ class GoogleCalendar:
             ToolParameter(name="event_attendees_emails", type=ParameterType.LIST, description="List of email addresses for event attendees", required=False),
             ToolParameter(name="event_timezone", type=ParameterType.STRING, description="The timezone for the event", required=False, default="UTC"),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def create_meet_link(
         self,
@@ -710,7 +719,7 @@ class GoogleCalendar:
         parameters=[
             ToolParameter(name="event_id", type=ParameterType.STRING, description="The actual event ID from Google Calendar", required=True),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def delete_calendar_event(
         self,
@@ -741,7 +750,7 @@ class GoogleCalendar:
         short_description="List all calendars",
         description="Retrieve the list of all available Google Calendars for the authenticated user.",
         parameters=[],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_calendar_list(self) -> tuple[bool, str]:
         """Get the list of available calendars"""
@@ -763,7 +772,7 @@ class GoogleCalendar:
         parameters=[
             ToolParameter(name="calendar_id", type=ParameterType.STRING, description="The ID of the calendar to get (default: 'primary')", required=False),
         ],
-        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="calendar"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_calendar_list_by_id(
         self,

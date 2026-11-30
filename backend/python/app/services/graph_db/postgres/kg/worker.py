@@ -2,7 +2,7 @@
 
 ``pipeshub_kg_changes`` is sent at commit by a write unit that changed the graph (flush.wake, coalesced); it only wakes
 the worker, which reads the log itself, so a lost notification costs at most ``poll_s``. The projection is on: the connectors service starts the worker, which also takes each connector
-to ``enforce`` (:mod:`bootstrap`), and refuses to start with ``PG_KG_PROJECT=0`` on a PostgreSQL graph (:func:`start_for`).
+to ``enforce`` (:mod:`bootstrap`), and refuses to start with a kg setting it does not understand, ``PG_KG_PROJECT=0`` among them (:func:`start_for`).
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import uuid
 from typing import TYPE_CHECKING
 
 from app.core.org_context import bind, spawn_detached
+from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import (
     bootstrap,
     counts,
@@ -41,10 +42,6 @@ MAX_DOUBLINGS = 8                                  # RECHECK_S * 2**8 is past an
 LOOP_FAILED = METRICS_BACKEND.counter("pipeshub_kg_worker_loop_failed_total", "Iterations of the projection worker's loop that raised and were continued", ["where"])
 
 
-def enabled() -> bool:
-    return flush.mode() != "off"
-
-
 class KgWorker:
     """``orgs()`` names the organisations to serve (one in the open-source edition). ``dsn``: a direct address to LISTEN on; without one the worker only polls."""
 
@@ -60,6 +57,8 @@ class KgWorker:
         self._verify_states: dict[tuple[str, str], net.VerifyState] = {}      # each enforced connector's turn and verify in progress (net)
         self._verify_task: asyncio.Task | None = None
         self._due: dict[tuple[str, str], float] = {}        # when a connector may next be taken to enforce (bootstrap)
+        self._turns: dict[tuple[str, str], asyncio.Task] = {}     # the connectors' bootstrap turns in flight, which may outlast a pass (bootstrap)
+        self._boot_task: asyncio.Task | None = None
         self.passes = 0                                    # loop iterations done (tests wait on it)
 
     def _on_demote(self, payload: str) -> None:
@@ -98,11 +97,18 @@ class KgWorker:
             if self._stop.is_set():
                 break
             try:
-                rows += await bootstrap.bring_to_enforce(self._db, org, self._due, self._stop)
+                rows += await connector_stats.run(self._db, org, stop=self._stop)
             except Exception:
-                logger.exception("kg bootstrap failed for an org; retrying")
+                logger.exception("connector stats counts failed for an org; retrying")
             if self._stop.is_set():
                 break
+            if self._boot_task is None:                   # a started worker brings its connectors to enforce in a loop of its own (_bootstrap_loop)
+                try:
+                    rows += await bootstrap.bring_to_enforce(self._db, org, self._due, self._stop, self._turns)
+                except Exception:
+                    logger.exception("kg bootstrap failed for an org; retrying")
+                if self._stop.is_set():
+                    break
             try:
                 with bind(_ctx(org)):
                     async with self._db.uow() as tx:
@@ -167,6 +173,28 @@ class KgWorker:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), net.verify_rest(time.monotonic() - t0))
 
+    async def _bootstrap_loop(self) -> None:
+        """The connectors' turns (``bootstrap.bring_to_enforce``), in a task of their own: a drain of the pass that waits for the lock of a connector whose verify is in flight
+        must not hold up the turns of the others."""
+        while not self._stop.is_set():
+            made = 0
+            try:
+                orgs = await self._orgs()
+            except Exception:
+                LOOP_FAILED.inc("bootstrap")
+                logger.exception("kg bootstrap iteration failed; continuing")
+                orgs = []
+            for org in orgs:
+                if self._stop.is_set():
+                    break
+                try:                                       # as in run_once: one org's failure holds up no other org
+                    made += await bootstrap.bring_to_enforce(self._db, org, self._due, self._stop, self._turns)
+                except Exception:
+                    LOOP_FAILED.inc("bootstrap")
+                    logger.exception("kg bootstrap failed for an org; retrying")
+            if not made:
+                await self._pause(self._poll)
+
     def _died(self, task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
             logger.error("kg worker task ended", exc_info=task.exception())
@@ -180,39 +208,43 @@ class KgWorker:
         self._task = spawn_detached(self._loop(), name="kg-worker")
         self._task.add_done_callback(self._died)
         self._verify_task = spawn_detached(self._verify_loop(), name="kg-verify")       # apart from the drain: a slow verify never holds a projection
+        self._boot_task = spawn_detached(self._bootstrap_loop(), name="kg-bootstrap")
+        self._boot_task.add_done_callback(self._died)
 
     async def stop(self) -> None:
         self._stop.set()
         self._wake.set()
         for ln in self._listeners:
             await ln.stop()
-        for t in (*self._demotes, self._verify_task):
+        for t in (*self._demotes, self._verify_task, self._boot_task):      # the bootstrap loop only waits on its turns: they end (or are cut) below
             if t is not None:
                 t.cancel()
-        await asyncio.gather(*(t for t in (*self._demotes, self._verify_task) if t is not None), return_exceptions=True)
+        await asyncio.gather(*(t for t in (*self._demotes, self._verify_task, self._boot_task) if t is not None), return_exceptions=True)
         await net.shutdown()
-        if self._task is not None:
-            done, _ = await asyncio.wait({self._task}, timeout=STOP_TIMEOUT_S)      # a batch or a verify in flight ends by itself; past the limit it is cut
-            if not done:
-                logger.warning("kg worker did not stop within %.0f s: cancelling its pass in flight (what it had not committed is redone at the next start)", STOP_TIMEOUT_S)
-                self._task.cancel()
+        inflight = [t for t in (self._task, *self._turns.values()) if t is not None]     # the pass, and the turns it carried over from earlier passes
+        if inflight:
+            await asyncio.wait(inflight, timeout=STOP_TIMEOUT_S)      # a batch or a verify in flight ends by itself; past the limit it is cut
+        left = [t for t in (self._task, *self._turns.values()) if t is not None and not t.done()]
+        if left:
+            logger.warning("kg worker did not stop within %.0f s: cancelling its pass and turns in flight (what they had not committed is redone at the next start)", STOP_TIMEOUT_S)
+            for t in left:
+                t.cancel()
+            for t in left:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await self._task
+                    await t
 
 
 def start_for(graph_provider: object, logger: logging.Logger) -> KgWorker | None:
     """The worker of the connectors service: started when the graph is PostgreSQL, else None (Neo4j and ArangoDB never reach this). It serves every org of the graph. Two processes
     (replicas) may each start one: a page of an org's log is taken under an advisory lock (``drainer.drain``), restamp jobs are claimed, and a promotion verifies under the connector's
-    lock, so they never apply a change twice; the second only waits its turn. With the projection off (``PG_KG_PROJECT=0``) it raises ``ValueError``, and the service does not start:
-    the knowledge hub lists a PostgreSQL graph's sources from kg, so no copy would ever be made and every source that holds data would stay "preparing"."""
+    lock, so they never apply a change twice; the second only waits its turn. A kg setting it does not understand raises ``ValueError`` (``flush.check_env``), and the service does
+    not start: with ``PG_KG_PROJECT=0`` no copy would ever be made and every source that holds data would stay "preparing"."""
     from app.core.org_context import system
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
     from app.services.pg_runtime import listen_dsn
     if not isinstance(graph_provider, PostgresGraphProvider):
         return None
-    if not enabled():
-        raise ValueError("PG_KG_PROJECT=0 is not supported with a PostgreSQL graph (DATA_STORE=postgres): the knowledge hub lists sources from the typed graph, so every source "
-                         "would show as preparing. Unset PG_KG_PROJECT; to answer access checks from the graph walk instead of the typed graph, set PG_KG_READ=0")
+    flush.check_env()
 
     async def orgs() -> list[str]:
         with system("kg_worker"):
