@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api/api-error';
 import { UsersApi } from '@/app/(main)/workspace/users/api';
@@ -11,6 +11,7 @@ import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import type { User } from '@/app/(main)/workspace/users/types';
 import { KnowledgeHubApi } from '@/knowledge-base/api';
 import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/knowledge-base/utils';
+import { KbNodeNameIcon } from '@/knowledge-base/utils/kb-node-name-icon';
 import { ConnectorsApi } from '../../api';
 import type { AccessExplanation, AccessExplanationCode } from '../../types';
 
@@ -41,6 +42,12 @@ interface RecordHit {
   name: string;
   /** The folder or group it sits in, to tell same-named records apart. */
   where?: string;
+  // For the icon, drawn as in the chat @ search.
+  connector?: string | null;
+  subType?: string | null;
+  mimeType?: string | null;
+  extension?: string | null;
+  isPlaceholder?: boolean;
 }
 
 type RecordSearch = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; hits: RecordHit[] };
@@ -53,6 +60,81 @@ export interface AccessCheckDialogProps {
 
 function userLabel(u: User): string {
   return u.name || u.email || u.userId;
+}
+
+function RecordIcon({ hit, size }: { hit: RecordHit; size: number }) {
+  return (
+    <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
+      <KbNodeNameIcon
+        isKnowledgeHub
+        nodeType="record"
+        connector={hit.connector || null}
+        subType={hit.subType}
+        mimeType={hit.mimeType}
+        extension={hit.extension}
+        name={hit.name}
+        size={size}
+        isPlaceholder={hit.isPlaceholder}
+      />
+    </span>
+  );
+}
+
+/** One match, laid out like a row of the chat @ search: icon, name, then where it sits. */
+function RecordMatch({ hit, onPick }: { hit: RecordHit; onPick: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 'var(--space-2)',
+        width: '100%',
+        minHeight: '44px',
+        padding: '0 10px',
+        border: 'none',
+        borderRadius: 'var(--radius-2)',
+        background: hover ? 'var(--olive-3)' : 'transparent',
+        cursor: 'pointer',
+        textAlign: 'left',
+        font: 'inherit',
+        flexShrink: 0,
+        transition: 'background-color 0.12s',
+      }}
+    >
+      <RecordIcon hit={hit} size={18} />
+      <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+        <Text
+          size="2"
+          weight="medium"
+          truncate
+          title={hit.name}
+          style={{
+            color: hover ? 'var(--slate-12)' : 'var(--slate-11)',
+            flexShrink: hit.where ? 0 : 1,
+            maxWidth: hit.where ? '65%' : undefined,
+            minWidth: 0,
+          }}
+        >
+          {hit.name}
+        </Text>
+        {hit.where ? (
+          <>
+            <Box aria-hidden style={{ width: 3, height: 3, borderRadius: '50%', background: 'var(--slate-8)', flexShrink: 0 }} />
+            <Text size="2" truncate title={hit.where} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
+              {hit.where}
+            </Text>
+          </>
+        ) : null}
+      </Flex>
+    </button>
+  );
 }
 
 /** Org admins only (the caller decides): whether one person can read one record of a connector, and why not. */
@@ -114,7 +196,16 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
           if (controller.signal.aborted) return;
           const hits = res.items
             .filter((n) => n.nodeType === 'record')
-            .map((n) => ({ id: n.id, name: n.name, where: n.parent?.name }));
+            .map((n) => ({
+              id: n.id,
+              name: n.name,
+              where: n.parent?.name,
+              connector: n.connector,
+              subType: n.subType,
+              mimeType: n.mimeType,
+              extension: n.extension,
+              isPlaceholder: n.isPlaceholder,
+            }));
           setSearch({ kind: 'ready', hits });
         })
         .catch(() => {
@@ -226,7 +317,7 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                 }
               >
                 <TextField.Slot>
-                  <MaterialIcon name="search" size={16} />
+                  {picked ? <RecordIcon hit={picked} size={16} /> : <MaterialIcon name="search" size={16} />}
                 </TextField.Slot>
               </TextField.Root>
               <Text id="access-check-record-hint" size="1" color="gray">
@@ -248,31 +339,25 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                   aria-label={t('workspace.connectors.accessCheck.recordMatches')}
                   direction="column"
                   gap="1"
-                  style={{ maxHeight: '12rem', overflowY: 'auto' }}
+                  p="1"
+                  style={{
+                    maxHeight: '14rem',
+                    overflowY: 'auto',
+                    border: '1px solid var(--olive-3)',
+                    borderRadius: 'var(--radius-2)',
+                  }}
                 >
                   {search.hits.map((hit) => (
-                    <Button
+                    <RecordMatch
                       key={hit.id}
-                      type="button"
-                      variant="soft"
-                      color="gray"
-                      style={{ justifyContent: 'flex-start', height: 'auto', minHeight: '44px', paddingBlock: 'var(--space-1)' }}
-                      onClick={() =>
+                      hit={hit}
+                      onPick={() =>
                         changeInputs(() => {
                           setPicked(hit);
                           setRecordQuery(hit.name);
                         })
                       }
-                    >
-                      <Flex direction="column" align="start">
-                        <Text size="2">{hit.name}</Text>
-                        {hit.where ? (
-                          <Text size="1" color="gray">
-                            {hit.where}
-                          </Text>
-                        ) : null}
-                      </Flex>
-                    </Button>
+                    />
                   ))}
                 </Flex>
               ) : null}
