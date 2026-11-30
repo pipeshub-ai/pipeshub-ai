@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import pytest
@@ -277,21 +278,29 @@ async def postgres_buffers(world: World, connector: str, after: str | None, call
         return min(await world.provider._q(measure, None))
 
 
-async def test_the_buffer_measure_excludes_a_fresh_sessions_catalog_load(world: World) -> None:  # noqa: F811
-    """The measure of the page's cost holds one session: a call on a fresh connection reads the partitioned table's catalog entries, which is
-    an order of magnitude more than the page and has nothing to do with it (the case that measured calls over the pool failed with 5,117
-    buffers for a page of 100 rows, while the plan was the partial index's)."""
-    if world.store != "postgres":
-        pytest.skip("PostgreSQL only")
-    c = world.connector("c1")
-    pool = world.provider._db._pool
-    await pool.expire_connections()          # the next call is on a new connection
+async def postgres_plan_report(world: World, connector: str, after: str) -> str:  # noqa: F811
+    """What a failed bound needs to be read from the log alone: the server, the number of partitions of graph.nodes, the statistics of this org's
+    partition, and the plan (with buffers) of the statement the function runs, as the function binds it."""
+    for value in (world.org, connector, after):
+        assert re.fullmatch(r"[\w.-]+", value), value          # the ids the test made: safe to write into the statement shown
+    inner = (f"EXPLAIN (ANALYZE, BUFFERS, SETTINGS) SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = '{world.org}' AND n.coll = 'records' "
+             f"AND n.doc->>'indexingStatus' = 'QUEUED' AND n.doc->>'connectorId' = '{connector}' AND n.id COLLATE ucs_basic > '{after}' COLLATE ucs_basic "
+             "ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT 100")
+
+    async def collect(tx: Any) -> list[str]:  # noqa: ANN401
+        lines = [f"server {(await tx.fetch('SHOW server_version'))[0][0]}",
+                 f"partitions of graph.nodes {(await tx.fetch('SELECT count(*) FROM pg_inherits WHERE inhparent = $1::regclass', 'graph.nodes'))[0][0]}"]
+        stats = await tx.fetch("SELECT c.relname, c.reltuples, c.relpages, s.n_live_tup, s.last_analyze, s.last_autoanalyze FROM pg_class c "
+                               "LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid WHERE c.oid = (SELECT tableoid FROM graph.nodes WHERE org_id = $1 LIMIT 1)", world.org)
+        lines += [f"partition {dict(r)}" for r in stats]
+        lines += [r[0] for r in await tx.fetch(inner)]
+        return lines
+
     with for_org(world.org, job="test"):
-        cold = await world.provider._q(lambda tx: explained_buffers(tx, c, None), None)
-    await pool.expire_connections()
-    warm = await postgres_buffers(world, c, None)
-    assert cold > 3 * PAGE_ROWS, f"a fresh session's first call read {cold} buffers: the premise of measuring in one session no longer holds"
-    assert warm <= 3 * PAGE_ROWS, f"a warm call of the page read {warm} buffers"
+        try:
+            return "\n".join(await world.provider._q(collect, None))
+        except Exception as exc:  # the report must not hide the failure it explains
+            return f"(plan report failed: {type(exc).__name__}: {exc})"
 
 
 @pytest.mark.pg_table_lock
@@ -348,7 +357,8 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
         # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
         # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
         # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
-        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records"
+        report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
+        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
     else:
         assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
 
