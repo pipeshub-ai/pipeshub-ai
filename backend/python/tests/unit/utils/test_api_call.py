@@ -442,3 +442,19 @@ def test_the_spool_folder_is_private_and_a_full_disk_is_one_clear_error_not_thre
         return len(calls)
 
     assert asyncio.run(run()) == 1  # one attempt: a full disk is not a transport failure to try again three times
+
+
+def test_a_spool_folder_that_already_exists_with_a_loose_mode_is_made_private(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from app.utils import api_call
+
+    data = tmp_path / "data"
+    folder = data / "tmp"
+    folder.mkdir(parents=True)
+    os.chmod(folder, 0o777)
+    monkeypatch.delenv("PIPESHUB_DOWNLOAD_TMPDIR", raising=False)
+    monkeypatch.setenv("PIPESHUB_DATA_DIR", str(data))
+    assert api_call._spool_dir() == str(folder)
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
