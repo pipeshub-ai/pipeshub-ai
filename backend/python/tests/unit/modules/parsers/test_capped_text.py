@@ -141,3 +141,15 @@ def test_a_real_executable_is_binary(path: str) -> None:
 )
 def test_nul_padded_or_undecodable_bytes_are_binary(data: bytes) -> None:
     assert isinstance(prepare_capped_text(data), BinaryFile)
+
+
+def test_a_detected_single_byte_code_page_with_a_symbol_tail_is_not_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prose in Windows-1252 followed by symbol bytes is noise, whether or not no encoding stood out."""
+    from app.modules.parsers.text import capped_text
+
+    prose = ("Le café de la gare était fermé ce matin. " * 400).encode("cp1252")
+    tail = bytes([0x86, 0x87, 0x95, 0x99, 0xA4, 0xA7, 0xB6, 0xA9, 0xAE]) * 3000
+    body = prose + tail
+    monkeypatch.setattr(capped_text, "_codec", lambda content: ("cp1252", 0))
+    assert capped_text.decode_whole_text(body) is None
+    assert capped_text.decode_whole_text(prose) is not None

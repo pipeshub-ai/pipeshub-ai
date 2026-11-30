@@ -61,7 +61,8 @@ _XSSI_PREFIX = re.compile(r"\A\s*(?:\)\]\}'|for\s*\(\s*;\s*;\s*\)\s*;?|while\s*\
 
 
 def _keep_strings(match: re.Match[str]) -> str:
-    return match.group(0) if match.group(0).startswith('"') else ""
+    # A space for what is taken out, so the tokens either side stay apart: ``[1/* c */2]`` is not ``[12]``.
+    return match.group(0) if match.group(0).startswith('"') else " "
 
 
 def _loads_allowing_comments(text: str) -> object:

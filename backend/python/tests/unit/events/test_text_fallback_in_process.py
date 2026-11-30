@@ -158,3 +158,50 @@ async def test_in_process_html_fallback_decodes_in_the_parse_pool(monkeypatch: p
     monkeypatch.setattr(parse_pool, "submit", spy)
     await _run_html(b"<p>stored on your computer</p>", RuntimeError("reader failed"))
     assert seen and seen[0]["size"] == len(b"<p>stored on your computer</p>")
+
+
+# ---- review threads --------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_docling_content_refusal_in_process_falls_back_to_text() -> None:
+    refusal = DocumentProcessingError("Failed to parse HTML: failure", details={"status": "failure"})
+    proc, _, _ = await _run_html(b"<p>stored on your computer</p>", refusal)
+    blocks = proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks
+    assert any("stored on your computer" in str(b.data) for b in blocks)
+
+
+@pytest.mark.asyncio
+async def test_a_string_page_in_the_text_fallback_is_read_like_bytes() -> None:
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 12).decode()
+    page = f'<p>stored</p><img src="data:image/png;base64,{png}">'
+    proc, _, _ = await _run_html(page, RuntimeError("reader failed"))  # type: ignore[arg-type]
+    blocks = proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks
+    assert any("stored" in str(b.data) for b in blocks)
+    assert not any(png[:40] in str(b.data) for b in blocks)
+
+
+@pytest.mark.asyncio
+async def test_in_process_html_and_msg_attempts_are_counted_when_they_succeed() -> None:
+    from app.services.parsing.text_fallback import text_fallback_stats
+
+    before = text_fallback_stats()["parses"]
+    graph = _graph("p.html", "html", "text/html")
+    proc = _processor(graph)
+    proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+    html_parser = MagicMock()
+    html_parser.parse_to_blocks = AsyncMock(return_value=MagicMock(blocks=[], block_groups=[]))
+    html_parser.clean_html = MagicMock(side_effect=lambda h: h)
+    html_parser.replace_relative_image_urls = MagicMock(side_effect=lambda h: h)
+    html_parser.extract_and_replace_images = MagicMock(side_effect=lambda h: (h, []))
+    proc.parsers["html"] = html_parser
+    _ = [e async for e in proc.process_html_document("p.html", "rec-1", 1, "src", "org-1", b"<p>ok</p>", "vr-1")]
+    after = text_fallback_stats()["parses"]
+    assert after.get("html", 0) - before.get("html", 0) == 1
+
+    from unittest.mock import patch
+
+    with patch("app.events.processor.parse_pool.run_blocking", return_value="<p>mail</p>"):
+        _ = [e async for e in proc.process_msg_document("a.msg", "rec-1", 1, "src", "org-1", b"x", "vr-1")]
+    assert text_fallback_stats()["parses"].get("msg", 0) - before.get("msg", 0) == 1

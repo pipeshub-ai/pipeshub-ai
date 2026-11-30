@@ -177,9 +177,9 @@ class ImageParser:
                 # Skip SVG images - check the MIME type in the data URL
                 if url.startswith('data:image/svg+xml'):
                     log.debug("Data URL is SVG; converting SVG base64 to PNG base64")
-                    return "data:image/png;base64," + await ImageParser.svg_base64_to_png_base64_async(
-                        ImageParser._svg_data_url_as_base64(url)
-                    )
+                    # Percent-decoding and re-encoding a large payload is CPU work: off the event loop.
+                    svg_data_url = await asyncio.to_thread(ImageParser._svg_data_url_as_base64, url)
+                    return "data:image/png;base64," + await ImageParser.svg_base64_to_png_base64_async(svg_data_url)
 
                 log.debug("URL is already base64 encoded")
                 return url

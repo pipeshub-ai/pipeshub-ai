@@ -640,13 +640,14 @@ def original_alt(img: LexborNode) -> str:
 
 
 def _is_embedded_image(uri: str) -> bool:
-    """A ``data:image/...;base64,`` URI, the only inline form an IMAGE block can hold.
+    """A ``data:image/...;base64,`` URI, the only inline form an IMAGE block can hold and exactly what block validation
+    accepts (``;base64,`` in lower case, with the comma).
 
     ``data:image/svg+xml;utf8,<svg ...>`` and the like are not base64: stored as they are, the block fails
     validation and the whole page is refused, so such an image is left out like one that is only linked.
     """
-    head, _, _ = uri.partition(",")
-    return head.startswith("data:image/") and head.lower().endswith(";base64")
+    uri = uri.strip()
+    return uri.startswith("data:image/") and ";base64," in uri
 
 
 def _img_data_uri(img: LexborNode, caption_map: dict[str, str]) -> str | None:
@@ -2023,10 +2024,9 @@ class _DomWalker:
         for match in _MD_IMAGE_RE.finditer(markdown_source):
             if match.group(1).strip().lower() == normalized_alt:
                 src = match.group(2).strip()
-                if _is_embedded_image(src):
-                    if matched == skip:
-                        return src
-                    matched += 1
+                if matched == skip:
+                    return src if _is_embedded_image(src) else None
+                matched += 1
         return None
 
     def _resolve_image_uri(

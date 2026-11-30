@@ -411,6 +411,16 @@ def _checked(text: str, *, legacy: bool) -> str | None:
     return text
 
 
+def _is_single_byte_codec(codec: str) -> bool:
+    """A detected 8-bit code page (Windows-125x, ISO 8859-x, KOI8, Mac): any byte reads as some character, so the
+    decode proves nothing and the text must be mostly letters. UTF and the multi-byte CJK codecs are exempt."""
+    try:
+        name = codecs.lookup(codec).name
+    except LookupError:
+        return False
+    return name.startswith(("cp125", "iso8859", "latin", "koi8", "mac", "cp437", "cp850", "cp866", "cp874"))
+
+
 def decode_whole_text(content: bytes) -> str | None:
     """*content* as text, all of it, or None when it is not text.
 
@@ -423,7 +433,7 @@ def decode_whole_text(content: bytes) -> str | None:
         return None
     codec, bom_length = _codec(content)
     body = content[bom_length:]
-    legacy = codec is None
+    legacy = codec is None or _is_single_byte_codec(codec)
     try:
         if codec == "utf-8" or codec is None:
             try:

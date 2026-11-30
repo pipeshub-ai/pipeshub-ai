@@ -74,3 +74,10 @@ async def test_a_base64_image_inside_a_string_does_not_fail_block_validation() -
     )
     text = " ".join(str(b.data) for b in result.block_container.blocks)
     assert "Doodle for the day" in text and png[:40] not in text
+
+
+def test_a_comment_between_two_tokens_does_not_join_them() -> None:
+    """``[1/* c */2,]`` is two numbers with nothing between them: it stays invalid, as ``[1 2,]`` is."""
+    with pytest.raises(json.JSONDecodeError):
+        _loads_allowing_comments("[1/* separator */2,]")
+    assert _loads_allowing_comments("[1,/* separator */2,]") == [1, 2]

@@ -24,3 +24,20 @@ def test_a_base64_payload_is_left_alone() -> None:
 async def test_the_text_svg_becomes_a_png() -> None:
     out = await ImageParser.urls_to_base64(["data:image/svg+xml;utf8," + SVG], allow_remote_fetch=False)
     assert out[0] is not None and out[0].startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
+async def test_the_text_payload_is_normalised_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    seen: list[str] = []
+    real = ImageParser._svg_data_url_as_base64
+
+    def spy(url: str) -> str:
+        seen.append(threading.current_thread().name)
+        return real(url)
+
+    monkeypatch.setattr(ImageParser, "_svg_data_url_as_base64", staticmethod(spy))
+    out = await ImageParser.urls_to_base64(["data:image/svg+xml;utf8," + SVG], allow_remote_fetch=False)
+    assert out[0] is not None
+    assert seen and seen[0] != threading.main_thread().name

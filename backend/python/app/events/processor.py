@@ -1819,6 +1819,7 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
+            note_parse("html")
             try:
                 # Use the unified HTML parser interface
                 self.logger.debug("Processing HTML content")
@@ -1856,16 +1857,14 @@ class Processor:
                 )
                 # Otherwise held through the whole sink, with every image in the page.
                 del html_content, modified_html, images, caption_map
-            except IndexingError:
-                raise
             except Exception as parse_error:
+                # ``is_content_rejection`` keeps every IndexingError out except a plain DocumentProcessingError (a
+                # reader such as Docling refusing the content).
                 if not is_content_rejection(parse_error):
                     raise
                 # A page the HTML reader cannot take is still text worth searching.
-                text = (
-                    await read_text(bytes(html_binary), recordName)
-                    if isinstance(html_binary, (bytes, bytearray)) else str(html_binary)
-                )
+                raw = bytes(html_binary) if isinstance(html_binary, (bytes, bytearray)) else str(html_binary).encode("utf-8")
+                text = await read_text(raw, recordName)
                 if not text:
                     raise
                 async for event in self._read_as_text(
@@ -1911,6 +1910,7 @@ class Processor:
     ) -> AsyncGenerator[PipelineEvent, None]:
         """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
+        note_parse("msg")
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(

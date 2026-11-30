@@ -151,3 +151,31 @@ def test_inline_data_uri_that_is_not_base64_gets_no_image_block() -> None:
     container = _convert(f'<p>before</p><img alt="Logo" src="{svg}">')
 
     assert not [b for b in container.blocks if b.type == BlockType.IMAGE]
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["data:image/png;BASE64,AAAA", "data:image/png;base64", "data:image/svg+xml;utf8,<svg/>", "data:text/plain;base64,AAAA", ""],
+)
+def test_only_the_data_uri_form_the_block_validator_accepts_is_embedded(uri: str) -> None:
+    from app.modules.parsers.html_parser.html_to_blocks import _is_embedded_image
+
+    assert not _is_embedded_image(uri)
+
+
+def test_a_base64_data_uri_is_embedded() -> None:
+    from app.modules.parsers.html_parser.html_to_blocks import _is_embedded_image
+
+    assert _is_embedded_image(PNG)
+
+
+def test_the_markdown_lookup_counts_every_image_of_a_repeated_alt() -> None:
+    """The emission advances its ordinal for every image segment; the lookup counts the same images, so the second
+    image gets its own URI and an unsupported first one gets none."""
+    from app.modules.parsers.html_parser.html_to_blocks import _DomWalker
+
+    svg = "data:image/svg+xml;utf8,<svg/>"
+    markdown = f"![Logo]({svg}) between ![Logo]({PNG})"
+    walker = _DomWalker.__new__(_DomWalker)
+    assert walker._uri_from_markdown("Logo", markdown, skip=0) is None
+    assert walker._uri_from_markdown("Logo", markdown, skip=1) == PNG
