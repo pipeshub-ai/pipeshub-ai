@@ -46,6 +46,7 @@ def ratios(inproc: dict, bounded: dict) -> dict[str, float]:
         "cpu_ratio": round(bounded["cpu_s"] / max(inproc["cpu_s"], 1e-9), 2),
         "wall_ratio": round(bounded["wall_s"] / max(inproc["wall_s"], 1e-9), 2),
         "store_calls_per_block": round(store.get("reads", 0) / blocks, 1),
+        "table_calls_per_block": round((store.get("reads", 0) + store.get("fallbacks", 0)) / blocks, 1),
         "faults_per_block": round(store.get("faults", 0) / blocks, 2),
         "rows_writes_after_scan": store.get("rows_late_sets", -1),
         "union_steps_per_block": round(bounded.get("union_steps", 0) / blocks, 3),
@@ -64,6 +65,19 @@ def verdict(real: dict[str, float], control: dict[str, float], max_ratio: float)
     return problems
 
 
+def tier_problems(out: dict, baseline_calls: float) -> list[str]:
+    """The item-1 gates on a finished run: no table written while the partitions ran, Python-level table calls at most 0.15x of
+    the build before the tier, and an absence control that really changes the edges."""
+    problems = []
+    if "table_writes_in_units" in out and out["table_writes_in_units"] != 0:
+        problems.append(f"{out['table_writes_in_units']} table writes while the partitions ran")
+    if baseline_calls and "table_calls_per_block" in out and out["table_calls_per_block"] > 0.15 * baseline_calls:
+        problems.append(f"{out['table_calls_per_block']} Python table calls per block > 0.15 x {baseline_calls}")
+    if "absence_control_changes_digest" in out and not out["absence_control_changes_digest"]:
+        problems.append("answering family_by_block absent changed no edge: the digest cannot tell a wrong absence from a right one")
+    return problems
+
+
 def dict_gets_per_block(db: str, files: int, env: dict[str, str], scratch: str) -> float:
     prefix = os.path.join(tempfile.mkdtemp(prefix="ratio-prof-"), "p")
     proc = subprocess.run([sys.executable, "-m", f"{MODULE}.profile_run", prefix, "--db", db, "--files", str(files), "--runner",
@@ -77,7 +91,7 @@ def dict_gets_per_block(db: str, files: int, env: dict[str, str], scratch: str) 
     return round(gets / max(blocks, 1), 1)
 
 
-MODES = ("ip", "pm", "bf", "br", "ctl", "rec")
+MODES = ("ip", "pm", "bf", "br", "ctl", "rec", "abs")
 MiB = 1 << 20
 
 
@@ -99,6 +113,8 @@ def main() -> None:
     ap.add_argument("--scratch", default=tempfile.gettempdir())
     ap.add_argument("--modes", default=",".join(MODES), help=f"of {','.join(MODES)}: in-process, no store, perfect cache, bounded, 1-entry control, bounded with the distinct-key count")
     ap.add_argument("--calls", action="store_true")
+    ap.add_argument("--baseline-calls", type=float, default=0.0,
+                    help="Python-level table calls per block of the build before item 1 (the gate is 0.15x of it); 0 = not gated")
     a = ap.parse_args()
     head = headroom_mb(a.blocks, a.fit)
     base = ["--db", a.db, "--files", str(a.files), "--scratch", a.scratch]
@@ -116,12 +132,18 @@ def main() -> None:
         runs["br"] = run("measure", [*base, "--runner"], small)
     if "ctl" in want:
         runs["ctl"] = run("measure", [*base, "--runner", "--cache-fraction", "1e-9"], small)
+    if "abs" in want:
+        runs["abs"] = run("measure", [*base, "--runner", "--absent-table", "family_by_block"], small)
     if "rec" in want:
         runs["rec"] = run("measure", [*base, "--runner"], {**small, "CODE_GRAPH_TRACK_DISTINCT": "1"})
     out: dict = {"files": a.files, "blocks": a.blocks, "fit": a.fit, "headroom_mb": head, "reservation_mb": head // 2,
                  "cpu_s": {k: v["cpu_s"] for k, v in runs.items()}, "gc_share": {k: round(v.get("gc_s", 0) / max(v["cpu_s"], 1e-9), 3) for k, v in runs.items()}, "wall_s": {k: v["wall_s"] for k, v in runs.items()},
                  "digests": {k: v["edge_digest"] for k, v in runs.items()}}
-    out["digests_equal"] = len(set(out["digests"].values())) == 1
+    # The absence control answers a whole table "absent": its digest must differ, and is not a build that is meant to match.
+    honest = {k: v for k, v in out["digests"].items() if k != "abs"}
+    out["digests_equal"] = len(set(honest.values())) == 1
+    if "abs" in out["digests"]:
+        out["absence_control_changes_digest"] = out["digests"]["abs"] not in set(honest.values())
     ip = runs.get("ip")
     if ip:
         out["cpu_ratio"] = {k: round(v["cpu_s"] / max(ip["cpu_s"], 1e-9), 2) for k, v in runs.items() if k not in ("ip", "rec")}
@@ -133,6 +155,11 @@ def main() -> None:
         out["store_calls_per_block"] = round(store.get("reads", 0) / blocks, 1)
         out["faults_per_block"] = round(store.get("faults", 0) / blocks, 2)
         out["rows_writes_after_scan"] = store.get("rows_late_sets", -1)
+        out["table_calls_per_block"] = round((store.get("reads", 0) + store.get("fallbacks", 0)) / blocks, 1)
+        out["fallbacks_per_block"] = round(store.get("fallbacks", 0) / blocks, 2)
+        out["cold_reads_per_block"] = round(store.get("cold_reads", 0) / blocks, 2)
+        out["whole_table_reads_in_units"] = store.get("bypassed", -1)
+        out["table_writes_in_units"] = store.get("unit_writes", -1)
     if "rec" in runs:
         store = runs["rec"].get("store") or {}
         blocks = max(1, runs["rec"].get("blocks") or a.blocks)
@@ -146,6 +173,7 @@ def main() -> None:
     if "br" in runs and "ctl" in runs and ip:
         problems += verdict({"cpu_ratio": out["cpu_ratio"]["br"], "rows_writes_after_scan": out["rows_writes_after_scan"]},
                             {"cpu_ratio": out["cpu_ratio"]["ctl"]}, a.max_ratio)
+    problems += tier_problems(out, a.baseline_calls)
     out["problems"] = problems
     print("RATIO " + json.dumps(out))
     raise SystemExit(1 if problems else 0)

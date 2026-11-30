@@ -34,7 +34,7 @@ def test_ratios_name_the_gates() -> None:
     out = ratios({"cpu_s": 10, "wall_s": 12, "blocks": 100},
                  {"cpu_s": 15, "wall_s": 30, "blocks": 100, "store": {"reads": 20_000, "faults": 300, "rows_late_sets": 0},
                   "union_steps": 150})
-    assert out == {"cpu_ratio": 1.5, "wall_ratio": 2.5, "store_calls_per_block": 200.0, "faults_per_block": 3.0,
+    assert out == {"cpu_ratio": 1.5, "wall_ratio": 2.5, "store_calls_per_block": 200.0, "table_calls_per_block": 200.0, "faults_per_block": 3.0,
                    "rows_writes_after_scan": 0, "union_steps_per_block": 1.5}
 
 
@@ -176,3 +176,13 @@ async def test_a_receiver_looked_up_among_a_files_blocks_does_not_read_a_row_per
     result = await _bounded(files, str(tmp_path), 4, budgeted=False)
     assert result.edges_written >= len(files) * 40, "the world must resolve its calls for the test to mean anything"
     assert KindFlag.answered_by_row <= 2 * result.blocks, f"{KindFlag.answered_by_row} row reads for {result.blocks} blocks"
+
+
+def test_the_tier_gates_fail_what_they_are_meant_to_fail() -> None:
+    from tests.perf.code_graph_build.ratio import tier_problems
+    good = {"table_writes_in_units": 0, "table_calls_per_block": 60.0, "absence_control_changes_digest": True}
+    assert tier_problems(good, 427.0) == []
+    assert tier_problems({**good, "table_writes_in_units": 3}, 427.0)
+    assert tier_problems({**good, "table_calls_per_block": 65.0}, 427.0), "0.15 x 427 = 64.05"
+    assert tier_problems({**good, "table_calls_per_block": 65.0}, 0.0) == [], "not gated without a baseline"
+    assert tier_problems({**good, "absence_control_changes_digest": False}, 427.0)

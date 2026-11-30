@@ -79,6 +79,8 @@ async def main() -> None:
     ap.add_argument("--max-blocks", type=int, default=10**9)
     ap.add_argument("--no-store", action="store_true", help="the partitioned build with every table a plain dict (pm mode): the cost of the units alone")
     ap.add_argument("--cache-fraction", type=float, default=None, help="--runner: share of the reservation the scratch cache may hold")
+    ap.add_argument("--absent-table", default=None, help="control: answer every key of this spilled table (by label) as absent, "
+                    "without asking the cold table; the build must then write other edges")
     ap.add_argument("--unit-fraction", type=float, default=None, help="--runner: share of the reservation one unit's state may hold")
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
@@ -142,6 +144,16 @@ async def main() -> None:
             from app.modules.code_graph.bounded_build import build_repo_edges
             if a.cache_fraction is not None:
                 bounded_build._CACHE_FRACTION = a.cache_fraction
+            if a.absent_table:
+                from app.modules.code_graph.symbol_store import SpillDict
+                real_missing = SpillDict.__missing__
+
+                def absent(self, key):  # noqa: ANN202
+                    if self.label == a.absent_table:
+                        dict.__setitem__(self, key, None)
+                        return None
+                    return real_missing(self, key)
+                SpillDict.__missing__ = absent
             if a.unit_fraction is not None:
                 bounded_build._UNIT_FRACTION = a.unit_fraction
             res = await build_repo_edges(graph_provider=prov, org_id=ORG, record_group_id=GROUP, touched_record_ids=None,

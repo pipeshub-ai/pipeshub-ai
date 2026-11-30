@@ -1177,8 +1177,11 @@ class _Builder:
         # `Task IHandler.Handle(..)` beside `Task Handle(T e)`: the explicit one implements IHandler.Handle,
         # so the type's own same-named member does not.
         # An explicit impl names its interface with its arity (`IHandler`0` beside an `IHandler<T>` base).
+        # Only those of the records being resolved are read (a heritage edge's child and the impls below both belong to them):
+        # walking every explicit impl of the repo would read a repo-sized table once per unit.
         interfaces = {b: _split_arity(interface, self._family_of(b))
-                      for b, interface in self.index.explicit_impls.items()}
+                      for record in sorted(records) for b in (self.index.blocks_by_record[record] or ())
+                      if (interface := self.index.explicit_impls[b]) is not None}
         explicitly = {(self.index.rows[b].parent_block_id, self.index.rows[b].name, interface)
                       for b, interface in interfaces.items()}
 
@@ -3250,7 +3253,9 @@ async def _load_facts(
                     pin(block_id, loaded_row)
                 else:
                     index.rows[block_id] = loaded_row
-            if facts.type_table:
+            # A spilled index already holds the type table the pre-pass stored: writing the same table again, once per unit,
+            # would be a write to a table the partitions otherwise only read.
+            if facts.type_table and index.type_table_by_record[record_id] != facts.type_table:
                 index.type_table_by_record[record_id] = facts.type_table
             done += 1
             if guard is not None:      # per file: one fact-heavy file must not get a whole batch's memory before it is noticed
