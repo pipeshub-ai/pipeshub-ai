@@ -35,7 +35,6 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "update_edge": "edges",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",
-    "_backfill_parked_flag": "sets the flag from the reason of the records parked before it (the backfill itself)",
     "_stamp": "kh_scope: the browse's sort stamps",
     "ineligible": "kh_scope: the browse's eligibility",
 }
