@@ -87,7 +87,10 @@ export function ownApprovalProblem(
   // digest is recomputed here from the arguments sent, never taken on trust.
   const wrapped =
     request.calledAs !== undefined
-      ? canonicalDigest({ name: request.calledAs, arguments: request.arguments })
+      ? canonicalDigest({
+          name: request.calledAs,
+          arguments: request.arguments,
+        })
       : undefined;
   if (approval.editedDigest !== undefined) {
     if (digest !== approval.editedDigest) return 'not the arguments as edited';

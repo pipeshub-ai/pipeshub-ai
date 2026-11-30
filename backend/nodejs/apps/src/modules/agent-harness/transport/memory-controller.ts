@@ -134,11 +134,16 @@ export class AgentHarnessMemoryController {
     const { params, body } = forgetMemorySchema.parse(req);
     const { interactionId, callArgsDigest, calledAs, ...fenced } = body;
     await this.authority.authorizeAttempt(claims, fenced);
-    return this.memories.forgetForRun(claims.orgId, claims.runId, params.memoryId, {
-      interactionId,
-      callArgsDigest,
-      ...(calledAs !== undefined ? { calledAs } : {}),
-    });
+    return this.memories.forgetForRun(
+      claims.orgId,
+      claims.runId,
+      params.memoryId,
+      {
+        interactionId,
+        callArgsDigest,
+        ...(calledAs !== undefined ? { calledAs } : {}),
+      },
+    );
   });
 
   private handle(

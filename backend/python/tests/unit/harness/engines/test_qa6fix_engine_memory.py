@@ -27,7 +27,11 @@ from harness_core.engines.registry import AllowlistEngineRegistry
 from harness_core.gateway.asking import ASK_USER, asks_person
 from harness_core.gateway.types import GatewayClaims
 from harness_core.ids import RandomIds
-from harness_core.memories import FORGET_MEMORY_TOOL, RECALL_MEMORIES_TOOL, REMEMBER_TOOL
+from harness_core.memories import (
+    FORGET_MEMORY_TOOL,
+    RECALL_MEMORIES_TOOL,
+    REMEMBER_TOOL,
+)
 from harness_core.sandbox.types import RuntimeMode
 from harness_core.testing import ModelScript, Reply, Turn
 from harness_core.testing.durable import ScriptedModelPort

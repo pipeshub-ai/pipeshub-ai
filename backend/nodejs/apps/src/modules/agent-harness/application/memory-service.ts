@@ -186,7 +186,9 @@ export interface MemoryServiceOptions {
    * The run's journal (ADR-MEM-04 D3): a forget is made only from the person's own approval journaled there. Absent:
    * runs cannot forget.
    */
-  journal?: { runEvents(orgId: string, runId: string): Promise<JournalEvent[]> };
+  journal?: {
+    runEvents(orgId: string, runId: string): Promise<JournalEvent[]>;
+  };
   logger?: HarnessLogger;
   now?: () => number;
 }
@@ -1086,7 +1088,9 @@ export class MemoryService {
   }> {
     const journal = this.journal;
     if (journal === undefined) {
-      throw new HarnessUnavailableError('Forgetting memories is not available here');
+      throw new HarnessUnavailableError(
+        'Forgetting memories is not available here',
+      );
     }
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
