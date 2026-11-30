@@ -42,7 +42,15 @@ ALLOWED = {
     ("python/app/services/graph_db/postgres/kg/grant_marks.py", "rule"),
 }
 # (source, tag or start of the statement): statements that name kg.records and that sqlglot does not parse, with the reason they need no reading
-UNPARSED: dict[tuple[str, str], str] = {}
+_LISTING = "python/app/services/graph_db/postgres/kg/listing.py"
+_SEEK_REASON = (
+    "the per-grant seek is a fragment spliced into the filtered count (the closing parenthesis belongs to the statement it is spliced into); "
+    "the rendered count statement, which holds it whole, is parsed and read"
+)
+UNPARSED: dict[tuple[str, str], str] = {
+    (_LISTING, "SELECT DISTINCT g.sk FROM unnest({granted}::bigint[]) AS g(s"): _SEEK_REASON,
+    (_LISTING, "SELECT DISTINCT g.id, c.coll FROM unnest({granted}::text[]) "): _SEEK_REASON,
+}
 
 _VERB = re.compile(r"(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b", re.I)
 _CONTINUES = re.compile(r"^\s*(?:FROM|WHERE|AND|OR|JOIN|LEFT|RIGHT|INNER|CROSS|FULL|ON|ORDER|GROUP|HAVING|LIMIT|OFFSET|RETURNING|USING)\b", re.I)
@@ -351,7 +359,7 @@ def copied_reads(tree: exp.Expression) -> set[str]:
 # --- statements -----------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
-def reads(texts: list[str], consts: dict[str, str] | None = None) -> set[str]:
+def reads(texts: list[str], consts: dict[str, str] | None = None, unparsed: frozenset[str] = frozenset()) -> set[str]:
     """The copied columns read by the statements of one source, given as its SQL texts in order: ``{NAME}`` is the constant ``NAME``, a text that continues a statement
     (``FROM ...``, ``AND ...``) is joined to the one before it, a statement that does not parse raises :class:`Unparsed`."""
     stmts: list[str] = []
@@ -364,7 +372,13 @@ def reads(texts: list[str], consts: dict[str, str] | None = None) -> set[str]:
     found: set[str] = set()
     for s in stmts:
         if TABLE in s.lower():
-            for tree in _parse(s):
+            try:
+                trees = _parse(s)
+            except Unparsed as e:
+                if e.key in unparsed:      # named in UNPARSED: this statement alone is left out, the others of the source are still read
+                    continue
+                raise
+            for tree in trees:
                 found |= copied_reads(tree)
     return found
 
@@ -559,10 +573,8 @@ def sources() -> dict[str, tuple[list[str], list[str]]]:
 
 def _scan(src: str, texts: list[str]) -> set[str]:
     try:
-        return reads(texts)
+        return reads(texts, unparsed=frozenset(k for (s, k) in UNPARSED if s == src))
     except Unparsed as e:
-        if (src, e.key) in UNPARSED:
-            return set()
         raise AssertionError(f"{src}: a statement that names {TABLE} does not parse ({e.key!r}): make it parse, or name it in UNPARSED with the reason it reads no copied column") from e
 
 

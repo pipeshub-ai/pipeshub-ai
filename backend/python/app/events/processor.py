@@ -110,6 +110,13 @@ from app.services.parsing.interface import (
     UnreadableFileError,
     damaged_file_reason,
 )
+from app.services.parsing.text_fallback import (
+    indexed_as_text_note,
+    is_content_rejection,
+    note_parse,
+    read_text,
+    record_text_fallback,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
@@ -175,6 +182,8 @@ class Processor:
         self.indexing_pipeline = indexing_pipeline
         self.graph_provider = graph_provider
         self.parsers = parsers
+        # Records this run wrote a plain-text note for (read by the event processor when the run ends).
+        self.fallback_noted: set[str] = set()
         self.config_service = config_service
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
@@ -1812,42 +1821,59 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
-            # Use the unified HTML parser interface
-            self.logger.debug("Processing HTML content")
-            html_content = await asyncio.to_thread(fit_inline_images, html_content)
-            html_parser = self.parsers[ExtensionTypes.HTML.value]
-            html_content = await _html_pass(html_parser, "clean_html", html_content)
-            html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
+            note_parse("html")
+            try:
+                # Use the unified HTML parser interface
+                self.logger.debug("Processing HTML content")
+                html_content = await asyncio.to_thread(fit_inline_images, html_content)
+                html_parser = self.parsers[ExtensionTypes.HTML.value]
+                html_content = await _html_pass(html_parser, "clean_html", html_content)
+                html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
 
-            # Extract image URLs and convert to base64 (mirrors the Markdown flow)
-            caption_map: Dict[str, str] = {}
-            modified_html, images = await offload_if_large(
-                html_parser.extract_and_replace_images, html_content
-            )
-
-            if images:
-                image_parser = self.parsers[ExtensionTypes.PNG.value]
-                urls_to_convert = [image["url"] for image in images]
-                base64_urls = await image_parser.urls_to_base64(
-                    urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                # Extract image URLs and convert to base64 (mirrors the Markdown flow)
+                caption_map: Dict[str, str] = {}
+                modified_html, images = await offload_if_large(
+                    html_parser.extract_and_replace_images, html_content
                 )
 
-                for i, image in enumerate(images):
-                    if base64_urls[i]:
-                        caption_map[image["new_alt_text"]] = base64_urls[i]
+                if images:
+                    image_parser = self.parsers[ExtensionTypes.PNG.value]
+                    urls_to_convert = [image["url"] for image in images]
+                    base64_urls = await image_parser.urls_to_base64(
+                        urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                    )
 
-                self.logger.debug(
-                    f"Extracted {len(images)} images from HTML, "
-                    f"converted {len([u for u in base64_urls if u])} to base64"
+                    for i, image in enumerate(images):
+                        if base64_urls[i]:
+                            caption_map[image["new_alt_text"]] = base64_urls[i]
+
+                    self.logger.debug(
+                        f"Extracted {len(images)} images from HTML, "
+                        f"converted {len([u for u in base64_urls if u])} to base64"
+                    )
+
+                block_containers = await html_parser.parse_to_blocks(
+                    modified_html,
+                    caption_map=caption_map if caption_map else None,
+                    name=recordName,
                 )
-
-            block_containers = await html_parser.parse_to_blocks(
-                modified_html,
-                caption_map=caption_map if caption_map else None,
-                name=recordName,
-            )
-            # Otherwise held through the whole sink, with every image in the page.
-            del html_content, modified_html, images, caption_map
+                # Otherwise held through the whole sink, with every image in the page.
+                del html_content, modified_html, images, caption_map
+            except Exception as parse_error:
+                # ``is_content_rejection`` keeps every IndexingError out except a plain DocumentProcessingError (a
+                # reader such as Docling refusing the content).
+                if not is_content_rejection(parse_error):
+                    raise
+                # A page the HTML reader cannot take is still text worth searching.
+                raw = bytes(html_binary) if isinstance(html_binary, (bytes, bytearray)) else str(html_binary).encode("utf-8")
+                text = await read_text(raw, recordName)
+                if not text:
+                    raise
+                async for event in self._read_as_text(
+                    recordName, recordId, text, virtual_record_id, "html", event_type, prev_virtual_record_id, parse_error,
+                ):
+                    yield event
+                return
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1886,11 +1912,23 @@ class Processor:
     ) -> AsyncGenerator[PipelineEvent, None]:
         """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        # A damaged file raises UnreadableFileError, which comes back from the worker intact.
-        html = await asyncio.to_thread(
-            parse_pool.run_blocking, msg_to_html, content,
-            label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
-        )
+        note_parse("msg")
+        try:
+            # A damaged file raises UnreadableFileError, which comes back from the worker intact.
+            html = await asyncio.to_thread(
+                parse_pool.run_blocking, msg_to_html, content,
+                label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
+            )
+        except UnreadableFileError as unreadable:
+            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName)
+            if text is None:
+                raise
+            async for event in self._read_as_text(
+                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+            ):
+                yield event
+            return
         content = msg_binary = None
         async for event in self.process_html_document(
             recordName, recordId, version, source, orgId, html, virtual_record_id, event_type,
@@ -2632,6 +2670,25 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
+    async def _read_as_text(
+        self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,
+        event_type: Optional[str], prev_virtual_record_id: Optional[str], rejection: BaseException,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
+        record_text_fallback(extension, extension, rejection)
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        async for event in self.process_plain_text_document(
+            recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE:
+                try:
+                    await self.graph_provider.update_node(
+                        recordId, CollectionNames.RECORDS.value, {"indexingNote": indexed_as_text_note(extension)},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note that %s was indexed as text: %s", recordId, type(exc).__name__)
+            yield event
+
     async def process_structured_document(
         self,
         recordName: str,
@@ -2660,13 +2717,22 @@ class Processor:
             elif isinstance(file_content, str):
                 file_content = file_content.encode("utf-8")
 
+            note_parse(extension)
             try:
                 result = await parser.parse(file_content, recordName)
             except ParseError as e:
                 # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
-                if e.code != ParseErrorCode.EMPTY_CONTENT:
+                if e.code == ParseErrorCode.EMPTY_CONTENT:
+                    result = None
+                elif is_content_rejection(e) and (text := await read_text(bytes(file_content), recordName)) is not None:
+                    # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
+                    async for event in self._read_as_text(
+                        recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, e,
+                    ):
+                        yield event
+                    return
+                else:
                     raise
-                result = None
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             block_containers = result.block_container if result is not None else None
