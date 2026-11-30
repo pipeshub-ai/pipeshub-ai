@@ -2992,9 +2992,16 @@ export const getMetricsCollection =
       } else {
         // Read as the telemetry service reads it (unset or empty takes the default; a boolean or any-case
         // string counts), so the page shows what takes effect.
-        const stored = metricsCollection.enableMetricCollection;
+        const stored: unknown = metricsCollection.enableMetricCollection;
+        // Any other stored type reads as off, as parseBoolean reads it.
+        const readable =
+          typeof stored === 'boolean' || typeof stored === 'string'
+            ? stored
+            : null;
         metricsCollection.enableMetricCollection = String(
-          stored == null || stored === '' ? METRICS_CONSENT_DEFAULT : parseBoolean(stored),
+          stored == null || stored === ''
+            ? METRICS_CONSENT_DEFAULT
+            : parseBoolean(readable),
         );
       }
       res
