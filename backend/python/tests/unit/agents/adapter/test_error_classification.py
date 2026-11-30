@@ -379,6 +379,38 @@ class TestErrorDetail:
         assert "org-AbC123xyz" not in detail
         assert "https://" not in detail
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "0123456789abcdef0123456789abcdef",  # Azure-style hex
+            "AbCdEf0123456789GhIjKl",  # 22 letters and digits
+            "live_0123456789abcdefghij-klmnopqrstuv",  # separators, 38 long
+        ],
+    )
+    def test_a_bare_key_the_provider_quotes_is_removed(self, key: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail(f"Error code: 401 - {{'error': {{'message': 'Invalid API key: {key}.'}}}}")
+        assert detail == "Invalid API key: [redacted]."
+
+    @pytest.mark.parametrize(
+        "model", ["claude-3-5-sonnet-20241022", "gpt-4o-2024-08-06", "gemini-2.5-flash-preview-05-20"]
+    )
+    def test_a_model_name_is_kept(self, model: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        raw = f"Error code: 404 - {{'error': {{'message': 'The model `{model}` does not exist', 'code': 'model_not_found'}}}}"
+        assert error_detail(raw) == f"The model `{model}` does not exist"
+
+    def test_googles_form_leaves_the_answer_as_it_was(self) -> None:
+        """Only `error_detail` reads Google's `400 INVALID_ARGUMENT. {...}` body: `classify_error`'s answer for it
+        is the one it gave before, with its advice whole."""
+        raw = "400 INVALID_ARGUMENT. {'error': {'code': 400, 'message': 'request too large'}}"
+        assert classify_error(raw) == ("request_too_large", classify_error("request too large")[1])
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) == "request too large"
+
     def test_a_long_reason_is_capped(self) -> None:
         from app.agents.agent_loop.error_classification import error_detail
 

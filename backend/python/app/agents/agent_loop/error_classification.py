@@ -204,9 +204,18 @@ def register_error_classifier(fn: Callable[[str], tuple[str, str] | None]) -> No
 
 
 _ERROR_PAYLOAD_RE = re.compile(
-    # OpenAI / Anthropic SDKs: `Error code: 401 - {...}`. Google's genai SDK: `400 INVALID_ARGUMENT. {...}`.
-    r"(?:Error code:\s*\d+\s*-|\b\d{3}\s+(?-i:[A-Z][A-Z_]+)\.)\s*(\{.*\})\s*$",
+    r"Error code:\s*\d+\s*-\s*(\{.*\})\s*$",
     re.DOTALL | re.IGNORECASE,
+)
+# Google's genai SDK: `400 INVALID_ARGUMENT. {...}`. Read only for `error_detail`, so the answers `classify_error`
+# words from the OpenAI-shaped form above stay as they were.
+_GOOGLE_PAYLOAD_RE = re.compile(r"\b\d{3}\s+[A-Z][A-Z_]+\.\s*(\{.*\})\s*$", re.DOTALL)
+# A bare credential a provider can quote back in its answer (`Invalid API key: 0123…cdef`), which has no prefix
+# `redact_secrets_in_text` knows: a run of 20+ letters and digits with both in it, or 32+ with `-`/`_` too. A model
+# name (`claude-3-5-sonnet-20241022`, `gpt-4o-2024-08-06`) is shorter than either.
+_BARE_KEY_RE = re.compile(
+    r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
+    r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{31,}\b"
 )
 _MAX_PROVIDER_MESSAGE_LEN = 240
 # Provider account metadata that has no business in front of an end user:
@@ -226,14 +235,14 @@ def _sanitize_provider_message(message: str) -> str | None:
     return text
 
 
-def _extract_provider_message(error_msg: str) -> str | None:
+def _extract_provider_message(error_msg: str, *, payloads: tuple[re.Pattern[str], ...] = (_ERROR_PAYLOAD_RE,)) -> str | None:
     """Pull the provider's `error.message` out of an OpenAI-shaped error body.
 
     LangChain wraps these as ``Error code: NNN - {'error': {'message': '...', ...}}``
     (Python dict repr) or the JSON equivalent. Returns ``None`` when nothing
     extractable is present so callers can fall back to the canned string.
     """
-    payload_match = _ERROR_PAYLOAD_RE.search(error_msg.strip())
+    payload_match = next((m for pattern in payloads if (m := pattern.search(error_msg.strip()))), None)
     parsed: object = None
     if payload_match:
         raw = payload_match.group(1)
@@ -344,14 +353,15 @@ def error_detail(error_msg: str | None) -> str | None:
 
     The web app words an error answer from its code, in the reader's language; this is what it shows beside
     those words, so the person sees why (`Incorrect API key provided`, `Budget has been exceeded`). Read only
-    from the provider's error body (its `error.message`), with links, keys and account ids removed and the
-    length capped. ``None`` for a passing failure, or when the body has no message.
+    from the provider's error body (its `error.message`), with links, keys (a bare one too) and account ids
+    removed and the length capped. ``None`` for a passing failure, or when the body has no message.
     """
     if not error_msg:
         return None
     if classify_error(error_msg)[0] not in _DETAIL_CODES:
         return None
-    return _extract_provider_message(error_msg)
+    detail = _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE))
+    return None if detail is None else _BARE_KEY_RE.sub("[redacted]", detail)
 
 
 def _status_phrase(status_code: int) -> str | None:
