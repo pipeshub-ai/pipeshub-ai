@@ -5,6 +5,7 @@ require:
   - './tests/helpers/mock-ioredis-global.ts'
   - './tests/helpers/mock-kafkajs-global.ts'
   - './tests/helpers/mock-mcp-global.ts'
+  - './tests/helpers/org-active-global.ts'
   - './tests/helpers/keep-worker-coverage.ts'
   - './tests/helpers/no-network-global.ts'
   - './tests/helpers/journal-history-hooks.ts'

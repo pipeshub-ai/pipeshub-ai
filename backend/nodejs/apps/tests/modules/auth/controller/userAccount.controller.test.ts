@@ -1,4 +1,6 @@
+import { getCredentialRepository } from '../../../../src/libs/repositories/credential';
 import 'reflect-metadata';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { createMockQuery } from '../../../helpers/mock-mongo';
 import { expect } from 'chai';
 import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding';
@@ -1235,7 +1237,7 @@ describe('UserAccountController', () => {
     it('should call next(error) when password is missing', async () => {
       const req: any = {
         body: {},
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1265,18 +1267,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should call next(UnauthorizedError) when the lookup finds no user', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1295,7 +1294,7 @@ describe('UserAccountController', () => {
 
     it('should call next(BadRequestError) when user is blocked', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1319,7 +1318,7 @@ describe('UserAccountController', () => {
     });
 
     it('keeps the OSS address in the disabled-account message by default', async () => {
-      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1' }, ip: '1.2.3.4', headers: {} };
+      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1', sst: Date.now() }, ip: '1.2.3.4', headers: {} };
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
       const next = sinon.stub();
       sinon.stub(UserActivities, 'create').resolves({} as any);
@@ -1333,7 +1332,7 @@ describe('UserAccountController', () => {
 
     it("names a brand's support address when the brand sets no account contact", async () => {
       setBrandResolver(() => ({ ...DEFAULT_BRAND, accountContactEmail: undefined, supportEmail: 'help@example.com' }));
-      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1' }, ip: '1.2.3.4', headers: {} };
+      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1', sst: Date.now() }, ip: '1.2.3.4', headers: {} };
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
       const next = sinon.stub();
       sinon.stub(UserActivities, 'create').resolves({} as any);
@@ -1865,18 +1864,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken (additional)', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should call next(UnauthorizedError) when user data is null', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -2525,18 +2521,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken - success', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should return access token for valid refresh token', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -2563,7 +2556,7 @@ describe('UserAccountController', () => {
 
     it('should call next(NotFoundError) when credentials not found', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -2939,6 +2932,59 @@ describe('UserAccountController', () => {
   });
 
   describe('resetPassword - success flow', () => {
+    // The new password is hashed (the slow part) before the session is looked at for the last time, so a sign-out that lands
+    // while it is being hashed still stops the save: the window is the write itself, not the request.
+    it('does not save the new password when the session ended while it was being hashed', async () => {
+      const currentPassword = 'CurrentPass1!';
+      const hashedPassword = await bcrypt.hash(currentPassword, 4);
+      const sst = Date.now() - 60_000;
+      const req: any = {
+        body: { currentPassword, newPassword: 'NewValidPass1!' },
+        user: { userId: 'u1', orgId: 'o1', sst },
+        ip: '127.0.0.1',
+      };
+      const credential = { isBlocked: false, hashedPassword, orgId: 'o1', userId: 'u1', ipAddress: null, save: sinon.stub().resolves() };
+      sinon.stub(UserCredentials, 'findOne').resolves(credential as any);
+      const save = sinon.spy(getCredentialRepository(), 'savePassword');
+      const ended = { activityType: 'LOGOUT', createdAt: new Date(sst + 30_000) };
+      const chain = (row: unknown) => ({ select: sinon.stub().returnsThis(), sort: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(row) }) as any;
+      const looked = sinon.stub(UserActivities, 'findOne');
+      looked.onFirstCall().returns(chain(null)); // when the request arrives, nothing has ended the session
+      looked.returns(chain(ended)); // by the time the new password is hashed, a sign-out has landed
+
+      await controller.resetPassword(req, res, next);
+
+      expect(looked.callCount, 'the session was looked at twice').to.equal(2);
+      expect(save.called, 'the password was saved').to.equal(false);
+      expect(next.calledOnce).to.equal(true);
+      expect(next.firstCall.args[0].message).to.equal('Session expired, please login again');
+    });
+
+    // A sign-out that lands while the current password is being checked ends the session, and the change must not be saved
+    // for a session that has ended (the person is told 401, so a saved change would be news to them).
+    it('does not save the new password for a session that ended while the current one was being checked', async () => {
+      const currentPassword = 'CurrentPass1!';
+      const hashedPassword = await bcrypt.hash(currentPassword, 10);
+      const sst = Date.now() - 60_000;
+      const req: any = {
+        body: { currentPassword, newPassword: 'NewValidPass1!' },
+        user: { userId: 'u1', orgId: 'o1', sst },
+        ip: '127.0.0.1',
+      };
+      sinon.stub(UserCredentials, 'findOne').resolves({ hashedPassword } as any);
+      const save = sinon.stub(controller as any, 'updatePassword').resolves({ statusCode: 200, data: '' });
+      const row = { activityType: 'LOGOUT', createdAt: new Date(sst + 30_000) };
+      const q: any = { select: sinon.stub(), sort: sinon.stub(), lean: sinon.stub(), exec: sinon.stub().resolves(row) };
+      q.select.returns(q); q.sort.returns(q); q.lean.returns(q);
+      sinon.stub(UserActivities, 'findOne').returns(q);
+
+      await controller.resetPassword(req, res, next);
+
+      expect(save.called, 'the password was saved').to.equal(false);
+      expect(next.calledOnce).to.equal(true);
+      expect(next.firstCall.args[0].message).to.equal('Session expired, please login again');
+    });
+
     it('should successfully reset password and return new access token', async () => {
       const currentPassword = 'CurrentPass1!';
       const hashedPassword = await bcrypt.hash(currentPassword, 10);
@@ -3588,15 +3634,12 @@ describe('UserAccountController', () => {
   // getAccessTokenFromRefreshToken - full success with credential update
   // -----------------------------------------------------------------------
   describe('getAccessTokenFromRefreshToken - success with credential update', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should update credentials and return new access token', async () => {
       const { refreshToken } = await (controller as any).sessions.start('u1', 'o1');
       const req: any = {
@@ -3669,7 +3712,7 @@ describe('UserAccountController', () => {
       sinon.stub(UserCredentials, 'findOneAndUpdate').resolves({ isBlocked: false, lastLogin: Date.now() } as any);
       const generateAuthTokenMod = require('../../../../src/modules/auth/utils/generateAuthToken');
       sinon.stub(generateAuthTokenMod, 'generateAuthToken').resolves('access-token-123');
-      const refresh = jwt.sign({ userId: 'u1', orgId: 'o1' }, 'k', { expiresIn: '1h' });
+      const refresh = jwt.sign({ userId: 'u1', orgId: 'o1', sst: Date.now() }, 'k', { expiresIn: '1h' });
       const request = (): any => ({
         tokenPayload: jwt.decode(refresh),
         verifiedToken: refresh,
@@ -3706,6 +3749,12 @@ describe('UserAccountController', () => {
   // R51-COMPAT item 7 (R50OFF-FU-1, ADR-OPS-07): on the compatibility profile a body-token refresh keeps its token,
   // answered as before rotation, unless the client asks for rotation.
   describe('getAccessTokenFromRefreshToken - compatibility profile', () => {
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
+    beforeEach(() => {
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
+    });
+
     let saved: string | undefined;
     beforeEach(() => {
       saved = process.env.PIPESHUB_HARDENED;

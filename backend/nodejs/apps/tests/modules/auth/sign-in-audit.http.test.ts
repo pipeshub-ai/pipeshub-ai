@@ -367,6 +367,7 @@ describe('auth audit lines (HTTP)', function () {
       latestPasswordChange: async () => (lastPasswordChange ? { createdAt: lastPasswordChange } : null),
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);

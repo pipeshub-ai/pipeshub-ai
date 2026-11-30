@@ -174,6 +174,7 @@ describe('userAccount routes: error_class of a 401 (F32)', function () {
       latestPasswordChange: async () => null,
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);
