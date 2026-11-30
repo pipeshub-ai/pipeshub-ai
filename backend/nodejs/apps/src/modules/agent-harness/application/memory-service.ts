@@ -499,11 +499,30 @@ export class MemoryService {
   }
 
   /**
-   * What a correction replaces (FIX-R2 C2): a memory the run was given (its
-   * pin names it, and it is still the actor's or the agent's), in the same
-   * scope. A run correcting its own proposal, not yet settled, withdraws that
-   * proposal instead: it never became a memory, so there is nothing to keep.
+   * What the run's turn has proposed so far, from any of its runs (a hand-off's engine child included, which
+   * proposes as its turn): a later pass in the turn is shown them as known and drops an exact repeat (ADR-MEM-02).
    */
+  async proposedInTurn(
+    orgId: string,
+    runId: string,
+  ): Promise<
+    Array<Pick<MemoryEntry, 'memoryId' | 'scope' | 'kind' | 'content'>>
+  > {
+    const subject = await this.runs.readClaimSubject(orgId, runId);
+    if (subject === null) throw new HarnessNotFoundError();
+    const turnRunId = await this.turnRunId(subject.run);
+    const made = await this.store.list(orgId, {
+      runId: turnRunId,
+      limit: MAX_PROPOSALS_PER_RUN,
+    });
+    return made.map((entry) => ({
+      memoryId: entry.memoryId,
+      scope: entry.scope,
+      kind: entry.kind,
+      content: entry.content,
+    }));
+  }
+
   /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
   private async turnRunId(run: HarnessRun): Promise<string> {
     let current = run;
@@ -520,6 +539,13 @@ export class MemoryService {
     return current.runId;
   }
 
+  /**
+   * What a correction replaces (FIX-R2 C2): a memory the run was given (its
+   * pin names it, and it is still the actor's or the agent's), in the same
+   * scope. A run correcting its own proposal, not yet settled, withdraws that
+   * proposal instead (it never became a memory, so there is nothing to keep),
+   * and the correction takes over what that proposal replaced, if anything.
+   */
   private async replaced(
     run: HarnessRun,
     turnRunId: string,
@@ -551,7 +577,9 @@ export class MemoryService {
     }
     if (entry.runId === turnRunId && entry.status === 'pending') {
       await this.store.delete(run.orgId, entry.memoryId);
-      return null;
+      // The withdrawn proposal may itself have corrected a memory the run was given; the new one inherits that, or the
+      // old memory would stay recallable beside the latest correction.
+      return entry.replaces ?? null;
     }
     if (
       entry.status !== 'accepted' ||

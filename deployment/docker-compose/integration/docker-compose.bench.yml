@@ -92,7 +92,7 @@ services:
     # running server's configuration back and refuses a run where a flag it was given did not take.
     command: ["sh", "-c", "exec python /srv/fake_ai/server.py --port 8080 $${BENCH_FAKE_AI_ARGS:-}"]
     volumes:
-      - ../../integration-tests/perf/fake_ai:/srv/fake_ai:ro
+      - ../../../integration-tests/perf/fake_ai:/srv/fake_ai:ro
     environment:
       - PYTHONUNBUFFERED=1
       - BENCH_FAKE_AI_ARGS=${BENCH_FAKE_AI_ARGS:-}

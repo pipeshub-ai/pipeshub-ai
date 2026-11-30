@@ -96,8 +96,8 @@ describe('agent harness Compose defaults', () => {
 // The CI integration and e2e stacks test the shipped topology: the base file's
 // replica set, and the harness processes on, so a durable run can go end to end.
 for (const file of [
-  'docker-compose.integration.neo4j.yml',
-  'docker-compose.integration.arango.yml',
+  'integration/docker-compose.integration.neo4j.yml',
+  'integration/docker-compose.integration.arango.yml',
 ]) {
   describe(`agent harness on the ${file} CI stack`, () => {
     const services = load(file).services;
@@ -105,7 +105,7 @@ for (const file of [
 
     it("runs the base file's MongoDB replica set", () => {
       expect(services['mongodb']?.extends).to.deep.equal({
-        file: 'docker-compose.yml',
+        file: '../docker-compose.yml',
         service: 'mongodb',
       });
     });
@@ -153,8 +153,8 @@ describe('agent harness drain on container stop', () => {
   for (const file of [
     'docker-compose.yml',
     'docker-compose.build.neo4j.yml',
-    'docker-compose.integration.neo4j.yml',
-    'docker-compose.integration.arango.yml',
+    'integration/docker-compose.integration.neo4j.yml',
+    'integration/docker-compose.integration.arango.yml',
   ]) {
     it(`gives the app container of ${file} a stop grace longer than the wait`, () => {
       const grace = load(file).services['pipeshub-ai']?.stop_grace_period ?? '10s';
