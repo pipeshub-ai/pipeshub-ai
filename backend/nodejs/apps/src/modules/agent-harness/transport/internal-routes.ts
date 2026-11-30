@@ -59,6 +59,11 @@ import {
   MetricsTargets,
 } from './internal-metrics-controller';
 import type { ClaimFeatureSource } from '../ports/claim-features';
+import {
+  ENGINE_READINESS_PATH,
+  engineReadinessHandler,
+  engineReadinessSchema,
+} from './engine-readiness-route';
 import type { LocalMetrics } from '../application/harness-local-metrics';
 import { advertisedNodeCapabilities } from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
@@ -154,6 +159,14 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       : null,
   );
   router.get('/metrics', scraper, metrics.read);
+
+  // ENGINE-SETUP: the operator's engine-readiness CLI, run inside the app container, reads the setup checks here.
+  router.get(
+    ENGINE_READINESS_PATH,
+    worker,
+    ValidationMiddleware.validate(engineReadinessSchema),
+    engineReadinessHandler(container),
+  );
 
   // P9: the grant auditor reads a run's pinned grant and tool intents (ids only) with the worker credential.
   router.get(
