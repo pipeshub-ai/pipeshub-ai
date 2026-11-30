@@ -37,8 +37,6 @@ def upload_packs(world) -> list[bytes]:
 async def test_a_full_sync_reads_code_from_git_and_matches_github(world, org) -> None:
     gh, repo = world.gh, org["repo"]
     files = code_files(40)
-    # (a literal ``%41`` in a name is stored as ``%2541`` in git mode, by design: that is what keeps names unique; GitHub's name
-    # differs from PipesHub's there, so the comparison below leaves such a name out)
     files |= {"docs/with space.md": "spaces\n", "deep/a/b/c/d.txt": "deep\n", "naïve/ü.py": "unicode\n"}
     gh.commit(repo, files)
     await world.sync()

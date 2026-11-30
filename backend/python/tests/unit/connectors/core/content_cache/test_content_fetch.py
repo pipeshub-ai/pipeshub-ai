@@ -514,6 +514,41 @@ async def test_a_blob_over_the_readers_limit_is_refused_from_its_header_and_the_
         await cache.close()
 
 
+async def test_an_object_that_is_not_a_blob_is_never_read_into_memory_whatever_its_size() -> None:
+    """M2: a host names sha X as a file and serves X as a huge, highly compressible commit. ``cat-file`` reports its size in the
+    header; the reader reads past it in blocks (no read larger than a block) and answers None, with or without a limit."""
+    from types import SimpleNamespace
+
+    from app.connectors.core.base.content_cache.content_fetch import _Server
+
+    sha = "ab" * 20
+    reads: list[int] = []
+
+    class Out:
+        def __init__(self) -> None:
+            self.header = f"{sha} commit 150000000\n".encode()
+
+        async def readline(self) -> bytes:
+            header, self.header = self.header, b""
+            return header
+
+        async def readexactly(self, count: int) -> bytes:
+            reads.append(count)
+            return b"\0" * count
+
+    class In:
+        def write(self, _data: bytes) -> None: ...
+
+        async def drain(self) -> None: ...
+
+    server = _Server(SimpleNamespace(stdin=In(), stdout=Out()))  # type: ignore[arg-type]
+    assert await server.read(sha, max_bytes=1 << 20) is None
+    assert sum(reads) == 150_000_001 and max(reads) <= 1 << 16, f"the largest single read was {max(reads)} bytes"
+    reads.clear()
+    server.process.stdout.header = f"{sha} commit 150000000\n".encode()
+    assert await server.read(sha) is None and max(reads) <= 1 << 16
+
+
 async def test_admission_admits_the_chunk_the_cursor_sized_for_the_same_memory(tmp_path: Path) -> None:
     """R2-1 / P1: the cursor sizes a chunk of unknown-size blobs against the memory budget, pricing its largest object at the
     floor; the fetch must price the same chunk the same way, else a chunk sized to fit is refused (and the splitting that

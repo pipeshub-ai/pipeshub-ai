@@ -260,6 +260,8 @@ class GitSync:
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
+        self._last_sweep: tuple[float, float] | None = None  # (when, how long it took)
+        self._synced_at: dict[RepoKey, float] = {}
         self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
@@ -598,10 +600,25 @@ class GitSync:
             raise FetchStopped(reason)
 
     # -- housekeeping ---------------------------------------------------------------------------------------------------
+    async def maybe_sweep(self) -> None:
+        """The cache's own cleanup, not a side effect of a full sync: any sync entry (full or incremental) sweeps when the time
+        since the last sweep is at least 100 times what that sweep took (a 1 % overhead bound, from the measured duration)."""
+        if self._last_sweep is not None and time.monotonic() - self._last_sweep[0] < 100.0 * self._last_sweep[1]:
+            return
+        await self.sweep()
+
     async def sweep(self) -> None:
-        """Remove what dead processes and gone connectors left behind. Never fails a sync."""
+        """Remove what dead processes and gone connectors left behind, and the cache of a repository no longer synced (the age
+        budget: four times the longest gap this account's repositories have shown between two syncs). Never fails a sync."""
         if not await self.enabled():
             return
+        started = time.monotonic()
+        try:
+            await self._sweep()
+        finally:
+            self._last_sweep = (time.monotonic(), max(time.monotonic() - started, 1e-3))
+
+    async def _sweep(self) -> None:
         from app.connectors.core.base.content_cache.sweeper import Sweeper
 
         async def live(org: str, connector: str) -> str | None:
@@ -619,11 +636,27 @@ class GitSync:
             await Sweeper(
                 self.cache_root, scratch=self.scratch, ledger=self.ledger, watcher=_HEARTBEATS,
                 owed=getattr(self.c, "config_service", None),
+                idle_repo_s=self._idle_repo_s(),
             ).run_once(time.time(), live)
         except Exception as exc:
             logger.warning("github.git_mode.sweep_failed error_class=%s", type(exc).__name__)
 
+    def _idle_repo_s(self) -> float | None:
+        """The age after which a repository's cache is removed: SLACK squared times the longest gap between two syncs of one
+        repository this account has shown (None until one repository has been synced twice: nothing is aged out on a guess)."""
+        gaps = self.rates.to_dict().get("sync_gap_s")
+        return SLACK * SLACK * max(gaps) if gaps else None
+
+    def _note_sync(self, key: RepoKey) -> None:
+        now = time.time()
+        before = self._synced_at.get(key)
+        self._synced_at[key] = now
+        if before is not None:
+            self.rates.observe("sync_gap_s", now - before)
+
     async def close(self) -> None:
+        """Closes the content readers; the connector's cleanup (also its deletion) sweeps the cache one last time first."""
+        await self.sweep()
         if self._content is not None:
             await self._content.close()
 
@@ -678,6 +711,7 @@ class GitSync:
         key = self.key_of(repo.id)
         if self._skipped_as_dead(key):
             return None  # its git host was dead on the first listing: the REST path, git again on the exponential spacing
+        self._note_sync(key)
         await self._ensure_learned()
         run, watchdog = self._start(key)
         try:
@@ -1094,6 +1128,8 @@ class GitSync:
         key = self.key_of(repo.id)
         if self._skipped_as_dead(key):
             return None
+        self._note_sync(key)
+        await self.maybe_sweep()  # the cache cleans itself on incremental syncs too, not only when a full one happens
         run, _watchdog = self._start(key)
         try:
             listing_repo = self._listing(repo)
@@ -1127,6 +1163,9 @@ class GitSync:
                     return None
                 return _Stalled()
             return _Redirected() if err.failure.kind == "redirect" else None
+        except Exception as exc:  # fail closed: whatever git mode could not do (a full disk), Compare and the full sync still can
+            logger.warning("github.git_sync.delta_failed error_class=%s", type(exc).__name__, exc_info=True)
+            return None
         finally:
             self._finish(run)
 
@@ -1163,6 +1202,9 @@ class GitSync:
                             sizes[path] = size
             return sizes
         except FetchStopped:
+            return None
+        except Exception as exc:  # fail closed: REST reads the changed files at index time
+            logger.warning("github.git_sync.delta_content_failed error_class=%s", type(exc).__name__, exc_info=True)
             return None
         finally:
             self._finish(run)

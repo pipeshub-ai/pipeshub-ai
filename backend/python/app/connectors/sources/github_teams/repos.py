@@ -97,7 +97,6 @@ from .constants import (
     GIT_TREE_TRUNCATION_ENTRY_HINT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
-from .git_source import doubtful_path
 from .git_sync import GitSync
 from .models import (
     GitHubLiterals,
@@ -565,10 +564,8 @@ class ReposSync:
             self.logger.error("Could not list code records for pruning in %s: %s", repo.full_name, e, exc_info=True)
             return False
 
-        # In Trees API mode a record whose path is an encoded form (git mode wrote it) cannot be proven deleted by a
-        # listing that cannot express it: it is kept, never pruned, so the two modes do not flip-flop.
-        stale = {p: i for p, i in existing.items() if p not in walked_paths and not doubtful_path(p.encode("utf-8"))}
-        stale_trashed = {p: i for p, i in trashed.items() if p not in walked_paths and not doubtful_path(p.encode("utf-8"))}
+        stale = {p: i for p, i in existing.items() if p not in walked_paths}
+        stale_trashed = {p: i for p, i in trashed.items() if p not in walked_paths}
         if not stale and not stale_trashed:
             return True
         # Records the rules now exclude (a node_modules ingested before them)

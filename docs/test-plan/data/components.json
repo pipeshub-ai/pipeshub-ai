@@ -2397,6 +2397,7 @@
         "backend/python/tests/unit/harness/test_egress_*.py",
         "backend/python/tests/unit/harness_core/gateway/test_sec1_model_exfiltration.py",
         "backend/python/tests/unit/harness_core/test_http_limits.py",
+        "backend/python/tests/unit/harness_core/repos/**",
         "backend/python/tests/unit/harness/test_c6_40_listener_read_limits.py",
         "backend/nodejs/apps/tests/modules/agent-harness/read-limits.test.ts",
         "backend/python/tests/unit/harness/test_g21_egress_proxy_role.py",

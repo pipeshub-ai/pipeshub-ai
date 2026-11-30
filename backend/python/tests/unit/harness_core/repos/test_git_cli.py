@@ -91,7 +91,7 @@ def test_the_harness_listing_keeps_lossy_decoding() -> None:
         ("error: unable to read askpass response from '/bin/false'\nfatal: could not read Username for 'https://x': terminal prompts disabled", 128, "auth", None),
         ("fatal: Authentication failed for 'https://x/'", 128, "auth", None),
         ("fatal: Remote branch nope not found in upstream origin", 128, "ref_not_found", None),
-        ("fatal: remote error: upload-pack: not our ref 0123abcd", 128, "not_our_ref", None),
+        ("fatal: remote error: upload-pack: not our ref 0123456789abcdef0123456789abcdef01234567", 128, "not_our_ref", None),
         ("error: object 0123abcd: badTimezone: invalid author/committer line\nfatal: fsck error in packed object", 128, "fsck", "badTimezone"),
         ("fatal: fsck error in packed object", 128, "fsck", None),
         ("fatal: unable to access 'x': SSL certificate problem", 128, "tls", None),

@@ -342,6 +342,15 @@ async def test_a_hostile_hosts_remote_lines_do_not_choose_the_failure_class() ->
     """D0: the ``remote:`` text is the host's; only git's own text decides the class."""
     hostile = "remote: repository 'x' not found\nfatal: early EOF\n"
     assert git_cli.classify_failure(hostile, 128).kind == "other"
+    # git echoes an error packet the host sent as ``fatal: remote error: <host text>``: that is the host's text too
+    for echoed in ("fatal: remote error: redirect to elsewhere", "fatal: remote error: not our ref abc", "fatal: remote error: Authentication failed"):
+        assert git_cli.classify_failure(echoed + "\n", 128).kind == "other", echoed
+
+
+def test_the_remote_token_is_not_in_the_repr() -> None:
+    from app.connectors.core.base.content_cache.content_fetch import GitRemote
+
+    assert "s3cret" not in repr(GitRemote("https://h/x.git", "s3cret"))
 
 
 @pytest.fixture

@@ -5,12 +5,10 @@ Repo paths are ``bytes`` (raw, as git stores them). Shas are lowercase hex ``str
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-_PERCENT_HEX = re.compile(rb"%[0-9A-Fa-f]{2}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,58 +127,18 @@ class StopReason(Enum):
     DEADLINE = "deadline"
 
 
-def encode_component(component: bytes) -> bytes:
-    """One path component to its stored form (injective, see ``decode_component``).
-
-    A component stays as is iff it is valid UTF-8 and has no ``%XX`` substring. Otherwise every ``%`` becomes
-    ``%25`` and every invalid byte becomes ``%XX`` (uppercase).
-    """
-    if not _PERCENT_HEX.search(component):
-        try:
-            component.decode("utf-8")
-            return component
-        except UnicodeDecodeError:
-            pass
-    out = bytearray()
-    pos = 0
-    while pos < len(component):
-        step = _utf8_len(component, pos)
-        if step == 0:
-            byte = component[pos]
-            out += b"%25" if byte == 0x25 else b"%%%02X" % byte
-            step = 1
-        else:
-            out += component[pos : pos + step]
-        pos += step
-    return bytes(out)
+_REPLACEMENT = "\N{REPLACEMENT CHARACTER}".encode()
 
 
-def _utf8_len(data: bytes, pos: int) -> int:
-    """Length of the valid UTF-8 character at ``pos``, or 0 when the byte is invalid (``%`` counts as invalid)."""
-    if data[pos] == 0x25:
-        return 0
-    for n in (1, 2, 3, 4):
-        try:
-            data[pos : pos + n].decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        if len(data[pos : pos + n]) == n:
-            return n
-    return 0
-
-
-def decode_component(component: bytes) -> bytes:
-    """Inverse of ``encode_component``: a component with a ``%XX`` is decoded, any other is literal."""
-    if not _PERCENT_HEX.search(component):
-        return component
-    return re.sub(
-        rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), component
-    )
-
-
-def encode_path(path: bytes) -> bytes:
-    return b"/".join(encode_component(c) for c in path.split(b"/"))
-
-
-def decode_path(path: bytes) -> bytes:
-    return b"/".join(decode_component(c) for c in path.split(b"/"))
+def storable_path(raw: bytes) -> bytes | None:
+    """The stored form of a repository path: the path itself, one form for git and REST. A name that is not valid UTF-8, or
+    that holds U+FFFD (the API's stand-in for bytes it could not give back), cannot be told apart from another name or given
+    back by the API: it has no stored form (None) and is never created, the same in both modes. A literal ``%XX`` in a valid
+    name is just text."""
+    if _REPLACEMENT in raw:
+        return None
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return raw

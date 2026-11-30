@@ -310,9 +310,9 @@ async def test_packs_of_earlier_chunks_are_evicted_by_their_manifests_once_their
     assert repos.git.content.pack_members(key) == []
 
 
-async def test_trees_api_mode_keeps_doubtful_paths_and_never_creates_lossy_ones(rig: Rig) -> None:
-    """TG-24: with git mode closed, a stored record whose path is an encoded form is kept on doubt, a plain stale one is
-    pruned, and an API path that holds U+FFFD is never created."""
+async def test_trees_api_mode_prunes_a_percent_name_like_any_other_and_never_creates_lossy_ones(rig: Rig) -> None:
+    """TG-24 / M1: with git mode closed, a stored record under a name with a literal ``%XX`` is pruned like any other when the
+    listing no longer has it (one stored form in both modes), and an API path that holds U+FFFD is never created."""
     repos, _ = rig.repos()
     repo = rig.repo()
     for path in ("gone.py", "p%41/x.py", "keep.py"):
@@ -320,7 +320,7 @@ async def test_trees_api_mode_keeps_doubtful_paths_and_never_creates_lossy_ones(
         record.indexing_status = "COMPLETED"
         rig.proc.records[record.external_record_id] = record
     assert await repos._prune_deleted_paths(repo, {"keep.py"}) is True
-    assert set(rig.proc.deleted) == {"/42/blob/gone.py"}
+    assert set(rig.proc.deleted) == {"/42/blob/gone.py", "/42/blob/p%41/x.py"}
     assert repos._kept_entries([("b\ufffd.py", "blob", "a" * 40, 1), ("ok.py", "blob", "a" * 40, 1)]) == [
         ("ok.py", "blob", "a" * 40, 1)
     ]
@@ -381,7 +381,7 @@ async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
 
 
 async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig: Rig) -> None:
-    """D0/TG-37: the stored path of ``p%41/x.py`` is ``p%2541/x.py``; the policy judges what git has, the name as it is."""
+    """D0/TG-37: ``p%41/x.py`` is stored as it is and the policy judges the name as git has it."""
     for raw in (b"p%41/x.py", b"bad\xff.py"):
         full = os.path.join(bytes(rig.seed), raw)
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -396,7 +396,7 @@ async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig
     repos._keeps_file = lambda path: (seen.append(path), real(path))[1]  # type: ignore[method-assign]
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     assert "p%41/x.py" in seen and "p%2541/x.py" not in seen
-    assert "bad\udcff.py" in seen, "invalid UTF-8 reaches the policy as the bytes it has"
+    assert not [p for p in seen if p.startswith("bad")], "a non-UTF-8 name has no stored form: it is left out, not judged"
 
 
 async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig: Rig) -> None:

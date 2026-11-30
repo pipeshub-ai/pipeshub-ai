@@ -753,3 +753,48 @@ async def test_a_200_second_honest_host_gets_git_for_a_69_gb_repository_and_a_de
         g._learn_listing_stall()
         g._dead_on_first_listing(dead, git_cli.GitFailure("stalled", "first_byte"))
     assert max(waits) == pytest.approx(cap) and waits[-1] == pytest.approx(cap), waits
+
+
+async def test_an_oserror_on_the_incremental_git_path_falls_back_instead_of_escaping(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3: a full disk (ENOSPC) while the delta listing is refreshed must not escape: the answer is None (Compare decides)."""
+    import errno
+
+    from app.connectors.sources.github_teams import git_source
+
+    repos, _ = rig.repos()
+
+    async def full_disk(self: object, key: object, sha: str, *, stop: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(git_source.ListingRepo, "refresh", full_disk)
+    assert await repos.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is None
+
+
+async def test_the_cache_sweeps_on_an_incremental_sync_and_ages_out_a_repository_no_longer_synced(rig: SyncRig) -> None:
+    """M4: the private-source cache is cleaned by its own bounded sweep, not only when another full sync happens: an incremental
+    sync sweeps (throttled by what the sweep costs) and a repository untouched for four times the longest gap this account
+    showed between two syncs is removed, with its ``content.git``."""
+    import os
+    import time
+
+    repos, _ = rig.repos()
+    g = repos.git
+    gone = g.cache_root / "org1" / "conn1" / "99"
+    (gone / "content.git" / "objects" / "pack").mkdir(parents=True)
+    (gone / "listing").mkdir()
+    long_ago = time.time() - 10_000.0
+    for path in (gone, gone / "content.git", gone / "content.git" / "objects" / "pack", gone / "listing"):
+        os.utime(path, (long_ago, long_ago))
+    assert g._idle_repo_s() is None, "nothing is aged out before the account has shown a gap between two syncs"
+    g.rates.observe("sync_gap_s", 100.0)
+    assert g._idle_repo_s() == 400.0
+    assert g._last_sweep is None
+    await g.maybe_sweep()
+    assert g._last_sweep is not None and not gone.exists(), "the idle repository's cache was kept"
+    g._last_sweep = (time.monotonic(), 1000.0)
+    again = g.cache_root / "org1" / "conn1" / "98" / "content.git"
+    again.mkdir(parents=True)
+    os.utime(again.parent, (long_ago, long_ago))
+    os.utime(again, (long_ago, long_ago))
+    await g.maybe_sweep()
+    assert again.exists(), "a second sweep ran inside the throttle"

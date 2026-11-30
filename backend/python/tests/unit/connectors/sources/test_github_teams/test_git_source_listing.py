@@ -13,7 +13,7 @@ import pytest
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache.repo_index import RepoIndex
-from app.connectors.core.base.content_cache.types import Decision, RepoKey, decode_path
+from app.connectors.core.base.content_cache.types import Decision, RepoKey
 from app.connectors.sources.github_teams import git_source as gs
 from app.connectors.sources.github_teams.git_source import (
     SYNCED_REF,
@@ -24,7 +24,6 @@ from app.connectors.sources.github_teams.git_source import (
     ListingRepo,
     ListingResult,
     api_kept_entries,
-    doubtful_path,
     index_listing,
 )
 from harness_core.repos import git_cli
@@ -115,10 +114,9 @@ def test_refresh_lists_everything_with_tree_shas_gitlinks_dropped_symlinks_kept(
     assert counts.gitlinks == 1 and counts.kept == len(paths)
     modes = dict(index.db.execute("SELECT path, mode FROM kept"))
     assert modes[b"link"] == 0o120000 and modes[b"a.txt"] == 0o100644
-    # names: invalid byte and %XX are encoded, round trip to the raw bytes
-    assert b"bad%FF.txt" in paths and b"file%2520name.txt" in paths and b"p%2541/x" in paths
-    assert {decode_path(p) for p in paths} >= {b"bad\xff.txt", b"file%20name.txt", b"p%41/x"}
-    assert ("p%2541", git(src, "rev-parse", "HEAD:p%41")) in folders
+    # names: one stored form for git and REST: a valid name is itself (a literal %XX is text), a non-UTF-8 name has none
+    assert b"file%20name.txt" in paths and b"p%41/x" in paths and not [p for p in paths if b"bad" in p]
+    assert ("p%41", git(src, "rev-parse", "HEAD:p%41")) in folders
     index.close()
 
 
@@ -335,15 +333,16 @@ def entries_for(paths) -> Iterator[git_cli.TreeEntry]:
         yield git_cli.TreeEntry(b"100644", b"blob", b"%040x" % i, p)
 
 
-def test_hostile_names_distinct_and_escaped(tmp_path: Path) -> None:
-    names = [b"a%FF", b"a\xff", b"p%41", b"p%41/\xff", b"file%20name.txt", b"x\x1b[31m", b"x\nz", b"Case", b"case"]
+def test_a_name_is_stored_as_it_is_and_one_with_no_stored_form_is_left_out(tmp_path: Path) -> None:
+    """M1: ``My%20File.md`` is stored as ``My%20File.md`` (what REST stores), not ``My%2520File.md``; a name that is not UTF-8 is
+    left out, as REST leaves out the names it degrades."""
+    names = [b"a%FF", b"p%41", b"p%41/x", b"file%20name.txt", b"x\x1b[31m", b"Case", b"case", b"a\xff", b"p%41/\xff"]
     index = RepoIndex(tmp_path / "i.sqlite")
-    list(index_listing(entries_for(names), index, lambda p: True, ListingCounts()))
-    stored = [bytes(p) for p, in index.db.execute("SELECT path FROM kept")]
-    assert len(set(stored)) == len(names)
-    assert b"a%25FF" in stored and b"a%FF" in stored
-    for p in stored:
-        p.decode("utf-8")  # the stored form is always valid UTF-8
+    counts = ListingCounts()
+    list(index_listing(entries_for(names), index, lambda p: True, counts))
+    stored = {bytes(p) for p, in index.db.execute("SELECT path FROM kept")}
+    assert stored == {b"a%FF", b"p%41", b"p%41/x", b"file%20name.txt", b"x\x1b[31m", b"Case", b"case"}
+    assert counts.excluded == 2
     index.close()
 
 
@@ -351,54 +350,44 @@ def test_path_policy_sees_raw_bytes_and_excluded_counted(tmp_path: Path) -> None
     seen = []
     index = RepoIndex(tmp_path / "i.sqlite")
     counts = ListingCounts()
-    list(index_listing(entries_for([b"keep\xff", b"drop"]), index, lambda p: seen.append(p) or p != b"drop", counts))
-    assert seen == [b"keep\xff", b"drop"] and counts.kept == 1 and counts.excluded == 1
-    index.close()
-
-
-@pytest.mark.parametrize("seed", [4242, 90210, 777001])
-def test_listing_generator_end_to_end_no_collisions(tmp_path: Path, seed: int) -> None:
-    rng = random.Random(seed)
-    alpha = [b"%", b"4", b"1", b"F", b"a", b"/", "é".encode(), b"\xff", b"\x80", b" "]
-    raws = set()
-    for _ in range(8000):
-        parts = [c for c in b"".join(rng.choice(alpha) for _ in range(rng.randint(1, 8))).split(b"/") if c]
-        if parts:
-            raws.add(b"/".join(parts))
-    index = RepoIndex(tmp_path / "i.sqlite")
-    list(index_listing(entries_for(sorted(raws)), index, lambda p: True, ListingCounts(), batch=1000))
-    stored = [bytes(p) for p, in index.db.execute("SELECT path FROM kept")]
-    assert len(stored) == len(raws) and {decode_path(p) for p in stored} == raws
+    list(index_listing(entries_for([b"keep%41", b"drop", b"lost\xff"]), index, lambda p: seen.append(p) or p != b"drop", counts))
+    assert seen == [b"keep%41", b"drop"], "the policy sees the name as git has it; a name with no stored form is not judged"
+    assert counts.kept == 1 and counts.excluded == 2
     index.close()
 
 
 # --- Trees API fallback: keep on doubt ------------------------------------------------------------------------------
 
-def test_api_entries_encoded_like_git_and_lossy_paths_skipped() -> None:
+def test_api_entries_are_stored_like_git_and_lossy_paths_skipped() -> None:
     got = list(api_kept_entries([("a/b.txt", "1" * 40, "100644"), ("file%20name.txt", "2" * 40, "100644"),
                                  ("bad�.txt", "3" * 40, "100644"), ("l", "4" * 40, "120000"), ("x", "5" * 40, "100755")],
                                 lambda p: True))
-    assert [(k.path, k.mode) for k in got] == [(b"a/b.txt", 0o100644), (b"file%2520name.txt", 0o100644), (b"l", 0o120000), (b"x", 0o100755)]
+    assert [(k.path, k.mode) for k in got] == [(b"a/b.txt", 0o100644), (b"file%20name.txt", 0o100644), (b"l", 0o120000), (b"x", 0o100755)]
 
 
-@pytest.mark.parametrize("path,doubt", [(b"a%FF", True), (b"p%2541/x", True), (b"a\xef\xbf\xbdb", True), (b"plain/ok.txt", False), (b"100%", False)])
-def test_doubtful_path(path, doubt) -> None:
-    assert doubtful_path(path) is doubt
-
-
-def test_fallback_alternation_does_not_flip_flop(tmp_path: Path) -> None:
-    """git -> API -> git: a record stored in git mode under an encoded name is never pruned or re-created by the API run."""
+def test_git_and_api_listings_agree_on_a_percent_name_so_alternating_modes_neither_churn_nor_leave_a_duplicate(tmp_path: Path) -> None:
+    """M1: git -> API -> git over ``docs/My%20File.md``: one stored path in both modes, so the stored record is held (not pruned,
+    not re-created) whichever listing runs, and deleting the file prunes exactly it."""
     from app.connectors.core.base.content_cache.types import StoredRow
-    stored = [StoredRow("r1", b"a%FF", "1" * 40, "COMPLETED", False, False, None, "CONNECTOR", "1" * 40, None, "a%FF"),
-              StoredRow("r2", b"gone.txt", "2" * 40, "COMPLETED", False, False, None, "CONNECTOR", "2" * 40, None, "gone.txt")]
-    index = RepoIndex(tmp_path / "i.sqlite")
-    index.add_kept(api_kept_entries([("a�", "1" * 40, "100644"), ("other", "3" * 40, "100644")], lambda p: True))
-    index.add_stored(stored)
-    index.mark_complete()
-    pruned = [r.path for r in index.prune_set() if not doubtful_path(r.path)]
-    assert pruned == [b"gone.txt"]  # the encoded record is kept; the lossy API entry created nothing
-    assert [d for d, _ in index.classify(lambda k, s: True) if d is Decision.HOLD] == [Decision.HOLD]
-    index.close()
+
+    path = b"docs/My%20File.md"
+    stored = [StoredRow("r1", path, "1" * 40, "COMPLETED", False, False, None, "CONNECTOR", "1" * 40, None, path.decode())]
+    for mode in ("git", "api"):
+        index = RepoIndex(tmp_path / f"{mode}.sqlite")
+        if mode == "git":
+            list(index_listing(entries_for([path]), index, lambda p: True, ListingCounts()))
+        else:
+            index.add_kept(api_kept_entries([(path.decode(), "1" * 40, "100644")], lambda p: True))
+        index.add_stored(stored)
+        index.mark_complete()
+        assert [r.path for r in index.prune_set()] == [], f"{mode}: the record was pruned"
+        assert Decision.PERSIST_NOW not in [d for d, _ in index.classify(lambda k, s: True)], f"{mode}: a duplicate was created"
+        index.close()
+    gone = RepoIndex(tmp_path / "gone.sqlite")
+    gone.add_stored(stored)
+    gone.mark_complete()
+    assert [r.path for r in gone.prune_set()] == [path], "deleting the file did not prune its record"
+    gone.close()
 
 
 # --- memory (TG-22) -------------------------------------------------------------------------------------------------

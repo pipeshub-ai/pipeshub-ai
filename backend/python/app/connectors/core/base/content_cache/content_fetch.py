@@ -77,7 +77,7 @@ class GitRemote:
     """Where and how to fetch one repository. ``url`` is ``https://...`` (a test seam may inject another host)."""
 
     url: str
-    token: str | None = None
+    token: str | None = field(default=None, repr=False)  # never in a log line or a traceback
 
 
 RemoteFor = Callable[[RepoKey], Awaitable[GitRemote]]
@@ -588,6 +588,12 @@ class _Server:
         with contextlib.suppress(Exception):
             self.process._transport.close()  # type: ignore[attr-defined]
 
+    @staticmethod
+    async def _skip(stdout: asyncio.StreamReader, count: int) -> None:
+        """Reads ``count`` bytes and drops them: the stream stays in step, the bytes are not kept."""
+        while count:
+            count -= len(await stdout.readexactly(min(count, 1 << 16)))
+
     async def read(self, sha: str, max_bytes: int | None = None) -> bytes | None:
         stdin, stdout = self.process.stdin, self.process.stdout
         assert stdin is not None and stdout is not None
@@ -601,14 +607,14 @@ class _Server:
         if len(header) != 3 or header[0].decode("ascii", "replace") != sha:
             raise ValueError("unexpected answer")
         size = int(header[2])
-        if max_bytes is not None and header[1] == b"blob" and size > max_bytes:
-            left = size + 1
-            while left:  # past the object in blocks: the stream stays in step, the bytes are not kept
-                left -= len(await stdout.readexactly(min(left, 1 << 16)))
-            raise BlobTooLarge(size)
-        body = await stdout.readexactly(size + 1)
-        if header[1] != b"blob":
+        if header[1] != b"blob" or (max_bytes is not None and size > max_bytes):
+            # whatever the type, an object the caller will not take is read past in blocks, never into memory: a small compressed
+            # object a host names as a file can inflate to any size, and the size is the host's word
+            await self._skip(stdout, size + 1)
+            if header[1] == b"blob":
+                raise BlobTooLarge(size)
             return None
+        body = await stdout.readexactly(size + 1)
         data = body[:-1]
         if hashlib.sha1(b"blob %d\0" % size + data, usedforsecurity=False).hexdigest() != sha:
             return None

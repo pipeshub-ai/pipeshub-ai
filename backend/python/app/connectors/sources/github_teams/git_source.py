@@ -3,8 +3,8 @@
 ``ListingRepo`` keeps one tree-only shallow repository per repository as versioned directories plus a pointer file,
 never fetched in place: a fetch runs in a staging copy and a ``rename`` plus a pointer swap publishes it, so a crash
 at any step leaves the previous complete version readable. ``index_listing`` streams ``git ls-tree -r -t -z`` into
-the run's ``RepoIndex`` with the per-component name encoding of ``content_cache.types`` (C-1). The Trees API stays
-the fallback (``api_kept_entries``, ``doubtful_path``): a path whose bytes the API cannot give back is kept on doubt.
+the run's ``RepoIndex`` with the stored path form of ``content_cache.types``. The Trees API stays
+the fallback (``api_kept_entries``): both modes store one form of a path (``types.storable_path``), and a name with none is left out of both.
 
 Everything read from the repository is treated as hostile: git runs with the hardened config and an environment built
 from nothing (``harness_core.repos.git_cli``), and no blob-reading command ever runs in a listing repository.
@@ -46,7 +46,7 @@ from app.connectors.core.base.content_cache.size_budget import (
     ChunkPlan,
     RssPricer,
 )
-from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, encode_path
+from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, storable_path
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
@@ -77,8 +77,6 @@ SYNCED_REF: Final = "refs/pipeshub/synced"
 _VERSION_RE: Final = re.compile(r"[0-9a-f]{32}")
 _SHA_RE: Final = re.compile(r"[0-9a-f]{40}")
 _BLOB_MODES: Final = {b"100644": 0o100644, b"100755": 0o100755, b"120000": 0o120000}
-_REPLACEMENT: Final = "�".encode()
-_PERCENT_HEX: Final = re.compile(rb"%[0-9A-Fa-f]{2}")
 FOLDER_BATCH: Final = 5000
 STOP_TICK_S: Final = 1.0
 _FILTER_IGNORED: Final = "filtering not recognized by server"
@@ -560,7 +558,10 @@ def map_diff(entries: Iterable[DiffEntry]) -> tuple[dict[str, str], dict[str, st
     adds: dict[str, str] = {}
     modifies: dict[str, str] = {}
     for e in entries:
-        path = encode_path(e.path).decode("utf-8")
+        stored = storable_path(e.path)
+        if stored is None:
+            continue  # a name with no stored form (not UTF-8): git mode and REST both leave it out
+        path = stored.decode("utf-8")
         old_file, new_file = e.old_mode in _BLOB_MODES.values(), e.new_mode in _BLOB_MODES.values()
         if old_file and not new_file:
             deletes[path] = e.old_sha
@@ -599,20 +600,15 @@ def index_listing(
     folders: list[tuple[str, str]] = []
     kept: list[KeptEntry] = []
     for entry in entries:
-        if entry.kind == b"tree":
+        stored = storable_path(entry.path)
+        if stored is None:
+            counts.excluded += 1  # no stored form (not UTF-8): left out, as the REST path leaves it out
+        elif entry.kind == b"tree":
             counts.folders += 1
-            folders.append(
-                (encode_path(entry.path).decode("utf-8"), entry.sha.decode("ascii"))
-            )
+            folders.append((stored.decode("utf-8"), entry.sha.decode("ascii")))
         elif entry.kind == b"blob" and entry.mode in _BLOB_MODES:
             if keep_path(entry.path):
-                kept.append(
-                    KeptEntry(
-                        encode_path(entry.path),
-                        entry.sha.decode("ascii"),
-                        _BLOB_MODES[entry.mode],
-                    )
-                )
+                kept.append(KeptEntry(stored, entry.sha.decode("ascii"), _BLOB_MODES[entry.mode]))
                 counts.kept += 1
             else:
                 counts.excluded += 1
@@ -653,16 +649,10 @@ def api_kept_entries(
     """Trees API ``(path, sha, mode)`` blobs as kept entries under the same encoding as git mode. A path the API
     degraded (it holds U+FFFD, so the bytes are lost) is skipped: it is never created from lossy text."""
     for path, sha, mode in entries:
-        raw = path.encode("utf-8", "surrogatepass")
-        if _REPLACEMENT in raw or not keep_path(raw):
+        stored = storable_path(path.encode("utf-8", "surrogatepass"))
+        if stored is None or not keep_path(stored):
             continue
-        yield KeptEntry(encode_path(raw), sha, int(mode, 8))
-
-
-def doubtful_path(stored_path: bytes) -> bool:
-    """In Trees API mode a stored record whose path is an encoded form (some component has ``%XX``) or contains
-    U+FFFD cannot be proven deleted by a listing that cannot express it: it is kept, never pruned."""
-    return _PERCENT_HEX.search(stored_path) is not None or _REPLACEMENT in stored_path
+        yield KeptEntry(stored, sha, int(mode, 8))
 
 
 # --- content half: held blobs in, settled steps out, one chunk at a time ---------------------------------------

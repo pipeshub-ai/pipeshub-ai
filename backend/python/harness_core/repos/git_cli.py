@@ -271,9 +271,19 @@ def drain_stderr(
     return asyncio.ensure_future(run())
 
 
+_NOT_OUR_REF_LINE = re.compile(r"^fatal: (?:git )?(?:remote error: )?(?:git )?upload-pack: not our ref [0-9a-f]{40,64}$")
+
+
 def without_remote_lines(stderr: str) -> str:
-    """git's stderr minus the lines the server wrote (``remote: ...``): that text is the host's, never ours to show."""
-    return "\n".join(line for line in stderr.splitlines() if not line.startswith("remote:"))
+    """git's stderr minus the lines the server wrote: ``remote: ...`` and ``fatal: remote error: ...`` (git's echo of an error
+    packet the host sent): that text is the host's, never ours to show or to classify by. The one exception is the protocol's
+    own ``not our ref <40-hex sha>`` answer to a want, which is how a missing object is told; a host can steer only into that
+    class, and only by naming a sha (which the caller checks against the wants it sent)."""
+    return "\n".join(
+        line
+        for line in stderr.splitlines()
+        if _NOT_OUR_REF_LINE.match(line) or not line.startswith(("remote:", "fatal: remote error:"))
+    )
 
 
 @dataclass(frozen=True, slots=True)

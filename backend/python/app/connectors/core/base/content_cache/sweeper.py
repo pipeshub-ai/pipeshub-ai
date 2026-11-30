@@ -80,7 +80,9 @@ class Sweeper:
         ledger: RssLedger | None = None,
         watcher: HeartbeatWatcher | None = None,
         owed: OwedKeys | None = None,
+        idle_repo_s: float | None = None,
     ) -> None:
+        self.idle_repo_s = idle_repo_s  # a repository's cache untouched for longer than this is removed (None: never by age)
         self.owed = owed
         self.cache = cache
         self.scratch = scratch
@@ -140,8 +142,34 @@ class Sweeper:
         for repo in _children(connector_dir):
             if not repo.is_dir():
                 continue
+            if self._idle(repo, now, report):
+                continue
             self._sweep_staging(repo / "staging", now, report)
             self._sweep_listing(repo / "listing", now, report)
+
+    def _idle(self, repo: Path, now: float, report: SweepReport) -> bool:
+        """Removes a repository's whole cache (listing, staging, ``content.git``) when nothing in it has been touched for the
+        age budget and no live owner uses it: a repository taken out of scope, or no longer synced, does not keep its private
+        source code on the disk for ever. True when it was removed."""
+        if self.idle_repo_s is None:
+            return False
+        newest = 0.0
+        for path in (repo, repo / "listing", repo / "content.git", repo / "content.git" / "objects" / "pack"):
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                continue
+        pointer = repo / "listing" / layout.LISTING_POINTER
+        try:
+            newest = max(newest, pointer.stat().st_mtime)
+        except OSError:
+            pass
+        if newest == 0.0 or now - newest <= self.idle_repo_s:
+            return False
+        if any(self._in_use(d, report) for d in [repo, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
+            return False
+        self._rmtree(repo, report)
+        return True
 
     def _sweep_staging(self, staging: Path, now: float, report: SweepReport) -> None:
         for entry in _children(staging):
