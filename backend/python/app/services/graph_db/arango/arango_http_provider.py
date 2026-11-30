@@ -20839,7 +20839,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET all_nodes = (
             FOR app IN apps
                 FILTER app._key IN @kh_app_ids
-                FILTER app.orgId == @org_id
+                FILTER {aql_app_in_org("app", "@org_id")}
                 FILTER app.type == "KB" OR NOT (app.hideConnector == true)
                 LET has_children = app.type == "KB" ? (LENGTH(
                     FOR edge IN belongsTo
