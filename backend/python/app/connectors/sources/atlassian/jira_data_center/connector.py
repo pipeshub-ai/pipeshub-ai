@@ -7286,6 +7286,8 @@ class JiraDataCenterConnector(BaseConnector):
                 return
 
             self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
+            # A sync's sign-in answer does not hold here: the sign-in may have died since.
+            self._viewers_sign_in = None
 
             # Ensure external clients are initialized
             if not self.data_source:

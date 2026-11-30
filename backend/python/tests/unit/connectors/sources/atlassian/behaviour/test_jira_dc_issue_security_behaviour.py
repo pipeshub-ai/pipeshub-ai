@@ -997,6 +997,37 @@ class TestReindex:
         await sync(connector, jql_search, recent=[])
         assert readers(db, "2") == {("USER", "alice@example.com")}
 
+    async def test_a_reindex_checks_the_sign_in_afresh_after_a_viewers_401(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """A sync that confirmed the sign-in after a viewers 401 does not answer for a later reindex: the token may have
+        been revoked since. The reindex asks Jira again, and a dead sign-in writes nothing."""
+        stub_site(jira, jql_search)
+        plain, leveled = sec_issue("2", "ENG-2", updated=ts(1)), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(plain, leveled)
+        revoked: list[bool] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if revoked:
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["denied"]}, status=401))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[plain, leveled])
+        assert not hidden_from_project(db.records["2"]) and hidden_from_project(db.records["3"])
+
+        # The token is revoked; the reindex finds ENG-2 given a level.
+        revoked.append(True)
+        now_leveled = sec_issue("2", "ENG-2", level=SECRET, updated=ts(2))
+        jql_search.put(now_leveled)
+        jira.on("GET", f"{API}/issue/2", now_leveled)
+        asked = len(jira.calls("GET", f"{API}/myself"))
+        await connector.reindex_records([db.records["2"]])
+        assert len(jira.calls("GET", f"{API}/myself")) > asked
+        assert not hidden_from_project(db.records["2"]), "a dead sign-in writes nothing"
+
     async def test_a_checkpoint_store_that_fails_does_not_cost_the_close(
         self, jira, db, store, jql_search,
     ) -> None:
