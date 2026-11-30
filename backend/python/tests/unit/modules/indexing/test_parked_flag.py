@@ -157,6 +157,6 @@ def test_a_write_that_leaves_the_park_clears_the_flag_and_one_that_does_not_touc
 
 
 def test_the_turn_off_reason_written_without_a_status_is_refused() -> None:
-    """A reason alone cannot say whether the record is parked: the flag would disagree with the reason walk (QA-NS1-9)."""
+    """A reason alone cannot say whether the record is parked: the flag would disagree with the reason walk."""
     with pytest.raises(ValueError, match="with its status"):
         parked_flag({"reason": CONNECTOR_OFF})

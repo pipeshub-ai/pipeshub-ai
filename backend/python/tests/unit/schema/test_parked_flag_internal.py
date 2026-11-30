@@ -1,5 +1,5 @@
 """``parkedWhileOff`` is internal to the Neo4j provider: it is read back stripped, and a write that carries it validates. Each mechanism is tested
-alone, since either one hides the other's absence (QA-NS1-13)."""
+alone, since either one hides the other's absence."""
 from __future__ import annotations
 
 import logging

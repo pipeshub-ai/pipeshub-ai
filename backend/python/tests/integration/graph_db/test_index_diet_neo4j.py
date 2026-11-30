@@ -1,4 +1,4 @@
-"""NS1 on a real Neo4j: the retirement guard, each drop's plan, and the parkedWhileOff flag.
+"""On a real Neo4j: the retirement guard, each drop's plan, and the parkedWhileOff flag.
 
 Runs in backend-matrix on the Neo4j leg (NEO4J_IT_URI); the ArangoDB and PostgreSQL stores keep their indexes (the Block diet there waits for
 the review's R-2 and R-4), and the flag is a Neo4j index key only.
