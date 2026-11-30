@@ -235,7 +235,12 @@ def _sanitize_provider_message(message: str) -> str | None:
     return text
 
 
-def _extract_provider_message(error_msg: str, *, payloads: tuple[re.Pattern[str], ...] = (_ERROR_PAYLOAD_RE,)) -> str | None:
+def _extract_provider_message(
+    error_msg: str,
+    *,
+    payloads: tuple[re.Pattern[str], ...] = (_ERROR_PAYLOAD_RE,),
+    mask: re.Pattern[str] | None = None,
+) -> str | None:
     """Pull the provider's `error.message` out of an OpenAI-shaped error body.
 
     LangChain wraps these as ``Error code: NNN - {'error': {'message': '...', ...}}``
@@ -263,7 +268,8 @@ def _extract_provider_message(error_msg: str, *, payloads: tuple[re.Pattern[str]
         if not candidate:
             candidate = parsed.get("message")
         if isinstance(candidate, str) and candidate.strip():
-            return _sanitize_provider_message(candidate)
+            # Masked whole, before the length cap could cut a key down to a fragment no pattern knows.
+            return _sanitize_provider_message(candidate if mask is None else mask.sub("[redacted]", candidate))
     return None
 
 
@@ -360,8 +366,7 @@ def error_detail(error_msg: str | None) -> str | None:
         return None
     if classify_error(error_msg)[0] not in _DETAIL_CODES:
         return None
-    detail = _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE))
-    return None if detail is None else _BARE_KEY_RE.sub("[redacted]", detail)
+    return _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE), mask=_BARE_KEY_RE)
 
 
 def _status_phrase(status_code: int) -> str | None:

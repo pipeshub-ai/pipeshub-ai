@@ -393,6 +393,17 @@ class TestErrorDetail:
         detail = error_detail(f"Error code: 401 - {{'error': {{'message': 'Invalid API key: {key}.'}}}}")
         assert detail == "Invalid API key: [redacted]."
 
+    def test_a_bare_key_across_the_length_cap_leaves_no_fragment(self) -> None:
+        """The key is masked in the whole message, before the cap: cut first, its first half would match nothing."""
+        from app.agents.agent_loop.error_classification import error_detail
+
+        key = "0123456789abcdef0123456789abcdef"
+        message = "x" * 223 + " " + key + " and more"
+        detail = error_detail(f"Error code: 401 - {{'error': {{'message': '{message}'}}}}")
+        assert detail is not None and len(detail) <= 240
+        assert "0123456789abcdef" not in detail
+        assert detail.startswith("x" * 223 + " [redacted]")
+
     @pytest.mark.parametrize(
         "model", ["claude-3-5-sonnet-20241022", "gpt-4o-2024-08-06", "gemini-2.5-flash-preview-05-20"]
     )
