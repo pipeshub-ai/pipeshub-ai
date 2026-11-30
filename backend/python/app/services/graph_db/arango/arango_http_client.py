@@ -901,22 +901,23 @@ class ArangoHTTPClient:
             results = result.get("result", [])
             server_s = self._cursor_seconds(result)
 
-            # Handle cursor for large result sets
-            while result.get("hasMore"):
-                cursor_id = result.get("id")
-                cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+            try:
+                # Handle cursor for large result sets
+                while result.get("hasMore"):
+                    cursor_id = result.get("id")
+                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                async with session.put(cursor_url, headers=headers) as cursor_resp:
-                    if cursor_resp.status not in [200, 201]:
-                        error = await cursor_resp.text()
-                        raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                    async with session.put(cursor_url, headers=headers) as cursor_resp:
+                        if cursor_resp.status not in [200, 201]:
+                            error = await cursor_resp.text()
+                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                    result = await cursor_resp.json()
-                    self._check_response_for_errors(result, "Cursor fetch")
-                    results.extend(result.get("result", []))
-                    server_s = max(server_s, self._cursor_seconds(result))
-
-            self._note_cursor_time(server_s)
+                        result = await cursor_resp.json()
+                        self._check_response_for_errors(result, "Cursor fetch")
+                        results.extend(result.get("result", []))
+                        server_s = max(server_s, self._cursor_seconds(result))
+            finally:
+                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
             return results
 
 

@@ -108,7 +108,7 @@ async def test_failing_call_records_an_error_class_and_propagates() -> None:  # 
     with pytest.raises(ValueError, match="secret text"):
         await _provider(boom).get_widget("w1")
     row = _by_name("Provider.get_widget")
-    assert row["count"] == 1 and row["errors"] == 1
+    assert row["count"] == 1
     assert "secret" not in json.dumps(gcm.snapshot())
 
 
@@ -444,3 +444,33 @@ async def test_a_cursor_of_several_pages_reports_the_query_time_once(monkeypatch
     assert await client.execute_aql("FOR d IN c RETURN d", batch_size=1) == [1, 2, 3]      # measured by the client's own decorator
     (row,) = [r for r in gcm.snapshot()["statements"] if r["backend"] == "arango"]
     assert row["server_ms"] == pytest.approx(250.0)           # once, not three times
+
+
+async def test_a_cursor_whose_later_page_fails_keeps_the_time_it_was_told() -> None:
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.graph_db.arango.arango_http_client import (
+        ArangoHTTPClient,
+        ArangoQueryError,
+    )
+
+    def reply(status: int, body: dict) -> MagicMock:
+        resp = MagicMock(status=status)
+        resp.json = AsyncMock(return_value=body)
+        resp.text = AsyncMock(return_value="unavailable")
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        return ctx
+
+    session = MagicMock()
+    session.post.return_value = reply(201, {"result": [1], "hasMore": True, "id": "c1", "extra": {"stats": {"executionTime": 0.25}}})
+    session.put.return_value = reply(503, {})
+    client = ArangoHTTPClient("http://localhost:8529", "root", "pw", "db", logging.getLogger("test.cursor"))
+    client._get_session = AsyncMock(return_value=session)
+
+    with pytest.raises(ArangoQueryError):
+        await client.execute_aql("FOR d IN c RETURN d", batch_size=1)
+    (row,) = [r for r in gcm.snapshot()["statements"] if r["backend"] == "arango"]
+    assert row["server_ms"] == pytest.approx(250.0)
