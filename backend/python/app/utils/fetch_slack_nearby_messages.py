@@ -17,7 +17,6 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
@@ -28,6 +27,7 @@ from app.harness.knowledge.read_gate import RecordReadGate
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
 from app.utils.logger import create_logger
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -95,13 +95,12 @@ def _parse_iso_timestamp(timestamp: str, timezone_name: str | None = None) -> da
     if dt.tzinfo is None:
         tz_name = (timezone_name or "").strip()
         if tz_name:
-            try:
-                dt = dt.replace(tzinfo=ZoneInfo(tz_name))
-            except ZoneInfoNotFoundError as e:
+            zone = resolve_zone(tz_name)
+            if zone is None:
                 raise SlackTimestampError(
-                    f"Unknown timezone '{timezone_name}'. Use an IANA name like "
-                    f"'America/New_York' or 'UTC'."
-                ) from e
+                    "Unknown timezone. Use an IANA name like 'America/New_York' or 'UTC'."
+                )
+            dt = dt.replace(tzinfo=zone)
         else:
             dt = dt.replace(tzinfo=timezone.utc)
     return dt

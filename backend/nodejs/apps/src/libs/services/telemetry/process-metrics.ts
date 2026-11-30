@@ -12,19 +12,23 @@ export const EVENT_LOOP_UTILIZATION_METRIC =
  * out of the product telemetry registry: an autoscaling signal must not
  * depend on the telemetry switch, and carries no org or user labels.
  */
+/** `measure` reads the loop's cumulative idle and active time; tests pass their own so they do not depend on the
+ * rest of the process keeping the shared loop quiet. */
 export function createProcessMetricsRegistry(
-  eventLoopUtilization: typeof performance.eventLoopUtilization = (a, b) =>
-    performance.eventLoopUtilization(a, b),
+  measure: () => EventLoopUtilization = () =>
+    performance.eventLoopUtilization(),
 ): promClient.Registry {
   const registry = new promClient.Registry();
-  let last: EventLoopUtilization = eventLoopUtilization();
+  let last: EventLoopUtilization = measure();
   new promClient.Gauge({
     name: EVENT_LOOP_UTILIZATION_METRIC,
     help: 'Share of wall time the event loop was busy since the previous scrape (0 to 1)',
     registers: [registry],
     collect() {
-      const now = eventLoopUtilization();
-      this.set(eventLoopUtilization(now, last).utilization);
+      const now = measure();
+      const active = now.active - last.active;
+      const total = active + (now.idle - last.idle);
+      this.set(total > 0 ? active / total : 0);
       last = now;
     },
   });
