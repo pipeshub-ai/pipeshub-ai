@@ -893,7 +893,7 @@ class Neo4jClient:
             try:
                 note_server_ms((summary.result_available_after or 0) + (summary.result_consumed_after or 0))
             except Exception:
-                pass
+                logging.getLogger(__name__).debug("could not record the server time of a statement", exc_info=True)
             if notices is not None:
                 notices.extend(str(getattr(n, "code", "") or "") for n in (summary.summary_notifications or []))
         return rows
