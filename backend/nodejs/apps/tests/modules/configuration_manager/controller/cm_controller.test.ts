@@ -40,10 +40,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAIModelsConfig,
   getAIModelsProviders,
   getWebSearchProviders,
@@ -85,6 +81,13 @@ import {
   getModelRoles,
   updateModelRoles,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
+// The Data Collection handlers live in the usage telemetry plug-in.
+import {
+  toggleMetricsCollection,
+  getMetricsCollection,
+  setMetricsCollectionPushInterval,
+  setMetricsCollectionRemoteServer,
+} from '../../../../src/plugins/telemetry/settings/controller'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { testControlPlane } from '../../control-plane/support/in-memory'
@@ -3761,7 +3764,8 @@ describe('ConfigurationManager Controller', () => {
       })
       const req = createMockRequest({ body: { enableMetricCollection: 'false' }, user: { orgId: 'org-9', userId: 'u' } })
       const res = createMockResponse()
-      await toggleMetricsCollection(kvs)(req, res, createMockNext())
+      // Run as the auth middleware runs it: in the org context of req.user, where the handler reads the org.
+      await inRequestOrg(toggleMetricsCollection(kvs))(req, res, createMockNext())
       stop()
       expect(order).to.deep.equal(['announced org-9 false', 'stored'])
       expect(res.status.calledWith(200)).to.be.true

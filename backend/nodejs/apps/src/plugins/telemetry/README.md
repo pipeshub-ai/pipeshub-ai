@@ -109,6 +109,31 @@ One difference in meaning follows from dropping the organisation:
 `sdk.client.seen` is still recorded once per organisation, client and day, so
 over v3 the collector sees one event per organisation without knowing which.
 
+## The Data Collection settings routes
+
+The routes that store the Data Collection setting are part of this plug-in
+(`settings/`): `PUT /metricsCollection/toggle`, the service-token
+`POST /internal/metricsCollection/toggle`, `GET /metricsCollection`,
+`PATCH /metricsCollection/pushInterval` and `PATCH /metricsCollection/serverUrl`,
+all under `/api/v1/configurationManager`. The plug-in mounts its router there at
+registration, whatever `TELEMETRY_COLLECTION_FLAG` says, and fills it at start,
+once the configuration services exist; the application mounts plug-in routers
+in front of its own, so these answer first. Their API reference is
+`settings/openapi-overlay.yaml`, merged into the reference only by a build that
+contains the plug-in (the image build copies it next to the compiled code, as
+it does the mail templates).
+
+A build without the plug-in keeps one route in the configuration manager
+(`routes/data-collection-default.ts`): `GET /metricsCollection` answers
+`{"enableMetricCollection": "false"}`, and the other routes answer `404`. The
+stored value under `/services/metricsCollection` is left as it is.
+
+Another plug-in built together with this one can serve the same routes its own
+way with `serveDataCollectionSettingsWith(factory, { apiReference })` from its
+`register`: `factory` builds the router from the configuration services (the
+default is `createDataCollectionRouter`), and `apiReference`, an overlay file,
+is merged in place of `settings/openapi-overlay.yaml`.
+
 ## Building an image without it
 
 Nothing outside this directory imports the plug-in or `prom-client`;

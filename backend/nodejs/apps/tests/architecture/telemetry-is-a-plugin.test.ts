@@ -71,16 +71,6 @@ const ALLOWED_IN_STRIPPED_TREE: { file: string; text: string; why: string }[] =
   [
     {
       file: 'modules/api-docs/pipeshub-openapi.yaml',
-      text: 'Configure telemetry and metrics collection for application monitoring and analytics.',
-      why: 'Public API reference: describes the /configurationManager/metricsCollection routes, which stay (they store the Data Collection setting) in every build.',
-    },
-    {
-      file: 'modules/api-docs/pipeshub-openapi.yaml',
-      text: 'Configuration for application telemetry and metrics collection.',
-      why: 'Public API reference: description of the MetricsCollectionConfig schema those routes return.',
-    },
-    {
-      file: 'modules/api-docs/pipeshub-openapi.yaml',
       text: 'description: Optional telemetry captured alongside the feedback',
       why: 'Public API reference for message feedback: a field the client may send with a rating. Unrelated to usage collection.',
     },

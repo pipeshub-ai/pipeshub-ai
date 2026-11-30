@@ -6,7 +6,8 @@
  */
 import { metricsBackend } from './metrics-backend';
 import { recordAuthAttempt } from './modules/auth-metrics';
-import type { RequestHandler } from 'express';
+import { Router, type RequestHandler } from 'express';
+import type { Container } from 'inversify';
 import type { PlatformPlugin, PluginContext } from '../../libs/plugins/types';
 import type { McpCaller } from '../../libs/platform-events/events';
 import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
@@ -24,6 +25,11 @@ import { docstoreMetrics } from './modules/docstore-metrics';
 import { messagingMetrics } from './modules/messaging-metrics';
 import { metricsMiddleware } from './telemetry.middleware';
 import { startTelemetry, TelemetryService } from './telemetry.service';
+import { registerDataCollectionApiDocs } from './settings/api-docs';
+import {
+  DATA_COLLECTION_MOUNT_PATH,
+  dataCollectionRouterFactory,
+} from './settings/data-collection.routes';
 
 const logger = Logger.getInstance({ service: 'Telemetry' });
 
@@ -198,6 +204,33 @@ function subscribeStoreEvents(ctx: PluginContext): void {
   });
 }
 
+/**
+ * Mounts the router now and fills it at start, once the application has built
+ * the configuration manager's container. The API reference is assembled before
+ * the start hooks run, so its part is registered here.
+ */
+function serveDataCollectionSettings(ctx: PluginContext): void {
+  const router = Router();
+  ctx.useRouter(DATA_COLLECTION_MOUNT_PATH, router);
+  registerDataCollectionApiDocs();
+  ctx.onStart(async () => {
+    // Imported at start: the plug-in list is loaded before the application's own modules.
+    const { ConfigurationManagerContainer } =
+      await import('../../modules/configuration_manager/container/cm_container');
+    let container: Container;
+    try {
+      container = ConfigurationManagerContainer.getInstance();
+    } catch {
+      // Without them the router stays empty and the application's own routes answer.
+      logger.warn(
+        'Data Collection settings are not served: the configuration services they need are missing',
+      );
+      return;
+    }
+    router.use(dataCollectionRouterFactory()(container));
+  });
+}
+
 const telemetryPlugin: PlatformPlugin = {
   name: 'telemetry',
   register(ctx) {
@@ -206,6 +239,9 @@ const telemetryPlugin: PlatformPlugin = {
     // The operational registry (agent harness, control plane), whatever the collection flag says, as before: its
     // backend is the one the flag picks.
     ctx.provideCapability('metrics', metricsBackend);
+    // The Data Collection settings routes, whatever the collection flag says: an
+    // admin can still read and switch off the stored setting.
+    serveDataCollectionSettings(ctx);
     if (!active) {
       logger.info(
         `Telemetry disabled (${TELEMETRY_COLLECTION_FLAG} is not 'true')`,
