@@ -58,7 +58,7 @@ under the "config mismatch" optimizer.
 On Helm these are under `vectorDb.*` in `values.yaml`.
 
 **Going back:** Qdrant storage cannot be downgraded, but the layout can change in either direction. Set the layout you
-want explicitly, set `VECTOR_STORAGE_RECONCILE_ENABLED=true` (it is off by default because each change rebuilds every
-segment), and restart the indexing service; the next record indexed starts the change, one step at a time. Turn it off
-again when the layout matches (on Helm, set it through `extraEnv`). The autotuner itself never moves to a heavier
-layout.
+want explicitly and turn on reconcile, which is off by default because each change rebuilds every segment:
+`VECTOR_STORAGE_RECONCILE_ENABLED=true` in the Compose `.env` (then `docker compose up -d`, which recreates the app so
+it reads the new value), or `vectorDb.reconcileEnabled: "true"` on Helm. The next record indexed starts the change, one
+step at a time. Turn it off again when the layout matches. The autotuner itself never moves to a heavier layout.

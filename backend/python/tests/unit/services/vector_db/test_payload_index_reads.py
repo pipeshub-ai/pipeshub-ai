@@ -74,6 +74,7 @@ def _registry(store: _Store) -> tuple[CollectionRegistry, list[float]]:
     )
     now = [0.0]
     registry._index_retry._clock = lambda: now[0]
+    registry._indexed._clock = lambda: now[0]
     return registry, now
 
 
@@ -115,6 +116,60 @@ async def test_a_collection_seen_complete_is_not_read_again_when_its_existence_i
     registry._existence.invalidate("records")  # what the TTL expiry does
     await registry.ensure_collection(CTX, embedding_size=8)
     assert store.vdb.existing_payload_indexes.await_count == 1
+
+
+async def test_a_complete_observation_expires_so_a_recreated_collection_gets_its_indexes() -> None:
+    """Dropped and made again under the same name and width while this process was not looking: once the observation
+    expires, the next ensure reads the store again and creates what the new collection lacks."""
+    store = _Store(indexed=ALL)
+    registry, now = _registry(store)
+    await registry.ensure_collection(CTX, embedding_size=8)
+    store.indexed.clear()  # the replacement has none of them
+    registry._existence.invalidate("records")
+    now[0] += 599
+    await registry.ensure_collection(CTX, embedding_size=8)
+    assert store.created == []  # still within the observation's lifetime: no read, no create
+    registry._existence.invalidate("records")
+    now[0] += 2
+    await registry.ensure_collection(CTX, embedding_size=8)
+    assert set(store.created) == ALL
+
+
+async def test_an_ensure_that_a_reset_overtook_records_nothing() -> None:
+    """An invalidation while the ensure awaits the store: the indexes it proves belong to the collection that is gone, so
+    it neither records them complete nor turns the fence on; the next ensure checks the replacement again."""
+    store = _Store(indexed=ALL)
+    registry, _ = _registry(store)
+    reads = 0
+
+    async def existing(name: str, fields: dict) -> frozenset[str]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            registry.invalidate(name)  # what a "collection not found" from another write does meanwhile
+        return frozenset(store.indexed & set(fields))
+
+    store.vdb.existing_payload_indexes = AsyncMock(side_effect=existing)
+    registry._fence_missing.add("records")
+    await registry._ensure_payload_indexes("records")
+    assert registry.fence_ready("records") is False
+    assert not registry._indexed.covers("records", ALL)
+    await registry._ensure_payload_indexes("records")
+    assert reads == 2 and registry.fence_ready("records") and registry._indexed.covers("records", ALL)
+
+
+async def test_a_failure_a_reset_overtook_starts_no_backoff() -> None:
+    store = _Store()
+    store.down = True
+    registry, _ = _registry(store)
+
+    async def existing(name: str, fields: dict) -> frozenset[str]:
+        registry.invalidate(name)
+        return frozenset()
+
+    store.vdb.existing_payload_indexes = AsyncMock(side_effect=existing)
+    await registry._ensure_payload_indexes("records")
+    assert not registry._index_retry.failing("records")
 
 
 async def test_a_timeout_stops_the_creates_and_leaves_the_fence_unproven() -> None:
@@ -220,7 +275,7 @@ async def test_a_recreated_collection_gets_its_indexes_again() -> None:
         side_effect=lambda name: VectorCollectionInfo(name=name, exists=False)
     )
     registry.invalidate("records")
-    registry._indexed["records"] = ALL  # a stale memory must not survive the create path
+    registry._indexed.record("records", ALL)  # a stale memory must not survive the create path
     await registry.ensure_collection(CTX, embedding_size=8)
     assert set(store.created) == ALL
 

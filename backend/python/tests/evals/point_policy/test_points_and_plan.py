@@ -166,4 +166,23 @@ async def test_the_embedding_cache_skips_texts_an_earlier_run_embedded(tmp_path)
     assert budget.embed_calls == calls + 1
     assert all((again[t] == v).all() for t, v in before.items())
     assert set(again) == {"alpha one", "beta two", "gamma three"}
-    assert all(b"alpha" not in f.read_bytes() for f in cache.iterdir())
+    assert all(b"alpha" not in f.read_bytes() for f in cache.rglob("*") if f.is_file())
+
+
+async def test_the_embedding_cache_is_not_shared_across_embedders(tmp_path) -> None:
+    """Another model's document vectors would be scored against this model's query vectors."""
+    from langchain_core.documents import Document
+
+    cache = tmp_path / "vectors"
+    docs = [Document(page_content=t) for t in ("alpha one", "beta two")]
+    budget = Budget(max_embed_calls=10)
+    small, large = HashEmbeddings(dim=8), HashEmbeddings(dim=16)
+    await eval_run._embed_unique(docs, CountingEmbeddings(small, budget), 1, cache, eval_run.embedding_identity(small))
+    calls = budget.embed_calls
+    other = await eval_run._embed_unique(docs, CountingEmbeddings(large, budget), 1, cache,
+                                         eval_run.embedding_identity(large))
+    assert budget.embed_calls > calls and all(v.shape == (16,) for v in other.values())
+    calls = budget.embed_calls
+    again = await eval_run._embed_unique(docs, CountingEmbeddings(HashEmbeddings(dim=8), budget), 1, cache,
+                                         eval_run.embedding_identity(HashEmbeddings(dim=8)))
+    assert budget.embed_calls == calls and all(v.shape == (8,) for v in again.values())

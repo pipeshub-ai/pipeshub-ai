@@ -95,6 +95,7 @@ def _service(version: tuple[int, int, int] | None) -> QdrantService:
     service = QdrantService.__new__(QdrantService)
     service._client_kwargs = None
     service._version = version
+    service._version_expires_at = float("inf")
     service._dense_quantization_cache = {}
     client = MagicMock()
     client.get_collection = AsyncMock(return_value=_info(SimpleNamespace(scalar=SimpleNamespace(

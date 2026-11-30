@@ -204,6 +204,11 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
     )
 
 
+# How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
+# in-place Qdrant upgrade is seen within minutes.
+_SERVER_VERSION_TTL_SECONDS = 300.0
+
+
 def _parse_version(text: object) -> Optional[tuple[int, int, int]]:
     parts = str(text or "").lstrip("v").split("-")[0].split(".")
     try:
@@ -471,6 +476,19 @@ def _dense_quantization_config(collection_config: object) -> tuple[object, bool]
     return getattr(collection_config, "quantization_config", None), False
 
 
+def _keeping_unset(config: CollectionConfig, current: Optional[CurrentQuantization]) -> CollectionConfig:
+    """``config`` with the encodings it leaves unset taken from the collection, for a change of the same kind: Qdrant
+    replaces a quantization config whole, so a field left out goes back to its default instead of staying as tuned."""
+    if current is None or current.kind != config.quantization:
+        return config
+    return replace(
+        config,
+        binary_encoding=config.binary_encoding or current.binary_encoding,
+        binary_query_encoding=config.binary_query_encoding or current.binary_query_encoding,
+        turbo_bits=config.turbo_bits or current.turbo_bits,
+    )
+
+
 def _quantization_patch(collection_config: object, config: CollectionConfig) -> Optional[StoragePatch]:
     """The one quantization change still needed, or None.
 
@@ -495,7 +513,7 @@ def _quantization_patch(collection_config: object, config: CollectionConfig) -> 
             placement = {"always_ram": bool(current.always_ram), "memory": _memory(current.memory)}
         else:
             placement = {"always_ram": config.quantization_always_ram, "memory": None}
-        quantization = _build_quantization_config(config, **placement)
+        quantization = _build_quantization_config(_keeping_unset(config, current), **placement)
         return patch("quantization", quantization if quantization is not None else Disabled.DISABLED)
     if current is None:
         return None
@@ -657,6 +675,7 @@ class QdrantService(IVectorDBService):
         # loop as-is when set.
         self._client_override: Optional[AsyncQdrantClient] = None
         self._version: Optional[tuple[int, int, int]] = None
+        self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
 
     @property
@@ -753,6 +772,8 @@ class QdrantService(IVectorDBService):
                 }
 
             self._client_kwargs = client_kwargs
+            # A new client may reach another server (or the same one upgraded): its release is read again.
+            self._version = None
             # Eagerly create the client for the current loop so connect()
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
@@ -1043,13 +1064,17 @@ class QdrantService(IVectorDBService):
         return pending_patch.field
 
     async def _server_version(self) -> Optional[tuple[int, int, int]]:
-        if getattr(self, "_version", None) is None:
+        """The server's release, read again after ``_SERVER_VERSION_TTL_SECONDS``: Qdrant is upgraded in place under a
+        running service (the stepped upgrade restarts only Qdrant), and a release read before it would keep refusing
+        what the new one supports. A failed read keeps the last known release rather than forgetting it."""
+        if getattr(self, "_version", None) is None or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
                 info = await self.client.info()  # type: ignore[union-attr]
             except Exception as e:
                 logger.debug("Qdrant version unavailable: %s", type(e).__name__)
-                return None
+                return getattr(self, "_version", None)
             self._version = _parse_version(getattr(info, "version", None))
+            self._version_expires_at = time.monotonic() + _SERVER_VERSION_TTL_SECONDS
         return self._version
 
     async def _require_server_for(self, config: CollectionConfig, collection_name: str) -> None:

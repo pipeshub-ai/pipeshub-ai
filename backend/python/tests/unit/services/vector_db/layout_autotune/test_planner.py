@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-from app.services.vector_db.layout_autotune.model import Decision, Rung
+from app.services.vector_db.layout_autotune.model import (
+    BALANCED_QUANTIZATION,
+    Decision,
+    LayoutSnapshot,
+    Rung,
+)
 from app.services.vector_db.layout_autotune.planner import (
     LADDER,
     plan_next_step,
     rung_done,
 )
 from app.services.vector_db.layout_autotune.settings import AutotuneSettings, Mode
+from app.services.vector_db.models import (
+    DenseQuantization,
+    MemoryTier,
+    QuantizationType,
+    TurboBits,
+)
 
 from .fakes import (
     BINARY_1BIT,
@@ -131,3 +144,41 @@ def test_product_quantization_is_never_compared_or_replaced() -> None:
 
     pq = cold_write_indexes(quantization=DenseQuantization(QuantizationType.PRODUCT))
     assert plan([pq], settings=AutotuneSettings(allow_lossy=True)).reason == "exhausted"
+
+
+# A step must shrink the working set: a cold structure is outside it already.
+
+
+def _cold(**fields: object) -> DenseQuantization:
+    return DenseQuantization(QuantizationType.TURBO, memory=MemoryTier.COLD, **fields)  # type: ignore[arg-type]
+
+
+def _with_graph(snap: LayoutSnapshot, memory: MemoryTier | None) -> LayoutSnapshot:
+    return replace(snap, hnsw_memory=memory)
+
+
+def test_a_cold_quantized_copy_is_not_pinned_by_a_lighter_rung() -> None:
+    """Cold TurboQuant 4-bit with a cold graph: 2-bit pinned would add the whole quantized copy to the working set."""
+    snap = _with_graph(cold_write_indexes(quantization=_cold(turbo_bits=TurboBits.BITS4)), MemoryTier.COLD)
+    decision = plan([snap], settings=AutotuneSettings(allow_lossy=True))
+    assert decision.reason == "exhausted"
+
+
+@pytest.mark.parametrize("bits", [TurboBits.BITS4, TurboBits.BITS2, TurboBits.BITS1])
+def test_a_cold_quantized_copy_of_any_depth_counts_as_done(bits: TurboBits) -> None:
+    for spec in LADDER[1:]:
+        assert rung_done(spec, cold_write_indexes(quantization=_cold(turbo_bits=bits)))
+
+
+def test_hot_int8_still_moves_to_hot_turbo_2bit() -> None:
+    decision = plan([cold_write_indexes(quantization=INT8)])
+    assert decision.rung is not None and decision.rung.rung == Rung.TURBO_2BIT
+    assert decision.rung.target_quantization == BALANCED_QUANTIZATION and decision.rung.hnsw_memory == MemoryTier.CACHED
+
+
+def test_a_lighter_copy_keeps_a_cold_graph_cold() -> None:
+    decision = plan([_with_graph(cold_write_indexes(quantization=INT8), MemoryTier.COLD)])
+    assert decision.rung is not None and decision.rung.rung == Rung.TURBO_2BIT
+    assert decision.rung.hnsw_memory == MemoryTier.COLD
+    assert decision.rung.target_quantization == BALANCED_QUANTIZATION
+    assert LADDER[1].hnsw_memory == MemoryTier.CACHED  # the ladder itself is unchanged

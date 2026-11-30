@@ -335,6 +335,29 @@ class TestQdrantReconcile:
         # the copy stays where it was: one rebuild, not two
         assert binary.memory == Memory.PINNED and binary.query_encoding == BinaryQuantizationQueryEncoding.SCALAR8BITS
 
+    def test_changing_only_the_stored_encoding_keeps_the_query_encoding(self) -> None:
+        """Qdrant replaces a binary config whole: an encoding the operator left unset keeps the collection's value."""
+        cfg = CollectionConfig(
+            quantization=QuantizationType.BINARY, quantization_configured=True, binary_encoding=BinaryEncoding.TWO_BITS,
+        )
+        (patch,) = q._pending_storage_patches(_staging(), cfg)
+        binary = patch.kwargs["quantization_config"].binary
+        assert binary.encoding == BinaryQuantizationEncoding.TWO_BITS
+        assert binary.query_encoding == BinaryQuantizationQueryEncoding.SCALAR8BITS
+
+    def test_an_encoding_the_operator_sets_still_wins(self) -> None:
+        cfg = CollectionConfig(
+            quantization=QuantizationType.BINARY, quantization_configured=True, binary_encoding=BinaryEncoding.TWO_BITS,
+            binary_query_encoding=BinaryQueryEncoding.BINARY,
+        )
+        (patch,) = q._pending_storage_patches(_staging(), cfg)
+        assert patch.kwargs["quantization_config"].binary.query_encoding == BinaryQuantizationQueryEncoding.BINARY
+
+    def test_a_change_of_kind_takes_nothing_from_the_old_copy(self) -> None:
+        cfg = CollectionConfig(quantization=QuantizationType.TURBO, quantization_configured=True)
+        (patch,) = q._pending_storage_patches(_staging(), cfg)
+        assert patch.kwargs["quantization_config"].turbo.bits is None
+
     def test_an_unchosen_type_is_not_compared(self) -> None:
         cfg = CollectionConfig(quantization=QuantizationType.BINARY)
         assert q._pending_storage_patches(_info(_int8()), cfg) == []

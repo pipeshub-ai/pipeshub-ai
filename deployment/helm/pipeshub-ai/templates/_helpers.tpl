@@ -1896,6 +1896,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
                   "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
                   "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
                   "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
                   "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency

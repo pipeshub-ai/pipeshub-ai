@@ -5,6 +5,7 @@ Design: docs/deployment/vector-storage-autotune.md.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
@@ -59,7 +60,21 @@ def rung_done(spec: RungSpec, snapshot: LayoutSnapshot) -> bool:
         # Its size depends on a compression ratio this model does not carry (x32 is lighter than 2-bit), so
         # it is never compared and never replaced.
         return True
-    return current.bits_per_dimension <= target.bits_per_dimension
+    return _resident_bits(current) <= _resident_bits(target)
+
+
+def _resident_bits(quantization: DenseQuantization) -> float:
+    """Bits per dimension the quantized copy keeps in memory. A cold copy is read from disk by choice and is not in
+    the working set at all, so a pinned copy of any depth would be heavier, not lighter."""
+    return 0.0 if quantization.memory == MemoryTier.COLD else quantization.bits_per_dimension
+
+
+def _keeping_cold(spec: RungSpec, snapshot: LayoutSnapshot) -> RungSpec:
+    """``spec`` as applied to ``snapshot``: a graph the operator or an earlier step put cold stays cold, because moving
+    it into memory would add to the working set this rung is meant to shrink."""
+    if spec.hnsw_memory is not None and snapshot.hnsw_memory == MemoryTier.COLD:
+        return replace(spec, hnsw_memory=MemoryTier.COLD)
+    return spec
 
 
 def plan_next_step(
@@ -99,5 +114,6 @@ def plan_next_step(
                     return Decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))
                 if seconds_since_last_rebuild is not None and seconds_since_last_rebuild < settings.min_interval_s:
                     return Decision("waiting_interval", collection=snapshot.collection, skipped=tuple(skipped))
-            return Decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
+            return Decision("apply", rung=_keeping_cold(spec, snapshot), collection=snapshot.collection,
+                            skipped=tuple(skipped))
     return Decision("exhausted", skipped=tuple(skipped))

@@ -232,11 +232,27 @@ def _save_cache(path: Path | None, vectors: dict[str, np.ndarray]) -> None:
     (path / "keys.tmp.npy").replace(path / "keys.npy")
 
 
+def embedding_identity(embeddings: Embeddings | None) -> str:
+    """What makes two embedders' vectors comparable: the client, its model, the dimensions it asks for and where it
+    sends them. A cache is reused only under the same identity."""
+    if embeddings is None:
+        return ""
+    parts = [f"{type(embeddings).__module__}.{type(embeddings).__qualname__}"]
+    for attr in ("model", "model_name", "dimensions", "dim", "openai_api_base", "base_url"):
+        value = getattr(embeddings, attr, None)
+        if value is not None:
+            parts.append(f"{attr}={value}")
+    return "|".join(parts)
+
+
 async def _embed_unique(unique_docs: list[Document], embeddings: Embeddings, concurrency: int,
-                        cache_path: Path | None = None) -> dict[str, np.ndarray]:
+                        cache_path: Path | None = None, identity: str = "") -> dict[str, np.ndarray]:
     """Each unique text's vector. With ``cache_path``, vectors of texts embedded by an earlier run (keyed by
-    the text's hash, so the file holds no text) are reused, and the cache is written back."""
+    the text's hash, so the file holds no text) are reused, and the cache is written back. Each embedder
+    ``identity`` has its own part of the cache: another model's vectors are never mixed with this one's queries."""
     gate = asyncio.Semaphore(concurrency)
+    if cache_path is not None:
+        cache_path = cache_path / f"embedder-{_text_key(identity)[:16]}"
     cache = _load_cache(cache_path)
     # float16 arrays, not lists of Python floats (20x the memory): A's points of a few hundred records run
     # past 100k, and must fit a 2 GB scratch container. The rounding moves a cosine by about 1e-6, far
@@ -382,7 +398,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     from app.services.vector_db.sparse_embeddings import SparseEmbedder
 
     sparse_embedder = SparseEmbedder()
-    vectors = await _embed_unique(unique_docs, embeddings, args.concurrency, args.embedding_cache)
+    vectors = await _embed_unique(unique_docs, embeddings, args.concurrency, args.embedding_cache,
+                                  embedding_identity(inner))
     dim = int(next(iter(vectors.values())).shape[0])
     sparse_texts = list(dict.fromkeys(sparse_text(d) for per in docs.values() for ds in per.values() for d in ds))
     sparse_vectors = dict(zip(sparse_texts, await sparse_embedder.embed_documents(sparse_texts), strict=True))

@@ -1222,6 +1222,9 @@ vectorDb:
     mode: ""               # VECTOR_STORAGE_AUTOTUNE: auto (code default), plan, off
     allowLossy: ""         # VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY
     minIntervalSeconds: "" # VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S
+  # VECTOR_STORAGE_RECONCILE_ENABLED: "true" moves existing collections toward the layout above, one rebuild of
+  # every segment per change; off by default (docs/deployment/upgrading-vector-storage.md, "Going back").
+  reconcileEnabled: ""
   memoryCheckIntervalSeconds: ""  # VECTOR_DB_MEMORY_CHECK_INTERVAL_S
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY

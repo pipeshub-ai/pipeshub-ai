@@ -50,6 +50,7 @@ VALUES = {
     "VECTOR_STORAGE_AUTOTUNE": "vectorDb.autotune.mode",
     "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY": "vectorDb.autotune.allowLossy",
     "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S": "vectorDb.autotune.minIntervalSeconds",
+    "VECTOR_STORAGE_RECONCILE_ENABLED": "vectorDb.reconcileEnabled",
     "VECTOR_DB_MEMORY_CHECK_INTERVAL_S": "vectorDb.memoryCheckIntervalSeconds",
     "VECTOR_INDEXING_CONCURRENCY": "vectorDb.indexingConcurrency",
     "VECTOR_SEARCH_CONCURRENCY": "vectorDb.searchConcurrency",
