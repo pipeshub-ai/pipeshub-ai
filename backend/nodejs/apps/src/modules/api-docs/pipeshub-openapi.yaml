@@ -1997,12 +1997,13 @@ components:
               kind: { type: string, description: 'The engine kind (opencode, codex, claude_code, or an ACP agent acp-<agent>). An ACP engine is listed where its profile is installed, or is there but not signed for this deployment (listed unavailable, reasonCode engine_profile_untrusted)' }
               name: { type: string, description: 'How the list names an engine the product has no name of its own for: an ACP agent''s, from its release entry. Absent for the native engines' }
               available: { type: boolean }
+              version: { type: string, description: "Present only when the engine is not installed (ENGINE_UNAVAILABLE, no image on this server): the release version its image must be built at (Claude Code is built from the admin's own claude binary at that version)" }
               reason:
                 type: object
                 description: Why the engine cannot be used now; absent when it can
                 required: [code]
                 properties:
-                  code: { type: string, description: "A catalogue code without its prefix, e.g. OFFERING_NOT_PERMITTED, ENGINE_UNAVAILABLE, ENGINE_ISOLATION_UNAVAILABLE (no gVisor runtime on this server), ROUTE_NOT_CONFIGURED, or ENGINE_GROUP_REQUIRED (the org lets only some groups use this engine and the caller is in none of them, G-41)" }
+                  code: { type: string, description: "A catalogue code without its prefix, e.g. OFFERING_NOT_PERMITTED, ENGINE_UNAVAILABLE, ENGINE_SANDBOX_MISSING (the sandbox broker reports no engine sandbox on this deployment), ENGINE_RUNS_OFF (no live worker runs coding engines: HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started), ENGINE_ISOLATION_UNAVAILABLE (no gVisor runtime on this server), ROUTE_NOT_CONFIGURED, or ENGINE_GROUP_REQUIRED (the org lets only some groups use this engine and the caller is in none of them, G-41)" }
                   reasonCode: { type: string, description: "A finer machine reason under the code, when there is one: engine_profile_untrusted under ENGINE_UNAVAILABLE when the engine's image is there but its profile is signed by no key this deployment trusts (ADR-SEC-01 D7)" }
         orgDefault: { type: string, nullable: true, description: "The org's default engine; null: none" }
         withoutGvisor: { type: boolean, description: "True while this install runs coding engines without gVisor through the dev/test override (PIPESHUB_ENGINES_WITHOUT_GVISOR); absent on a production install" }
@@ -86445,7 +86446,7 @@ paths:
                 properties:
                   engine: { type: string, nullable: true }
         '400': { description: "Invalid engine" }
-        '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code)" }
+        '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_SANDBOX_MISSING, AGENT_HARNESS_ENGINE_RUNS_OFF, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code)" }
         '401': { description: Missing or invalid user token }
         '403': { description: "OAuth token lacks conversation:chat; or AGENT_HARNESS_ENGINE_GROUP_REQUIRED: the org lets only some groups use this engine and the caller is in none of them (G-41)" }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -87811,7 +87812,7 @@ paths:
                 properties:
                   engine: { type: string, nullable: true }
         '400': { description: "Invalid engine" }
-        '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code), or the agent's profile does not list it (AGENT_HARNESS_ENGINE_UNAVAILABLE)" }
+        '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_SANDBOX_MISSING, AGENT_HARNESS_ENGINE_RUNS_OFF, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code), or the agent's profile does not list it (AGENT_HARNESS_ENGINE_UNAVAILABLE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: "OAuth token lacks agent:execute, or the caller may not run this agent" }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -89140,7 +89141,7 @@ paths:
         '400': { description: "`AGENT_HARNESS_ENGINE_PROFILE_WIDENING`: the org does not allow this engine; or the caller is not an org admin, or the body does not validate" }
         '401': { description: Not authenticated }
         '403': { description: "A vendor rule refuses the engine for the org's models (for example `AGENT_HARNESS_OFFERING_NOT_PERMITTED`), or the token lacks config:write" }
-        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
+        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
         '503': { description: 'Coding engines are not configured here, or a setting cannot be read' }
   /control-plane/internal/capabilities/sync:
     post:
@@ -89655,7 +89656,7 @@ paths:
         '400': { description: "`AGENT_HARNESS_ENGINE_PROFILE_WIDENING`: the org does not allow this engine (or the body does not validate)" }
         '401': { description: Not authenticated }
         '403': { description: "A vendor rule refuses the engine for the org's models (for example `AGENT_HARNESS_OFFERING_NOT_PERMITTED`), the token lacks user:write, or a connected app made the request (`AGENT_HARNESS_MODEL_ACCOUNT_FORBIDDEN`)" }
-        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
+        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
         '503': { description: 'Coding engines are not configured here, or a setting cannot be read' }
   /agent-harness/memories:
     get:

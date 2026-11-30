@@ -35,6 +35,7 @@ import { JobState, releaseHeld } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carriersFor, releaseCarried, restoreCarried } from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
+import { MARKER_COLLECTION, clearMarkers } from './follow';
 import type { Carrier } from './carry/types';
 import { refusedIds } from './refusals';
 
@@ -442,6 +443,29 @@ export async function handOver(
   return { kind: 'done', note: await restoreAppWrites(rt) };
 }
 
+/**
+ * Ends a job after a hand-over: done, and the follower's markers go with it, and only then (the sentence says what is left if they
+ * cannot). The only place that removes them after a hand-over. A finish whose answer is lost is read back: ended, the markers still go;
+ * still running, it throws (a rollback run again ends it); unreadable, it throws saying the markers may need dropping by hand.
+ */
+async function endJob(rt: MigrationRuntime, js: JobState): Promise<string> {
+  try {
+    await js.finish('done');
+  } catch (e) {
+    const now = await JobState.latest(rt).then(
+      (j) => (j?.id === js.id ? j.status : undefined),
+      () => null,
+    );
+    if (now === null)
+      throw new Error(
+        `${errText(e)}; whether it ended could not be read back: if \`status\` shows it done, drop the ${MARKER_COLLECTION} collection by hand`,
+        { cause: e },
+      );
+    if (now !== 'done') throw e;
+  }
+  return clearMarkers(rt);
+}
+
 const RETRY_RELEASE =
   'run `rollback` again: it does only what is left of the release';
 
@@ -469,7 +493,7 @@ export async function releaseAfterHandOver(
   const carriers = carriersFor().filter((c) => c.released !== undefined);
   if (carriers.length === 0) return { note: '', open: false };
   const names = carriers.map((c) => c.name);
-  // the online rollback ends its own job (and writes its phase with the record); the offline one ends a job only if it started it here
+  // the online rollback ends its own job (and writes its phase with the record); without one, the job this release holds ends with it
   let js = o.js;
   let end = Boolean(o.js);
   let unrecorded: string | undefined;
@@ -496,15 +520,20 @@ export async function releaseAfterHandOver(
         beforeSave,
       });
       js = a.js;
-      end = a.created;
-      if (!end) {
-        // a running job this rollback did not start (the move's): named, not ended
+      // after a hand-over a running job is the move's: it ends with the release, as rolled back (a rollback run again ends it too)
+      end = true;
+      if (!a.created) {
+        const before = {
+          release: js.progress.release,
+          phase: js.progress.phase,
+        };
         try {
           js.progress.release = { pending: names, end };
+          js.progress.phase = 'rolled_back';
           beforeSave();
           await js.checkpoint();
         } catch (e) {
-          js.progress.release = undefined;
+          Object.assign(js.progress, before);
           throw e;
         }
       }
@@ -531,6 +560,8 @@ export async function releaseAfterHandOver(
         };
   if (!js) return unheld();
   js.progress.release = { pending: failed.map((f) => f.name), end };
+  // a first save that failed put the old phase back: this one is what a rollback run again finishes the job with
+  js.progress.phase = o.phase ?? 'rolled_back';
   try {
     await js.checkpoint();
   } catch (e) {
@@ -554,8 +585,7 @@ export async function releaseAfterHandOver(
     };
   if (!end || o.js) return { note: '', open: false }; // the online rollback ends its job itself
   try {
-    await js.finish('done');
-    return { note: '', open: false };
+    return { note: await endJob(rt, js), open: false };
   } catch (e) {
     return {
       note: ` Every carrier let go, but job ${String(js.id)} could not be ended (${errText(e)}): ${RETRY_RELEASE}.`,
@@ -601,11 +631,12 @@ export async function resumeRelease(
   const done = rel.pending.length
     ? `the carriers the rollback left (${rel.pending.join(', ')}) let go of what the move held in PostgreSQL`
     : 'every carrier had let go';
+  let markers = '';
   if (rel.end)
     try {
       if (hookOn(failAt, 'release-finish'))
         throw new Error('injected: the job could not be ended');
-      await js.finish('done');
+      markers = await endJob(rt, js);
     } catch (e) {
       return {
         ok: false,
@@ -614,8 +645,115 @@ export async function resumeRelease(
     }
   return {
     ok: true,
-    message: `MongoDB is the store; ${done}${rel.end ? ' and the job ended' : ''}. Nothing else was run again.`,
+    message: `MongoDB is the store; ${done}${rel.end ? ' and the job ended' : ''}. Nothing else was run again.${markers}`,
   };
+}
+
+/**
+ * A rollback that handed the store back but could not finish its job. `saved`: its checkpoint landed, so a release list it
+ * carried is in the job row. `unsaved` (from `releaseAfterHandOver`): the list was only in memory; when the checkpoint did not land
+ * either, nothing holds it for a rollback run again: the job, still running, must be ended, and the rollback is not done while a
+ * carrier still holds (`left`, the sentence names `reset --yes`); when every carrier let go only the job record is unfinished.
+ */
+export function unfinishedJob(o: {
+  why: string;
+  open: boolean;
+  unsaved?: { note: string; left?: true };
+  saved: boolean;
+  after: string;
+  released: string;
+}): { ok: boolean; message: string } {
+  const lost = o.unsaved !== undefined && !o.saved;
+  // A recorded open release: the rollback run again ends the job and removes the markers, so nothing is to be done by hand.
+  const resumes = o.open && !lost;
+  // the release's own note names the retry only while a carrier is pending; every carrier gone leaves it empty
+  const retry =
+    resumes && !o.released.includes(RETRY_RELEASE)
+      ? ` To end it, ${RETRY_RELEASE}.`
+      : '';
+  return {
+    ok: !(lost && o.unsaved?.left === true),
+    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${resumes ? "its release is recorded, and the rollback run again that finishes it ends the job and removes the follower's markers; roll" : `${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll`} the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}${retry}`,
+  };
+}
+
+/**
+ * After a hand-over the move is over, for either rollback: the carriers let go (before the job ends, while its login still works), then
+ * the job ends as `rolled_back` (done once they let go; one that does not keeps it open for a rollback run again) and the follower's
+ * markers go. Until it ends the import login's surface exemption stays open and `status` reports a move in progress. `unfinished`:
+ * the job record could not be finished (what is left, by `unfinishedJob`); `note`: what the release and the markers left.
+ */
+export async function endMove(
+  rt: MigrationRuntime,
+  js: JobState,
+  o: { failAt?: string; after: string },
+): Promise<{ note: string; unfinished?: { ok: boolean; message: string } }> {
+  const {
+    note: released,
+    open,
+    unsaved,
+  } = await releaseAfterHandOver(rt, {
+    js,
+    failAt: o.failAt,
+    phase: 'rolled_back',
+  });
+  let saved = false;
+  let markers = '';
+  try {
+    if (hookOn(o.failAt, 'finalize-checkpoint'))
+      throw new Error('injected failure after the store row');
+    js.progress.phase = 'rolled_back';
+    await js.checkpoint();
+    saved = true;
+    // the markers go with the job: one left open for its carriers keeps them until a rollback run again ends it
+    if (!open) markers = await endJob(rt, js);
+  } catch (e) {
+    return {
+      note: released,
+      unfinished: unfinishedJob({
+        why: errText(e),
+        // every carrier let go and the release saved its emptied list: a rollback run again ends the job too (resumeRelease)
+        open: open || releaseHeld(js.progress) !== '',
+        unsaved,
+        saved,
+        after: o.after,
+        released,
+      }),
+    };
+  }
+  return { note: released + markers };
+}
+
+/**
+ * The offline rollback's end: a job still running (an online move's, at `cutover_done`) ends through `endMove`. Without one, or when
+ * it cannot be read, only the carriers let go (`releaseAfterHandOver` starts or attaches its own job for them).
+ */
+async function releaseAndEndMove(
+  rt: MigrationRuntime,
+  failAt: string | undefined,
+  after: string,
+): Promise<{
+  note: string;
+  left?: true;
+  unfinished?: { ok: boolean; message: string };
+}> {
+  let js: JobState | undefined;
+  try {
+    if (hookOn(failAt, 'move-job-read'))
+      throw new Error('injected: the job could not be read');
+    if (await JobState.current(rt))
+      js = await JobState.attach(rt, { releasing: true });
+  } catch (e) {
+    const r = await releaseAfterHandOver(rt, { failAt });
+    // a job it holds open for its carriers is ended by a rollback run again: ended by hand, that list would be lost
+    if (r.open) return r;
+    return {
+      ...r,
+      note: `${r.note} The move's job could not be read (${errText(e)}): if \`status\` shows it running, end it and remove the follower's markers by hand.`,
+    };
+  }
+  if (!js) return releaseAfterHandOver(rt, { failAt });
+  return endMove(rt, js, { failAt, after });
 }
 
 export async function rollback(
@@ -682,9 +820,10 @@ async function rollbackLocked(
         throw new Error(`${h.why}.${note}`);
       }
       const cur = await JobState.latest(rt);
-      const { note: released, left } = await releaseAfterHandOver(rt, {
-        failAt: o.failAt,
-      });
+      const end = await releaseAndEndMove(rt, o.failAt, h.note);
+      if (end.unfinished)
+        return { ...end.unfinished, mode: 'no_pg_writes', verify: v };
+      const { note: released, left } = end;
       return {
         ok: !left,
         mode: 'no_pg_writes',
@@ -726,9 +865,10 @@ async function rollbackLocked(
       const note = await release();
       throw new Error(`${h.why}.${note}`);
     }
-    const { note: released, left } = await releaseAfterHandOver(rt, {
-      failAt: o.failAt,
-    });
+    const end = await releaseAndEndMove(rt, o.failAt, h.note);
+    if (end.unfinished)
+      return { ...end.unfinished, mode: 'reverse', verify: after, ...r };
+    const { note: released, left } = end;
     return {
       ok: !left,
       mode: 'reverse',

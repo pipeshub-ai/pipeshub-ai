@@ -648,3 +648,21 @@ def test_a_head_read_that_failed_does_not_make_an_admitted_file_generated():
     for rel in ("dist/tool.js", "build/config/gen.py", "src/app.py"):
         assert code_rule.decide(rel, lambda: None)[0] is True, rel  # the file is kept; the read fails visibly later
     assert code_rule.decide("gen/x.py", lambda: None)[0] is False  # a look-alike name that cannot be read stays out
+
+
+async def test_a_file_whose_head_cannot_be_read_keeps_its_stored_state_and_is_classified_again_at_the_next_sync(env):
+    # The file is read whole by the sync (its hash) but not at its head, once: a transient open error. It is not "generated", and it is not
+    # recorded as done either: the record it had stays, and the next sync decides it with a head that reads.
+    push(env.repo, **{"dist/app.js": "var a = 1;\n", "keep.py": "k = 1\n"})
+    await env.c.run_sync()
+    assert {"dist/app.js", "keep.py"} <= set(env.graph.records)
+    push(env.repo, **{"dist/app.js": "var a = 2;\n"})
+    real_head, fail = env.c._head, [True]
+    env.c._head = lambda entry: None if fail[0] and entry.rel == "dist/app.js" else real_head(entry)
+    env.graph.new_calls.clear()
+    await env.c.run_sync()
+    assert "dist/app.js" in env.graph.records, "the record it had is not deleted by a read that failed"
+    assert env.graph.new_calls == [], "nothing was written on a classification that could not be made"
+    fail[0] = False
+    await env.c.run_sync()
+    assert env.graph.new_calls == [["dist/app.js"]], "the next sync classifies it again, though the file did not change"
