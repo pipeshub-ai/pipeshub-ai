@@ -136,25 +136,27 @@ class LocalRepoConnector(FolderConnector):
             return super()._list_entries(sync_filters)
         repo, g = self._repo(), lease["g"]
 
-        def read_gitignore(folder: str) -> str | None:
-            row = repo.snapshot_row(g, f"{folder}/.gitignore" if folder else ".gitignore")
-            if row is None:
-                return None
-            fd = repo.open_object(row[0], row[1])
-            with os.fdopen(fd, "rb") as f:
-                data = f.read()
-            if hashlib.sha256(data).hexdigest() != row[0]:
-                # These bytes would become the ignore rules before any check of them: not the row's bytes, so never applied. The object is taken away
-                # (the repair pass makes it again from the verified tree file) and the listing fails, so nothing is indexed or retired from a wrong view.
-                repo.report_damaged_object(row[0])
-                raise scan.WalkFailed("the stored bytes of a .gitignore are not what their row says; nothing was deleted, and the next sync reads the repository again")
-            return data.decode("utf-8", "replace")
-
         self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
         rows = repo.snapshot_entries(g)
-        out = [e for e in snapshot_walk.entries(rows, read_gitignore, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+        out = [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
                if _ext_allowed(e.rel, sync_filters)]
         return out
+
+    @staticmethod
+    def _read_ignore_file(repo: store.Repo, g: int, folder: str) -> str | None:
+        """The ``.gitignore`` of ``folder`` as generation ``g`` has it, read from its object and checked against the row's sha-256 before it becomes
+        ignore rules. Bytes that are not the row's are never applied: the object is taken away (the repair pass makes it again from the verified tree
+        file) and the listing fails, so nothing is indexed or retired from a wrong view."""
+        row = repo.snapshot_row(g, f"{folder}/.gitignore" if folder else ".gitignore")
+        if row is None:
+            return None
+        fd = repo.open_object(row[0], row[1])
+        with os.fdopen(fd, "rb") as f:
+            data = f.read()
+        if hashlib.sha256(data).hexdigest() != row[0]:
+            repo.report_damaged_object(row[0])
+            raise scan.WalkFailed("the stored bytes of a .gitignore are not what their row says; nothing was deleted, and the next sync reads the repository again")
+        return data.decode("utf-8", "replace")
 
     def _force_reindex(self, rel: str) -> bool:
         return rel in getattr(self, "_resend", {})
