@@ -833,9 +833,9 @@ services:
         qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
-          sst="$$(find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+          sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
           [ -z "$$sst" ] || { echo data; return 0; }
-          logs="$$(find "$$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+          logs="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
             for manifest do find "$${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
           if [ -z "$$logs" ]; then echo none; else echo data; fi
         }
@@ -853,7 +853,11 @@ services:
         }
         drain_in_background() {
           command -v flock >/dev/null 2>&1 || return 1
-          ( flock -n 7 || exit 0; drain_now "$$1" ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
+          (
+            flock -n 7 || exit 0
+            if command -v timeout >/dev/null 2>&1; then scan_timeout="$${PIPESHUB_QDRANT_DRAIN_SCAN_SECS:-1800}"; fi
+            drain_now "$$1"
+          ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
         }
         record_opened() {
           release="$${1:-$$(qdrant_release)}"

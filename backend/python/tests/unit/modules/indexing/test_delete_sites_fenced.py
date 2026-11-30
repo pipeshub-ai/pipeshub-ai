@@ -47,8 +47,10 @@ def _function_calls(function_name: str, called: str) -> bool:
 
 
 APP = Path(vs_mod.__file__).resolve().parents[2]
+# ``traffic.py`` is part of the provider layer: it wraps each provider method in place (a governed lane per call) and names the
+# lifecycle ones to classify them, so it forwards a delete that a listed site made and never decides one.
 VECTOR_PROVIDERS = ("services/vector_db/qdrant", "services/vector_db/opensearch", "services/vector_db/redis", "services/vector_db/pgvector",
-                    "services/vector_db/interface")
+                    "services/vector_db/interface", "services/vector_db/traffic.py")
 
 # Every ``delete_points`` call in the application, by (file, function), and what makes it safe. A new call site fails the test until it
 # is listed here with its reason (and, for a write of a record's points, until it is fenced).
