@@ -333,7 +333,17 @@ def instrument_org_methods(cls: type) -> None:
             @functools.wraps(fn)
             async def wrapper(*args: object, **kwargs: object) -> object:
                 explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
-                if unscoped and not explicit and (ctx := _ctx.get()) is not None and ctx.kind == "system":
+                if unscoped and not explicit:
+                    # An unscoped read is the system scope's alone: from a scope bound to an org (whose None would read the ambient org on
+                    # most methods, and every org's rows on this one) or from none, it is refused.
+                    ctx = _ctx.get()
+                    if explicit is None and ctx is not None and ctx.kind == "system":
+                        return await fn(*args, **kwargs)
+                    VIOLATIONS.inc("unscoped", site)
+                    if enforcing():
+                        raise MissingOrgContext(f"{site}: an unscoped read is allowed inside system(...) only")
+                    if log_once(f"org_context:unscoped:{site}"):
+                        _logger.warning("org_context_unscoped site=%s caller=%s", site, _caller(2))
                     return await fn(*args, **kwargs)
                 if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
                     ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
