@@ -252,7 +252,7 @@ def test_no_statement_of_the_versioned_rows_scans_a_table(base):
         "a folder's .gitignore": ("SELECT sha FROM files WHERE path = ? AND state = 0 UNION ALL SELECT sha FROM history WHERE path = ? AND born <= 1", ("a/.gitignore", "a/.gitignore")),
         "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 UNION ALL SELECT path FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 ORDER BY path LIMIT 10", (1, "")),
     }
-    with repo._db().read() as conn:
+    with repo._db().tx() as conn:  # ANALYZE writes its statistics: not on a read connection
         conn.execute("ANALYZE")
         for name, (sql, args) in statements.items():
             plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args))
