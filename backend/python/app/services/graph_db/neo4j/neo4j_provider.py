@@ -9025,14 +9025,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return total
 
     async def _asking_user(self, user_id: str, org_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
-        """The user node a virtual-record-id read is for. Extension point: a subclass that keeps one user node
-        per org resolves it in ``org_id``."""
-        return await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+        """The user node a virtual-record-id read is for, in ``org_id``: a person in two orgs has one user node in
+        each. Extension point: a subclass may resolve it otherwise."""
+        return await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
 
     def _user_anchor(self, var: str) -> str:
-        """The match a virtual-record-id query anchors on the asking user (``$userId``; ``$orgId`` is bound
-        too). Extension point: a subclass that keeps one user node per org narrows it to the org."""
-        return f"MATCH ({var}:User {{userId: $userId}})"
+        """The match a virtual-record-id query anchors on the asking user (``$userId``) in the request org
+        (``$orgId``): a person in two orgs has one user node in each. Extension point: a subclass may narrow it further."""
+        return f"MATCH ({var}:User {{userId: $userId, orgId: $orgId}})"
 
     async def _get_virtual_ids_for_connector(
         self,
@@ -9666,7 +9666,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         instead of two that can drift apart.
         """
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             if not user_key:
                 return []
@@ -9810,7 +9810,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return AccessibleContainers(fallback_reason="no_user_or_client")
         try:
             # A failed lookup raises into query_failed below, which the turn memo does not keep.
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             if not user_key:
                 return AccessibleContainers(fallback_reason="user_not_found")
@@ -11909,7 +11909,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         "code": 404,
                         "reason": f"Knowledge base context not found for record {record_id}",
                     }
-                user = await self.get_user_by_user_id(user_id, org_id=org_id)
+                user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
                 if not user:
                     return {
                         "success": False,
@@ -11960,7 +11960,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if soft_delete:
                 deleted_by = None
                 if DeleteSource(delete_source) is DeleteSource.USER:
-                    deleter = await self.get_user_by_user_id(user_id, org_id=org_id) or {}
+                    deleter = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) or {}
                     deleted_by = deleter.get("id") or deleter.get("_key")
                 # What the hard delete removes: the record and its direct attachments, as on
                 # ArangoDB. One statement marks them all with one batch, so a restore of the
@@ -13951,15 +13951,16 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
 
-            # Get user by userId field
+            # The user node of this org: a person in two orgs has one node in each.
             user_query = """
             MATCH (u:User {userId: $user_id})
+            WHERE u.orgId = $org_id
             RETURN u
             LIMIT 1
             """
             user_results = await self.client.execute_query(
                 user_query,
-                parameters={"user_id": user_id},
+                parameters={"user_id": user_id, "org_id": org_id},
                 txn_id=transaction
             )
 
@@ -14506,7 +14507,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.debug(f"📋 Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -14711,7 +14712,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 }
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -16970,7 +16971,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict:
         """Validate user permissions for folder creation"""
         try:
-            user = await self.get_user_by_user_id(user_id=user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id=user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
 
@@ -17037,7 +17038,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict:
         """Unified validation for all upload scenarios"""
         try:
-            user = await self.get_user_by_user_id(user_id=user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id=user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
 

@@ -26,8 +26,8 @@ from app.utils.cache_helpers import get_cached_user_info
 from app.utils.chat_helpers import accessible_node_ids
 from app.utils.pattern_match import _viewer_email_for
 
-from .fixture_graph import _node, app, bt, perm
-from .loaders import load_into_arango, load_into_neo4j
+from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
+from .loaders import arango_shape, load_into_arango, load_into_neo4j
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -43,7 +43,8 @@ def provider(request: pytest.FixtureRequest) -> object:
 async def _world(provider, neo4j_settings, arango_settings) -> dict:
     run = uuid.uuid4().hex[:8]
     w = {"graph": provider, "org": f"org-here-{run}", "other": f"org-there-{run}", "person": f"p-{run}",
-         "here": f"here-{run}", "there": f"there-{run}", "kb": f"kb-{run}", "sharer": f"s-{run}"}
+         "here": f"here-{run}", "there": f"there-{run}", "kb": f"kb-{run}", "sharer": f"s-{run}",
+         "app": f"app-{run}", "group": f"g-{run}", "record": f"r-{run}"}
     nodes = [
         # Stored first: a lookup by userId alone returns this node.
         _node("User", w["there"], orgId=w["other"], userId=w["person"], email=f"there-{run}@example.com", fullName="There",
@@ -54,14 +55,23 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
               isActive=True),
         _node("Organization", w["org"], with_org=False, name="Here", accountType="enterprise", isActive=True),
         _node("Organization", w["other"], with_org=False, name="There", accountType="enterprise", isActive=True),
-        app(w["kb"], f"KB {run}", connector="KB", app_group="Collections", orgId=w["org"]),
+        app(w["kb"], f"KB {run}", connector="KB", app_group="Collections", orgId=w["org"], vectorMembershipBackfilled=True),
+        # A connector this org's node passes the gate of, with an indexed record open to whoever does.
+        app(w["app"], f"Jira {run}", connector="JIRA", app_group="Atlassian", orgId=w["org"], permissionModel="APP_LEVEL",
+            vectorMembershipBackfilled=True),
+        rg(w["group"], w["group"], group_type="PROJECT", connector="JIRA", connectorId=w["app"], orgId=w["org"]),
+        rec(w["record"], w["record"], record_type="TICKET", connector_id=w["app"], orgId=w["org"],
+            virtualRecordId=f"v-{run}", indexingStatus="COMPLETED"),
     ]
     edges = [
         bt(w["here"], w["org"], entity_type="ORGANIZATION"), bt(w["there"], w["other"], entity_type="ORGANIZATION"),
         perm(w["here"], w["kb"], role="OWNER"),
+        user_app(w["here"], w["app"]),
+        nr(w["app"], w["group"]), bt(w["group"], w["app"]), ip(w["group"], w["app"]),
+        nr(w["group"], w["record"]), bt(w["record"], w["group"]), ip(w["record"], w["group"]),
     ]
     if provider.__class__.__name__.startswith("Arango"):
-        await load_into_arango(arango_settings, nodes, edges)
+        await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
     return w
@@ -84,6 +94,9 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
     user_info, _ = await get_cached_user_info(graph, person, org)
     folder = await graph._validate_folder_creation(w["kb"], person, org_id=org)
     upload = await graph._validate_upload_context(w["kb"], person, org)
+    vrid = w["record"].replace("r-", "v-", 1)
+    containers = await _answer(graph.get_accessible_containers(person, org))
+    record_check = await _answer(graph.check_record_access_with_details(person, org, w["record"]))
     sharer = Actor(org_id=org, user_id=w["sharer"])
     return {
         # search and chat scopes, chat attachments
@@ -105,6 +118,15 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "folder creation": ((folder.get("valid"), folder.get("user_key")), (True, here)),
         # uploading into it
         "upload": ((upload.get("valid"), upload.get("user_key")), (True, here)),
+        # search: the record ids, the containers it filters by, the filters on hits, and the single-record check
+        "search record ids": (set(await _answer(graph.get_accessible_virtual_record_ids(person, org, raise_on_error=True))),
+                              {vrid}),
+        "search containers": ((w["app"] in getattr(containers, "app_ids", ()), getattr(containers, "fallback_reason", None)),
+                              (True, None)),
+        "filter record ids": (await _answer(graph.filter_accessible_record_ids([w["record"]], person, org)), {w["record"]}),
+        "filter virtual record ids": (set(await _answer(graph.filter_accessible_virtual_record_ids([vrid], person, org))),
+                                      {vrid}),
+        "record check": (isinstance(record_check, dict), True),
     }
 
 
