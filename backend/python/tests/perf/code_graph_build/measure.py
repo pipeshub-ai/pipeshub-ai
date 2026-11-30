@@ -92,6 +92,19 @@ async def main() -> None:
     if os.environ.get("CODE_GRAPH_TRACEMALLOC"):
         import tracemalloc
         tracemalloc.start(1)
+    import gc
+    gc_time = [0.0, 0.0]            # seconds in collections, and in full ones
+
+    def timed_gc(phase: str, info: dict) -> None:
+        if phase == "start":
+            gc_time.append(time.perf_counter())
+        elif len(gc_time) > 2:
+            took = time.perf_counter() - gc_time.pop()
+            gc_time[0] += took
+            if info.get("generation") == 2:
+                gc_time[1] += took
+
+    gc.callbacks.append(timed_gc)
     prov = ReplayProvider(a.db, a.files, a.keep_edges)
     ph = Phases()
     base_rss = rss_mb()
@@ -172,7 +185,7 @@ async def main() -> None:
     peak_kb = int([l for l in open("/proc/self/status") if l.startswith("VmHWM")][0].split()[1])  # noqa: E741, RUF015
     out = {
         "files": a.files, "facts": not a.no_facts, "base_rss_mb": round(base_rss), "error": err,
-        "wall_s": round(total, 1), "cpu_s": round(time.process_time(), 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
+        "wall_s": round(total, 1), "cpu_s": round(time.process_time(), 1), "gc_s": round(gc_time[0], 2), "gc_full_s": round(gc_time[1], 2), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
         "edge_write_s": round(wt["secs"], 2), "edges_written": prov.edges_written, "edge_digest": f"{prov.edge_digest:016x}",
         "scratch_mb": round(scratch_bytes / 1e6), "partitioned": a.partitioned,
         "write_chunks": prov.write_calls, "max_write_chunk": prov.max_write_chunk,

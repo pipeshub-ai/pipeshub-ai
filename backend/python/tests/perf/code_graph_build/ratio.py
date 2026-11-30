@@ -119,7 +119,7 @@ def main() -> None:
     if "rec" in want:
         runs["rec"] = run("measure", [*base, "--runner"], {**small, "CODE_GRAPH_TRACK_DISTINCT": "1"})
     out: dict = {"files": a.files, "blocks": a.blocks, "fit": a.fit, "headroom_mb": head, "reservation_mb": head // 2,
-                 "cpu_s": {k: v["cpu_s"] for k, v in runs.items()}, "wall_s": {k: v["wall_s"] for k, v in runs.items()},
+                 "cpu_s": {k: v["cpu_s"] for k, v in runs.items()}, "gc_share": {k: round(v.get("gc_s", 0) / max(v["cpu_s"], 1e-9), 3) for k, v in runs.items()}, "wall_s": {k: v["wall_s"] for k, v in runs.items()},
                  "digests": {k: v["edge_digest"] for k, v in runs.items()}}
     out["digests_equal"] = len(set(out["digests"].values())) == 1
     ip = runs.get("ip")
