@@ -342,7 +342,7 @@ async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generatio
     assert {e["buildGeneration"] for e in await _edge_docs(repo)} == {4}
 
 
-async def test_the_generation_statement_seeks_an_index_not_a_scan(repo: _Repo) -> None:
+async def test_the_generation_statement_seeks_an_index_not_a_scan(repo: _Repo) -> None:  # noqa: F811
     """``max_edge_generation`` runs after every full sync, on the repo's edges at Chromium scale: its plan must seek the repo's
     group (a scan reads every link of every organisation). Neo4j: a relationship index seek; ArangoDB: an IndexNode."""
     await _bounded(repo)

@@ -48,7 +48,7 @@ async def neo4j(url: str, n: int, index: bool) -> dict:
             "plan": await _neo4j_plan(provider, query, params)}
 
 
-async def _neo4j_plan(provider, query: str, params: dict) -> list[str]:  # noqa: ANN001
+async def _neo4j_plan(provider, query: str, params: dict) -> list[str]:
     driver = getattr(provider.client, "client", None) or getattr(provider.client, "driver", None)
     async with driver.session() as session:
         result = await session.run("EXPLAIN " + query, params)
@@ -63,7 +63,7 @@ async def _neo4j_plan(provider, query: str, params: dict) -> list[str]:  # noqa:
     return out
 
 
-async def arango(url: str, n: int, index: bool) -> dict:  # noqa: ARG001
+async def arango(url: str, n: int, index: bool) -> dict:
     import aiohttp
     auth = aiohttp.BasicAuth("root", "ensure-it-pass")
     base = url.rstrip("/") + "/_db/_system"

@@ -9,7 +9,6 @@ import subprocess
 import unittest
 
 import yaml
-
 from test_node_logging import CHART
 from test_operator_settings import BASE
 
