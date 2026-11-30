@@ -284,6 +284,7 @@ export function createHealthRouter(
   const noteCheck = stateLogger();
 
   async function getDeploymentConfig() {
+    let readFailed = false;
     try {
       const fresh = await withDeadline(
         configService.readDeploymentConfig(),
@@ -296,6 +297,7 @@ export function createHealthRouter(
           messageBrokerType: fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
           kvStoreType: fresh.kvStoreType || appConfig.deployment.kvStoreType,
           vectorDbType: fresh.vectorDbType || undefined,
+          readFailed,
         };
       }
     } catch (error) {
@@ -303,12 +305,14 @@ export function createHealthRouter(
       logger.warn('Failed to refresh deployment config', {
         error: safeCause(error),
       });
+      readFailed = true;
     }
     return {
       dataStoreType: undefined as string | undefined,
       messageBrokerType: appConfig.deployment.messageBrokerType,
       kvStoreType: appConfig.deployment.kvStoreType,
       vectorDbType: undefined as string | undefined,
+      readFailed,
     };
   }
 
@@ -316,11 +320,11 @@ export function createHealthRouter(
 
   router.get('/', audience, async (_req, res, next) => {
     try {
-      const respondBy = Date.now() + RESPONSE_BUDGET_MS;
+      const respondBy = performance.now() + RESPONSE_BUDGET_MS;
       const connectorProbeTimeout = (): number =>
         Math.min(
           5000,
-          Math.max(MIN_CONNECTOR_PROBE_MS, respondBy - Date.now()),
+          Math.max(MIN_CONNECTOR_PROBE_MS, respondBy - performance.now()),
         );
       const deployment = await getDeploymentConfig();
       const services: Record<string, string> = {
@@ -442,6 +446,11 @@ export function createHealthRouter(
 
       // Graph DB — check the one actually deployed
       const checkGraphDb = async (): Promise<boolean> => {
+        // A failed read never probed the store: unknown, not "not written yet".
+        if (deployment.readFailed) {
+          services.graphDb = 'unknown';
+          return false;
+        }
         if (!deployment.dataStoreType) {
           // Python backend hasn't written dataStoreType to KV store yet
           services.graphDb = 'pending';
@@ -489,6 +498,10 @@ export function createHealthRouter(
       // Vector DB — delegate to the Python connector service which knows the
       // configured provider (Qdrant, OpenSearch, or Redis) via VECTOR_DB_TYPE.
       const checkVectorDb = async (): Promise<boolean> => {
+        if (deployment.readFailed) {
+          services.vectorDb = 'unknown';
+          return false;
+        }
         if (!deployment.vectorDbType) {
           services.vectorDb = 'pending';
           logger.debug(
