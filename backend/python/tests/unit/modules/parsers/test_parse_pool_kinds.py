@@ -27,6 +27,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool_lanes import LanePool
 from app.services.resource_governor.kinds import SCALES, ParseKind
 from app.services.resource_governor.lanes import LaneBudget, plan_lanes
+from tests.support.app_tree import may_contain_name
+from tests.support.app_tree import sources as app_sources
 from tests.unit.lane_gauge import FakeClock, Mem
 from tests.unit.modules.parsers.lane_pool_support import StubHub, wait_for
 
@@ -443,19 +445,32 @@ def _pool_calls_in(tree: ast.AST) -> list[ast.Call]:
     return calls
 
 
-@functools.cache
-def _pool_calls() -> list[tuple[str, int, ast.Call]]:
-    """Every pool call site under ``app``, parsed once for the tests below (about 2,000 files)."""
+def _pool_calls_under(root: Path) -> list[tuple[str, int, ast.Call]]:
     found = []
-    for path in APP.rglob("*.py"):
-        if path.name in ("parse_pool.py", "parse_pool_lanes.py"):
+    for path, text in app_sources(root):
+        # A call is a pool call only through a name bound to the parse_pool module or its functions, so the file names ``parse_pool``.
+        if path.name in ("parse_pool.py", "parse_pool_lanes.py") or not may_contain_name(text, "parse_pool"):
             continue
         try:
-            tree = ast.parse(path.read_text())
+            tree = ast.parse(text)
         except SyntaxError:
             continue
-        found.extend((str(path.relative_to(APP)), call.lineno, call) for call in _pool_calls_in(tree))
+        found.extend((str(path.relative_to(root)), call.lineno, call) for call in _pool_calls_in(tree))
     return found
+
+
+@functools.cache
+def _pool_calls() -> list[tuple[str, int, ast.Call]]:
+    """Every pool call site under ``app``, parsed once for the tests below."""
+    return _pool_calls_under(APP)
+
+
+def test_the_scan_finds_a_pool_call_in_a_planted_module(tmp_path: Path) -> None:
+    """The prefilter keeps a module that calls the pool, however it spells the name, and drops one that does not."""
+    (tmp_path / "planted.py").write_text("from app.modules.parsers import parse_pool as pp\npp.submit(f)\n")
+    (tmp_path / "fullwidth.py").write_text("from app.modules.parsers import parse_ｐool\nparse_ｐool.run_blocking(f)\n")
+    (tmp_path / "other.py").write_text("executor.submit(f)\n")
+    assert sorted((path, line) for path, line, _ in _pool_calls_under(tmp_path)) == [("fullwidth.py", 2), ("planted.py", 2)]
 
 
 @pytest.mark.parametrize(

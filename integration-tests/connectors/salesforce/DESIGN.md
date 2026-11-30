@@ -82,9 +82,11 @@ on the PipesHub network as `salesforce-sim.internal` and published for the test 
 ```bash
 # PipesHub integration stack with the simulator service (image built from connectors-simulator)
 docker build -t pipeshub/connectors-simulator:salesforce-it <connectors-simulator checkout>
+# SECRET_KEY comes from deployment/docker-compose/integration/.env (copy integration/env.template there)
+cd deployment/docker-compose
 SALESFORCE_SIM_IMAGE=pipeshub/connectors-simulator:salesforce-it docker compose \
-  -f docker-compose.integration.neo4j.yml -f docker-compose.integration.salesforce-sim.yml up -d
-cd integration-tests && set -a && . connectors/salesforce_sim.env && set +a && pytest -m salesforce -v
+  -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.salesforce-sim.yml up -d
+cd ../../integration-tests && set -a && . connectors/salesforce_sim.env && set +a && pytest -m salesforce -v
 # or the simulator alone, beside a PipesHub of your own (it must reach it as salesforce-sim.internal)
 connsim serve salesforce --host 127.0.0.1 --port 8118 --public-url http://salesforce-sim.internal
 ```
