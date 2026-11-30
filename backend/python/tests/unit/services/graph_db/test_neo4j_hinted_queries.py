@@ -15,6 +15,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from neo4j import ResultSummary
 from neo4j.exceptions import ClientError, Neo4jError
 
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
@@ -117,8 +118,7 @@ class TestAHintTheServerIgnoresIsNotSilent:
         assert "ix" not in provider._hint_indexes_missing
 
     @staticmethod
-    def _summary(statuses: list[dict]) -> Any:  # noqa: ANN401
-        from neo4j import ResultSummary
+    def _summary(statuses: list[dict]) -> ResultSummary:
         from neo4j.addressing import Address
         from neo4j.api import ServerInfo
 
