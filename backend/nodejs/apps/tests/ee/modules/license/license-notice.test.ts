@@ -136,6 +136,7 @@ describe('license notice: what every signed-in user may read', () => {
         endsAt: at(5),
         key: 'missing',
         keyDate: null,
+        keyIncludesSync: false,
       });
       expect(admin.permissionSync).to.equal(true);
       expect(admin.connectors.items).to.deep.equal([
@@ -164,6 +165,7 @@ describe('license notice: what every signed-in user may read', () => {
         endsAt: at(UPGRADE_GRACE_DAYS - 5),
         key: 'ended',
         keyDate: at(-10),
+        keyIncludesSync: false,
       });
       expect(admin.permissionSync).to.equal(true);
       expect(admin.connectors.items?.map((item) => item.state)).to.deep.equal([
@@ -275,6 +277,7 @@ describe('license notice: what every signed-in user may read', () => {
         endsAt: at(UPGRADE_GRACE_DAYS - 5),
         key: 'startsLater',
         keyDate: at(3),
+        keyIncludesSync: true,
       });
       const [warning] = startupWarnings(view, NOW);
       expect(warning).to.contain(`starts at ${at(3)}`);
@@ -293,6 +296,37 @@ describe('license notice: what every signed-in user may read', () => {
       install({ startDate: at(3), issuedAt: at(-1), endDate: at(60), features: [] });
       const [noSync] = (await licenseNotice(store, ADMIN, NOW)).connectors.items ?? [];
       expect(noSync?.state).to.equal('affected');
+    });
+
+    it('a key dated ahead says whether it turns permission sync on, wherever it starts', async () => {
+      upgradedDaysAgo(5);
+      // After the grace and without permission sync: its start lifts nothing, though the date alone suggests it does.
+      install({
+        startDate: at(UPGRADE_GRACE_DAYS),
+        issuedAt: at(-1),
+        endDate: at(90),
+        features: [],
+      });
+      expect(
+        (await licenseNotice(store, ADMIN, NOW)).upgradeGrace?.keyIncludesSync,
+      ).to.equal(false);
+      const [noSyncWarning] = startupWarnings(
+        await licenseStatus(store, NOW),
+        NOW,
+      );
+      expect(noSyncWarning).to.contain(
+        'does not include copying access from sources',
+      );
+      expect(noSyncWarning).to.contain('even once the key starts');
+      expect(noSyncWarning).not.to.contain('until the key starts');
+      install({
+        startDate: at(UPGRADE_GRACE_DAYS),
+        issuedAt: at(-1),
+        endDate: at(90),
+      });
+      expect(
+        (await licenseNotice(store, ADMIN, NOW)).upgradeGrace?.keyIncludesSync,
+      ).to.equal(true);
     });
 
     it('a trial that ended inside the grace: the warning says the key ended', async () => {
