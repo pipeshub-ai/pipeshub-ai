@@ -954,16 +954,24 @@ async def _copy_with_a_reindex_waiting(w: World, monkeypatch: pytest.MonkeyPatch
     blocked: list[bool] = []
     go = asyncio.Event()
 
+    timed_out: list[bool] = []
+
     async def move() -> bool:  # created outside the copy's unit of work, released from inside it
+        from app.core.db.errors import LockTimeout
+
         await go.wait()
-        return await w.p.update_node(who, "records", {"contentRev": "rev-2"})
+        while True:
+            try:
+                return await w.p.update_node(who, "records", {"contentRev": "rev-2"})
+            except LockTimeout:  # the re-index waited out its lock timeout behind the copy: blocked all the same, and it retries
+                timed_out.append(True)
 
     mover = asyncio.create_task(move())
 
     async def after_fence() -> None:
         go.set()
         await asyncio.sleep(1.5)
-        blocked.append(not mover.done())
+        blocked.append(not mover.done() or bool(timed_out))
 
     async def q(fn: Any, transaction: Any, **kw: Any) -> Any:
         return await real_q(lambda tx: fn(_Tx(tx, after_fence)), transaction, **kw)
@@ -1116,3 +1124,28 @@ async def test_a_copy_with_only_an_unmarked_window_copy_beside_it_has_no_source_
     await _Rig(w).sweep_pass()
     copy = await w.get("m-copy")
     assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")
+
+
+async def test_an_old_release_copy_with_edges_is_a_source_when_its_original_is_gone(w: World) -> None:
+    """A duplicate promoted by a release up to 1.3.0 is COMPLETED and unstamped but holds the edges the reconciler copied onto it."""
+    await w.record("a-old", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastIndexTimestamp=1, isDirty=False, virtualRecordId=VRID, contentRev=REV)
+    topic = await _give_topic(w, "a-old")
+    await w.owed("m-new", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    new = await w.get("m-new")
+    assert (new["extractionStatus"], new.get("reason")) == ("COMPLETED", None) and _no_marker(new)
+    assert await _topics_of(w, "m-new") == [topic]
+
+
+async def test_an_old_release_copy_with_only_mentions_is_a_source_too(w: World) -> None:
+    await w.record("a-old", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastIndexTimestamp=1, virtualRecordId=VRID, contentRev=REV)
+    await w.p.create_named_entities_if_absent([{"id": "ent", "orgId": w.org, "kind": "org", "name": "Acme", "normKey": "acme", "aliases": ["Acme"],
+                                                "normalizedAliases": ["acme"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": "a-old", "to_collection": "namedEntities", "to_id": "ent", "orgId": w.org,
+                                   "mentionCount": 1}], "mentionsEntity")
+    await w.owed("m-new", stages=("entities",), due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    new = await w.get("m-new")
+    assert new["extractionStatus"] != "SKIPPED" and new.get(MARKER["entities"]) is None
+    assert [row["name"] for row in await w.p.get_named_entities_for_record("m-new")] == ["Acme"]
+

@@ -280,3 +280,17 @@ async def test_the_places_of_organisations_that_are_gone_are_deleted_and_nothing
     config.delete_config.assert_not_awaited()
     config.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("down"))
     assert await store.forget_organisations_not_in({"org-a"}) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_stops_mid_organisation_records_when_it_read() -> None:
+    """The rotation of the pass budget orders the organisations by when they were last read, so a mid-pass save carries the time."""
+    graph, places = _Graph(), _Places()
+    graph.add("a-twin", extractionStatus="QUEUED")
+    for index in range(4):
+        graph.window_copy(f"copy-{index}")
+    await repair_unmarked_copies(graph, ORG, places, entities_owed=False, now_ms=1_234, seconds=0.0, page=2)  # type: ignore[arg-type]
+    saved = places.places[ORG]
+    assert not saved.done and saved.walked_at == 1_234
+    assert RepairPlace.from_json(saved.to_json()).walked_at == 1_234, "and it survives the store"
+

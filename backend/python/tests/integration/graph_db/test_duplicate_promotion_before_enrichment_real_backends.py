@@ -1749,3 +1749,41 @@ async def test_a_copy_with_only_an_unmarked_window_copy_beside_it_has_no_source_
     await _LegacyRig(provider, org).sweep_pass()
     copy = await _get(provider, f"m-copy-{run}")
     assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")
+
+
+def _old_release_copy(key: str, org: str) -> dict[str, Any]:
+    """A duplicate promoted by a release up to 1.3.0 (``update_queued_duplicates_status``): COMPLETED, never stamped; the reconciler then
+    copied its twin's edges onto it."""
+    return _record(key, org, indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastIndexTimestamp=1, isDirty=False, virtualRecordId=f"vr-{org}", contentRev=REV)
+
+
+async def test_an_old_release_copy_with_edges_is_a_source_when_its_original_is_gone(world) -> None:
+    """The stamped original was deleted or moved; an unstamped duplicate of an older release holds the enrichment. A new owed copy takes it."""
+    provider, run = world
+    org = f"org-oldsrc-{run}"
+    await _put(provider, _old_release_copy(f"a-old-{run}", org))
+    topic = await _give_topic(provider, org, run, f"a-old-{run}")
+    await _owed_copy(provider, f"m-new-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    new = await _get(provider, f"m-new-{run}")
+    assert (new["extractionStatus"], new.get("reason")) == ("COMPLETED", None)
+    assert await _topics_of(provider, f"m-new-{run}") == [topic]
+
+
+async def test_an_old_release_copy_with_only_mentions_is_a_source_too(world) -> None:
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
+    from tests.integration.graph_db.test_named_entity_graph_contract import _org as mention_org
+
+    provider, run = world
+    org = f"org-oldment-{run}"
+    await _put(provider, _old_release_copy(f"a-old-{run}", org))
+    with for_org(org, job="dup-test"):
+        await NamedEntityGraphWriter(provider, GraphDataStore(logger, provider), logger).write(org, f"a-old-{run}", [mention_org(org, "Acme")])
+    await _owed_copy(provider, f"m-new-{run}", org, **{CLASSIFY_OWED: None, CLASSIFY_DUE: None})
+    await _LegacyRig(provider, org).sweep_pass()
+    new = await _get(provider, f"m-new-{run}")
+    assert new["extractionStatus"] != "SKIPPED" and _present(new, ENTITIES_OWED) == []
+    with for_org(org, job="dup-test"):
+        assert [row["name"] for row in await provider.get_named_entities_for_record(f"m-new-{run}")] == ["Acme"]
+

@@ -408,9 +408,10 @@ class FollowerEnrichment:
                 continue
             if status == ProgressStatus.COMPLETED.value:
                 # A source holds an enrichment: every real classification stamps ``lastExtractionTimestamp``, and so does a settle. A
-                # COMPLETED sibling with no stamp is a copy attached while the schema could not take the markers (it holds nothing, and the
-                # owed-copy repair has yet to reach it), never a source.
-                if document.get("lastExtractionTimestamp") is None:
+                # duplicate promoted by a release up to 1.3.0 was never stamped but holds the edges the reconciler copied onto it; a copy
+                # attached while the schema could not take the markers holds none (and the owed-copy repair has yet to reach it). So an
+                # unstamped sibling is a source only if it holds an enrichment edge of its own, taxonomy or mention.
+                if document.get("lastExtractionTimestamp") is None and not await self._holds_an_enrichment_edge(key):
                     continue
                 return document, None, None
             if status in _IN_FLIGHT_EXTRACTION or (
@@ -421,6 +422,10 @@ class FollowerEnrichment:
                 # SKIPPED is a decision about the content; FAILED may be retried, so it is taken only when no sibling decided.
                 final = document
         return None, pending, (final if pending is None else None)
+
+    async def _holds_an_enrichment_edge(self, record_id: str) -> bool:
+        links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
+        return bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
 
     def _job_for(self, state: StageState, copy_id: str) -> StageJob:
         return state.to_job().model_copy(update={"record_ids": (copy_id,)})
