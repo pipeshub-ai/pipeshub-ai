@@ -650,6 +650,8 @@ class JiraDataCenterConnector(BaseConnector):
         self._unreadable_security: dict[str, str] = {}
         # Issue ids whose viewers read failed for now: the write keeps their stored rule and grants.
         self._viewers_kept: set[str] = set()
+        # Whether Jira confirmed the sign-in after a viewers read answered 401 this sync; None until one did.
+        self._viewers_sign_in: bool | None = None
         self._never_tightened_security: set[str] = set()
         self._skipped_holders_logged: set[tuple[str, str | None, str]] = set()
         self._app_roles_mapping: dict[str, list[dict[str, Any]]] = {}
@@ -3498,6 +3500,7 @@ class JiraDataCenterConnector(BaseConnector):
         self._people_read_due = []
         self._unreadable_security = {}
         self._viewers_kept = set()
+        self._viewers_sign_in = None
         self._never_tightened_security = set()
         self._skipped_holders_logged = set()
         self._parent_levels = {}
@@ -4075,12 +4078,17 @@ class JiraDataCenterConnector(BaseConnector):
         except TypeError:
             viewers = None
         if viewers is None:
-            if status == HttpStatusCode.FORBIDDEN.value:
+            refused = status == HttpStatusCode.FORBIDDEN.value
+            if status == HttpStatusCode.UNAUTHORIZED.value:
+                # A 401 is a dead sign-in (the check raises and the run stops) or, with the sign-in confirmed, a missing
+                # permission, refused as a 403 is. Checked once per sync: the answer holds for the run.
+                if self._viewers_sign_in is None:
+                    self._viewers_sign_in = await self._stop_if_signed_out()
+                refused = self._viewers_sign_in
+            if refused:
                 self._unreadable_security[project_key] = UNREADABLE_VIEWERS_PERMISSION
-            elif stored is not None and (http_status_is_transient(status) or (
-                    status == HttpStatusCode.UNAUTHORIZED.value and not await self._stop_if_signed_out())):
-                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes. A 401
-                # stops the run when the sign-in is dead, and closes only when Jira confirms the sign-in (a permission).
+            elif stored is not None and (http_status_is_transient(status) or status == HttpStatusCode.UNAUTHORIZED.value):
+                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes.
                 self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); "
                                     "it keeps what is stored")
                 record.access_rule, record.rewrite_permissions = stored.access_rule, False

@@ -593,23 +593,26 @@ class TestFailClosed:
     ) -> None:
         """Data Center answers 401 both for a dead sign-in and for a permission the account lacks. A sign-in revoked
         mid-sync stops the run and keeps a stored, unchanged issue as stored; with the sign-in confirmed the 401 is a
-        permission, and the issue closes as on a refusal."""
+        permission: the issues close and the notice names it, as on a 403. The sign-in is checked once per sync."""
         stub_site(jira, jql_search)
         serve_scheme(jira, {SECRET: [ALICE]})
-        secured = sec_issue("2", "ENG-2", level=SECRET)
-        jql_search.put(secured)
+        secured, other = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(secured, other)
         connector, notes = await make_connector(db, store)
-        await sync(connector, jql_search, recent=[secured])
+        await sync(connector, jql_search, recent=[secured, other])
         assert readers(db, "2") == {("USER", "alice@example.com")}
         stored_rule = db.records["2"].access_rule
 
         revoked: list[bool] = []
+        checks_after: list[bool] = []
 
         def viewers(request: httpx.Request) -> httpx.Response:
             revoked.append(True)  # the token is revoked from this read on
             return json_response({"errorMessages": ["denied"]}, status=401)
 
         def myself(request: httpx.Request) -> httpx.Response:
+            if revoked:
+                checks_after.append(True)
             if revoked and not signed_in:
                 return json_response({"errorMessages": ["expired"]}, status=401)
             return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
@@ -618,7 +621,11 @@ class TestFailClosed:
         serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
         if signed_in:
             await sync(connector, jql_search, recent=[])
-            assert db.records["2"].access_rule == AccessRule.RESTRICTED and readers(db, "2") == set()
+            for issue in ("2", "3"):
+                assert db.records[issue].access_rule == AccessRule.RESTRICTED and readers(db, issue) == set()
+            warning = next((n for n in notes.sent if "issue security levels" in n["title"]), None)
+            assert warning is not None and "Administer Projects" in warning["message"] and "ENG" in warning["message"]
+            assert len(revoked) == 2 and len(checks_after) == 1
             return
         with pytest.raises(ReconnectRequiredError):
             await sync(connector, jql_search, recent=[])
