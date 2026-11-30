@@ -518,7 +518,7 @@ async def test_a_pushed_repository_keeps_source_under_build_and_out_and_still_dr
     assert type(recs.get("third_party/lib.py")).__name__ != "CodeFileRecord"  # a dependency folder is still not code
 
 
-@pytest.mark.parametrize("name", ["a.xml", "x.patch", "x.diff", "doc.rst", "pyproject.toml", "Makefile", "DEPS", "BUILD.gn", "setup.cfg", "settings.ini", "a.plist"])
+@pytest.mark.parametrize("name", ["a.xml", "x.patch", "x.diff", "doc.rst", "pyproject.toml", "Makefile", "DEPS", "BUILD.gn", "setup.cfg", "settings.ini", "a.plist", "ui.grd", "app.webmanifest", "x.geojson", "t.tmpl"])
 async def test_a_text_file_without_a_reader_for_its_guessed_mime_is_read_as_text(env, name):
     push(env.repo, **{name: "key = value\n"})
     await env.c.run_sync()
@@ -620,3 +620,22 @@ async def test_a_file_whose_head_cannot_be_read_keeps_its_stored_state_and_is_cl
     fail[0] = False
     await env.c.run_sync()
     assert env.graph.new_calls == [["dist/app.js"]], "the next sync classifies it again, though the file did not change"
+
+
+async def test_long_lines_of_source_that_cannot_be_minified_are_kept_under_a_build_folder(env):
+    long_py = "DATA = [" + ", ".join(str(i) for i in range(4000)) + "]\n"  # one line over 8 KB
+    push(env.repo, **{"build/data_table.py": long_py, "out/blob.json": '{"a": [' + ", ".join(["1"] * 8000) + "]}\n", "dist/app.js": "var a=1;" * 2000})
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert type(recs["build/data_table.py"]).__name__ == "CodeFileRecord"
+    assert "out/blob.json" in recs
+    assert type(recs.get("dist/app.js")).__name__ != "CodeFileRecord"
+
+
+def test_the_api_text_says_a_pushed_gitignore_and_folder_names_are_the_clients_business():
+    import re
+    from pathlib import Path
+
+    yaml_text = (Path(__file__).resolve().parents[7] / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
+    section = re.search(r"- name: Local Repositories\n\s+description: \|\n(.*?)\n  - name:", yaml_text, re.S).group(1)
+    assert "does not apply a pushed `.gitignore`" in section and "build output" in section

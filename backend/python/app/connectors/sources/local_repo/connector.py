@@ -155,13 +155,13 @@ class LocalRepoConnector(FolderConnector):
 
     @staticmethod
     def _read_text_as_text(rec: FileRecord) -> None:
-        """A text file whose name guesses a mime the indexer has no reader for (``.xml``, ``.patch``, ``.diff``, ``.rst``) is read as plain text.
+        """A text file whose name guesses a mime the indexer has no reader for (``.xml``, ``.patch``, ``.rst``, ``.grd``, ``.webmanifest``) is read as plain text.
 
         The pushed files are text (binaries are refused at the push), and the mime is only a guess from the name. Left alone, such a file
         ends "PipesHub can't read .xml files yet". What the indexer already reads by mime or extension keeps its mime."""
         mime = str(rec.mime_type or "").lower()
-        if mime.startswith("image/") or not (mime.startswith("text/") or mime.endswith(("/xml", "+xml", "/toml", "/x-toml"))):
-            return
+        if not mime or mime.startswith("image/"):
+            return  # an image is described by a vision model, not read as text
         ext = rec.extension or None
         if not file_types.gate_decision(mime=mime, extension=ext, record_name=rec.record_name, is_code_file=False, code_file_extension=None).supported:
             rec.mime_type = MimeTypes.PLAIN_TEXT.value
