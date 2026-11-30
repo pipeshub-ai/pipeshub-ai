@@ -419,6 +419,8 @@ class KhListingMixin(PgBase):
                     resume = boundary
                 break
             window = min(WINDOW_MAX, window * 8)
+            if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
+                window = min(window, COUNT_SCAN - scanned)
         total = counts = None
         capped = False
         if whole and found is not None and (within is not None or sum(found.values()) <= COUNT_CAP):

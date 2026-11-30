@@ -262,6 +262,41 @@ async def test_a_wide_depth_bound_reads_at_most_a_window_of_candidates_per_state
     assert asked == carried
 
 
+@pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
+async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no_further_than_count_scan(pg_db, monkeypatch, wide) -> None:
+    """The first window (100 candidates) fills a page of 2. The count reads on past it only up to COUNT_SCAN candidates in all (110 here: one more window of 10, not of
+    800), and asks the access check about no more than those (``by_window``: too many classes, so every window is asked); the total is then a lower bound."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    carried, _, _ = await walk(p, org, 2, granted_ids=every, max_depth=3)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 110)
+    if wide:
+        monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    reads: list[int] = []
+    asked: list[str] = []
+    real_page, real_check = kh_listing.KhListingMixin._kq_page, PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def page_spy(self, sql, values, transaction) -> list:
+        got = await real_page(self, sql, values, transaction)
+        if "kg.listing_page" in sql:
+            reads.append(len(got))
+        return got
+
+    async def check_spy(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        asked.extend(node_ids)
+        return await real_check(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kq_page", page_spy)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check_spy)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=2, max_depth=3)
+    assert [r["id"] for r in page["rows"]] == carried[:2]
+    assert reads[0] == 100 and sum(reads) <= 110, reads
+    # the records asked: the windows' candidates (a group is asked after them, for the page rows' arrows)
+    assert len({i for i in asked if i in set(every) and not i.startswith("g")}) <= 110, len(asked)
+    assert page.get("totalCapped") and 2 <= page["total"] < len(carried)
+
+
 async def test_another_organisations_connector_is_never_read(pg_db) -> None:
     p, mine, theirs = prov(pg_db), new_org(), new_org()
     await seed(p, pg_db, mine, 5)
