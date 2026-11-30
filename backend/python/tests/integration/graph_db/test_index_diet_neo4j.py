@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agents.actions.code_graph import ops as code_ops
 from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.neo4j import collection_to_label
-from app.agents.actions.code_graph import ops as code_ops
 from app.core.org_context import for_org
 from app.services.graph_db.neo4j.index_retirement import (
     RETIRED_INDEXES,
@@ -170,8 +170,8 @@ async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_aft
         await settle(neo)
         hits: dict[str, int] = {}
         for record in (f"small-{run}", f"big-{run}"):
-            async def records_for_path(*_a: Any, **_k: Any) -> tuple[list[str], str]:  # noqa: ANN401
-                return [record], "src/f.py"
+            async def records_for_path(*_a: Any, _record: str = record, **_k: Any) -> tuple[list[str], str]:  # noqa: ANN401
+                return [_record], "src/f.py"
 
             monkeypatch.setattr(code_ops, "_records_for_path", records_for_path)
             async with Captured(neo) as cap:
@@ -193,8 +193,6 @@ async def test_the_symbol_lookup_of_a_file_and_the_name_lookup_read_by_index_aft
 
 
 async def test_the_resolve_of_a_symbol_still_finds_it_by_name_inside_the_file(neo: Neo4jProvider) -> None:
-    from app.agents.actions.code_graph import ops
-
     run = uuid.uuid4().hex[:8]
     org, connector, group, record = f"org-{run}", f"conn-{run}", f"grp-{run}", f"rec-{run}"
     await seed_blocks(neo, org, connector, record, group, 12, run)

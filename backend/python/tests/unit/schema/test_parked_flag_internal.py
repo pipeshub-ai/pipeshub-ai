@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.schema.node_validator import INTERNAL_PROPERTIES, NodeSchemaValidator, SchemaValidationError
+from app.schema.node_validator import (
+    INTERNAL_PROPERTIES,
+    NodeSchemaValidator,
+    SchemaValidationError,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 
