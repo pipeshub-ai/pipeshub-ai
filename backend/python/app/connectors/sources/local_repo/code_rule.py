@@ -30,9 +30,6 @@ HEAD_BYTES = 64 * 1024
 # repository once, since it keeps a file whose mtime and size match without asking the rule again.
 SELECTION_VERSION = 3
 
-# Only these can be minified into one long line; a long line of Python, JSON or C under build/ is just a long line.
-_MINIFIABLE = (".js", ".mjs", ".cjs", ".css")
-
 
 def read_head(path: Path) -> bytes | None:
     """The first bytes of ``path``, or None when it cannot be read."""
@@ -66,8 +63,8 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
     ok, role = should_index_code_file(rel, name, tracked=True)  # a pushed repository is what git lists
     if ok:
         # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
-        # Under dist/, build/ and the like a minified script or stylesheet is output too (it would end "not supported", uncounted); a long line elsewhere is source.
-        if _generated(head, header_only=not (in_tracked_output_dir(rel) and name.lower().endswith(_MINIFIABLE)), unreadable=False):
+        # Under dist/, build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source.
+        if _generated(head, header_only=not (in_tracked_output_dir(rel) and detect_language(name) == "javascript"), unreadable=False):
             return False, role, "generated"
         return True, role, None
     if is_sensitive_path(rel):
