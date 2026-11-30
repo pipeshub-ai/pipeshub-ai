@@ -258,6 +258,22 @@ async def test_a_record_restored_from_the_trash_into_a_waiting_status_carries_th
         assert await world.waiting_marked(key) in (True, None)
 
 
+async def test_a_queued_duplicate_promoted_with_its_twin_leaves_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("dup")
+    ref, dup = world.key("ref"), world.key("dup")
+    await world.seed([
+        record_doc(ref, world.org, c, COMPLETED, md5Checksum="md5-dup", virtualRecordId="vr-dup"),
+        record_doc(dup, world.org, c, QUEUED, md5Checksum="md5-dup"),
+    ])
+    with for_org(world.org, job="test"):
+        await world.provider.update_node(dup, RECORDS, {"indexingStatus": QUEUED})        # a record queued through the write path carries the marker
+        assert await world.waiting_marked(dup) in (True, None)
+        promoted = await world.provider.update_queued_duplicates_status(ref, COMPLETED, "vr-dup")
+        assert promoted == 1, "the duplicate was not found: the case does not exercise the promotion"
+        assert (await world.provider.get_document(dup, RECORDS))["indexingStatus"] == COMPLETED
+        assert await world.waiting_marked(dup) in (False, None), "the promoted copy kept the waiting marker"
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

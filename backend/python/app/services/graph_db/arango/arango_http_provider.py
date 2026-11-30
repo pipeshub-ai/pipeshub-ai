@@ -4572,7 +4572,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return
         if self.http_client is None:
             raise RuntimeError("ArangoDB provider is not connected")
-        arango_nodes: list[dict[str, Any]] = self._translate_nodes_to_arango(nodes)
+        arango_nodes: list[dict[str, Any]] = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
         # overwriteMode "ignore": an existing _key is left as is and is not an error.
         result = await self.http_client.batch_insert_documents(
             collection, arango_nodes, txn_id=transaction, overwrite=True, overwrite_mode="ignore"
@@ -11616,7 +11616,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     UPDATE cur WITH UNSET(doc, "_key") IN @@collection
                     RETURN 1
             """,
-            {"nodes": self._translate_nodes_to_arango(updates), "@collection": CollectionNames.RECORDS.value},
+            {
+                "nodes": [waiting_marked(CollectionNames.RECORDS.value, n) for n in self._translate_nodes_to_arango(updates)],
+                "@collection": CollectionNames.RECORDS.value,
+            },
             txn_id=transaction,
         )
         return len(rows or [])

@@ -51,7 +51,7 @@ def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_
 ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
     "update_node_fields_if", "update_nodes_fields_if_match", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
-    "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs",
+    "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes",
 }
 
 
@@ -79,3 +79,33 @@ def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwis
     assert waiting_marked("records", {"indexingStatus": "COMPLETED"})[WAITING_SINCE_FIELD] is None
     assert waiting_marked("records", {"recordName": "n"}) == {"recordName": "n"}              # no status in the write: nothing to derive
     assert waiting_marked("files", {"indexingStatus": "QUEUED"}) == {"indexingStatus": "QUEUED"}
+
+
+# The functions of the ArangoDB provider whose text writes ``indexingStatus`` (a statement that updates, inserts, replaces or upserts and names it) and that
+# do not mark by themselves, with why none needs to. Every other such function must mark (call ``waiting_marked``) or take its patch from the run rule.
+STATUS_TEXT_WITHOUT_MARKING = {
+    "_ensure_indexes": "the index definitions name the field; nothing is written",
+    "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
+    "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
+}
+
+
+def test_every_arango_function_whose_statement_writes_the_status_marks_or_is_listed_with_its_reason() -> None:
+    writers = {
+        name for name, body in _functions(ARANGO).items()
+        if "indexingStatus" in body and re.search(r"\b(UPDATE|INSERT|REPLACE|UPSERT)\b|update_document|batch_insert|patch_document|batch_update", body)
+    }
+    marks = {name for name in writers if "waiting_marked(" in _functions(ARANGO)[name] or "aql_parts(" in _functions(ARANGO)[name]}
+    assert writers - marks == set(STATUS_TEXT_WITHOUT_MARKING), f"unmarked writers of the status: {sorted(writers - marks - set(STATUS_TEXT_WITHOUT_MARKING))}; stale entries: {sorted(set(STATUS_TEXT_WITHOUT_MARKING) - (writers - marks))}"
+
+
+def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_directly() -> None:
+    """One operation, no test of the node and no loop: a label set on a node that has it, or removed from one that has not, writes nothing."""
+    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_state_for, _cypher_waiting_state
+
+    assert _cypher_waiting_state("n", "QUEUED") == "SET n:RecordWaiting"
+    assert _cypher_waiting_state("n", "NOT_STARTED") == "SET n:RecordWaiting"
+    assert _cypher_waiting_state("n", "COMPLETED") == "REMOVE n:RecordWaiting"
+    assert "FOREACH" in _cypher_waiting_state("n") and "FOREACH" in _cypher_waiting_state("n", None)             # rows of several statuses: derived from the node
+    assert _cypher_kh_state_for("n", "Record", {"indexingStatus": "IN_PROGRESS"}) == "REMOVE n:RecordWaiting"       # fields given: the status they carry
+    assert "FOREACH" in _cypher_kh_state_for("n", "Record", {"indexingStatus"})                                        # only the names of the keys: derived
