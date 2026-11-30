@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { createFakeRedisProvider } from '../../helpers/fake-redis-provider'
 import { expect } from 'chai'
 import http from 'http'
 import sinon from 'sinon'
@@ -25,10 +26,14 @@ describe('notification sockets and sessions that end', () => {
   let server: http.Server
   let sockets: Map<string, ReturnType<typeof fakeSocket>>
   let refusals: sinon.SinonStub
+  let savedMode: string | undefined
 
   beforeEach(() => {
+    // One process, no Redis server: the socket server needs no pub/sub adapter, whatever mode the environment names.
+    savedMode = process.env.REDIS_MODE
+    process.env.REDIS_MODE = 'postgres'
     clock = sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
-    service = new NotificationService({ verifyToken: sinon.stub() } as never)
+    service = new NotificationService({ verifyToken: sinon.stub() } as never, createFakeRedisProvider())
     server = http.createServer()
     service.initialize(server)
     sockets = new Map()
@@ -39,6 +44,8 @@ describe('notification sockets and sessions that end', () => {
 
   afterEach(async () => {
     service.shutdown()
+    if (savedMode === undefined) delete process.env.REDIS_MODE
+    else process.env.REDIS_MODE = savedMode
     clock.restore()
     sinon.restore()
   })
