@@ -460,9 +460,9 @@ async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None
             await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DELETE c }} IN TRANSACTIONS OF 50000 ROWS", {"orgs": [*orgs, fresh]})
     pending_ops, fill_ops = _operators_with_details(pending_plan), _operators_with_details(fill_plan)
     assert any("NodeIndexSeek" in o and "Codefiles(orgId, id)" in d for o, d in pending_ops), pending_ops
-    assert not any(o.startswith("NodeIndexScan") or o.startswith("NodeByLabelScan") for o, _ in pending_ops), pending_ops
+    assert not any(o.startswith(("NodeIndexScan", "NodeByLabelScan")) for o, _ in pending_ops), pending_ops
     assert fill_rows[0]["updated"] == 20
     assert any("UniqueIndexSeek" in o and "Codefiles(id)" in d for o, d in fill_ops), fill_ops
-    assert not any(o.startswith("NodeIndexScan") or o.startswith("NodeByLabelScan") for o, _ in fill_ops), fill_ops
+    assert not any(o.startswith(("NodeIndexScan", "NodeByLabelScan")) for o, _ in fill_ops), fill_ops
     assert _db_hits(fill_plan) < 1000, _db_hits(fill_plan)
     assert _db_hits(pending_plan) < 3 * 100000 + 2000, _db_hits(pending_plan)          # the org's own 100,000 files once, never records times files
