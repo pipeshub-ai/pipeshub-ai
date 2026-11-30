@@ -369,15 +369,18 @@ _SYNC_CODE_FILE_SCOPE = """/* pipeshub:graph.sync_code_file_scope */ UPDATE grap
 
 # One statement for the groups the code records name and their parents (a repo is found by its parent's key, and a child can be keyed under an
 # unkeyed parent, so the parents are read whatever the child holds): each statement costs its planning on the partitioned table.
-_CODE_RECORD_GROUPS = """/* pipeshub:graph.code_record_groups */ WITH g AS (SELECT g.id, g.doc->>'groupName' AS name, g.doc->>'repoKey' AS key,
-        g.doc->>'connectorId' AS conn, g.doc->>'parentExternalGroupId' AS parent
-    FROM graph.nodes r JOIN graph.nodes g ON g.org_id = r.org_id AND g.coll = 'recordGroups' AND g.id = r.doc->>'recordGroupId'
-    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'recordType' = 'CODE_FILE' AND g.doc->>'groupName' IS NOT NULL)
-    SELECT id, name, key FROM g
-    UNION
-    SELECT p.id, p.doc->>'groupName', p.doc->>'repoKey' FROM g JOIN graph.nodes p ON p.org_id = $1 AND p.coll = 'recordGroups'
-        AND p.doc->>'connectorId' = g.conn AND p.doc->>'externalGroupId' = g.parent AND p.doc->>'groupName' IS NOT NULL
-    WHERE g.conn IS NOT NULL AND g.parent IS NOT NULL"""
+_CODE_RECORD_GROUPS = """/* pipeshub:graph.code_record_groups */ WITH g AS (SELECT g.id, g.doc->>'groupName' AS name, g.doc->>'repoKey' AS key, g.doc->>'connectorId' AS conn,
+        g.doc->>'parentExternalGroupId' AS ext, false AS is_parent
+    FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.doc->>'groupName' IS NOT NULL
+      AND g.id = ANY(ARRAY(SELECT DISTINCT r.doc->>'recordGroupId' FROM graph.nodes r
+                           WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'recordType' = 'CODE_FILE'))),
+    p AS (SELECT p.id, p.doc->>'groupName' AS name, p.doc->>'repoKey' AS key, p.doc->>'connectorId' AS conn, p.doc->>'externalGroupId' AS ext, true AS is_parent
+    FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'recordGroups' AND p.doc->>'groupName' IS NOT NULL
+      AND p.doc->>'externalGroupId' = ANY(ARRAY(SELECT DISTINCT ext FROM g WHERE ext IS NOT NULL)))
+    SELECT * FROM g UNION ALL SELECT * FROM p"""
+# The distinct group ids and parent external ids are collected first (an init plan, run once) and each row is then a probe by id or by external group id, so the
+# plan does not depend on the partition's statistics (a join over the org's groups read every group per record). A parent of another connector with the same
+# external id comes back too and is dropped by the caller, which keeps only a parent whose (connector, external id) a named group has.
 _STAMP_REPO_KEYS = """/* pipeshub:graph.stamp_repo_keys */ UPDATE graph.nodes g SET doc = g.doc || jsonb_build_object('repoKey', k.key)
     FROM unnest($2::text[], $3::text[], $4::text[]) k(id, name, key)
     WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = k.id AND g.doc->>'groupName' = k.name AND g.doc->>'repoKey' IS DISTINCT FROM k.key"""
@@ -391,7 +394,9 @@ async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None
     ids = sorted(set(record_ids))
     await tx.execute(_SYNC_CODE_FILE_SCOPE, org, ids)
     from app.models.entities import repo_key
-    named = {r["id"]: (r["name"], r["key"]) for r in await tx.fetch(_CODE_RECORD_GROUPS, org, ids)}
+    rows = list(await tx.fetch(_CODE_RECORD_GROUPS, org, ids))
+    wanted = {(r["conn"], r["ext"]) for r in rows if not r["is_parent"] and r["conn"] and r["ext"]}
+    named = {r["id"]: (r["name"], r["key"]) for r in rows if not r["is_parent"] or (r["conn"], r["ext"]) in wanted}
     stale = {i: n for i, (n, k) in named.items() if k != repo_key(n)}
     if stale:
         await tx.execute(_STAMP_REPO_KEYS, org, list(stale), list(stale.values()), [repo_key(n) for n in stale.values()])

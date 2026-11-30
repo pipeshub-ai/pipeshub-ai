@@ -273,3 +273,35 @@ async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(store, monkey
 async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(store, how) -> None:
     g, strip = store
     await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(g, LOG, lambda org: strip(g, org), how)
+
+
+
+def _db_hits(plan: dict) -> int:
+    return int(plan.get("args", {}).get("DbHits", 0)) + sum(_db_hits(child) for child in plan.get("children", []))
+
+
+async def test_one_orgs_key_page_does_not_read_the_other_orgs(store) -> None:
+    """With 20,000 code files in another org, a page of one org's unscoped code files costs the org's own rows (it read every id in front of it)."""
+    import uuid as _uuid
+
+    from neo4j import AsyncGraphDatabase
+
+    from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_page
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    g, _ = store
+    big, small = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24]
+    await g.client.execute_query("UNWIND range(1, 20000) AS i CREATE (:Codefiles {id: $big + '-' + toString(i), orgId: $big, connectorId: 'c'})", {"big": big})
+    await g.client.execute_query("UNWIND range(1, 30) AS i CREATE (:Codefiles {id: $small + '-' + toString(i), orgId: $small})", {"small": small})
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    try:
+        async with driver.session() as session:
+            result = await session.run("PROFILE " + cypher_scope_page("Codefiles", by_org=True), {"org": small, "after": "", "limit": 10})
+            rows = [r async for r in result]
+            plan = (await result.consume()).profile
+    finally:
+        await driver.close()
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DETACH DELETE c } IN TRANSACTIONS OF 5000 ROWS", {"a": big, "b": small})
+    assert len(rows) == 10
+    hits = _db_hits(plan)
+    assert hits < 500, (hits, plan)

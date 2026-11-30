@@ -193,8 +193,10 @@ async def test_a_skipped_org_is_marked_when_a_later_pass_settles(monkeypatch: py
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         await migration.run_code_path_scope_backfill(store, LOG)
     assert store.file_reads == 0 and any("1 org(s) skipped" in r.getMessage() for r in caplog.records)
-    # A new org arrives and the rows are repaired: the store is not walked again, the new org and the skipped org are each filled and marked.
+    # A new org arrives and the rows are repaired, after the skipped org's wait: the store is not walked again, the new org and the skipped org are
+    # each filled and marked.
     stuck["on"] = False
+    monkeypatch.setattr(migration, "_now_ms", lambda: 10**15)
     store.real.append("org9")
     store.global_calls = 0
     await migration.run_code_path_scope_backfill(store, LOG)
@@ -375,3 +377,77 @@ async def test_a_generic_write_that_names_a_group_stamps_it_or_raises() -> None:
         _stamp_record_group_keys = IGraphDBProvider._stamp_record_group_keys
     with pytest.raises(NotImplementedError):
         await Unstamping().update_node_fields_if_match("r1", "records", {"recordGroupId": "g1"}, {})
+
+
+async def test_a_skipped_org_is_tried_again_only_after_its_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starts that find a new org must not walk the skipped org every time: it waits an hour, then two, and so on."""
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    clock = {"now": 1_000_000}
+    monkeypatch.setattr(migration, "_now_ms", lambda: clock["now"])
+    store = FakeStore(3, external=0)
+    real, asked = store.code_path_scope_pending, []
+
+    async def pending(*, org_id: str | None = None) -> bool:
+        asked.append(org_id)
+        return True if org_id in (None, "org1") else await real(org_id=org_id)
+    monkeypatch.setattr(store, "code_path_scope_pending", pending)
+    await migration.run_code_path_scope_backfill(store, LOG)          # org1 is skipped: attempt 1, wait an hour
+    first = store.points[migration.skipped_key("org1")]
+    assert first["attempts"] == 1 and first["retryAt"] == 1_000_000 + migration._RETRY_AFTER_MS
+    store.real.append("new0")
+    asked.clear()
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert "org1" not in asked, asked          # not asked about within the wait
+    clock["now"] += migration._RETRY_AFTER_MS + 1
+    store.real.append("new1")
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert "org1" in asked
+    second = store.points[migration.skipped_key("org1")]
+    assert second["attempts"] == 2 and second["retryAt"] - clock["now"] == 2 * migration._RETRY_AFTER_MS
+
+
+async def test_a_walk_that_older_writers_keep_feeding_is_bounded_by_its_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every pass finds a new row to fill (an older build still writing): the idle count never grows, so the passes themselves are bounded."""
+    monkeypatch.setattr(migration, "_MAX_PASSES", 4)
+    store = FakeStore(2, external=0, pending={"org0": 1})
+    calls = {"n": 0}
+
+    async def feeding(limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
+        calls["n"] += 1
+        assert calls["n"] < 100, "the walk never ends"
+        if cursor is not None and not cursor.exhausted:
+            cursor.exhausted = True
+            return 1          # a new unscoped row every pass
+        return 0
+
+    async def pending(*, org_id: str | None = None) -> bool:
+        return True
+    monkeypatch.setattr(store, "backfill_code_path_scope", feeding)
+    monkeypatch.setattr(store, "code_path_scope_pending", pending)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.skipped_key("org0") in store.points
+
+
+# A node payload: a method that takes a collection and one of these writes documents.
+_NODE_PAYLOADS = {"node", "nodes", "updates", "node_updates", "fields", "rows", "documents", "docs", "data", "properties", "values", "doc", "document", "items"}
+_WRITES_NO_RECORD = {
+    "create_taxonomy_node_if_absent": "taxonomy terms, never records",
+}
+
+
+def test_every_interface_writer_that_takes_a_collection_and_a_payload_is_guarded_or_allowlisted() -> None:
+    """Inverted: not a list of names but every public async method of the interface that takes a collection and a document payload. A writer added later
+    under any name fails this until it is wrapped (``GENERIC_RECORD_WRITERS``), driven by the stamp test (``RECORD_WRITE_PATHS``) or listed with its reason."""
+    import inspect
+
+    from app.services.graph_db.common.record_group_stamp import GENERIC_RECORD_WRITERS
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from tests.integration.graph_db.code_path_scope_support import RECORD_WRITE_PATHS
+    found = set()
+    for name, fn in inspect.getmembers(IGraphDBProvider, inspect.iscoroutinefunction):
+        params = set(inspect.signature(fn).parameters)
+        if not name.startswith("_") and ({"collection", "collection_name"} & params) and (_NODE_PAYLOADS & params):
+            found.add(name)
+    assert found - set(GENERIC_RECORD_WRITERS) - set(RECORD_WRITE_PATHS) - set(_WRITES_NO_RECORD) == set(), sorted(found)
+    implicit = {"compare_and_set_record_fields"}          # writes the records collection without naming it
+    assert set(GENERIC_RECORD_WRITERS) - implicit <= found, sorted(set(GENERIC_RECORD_WRITERS) - implicit - found)          # a wrapped name that no longer exists is stale

@@ -710,6 +710,13 @@ def _cypher_kh_tree_state(v: str) -> str:
 _SCOPE_FIELDS = frozenset({"connectorId", "recordGroupId"})
 
 
+def cypher_scope_page(code_file: str, *, by_org: bool) -> str:
+    """The next page of code files lacking ``connectorId``, past ``$after`` in id order. One org: by (orgId, id) through the composite index, so a page reads
+    that org's code files and not every org's ids in front of it."""
+    where = "c.orgId = $org AND c.id > $after AND c.connectorId IS NULL" if by_org else "c.id > $after AND c.connectorId IS NULL"
+    return f"MATCH (c:{code_file}) WHERE {where} RETURN c.id AS id ORDER BY id LIMIT $limit"
+
+
 def _cypher_code_file_scope(v: str, label: str, written: Iterable[dict[str, Any]]) -> str:
     """Copy code record `v`'s connectorId and recordGroupId onto its code file where they differ, when the write sets either: the code tools look a
     path up by the code file's copy, so a stale one hides the file from its repo. Ends the statement's other variables: only `v` is kept."""
@@ -1897,6 +1904,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "FOR (n:Codefiles) ON (n.orgId, n.filePath)"
         )
 
+        # The scope backfill's per-org keyset walk: an org's code files by id, so a page does not read the other orgs' ids in front of it.
+        indexes.append(
+            "CREATE INDEX code_file_org_id IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.orgId, n.id)"
+        )
+
         # The code tools' path lookup within a connector, and within its repos (code_graph.ops._code_files_at). A composite index serves
         # only a query on all its properties ("composite indexes can only be used if a predicate filters on all the properties indexed by
         # the composite index", https://neo4j.com/docs/cypher-manual/current/indexes/search-performance-indexes/using-indexes/), and holds
@@ -2604,7 +2617,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
 
     async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
-        await self._stamp_repo_keys_of([{"recordGroupId": g, "recordType": "CODE_FILE"} for g in group_ids], transaction)
+        if not keys:
+            return
+        # The records as stored, and only code records: the group a code record names is the one to stamp (as the other stores read the stored type).
+        rows = await self.client.execute_query(
+            f"UNWIND $keys AS k MATCH (r:{collection_to_label(CollectionNames.RECORDS.value)} {{id: k}}) "
+            "WHERE r.recordType = 'CODE_FILE' AND r.recordGroupId IS NOT NULL RETURN r.recordGroupId AS gid",
+            {"keys": keys}, txn_id=transaction,
+        ) or []
+        await self._stamp_repo_keys_of([{"recordGroupId": r["gid"], "recordType": "CODE_FILE"} for r in rows], transaction)
 
     async def _stamp_repo_keys_of_records(self, records: Iterable[Record], transaction: str | None) -> None:
         """``_stamp_repo_keys_of`` for ``Record`` objects (the connectors' write path)."""
@@ -11108,9 +11129,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if cursor is not None and not cursor.exhausted:
             # Keyed by id, in the id index's order: a batch reads only the keys past the last one, not the filled ones in front again.
             page = await self.client.execute_query(
-                f"MATCH (c:{code_file}) WHERE c.id > $after AND c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org) "
-                "RETURN c.id AS id ORDER BY id LIMIT $limit",
-                {"after": cursor.after or "", "org": org_id, "limit": limit},
+                cypher_scope_page(code_file, by_org=bool(org_id)),
+                {"after": cursor.after or "", "limit": limit, **({"org": org_id} if org_id else {})},
             )
             ids = [p["id"] for p in page or []]
             if not ids:

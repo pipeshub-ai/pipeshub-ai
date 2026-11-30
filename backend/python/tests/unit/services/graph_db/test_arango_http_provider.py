@@ -5101,6 +5101,7 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
         }
 
 

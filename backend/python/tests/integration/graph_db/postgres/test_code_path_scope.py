@@ -349,3 +349,39 @@ async def test_the_stamp_costs_one_read_and_no_write_when_every_key_is_current(p
         await pg_provider.batch_upsert_records(world["record_objects"])
     stamp = [s for s in statements if "graph.code_record_groups" in s or "graph.stamp_repo_keys" in s]
     assert [("code_record_groups" in s) for s in stamp] == [True], stamp          # one read, no write
+
+
+async def test_the_stamps_group_read_probes_by_id_before_the_partition_is_analysed(pg_provider) -> None:
+    """Right after an org's groups are first written the partition has no statistics: the read of the groups a batch names must still be one probe per
+    group by id (it read every group of the org per record: 52,000 buffers against 360)."""
+    import asyncpg
+
+    from app.services.graph_db.postgres.base import _CODE_RECORD_GROUPS
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        async with con.transaction():          # nothing committed, nothing analysed
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'g' || lpad(i::text, 5, '0'),
+                jsonb_build_object('groupName', 'acme/repo' || i, 'connectorId', 'c', 'externalGroupId', 'x' || i, 'parentExternalGroupId', 'p' || (i % 50),
+                                   'repoKey', 'repo' || i) FROM generate_series(1, 2000) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'top' || i,
+                jsonb_build_object('groupName', 'acme/top' || i, 'connectorId', 'c', 'externalGroupId', 'p' || i) FROM generate_series(0, 49) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'r' || i,
+                jsonb_build_object('recordType', 'CODE_FILE', 'recordGroupId', 'g' || lpad(((i % 50) + 1)::text, 5, '0')) FROM generate_series(1, 1000) i""", org)
+            plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + _CODE_RECORD_GROUPS.replace("/* pipeshub:graph.code_record_groups */", ""),
+                                                             org, [f"r{i}" for i in range(1, 1001)]))
+            top = plan.splitlines()
+            buffers = [int(x) for line in top for x in __import__("re").findall(r"shared hit=(\d+)", line)][:1]
+            raise _Rollback
+    except _Rollback:
+        pass
+    finally:
+        await con.close()
+    assert "Join Filter" not in plan, plan
+    assert buffers and buffers[0] < 8000, (buffers, plan)
+
+
+class _Rollback(Exception):
+    pass

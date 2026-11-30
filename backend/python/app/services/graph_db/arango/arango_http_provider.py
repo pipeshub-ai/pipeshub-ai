@@ -437,6 +437,13 @@ _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
 _T = TypeVar("_T")
+def aql_scope_page(*, by_org: bool) -> str:
+    """The next page of code files lacking ``connectorId``, past ``@after`` in key order. One org: by (orgId, _key) through the persistent index, so a page
+    reads that org's code files and not every org's keys in front of it."""
+    where = "c.orgId == @org AND c._key > @after AND c.connectorId == null" if by_org else "c._key > @after AND c.connectorId == null"
+    return f"FOR c IN @@files FILTER {where} SORT c._key LIMIT @limit RETURN c._key"
+
+
 # A code file carries its record's connectorId and recordGroupId (the scoped path lookup reads them).
 _CODE_FILE_SCOPE_FIELDS = ("connectorId", "recordGroupId")
 
@@ -2027,6 +2034,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self.http_client.ensure_persistent_index(
             CollectionNames.CODE_FILES.value,
             ["orgId", "filePath"],
+        )
+
+        # COMPOSITE: the per-org keyset walk of the scope backfill (orgId, then _key), so a page reads one org's code files.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value,
+            ["orgId", "_key"],
+            in_background=True,
         )
 
         # COMPOSITE: a code tool's path lookup within its connector, and its repo's record groups
@@ -11861,12 +11875,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         done = 0
         if cursor is not None and not cursor.exhausted:
             # Keyed by _key (the primary index's order): a batch reads only the keys past the last one.
-            keys = await self.http_client.execute_aql("""
-            FOR c IN @@files
-                FILTER c._key > @after AND c.connectorId == null AND (@org == null OR c.orgId == @org)
-                SORT c._key LIMIT @limit
-                RETURN c._key
-            """, {"@files": CollectionNames.CODE_FILES.value, "after": cursor.after or "", "org": org_id, "limit": limit})
+            keys = await self.http_client.execute_aql(
+                aql_scope_page(by_org=bool(org_id)),
+                {"@files": CollectionNames.CODE_FILES.value, "after": cursor.after or "", "limit": limit, **({"org": org_id} if org_id else {})})
             if not keys:
                 cursor.exhausted = True
             else:

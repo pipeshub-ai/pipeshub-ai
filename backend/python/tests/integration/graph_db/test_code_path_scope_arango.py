@@ -303,3 +303,21 @@ async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(arango, monke
 @pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
 async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(arango, how) -> None:
     await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org), how)
+
+
+async def test_one_orgs_key_page_is_served_by_the_org_and_key_index(arango) -> None:
+    """The per-org page filters on the org and pages by key through one index (the primary index walked every org's keys in front of it)."""
+    import aiohttp
+
+    from app.services.graph_db.arango.arango_http_provider import aql_scope_page
+    from tests.integration.real_graph import ARANGO_PASSWORD
+    from tests.support import it_backends
+    url = it_backends.endpoint("ARANGO_IT_URL").rstrip("/")
+    await arango._ensure_indexes()          # the provider's own index set (a database that predates it gets the new index here, at the next start in production)
+    async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", ARANGO_PASSWORD)) as http:
+        body = {"query": aql_scope_page(by_org=True), "bindVars": {"@files": "codeFiles", "after": "", "org": "o", "limit": 10}}
+        async with http.post(f"{url}/_db/{ARANGO_DB}/_api/explain", json=body) as resp:
+            nodes = (await resp.json())["plan"]["nodes"]
+    index = next((n for n in nodes if n["type"] == "IndexNode"), None)
+    assert index is not None and "EnumerateCollectionNode" not in [n["type"] for n in nodes] and "SortNode" not in [n["type"] for n in nodes], nodes
+    assert [f for ix in index["indexes"] for f in ix["fields"]] == ["orgId", "_key"], index["indexes"]
