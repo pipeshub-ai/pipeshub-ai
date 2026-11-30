@@ -7,7 +7,7 @@ stemming ("running" never matched "run"), and Redis intersecting every query
 word (a multi-keyword query matched almost nothing). Queries here are lexical-only so the
 assertions are about keyword scoring alone.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d
 Run: pytest tests/integration/vector_db/test_lexical_scoring_contract.py -m integration --timeout=180
 """
 
