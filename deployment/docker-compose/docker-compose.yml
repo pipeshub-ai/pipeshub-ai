@@ -568,6 +568,11 @@ services:
       # indexing event loop. Empty derives it from the CPU limit (1 on a
       # 4-CPU host, at most 4); 0 parses in threads instead.
       - PARSE_POOL_WORKERS=${PARSE_POOL_WORKERS:-}
+      # Where a large download is written while it arrives (empty: /data/pipeshub/indexing-spool), the size
+      # from which it is, and the most spool bytes held at once (empty: derived from the free space).
+      - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
+      - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
+      - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
