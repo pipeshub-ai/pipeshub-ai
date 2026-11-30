@@ -79,7 +79,7 @@ class WaitingRecordPage(list):
         self.foreign_org_rows = foreign_org_rows
         # The clock of the last row, for the seeks that order by one (the queue time, the end of a wait): with ``last_key`` it is where the walk continues.
         self.last_clock = last_clock
-        # Keys of the rows of the page that wait but lack the marker the due seek reads (Neo4j: the label, ArangoDB: waitingSince), which only the store can say;
+        # Keys of the rows of the page that wait but lack the marker the due seek reads (Neo4j: the label, ArangoDB: waitingMarker), which only the store can say;
         # None where the store keeps no marker (PostgreSQL), so nothing is unmarked there.
         self.unmarked = unmarked
 

@@ -225,7 +225,7 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.utils import (
-    WAITING_SINCE_FIELD,
+    WAITING_MARKER_FIELD,
     waiting_marked,
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
@@ -1050,10 +1050,10 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
 # {name: (fields, sparse)}. All three are sparse: a record is in one only while it carries its key (a null or absent attribute is left out): the waiting
-# marker (``waitingSince``, kept by the provider while the status is QUEUED or NOT_STARTED), the pending-wait flag, the re-sendable-upload flag. Every
+# marker (``waitingMarker``, kept by the provider while the status is QUEUED or NOT_STARTED), the pending-wait flag, the re-sendable-upload flag. Every
 # other record's writes cost them nothing.
 _WAITING_SPLIT_INDEXES = {
-    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "waitingSince", "_key"], True),
+    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "waitingMarker", "queuedAtTimestamp", "_key"], True),
     "records_waiting_deferral": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], True),
     "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
 }
@@ -3724,7 +3724,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 raise GraphIndexNotReady("the index of the waiting records is gone: the scan is skipped for this pass") from e
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = list(rows or [])
-        unmarked = [d.get("_key") for d in docs if not isinstance(d.get("waitingSince"), (int, float)) or isinstance(d.get("waitingSince"), bool)]
+        unmarked = [d.get("_key") for d in docs if d.get("waitingMarker") is not True]
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, unmarked=unmarked)
 
     @override
@@ -3738,7 +3738,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     LET d = DOCUMENT(@@records, row.key)
                     FILTER d != null AND d.orgId == @org_id AND d.indexingStatus IN @waiting
                     LET clock = IS_NUMBER(d.queuedAtTimestamp) ? d.queuedAtTimestamp : row.clock
-                    UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingSince: clock }, (row.key IN @deferring AND IS_NUMBER(d.retryNotBefore) AND clock < d.retryNotBefore AND (d.lastRepublishedAt == null OR d.lastRepublishedAt < d.retryNotBefore)) ? { deferralPending: true } : {}) IN @@records
+                    UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingMarker: true }, (row.key IN @deferring AND IS_NUMBER(d.retryNotBefore) AND clock < d.retryNotBefore AND (d.lastRepublishedAt == null OR d.lastRepublishedAt < d.retryNotBefore)) ? { deferralPending: true } : {}) IN @@records
                     RETURN 1
                 """,
                 {"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "deferring": list(deferring), "@records": CollectionNames.RECORDS.value},
@@ -3762,13 +3762,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         clock, after_id = after if after is not None else (0, "")
         # Forced by name: a hint the server cannot use is an error, not a silent change of plan. The clock tests keep the sparse index usable (a null is not in it).
         filters = {
-            "due": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingSince >= @clock AND r.waitingSince <= @bound"
-                   " AND (r.waitingSince > @clock OR r._key > @after)",
+            "due": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingMarker == true AND r.queuedAtTimestamp >= @clock AND r.queuedAtTimestamp <= @bound"
+                   " AND (r.queuedAtTimestamp > @clock OR r._key > @after)",
             "deferral": "r.orgId == @org_id AND r.indexingStatus == @status AND r.deferralPending == true AND r.retryNotBefore >= @clock AND r.retryNotBefore <= @bound"
                         " AND (r.retryNotBefore > @clock OR r._key > @after)",
             "upload": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.strandRepublish == true AND r._key > @after",
         }[kind]
-        sort = {"due": "r.waitingSince, r._key", "deferral": "r.retryNotBefore, r._key", "upload": "r._key"}[kind]
+        sort = {"due": "r.queuedAtTimestamp, r._key", "deferral": "r.retryNotBefore, r._key", "upload": "r._key"}[kind]
         bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "status": status, "after": after_id, "limit": max(1, int(limit)), "index": name}
         if kind != "deferral":
             bind["connector_id"] = connector_id
@@ -3784,7 +3784,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 raise GraphIndexNotReady(f"the index {name} is gone: the scan is skipped for this pass") from e
             raise GraphQueryError(f"Could not page the {kind} waiting records") from e
         docs = list(rows or [])
-        clock_field = {"due": "waitingSince", "deferral": "retryNotBefore"}.get(kind)
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
 
     @override

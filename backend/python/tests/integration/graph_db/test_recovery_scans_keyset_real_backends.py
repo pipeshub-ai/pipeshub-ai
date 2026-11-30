@@ -192,7 +192,7 @@ async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_acc
     client = store.provider.http_client
     session = await client._get_session()
     previous = copy.deepcopy(record_schema)
-    for name in ("deferralPending", "strandRepublish", "waitingSince"):
+    for name in ("deferralPending", "strandRepublish", "waitingMarker"):
         previous["rule"]["properties"].pop(name)
     previous["rule"]["$comment"] = f"pipeshub-record-schema gen={previous_generation}"
     props_url = f"{client.base_url}/_db/{client.database}/_api/collection/records/properties"
@@ -212,7 +212,7 @@ async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_acc
         assert "deferralPending" not in (await live_rule())["properties"]
         await store.provider.ensure_schema()                    # a process of this release starts
         rule = await live_rule()
-        assert {"deferralPending", "strandRepublish", "waitingSince"} <= set(rule["properties"]) and rule["$comment"].endswith(f"gen={RECORD_SCHEMA_GENERATION}")
+        assert {"deferralPending", "strandRepublish", "waitingMarker"} <= set(rule["properties"]) and rule["$comment"].endswith(f"gen={RECORD_SCHEMA_GENERATION}")
         with for_org(store.org, job="test"):
             for patch in ({"retryNotBefore": 123, "deferralPending": True}, {"strandRepublish": True}):
                 assert await store.provider.update_node(key, "records", patch)

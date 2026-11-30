@@ -1,7 +1,7 @@
 """The waiting marker the sweep's due index is keyed on is kept by the providers, on every write that can change a record's status.
 
 Neo4j keeps the label ``RecordWaiting`` in the statement of the write, from the node's own status (`_cypher_waiting_state`); ArangoDB keeps the field
-``waitingSince`` (`waiting_marked`, and the run rule's AQL for the status statements). A record that waits without the marker is never found by the due
+``waitingMarker`` (`waiting_marked`, and the run rule's AQL for the status statements). A record that waits without the marker is never found by the due
 seek, and one that has left keeps costing the index, so this lists the write paths that carry it and fails when one is added, moved or loses it. The
 real-store behaviour of each is in ``tests/integration/graph_db/test_waiting_record_pages_real_backends.py``.
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from app.modules.indexing.record_diagnostics import WriteKind, aql_parts, cypher_parts
-from app.services.graph_db.common.utils import WAITING_SINCE_FIELD, waiting_marked
+from app.services.graph_db.common.utils import WAITING_MARKER_FIELD, waiting_marked
 
 pytestmark = pytest.mark.timeout(300)         # the first import of a provider module is slow on a loaded host
 
@@ -67,17 +67,17 @@ def test_the_arango_write_paths_that_take_a_status_mark_it_and_none_is_added_unm
 
 def test_the_aql_rule_sets_the_marker_for_a_waiting_status_clears_it_for_any_other_and_the_attempt_start_clears_it() -> None:
     patch = aql_parts("doc", WriteKind.STATUS_VAR)[1]
-    assert "waitingSince: @now" in patch and "waitingSince: null" in patch
-    assert "waitingSince: null" in aql_parts("doc", WriteKind.ATTEMPT_START)[1]
-    assert "waitingSince" not in cypher_parts("n", WriteKind.STATUS_VAR)[1]          # Neo4j has no such property: its marker is the label
+    assert "waitingMarker: true" in patch and "waitingMarker: null" in patch
+    assert "waitingMarker: null" in aql_parts("doc", WriteKind.ATTEMPT_START)[1]
+    assert "waitingMarker" not in cypher_parts("n", WriteKind.STATUS_VAR)[1]          # Neo4j has no such property: its marker is the label
 
 
-def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwise() -> None:
-    assert waiting_marked("records", {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5}) == {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5, WAITING_SINCE_FIELD: 5}
-    # a save of a record in the status it had, with no queue time: the stored marker is left alone
-    assert WAITING_SINCE_FIELD not in waiting_marked("records", {"indexingStatus": "NOT_STARTED"})
-    assert WAITING_SINCE_FIELD not in waiting_marked("records", {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": "x"})
-    assert waiting_marked("records", {"indexingStatus": "COMPLETED"})[WAITING_SINCE_FIELD] is None
+def test_the_marker_of_a_write_is_true_while_waiting_and_null_otherwise_whatever_the_write_says_of_the_queue_time() -> None:
+    # a flag, not a copy of the queue time: a save with no time, with a time, or with a bad one, marks the same
+    for extra in ({}, {"queuedAtTimestamp": 5}, {"queuedAtTimestamp": "x"}):
+        assert waiting_marked("records", {"indexingStatus": "QUEUED", **extra})[WAITING_MARKER_FIELD] is True
+        assert waiting_marked("records", {"indexingStatus": "NOT_STARTED", **extra})[WAITING_MARKER_FIELD] is True
+    assert waiting_marked("records", {"indexingStatus": "COMPLETED"})[WAITING_MARKER_FIELD] is None
     assert waiting_marked("records", {"recordName": "n"}) == {"recordName": "n"}              # no status in the write: nothing to derive
     assert waiting_marked("files", {"indexingStatus": "QUEUED"}) == {"indexingStatus": "QUEUED"}
 
@@ -87,7 +87,7 @@ def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwis
 STATUS_TEXT_WITHOUT_MARKING = {
     "_ensure_indexes": "the index definitions name the field; nothing is written",
     "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
-    "mark_waiting_records": "the backfill: it writes waitingSince itself, with the queue time, for records still waiting",
+    "mark_waiting_records": "the backfill: it writes waitingMarker itself, with the queue time, for records still waiting",
     "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
 }
 

@@ -38,7 +38,7 @@ def _legacy_world(n: int = 23) -> FakeRecordGraph:
             record["queuedAtTimestamp"] = "text"
         elif i % 3 == 1:
             record.pop("queuedAtTimestamp")
-        record.pop("waitingSince", None)
+        record.pop("waitingMarker", None)
         if i % 4 == 0:
             record["indexingStatus"] = "NOT_STARTED"
     return graph
@@ -55,7 +55,7 @@ async def test_a_cycle_gives_every_waiting_row_a_numeric_clock_and_the_marker_an
         assert steps < 50
         await backfill_waiting_markers(graph, logger, "org-1", ["c1", "c2"], state, page_size=3, max_pages=2, now_ms=NOW)   # a few pages per call
     for record in graph.records.values():
-        assert isinstance(record["queuedAtTimestamp"], (int, float)) and record["waitingSince"] == record["queuedAtTimestamp"]
+        assert isinstance(record["queuedAtTimestamp"], (int, float)) and record["waitingMarker"] is True
     assert graph.records["r001"]["queuedAtTimestamp"] == 1001          # a row with no clock: its updatedAt
     assert state.repaired_this_cycle == sum(1 for i in range(23) if i % 3 == 0 or i % 3 == 1) - 0 or state.repaired_this_cycle > 0
     state.restart()
@@ -73,7 +73,7 @@ async def test_a_row_that_already_has_a_numeric_clock_keeps_it() -> None:
     state = BackfillState()
     while not state.cycle_done(["c1", "c2"]):
         await backfill_waiting_markers(graph, MagicMock(), "org-1", ["c1", "c2"], state, page_size=10, max_pages=5, now_ms=NOW)
-    assert graph.records["r001"]["queuedAtTimestamp"] == 424242 and graph.records["r001"]["waitingSince"] == 424242
+    assert graph.records["r001"]["queuedAtTimestamp"] == 424242 and graph.records["r001"]["waitingMarker"] is True
 
 
 @pytest.mark.asyncio
@@ -81,13 +81,13 @@ async def test_a_row_with_a_numeric_clock_and_no_marker_is_found_and_marked_and_
     """What an older writer leaves: a record queued with a clock and without the marker. Its clock is fine; only the store can say it lacks the marker."""
     graph = FakeRecordGraph()
     graph.add_queued("older", "c1", NOW - 5000, updatedAtTimestamp=1)
-    graph.records["older"].pop("waitingSince", None)
+    graph.records["older"].pop("waitingMarker", None)
     graph.add_queued("marked", "c1", NOW - 6000)
-    graph.records["marked"]["waitingSince"] = NOW - 6000
+    graph.records["marked"]["waitingMarker"] = True
     state = BackfillState()
     while not state.cycle_done(["c1"]):
         await backfill_waiting_markers(graph, MagicMock(), "org-1", ["c1"], state, page_size=10, max_pages=5, now_ms=NOW)
-    assert graph.records["older"]["waitingSince"] == NOW - 5000 and graph.records["older"]["queuedAtTimestamp"] == NOW - 5000
+    assert graph.records["older"]["waitingMarker"] is True and graph.records["older"]["queuedAtTimestamp"] == NOW - 5000
     assert state.repaired_this_cycle == 1                           # the unmarked one only, so the cycle is not "clean"
     state.restart()
     while not state.cycle_done(["c1"]):

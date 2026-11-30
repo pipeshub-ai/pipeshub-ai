@@ -1,7 +1,7 @@
 """Give the records that were waiting before the waiting marker existed their marker and a numeric queue time, a page at a time.
 
 The stranded-record sweep reads the records it can send from indexes that hold only waiting records with the marker (Neo4j: the label ``RecordWaiting``,
-ArangoDB: ``waitingSince``) and a numeric queue time. A record written by a release before them has neither. This walks each connector's waiting records by key
+ArangoDB: ``waitingMarker``) and a numeric queue time. A record written by a release before them has neither. This walks each connector's waiting records by key
 (the sweep's own keyset read), gives every one the marker and, where its queue time is not a number, a number from the best clock it has, and counts the rows it
 had to repair. The clock of a row repaired: its own numeric string, else ``updatedAtTimestamp``, ``createdAtTimestamp``, ``lastRepublishedAt``, else the time of
 the repair: never later than now, and the rule's decisions for the row change only through its back-off count restarting (a repaired queue time is after its last

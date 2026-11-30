@@ -87,9 +87,9 @@ class FakeRecordGraph:
             key=lambda r: r["_key"],
         )
         docs = [dict(r) for r in matching[:limit]]
-        # like ArangoDB: a row whose marker (waitingSince) is not a number lacks it
+        # like ArangoDB: a row whose marker (waitingMarker) is not true lacks it
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1]["_key"] if docs else None,
-                                 unmarked=[d["_key"] for d in docs if not isinstance(d.get("waitingSince"), (int, float))])
+                                 unmarked=[d["_key"] for d in docs if d.get("waitingMarker") is not True])
 
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: tuple[str, ...] | list[str] = ()) -> int:
         written = 0
@@ -99,7 +99,7 @@ class FakeRecordGraph:
                 continue
             queued = record.get("queuedAtTimestamp")
             clock_now = queued if isinstance(queued, (int, float)) and not isinstance(queued, bool) else clock
-            record.update(queuedAtTimestamp=clock_now, waitingSince=clock_now)
+            record.update(queuedAtTimestamp=clock_now, waitingMarker=True)
             if key in deferring:
                 record["deferralPending"] = True
             written += 1
