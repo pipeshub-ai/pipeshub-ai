@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": null
+        "installSh": "written with PIPESHUB_ENGINES, and only by install.sh's coding-engine steps: the wizard's .env rewrite (engines_env_block), engines_prepare_for_launch and engines_check_broker_after_launch around a launch that asked for engines, and the --enable-engines / --disable-engines steps; which value each writes is in those functions. A run that takes none of them keeps the value .env has, and with none the default (false) holds"
       },
       "parser": "env_flag"
     },
