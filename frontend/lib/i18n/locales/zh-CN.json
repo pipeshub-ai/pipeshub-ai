@@ -160,6 +160,7 @@
       "engineUnavailable": "此代理的编程引擎目前无法在此部署上运行。请联系你的管理员。",
       "engineProfileUntrusted": "此代理的编程引擎未针对此部署签名，因此无法在此运行。请联系你的管理员。",
       "engineSandboxMissing": "编程引擎需要沙盒插件，此部署未安装。请联系你的管理员。",
+      "engineRunsOff": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "configUnavailable": "暂时无法加载你所在组织的设置，因此没有启动任何操作。请稍后重新发送消息。",
       "placement": "此智能体无法为你的组织在此服务器上运行。请联系管理员。",
       "accountMissing": "此代理的模型账户在这里尚未设置。请让你的管理员在 AI 模型中为此引擎设置一个模型，然后再发送。",
@@ -1775,6 +1776,45 @@
         "declined": "你拒绝了 {{tool}}",
         "expired": "{{tool}} 未运行：请求已过期",
         "allowedNotRun": "你允许了 {{tool}}，但它没有运行"
+      },
+      "schedule": {
+        "notice": {
+          "create": {
+            "expired": "计划未设置：请求已过期。如果仍需要，请再次请求。",
+            "passed": "计划未获批准，因此未设置。",
+            "waiting": "此计划正在等待对话所有者批准。"
+          },
+          "update": {
+            "expired": "计划未更改：请求已过期。如果仍需要，请再次请求。",
+            "passed": "更改未获批准，因此计划未更改。",
+            "waiting": "对计划的此项更改正在等待对话所有者批准。"
+          },
+          "delete": {
+            "expired": "计划未删除：请求已过期。如果仍需要，请再次请求。",
+            "passed": "删除计划未获批准，因此已保留。",
+            "waiting": "删除此计划正在等待对话所有者批准。"
+          }
+        },
+        "receipt": {
+          "create": {
+            "allowed": "你允许了此计划",
+            "declined": "你拒绝了此计划",
+            "expired": "计划未设置：请求已过期",
+            "allowedNotRun": "你允许了此计划，但它未设置"
+          },
+          "update": {
+            "allowed": "你允许了对计划的更改",
+            "declined": "你拒绝了对计划的更改",
+            "expired": "计划未更改：请求已过期",
+            "allowedNotRun": "你允许了更改，但计划未更改"
+          },
+          "delete": {
+            "allowed": "你允许了删除计划",
+            "declined": "你拒绝了删除计划",
+            "expired": "计划未删除：请求已过期",
+            "allowedNotRun": "你允许了删除计划，但它未被删除"
+          }
+        }
       }
     },
     "selectedAlone": "{{name}}（仅此项目）",
@@ -1952,11 +1992,17 @@
       "namedFile": "附件 {{name}}",
       "unnamedFile_other": "其中 {{count}} 个附件"
     },
-    "archiveChatTitle": "归档此对话？"
+    "archiveChatTitle": "归档此对话？",
+    "scheduleOrigin": {
+      "startedBy": "由以下计划启动",
+      "startedByUnnamed": "由一个计划启动",
+      "manage": "管理计划"
+    }
   },
   "workspaceMenu": {
     "appearance": "外观",
     "language": "语言",
+    "personalSettings": "个人设置",
     "workspaceSettings": "工作区设置",
     "logOut": "注销",
     "system": "系统",
@@ -2991,6 +3037,9 @@
       "sections": {
         "overview": "概览",
         "workspace": "工作区",
+        "ai": "AI",
+        "integrations": "集成",
+        "system": "系统",
         "usageAndCredits": "用量和账单",
         "security": "安全",
         "personal": "个人",
@@ -3490,6 +3539,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "语义缓存带来一致的答案",
+        "description": "复用先前相似搜索的结果，使答案保持一致，重复搜索更快。每次复用都会按该用户有权查看的内容进行检查。"
+      },
       "title": "平台配置",
       "subtitle": "平台设置的更改将影响所有用户并立即生效。",
       "manageSubtitle": "管理平台设置",
@@ -3651,7 +3704,14 @@
         "createError": "创建连接器失败",
         "createSuccess": "连接器实例“{{name}}”创建成功",
         "authSaveError": "保存认证配置失败",
-        "configSaveError": "保存配置失败"
+        "configSaveError": "保存配置失败",
+        "syncTurningOn": "正在为 {{name}} 开启同步",
+        "syncTurningOnDescription": "正在检查与 {{source}} 的连接，可能需要几秒钟。",
+        "syncTurningOff": "正在为 {{name}} 关闭同步",
+        "syncTurnedOn": "{{name}} 的同步已开启",
+        "syncTurnedOff": "{{name}} 的同步已关闭",
+        "syncToggleFailed": "无法更改 {{name}} 的同步",
+        "syncToggleFailedDescription": "请重试。如果仍然失败，请检查连接器的设置。"
       },
       "tabs": {
         "authenticate": "认证实例",
@@ -3908,7 +3968,8 @@
             "time_limit": "已达到时间限制；下次同步将继续",
             "stalled": "网站停止响应；下次同步将继续",
             "rate_limited": "网站一再要求减少请求；下次同步将继续",
-            "start_not_recorded": "同步无法保存其开始记录，因此未运行；下次同步将重试"
+            "start_not_recorded": "同步无法保存其开始记录，因此未运行；下次同步将重试",
+            "graph_busy": "数据库过于繁忙，未能保存所有项目；下次同步将重试"
           },
           "pagesSaved": "已保存 {{count}} 个页面",
           "failed": "{{count}} 个页面失败",
@@ -3951,7 +4012,9 @@
         "removing": "正在移除此连接器。",
         "configureFirst": "请先完成配置，然后才能启用同步。",
         "authenticateFirst": "请先认证此连接器，然后才能启用同步。",
-        "selected": "已选择 {{field}}"
+        "selected": "已选择 {{field}}",
+        "turningOn": "正在开启…",
+        "turningOff": "正在关闭…"
       },
       "instanceStatus": {
         "setup": {
@@ -5040,6 +5103,7 @@
         "deleteTitle": "删除“{{name}}”？",
         "deleteBody": "确定要删除此技能吗？此操作无法撤销。",
         "cannotDeleteTitle": "无法删除此技能",
+        "notVisibleCount": "{{count}} 个您无法查看的项目",
         "requiredBy": "此技能被其他技能依赖：{{names}}。请改为弃用，以便依赖它的技能仍可正常解析。",
         "usedByAgents": "此技能已分配给：{{names}}。删除后将从这些对象中取消分配。"
       },
@@ -7094,7 +7158,29 @@
       "when": "时间",
       "ask": "每次运行要问的内容",
       "notify": "通知方式",
-      "where": "每次运行都会开启单独的对话。可随时在“工作区 > 计划”中暂停或删除。"
+      "where": "每次运行都会开启单独的对话。可随时在“工作区 > 计划”中暂停或删除。",
+      "manage": "随时可在“工作区 > 计划”中管理。",
+      "change": {
+        "ask": "要问的内容",
+        "notifyNone": "无",
+        "title": {
+          "change": "更改 {{name}}",
+          "move": "调整 {{name}} 的时间",
+          "pause": "暂停 {{name}}",
+          "resume": "恢复 {{name}}",
+          "skip_next": "跳过 {{name}} 的下一次运行",
+          "run_now": "立即运行 {{name}}",
+          "delete": "删除 {{name}}"
+        },
+        "note": {
+          "edit": "更改从下一次运行开始生效；已在进行的运行不会改变。",
+          "pause": "在你恢复之前它不会运行。",
+          "resume": "它从下一个时间起再次运行；暂停期间错过的时间会被跳过。",
+          "skip_next": "只跳过下一次运行；之后照常运行。",
+          "run_now": "现在运行一次；计划保持不变。",
+          "delete": "它将停止运行并删除其历史记录。其运行启动的对话会保留。"
+        }
+      }
     }
   },
   "codeTaskCard": {
@@ -7658,6 +7744,7 @@
       "engine_unavailable": "此部署中未安装该编程引擎。",
       "engine_profile_untrusted": "该引擎的配置文件未针对此部署签名。",
       "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装。",
+      "engine_runs_off": "此服务器上的编程引擎已关闭。",
       "engine_profile_widening": "你的组织不允许这样做。"
     },
     "agent": {
@@ -7696,11 +7783,16 @@
         "engine_unavailable": "此部署中未安装",
         "engine_profile_untrusted": "配置文件未针对此部署签名",
         "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装",
+        "engine_runs_off": "此服务器上的编程引擎已关闭",
         "offering_not_permitted": "此安装类型下，使用你组织的模型时不可用",
         "engine_profile_widening": "你的组织已不再允许",
         "engine_isolation_unavailable": "此服务器需要 gVisor 沙箱运行时",
         "engine_group_required": "您的组织中只有部分群组可以使用"
       },
+      "notInstalledHow": "此服务器未安装 {{engine}}，因此暂时无法选择。这不是一项设置：运行您的 PipesHub 服务器的人员使用 {{command}} 安装后，即可在此处选择。",
+      "notInstalledClaudeCode": "{{engine}} 未安装在此服务器上，因此暂时无法选择。需要 Claude Code {{version}}，用你自己的 claude 可执行文件构建——参见 {{command}}。",
+      "runsOffAdmin": "此服务器上的编程引擎已关闭。在 Docker Compose 上，运行 ./install.sh --enable-engines。否则，设置 HARNESS_ENGINE_RUNS=true（.env）并重启。",
+      "runsOffMember": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "isolation": {
         "required": "编码引擎需要此服务器上的 gVisor 沙箱运行时 —",
         "guide": "安装指南",
@@ -7940,7 +8032,9 @@
       "resume": "恢复",
       "runNow": "立即运行",
       "history": "历史记录",
-      "delete": "删除"
+      "delete": "删除",
+      "edit": "编辑",
+      "editNamed": "编辑 {{name}}"
     },
     "delete": {
       "title": "删除 {{name}}？",
@@ -7962,7 +8056,9 @@
       "skippedQueueFull": "已跳过：已有一次运行在等待",
       "waitingForLastRun": "正在等待上一次运行完成",
       "pending": "正在启动…",
-      "none": "还没有运行记录。"
+      "none": "还没有运行记录。",
+      "classic": "在经典聊天中运行",
+      "classicCapIgnored": "在经典聊天中运行；费用上限不适用"
     },
     "create": {
       "title": "新建计划任务",
@@ -8011,7 +8107,11 @@
       "onceAtHint": "按你的时区（{{timeZone}}）。至少一分钟后，最多一年内。",
       "onceNotExisting": "在你的时区，这一天没有这个时间：时钟会跳过它。请选择其他时间。",
       "onceTooSoon": "请选择至少一分钟后的时间。",
-      "onceTooFar": "请选择一年以内的时间。"
+      "onceTooFar": "请选择一年以内的时间。",
+      "discardTitle": "放弃此计划？",
+      "discardMessage": "你在这里输入的内容尚未保存，将会丢失。",
+      "discardConfirm": "放弃",
+      "keepEditing": "继续编辑"
     },
     "webhook": {
       "title": "您的 webhook",
@@ -8036,11 +8136,13 @@
       "scheduleDisabled": "此计划任务已被关闭，因为其所有者已无法运行它。",
       "limit": "您已达到允许的计划任务数量上限。请先删除一个。",
       "budgetCeiling": "每次运行的预算过高。",
-      "unavailable": "计划运行需要持久化代理聊天，而你的组织已将其关闭。",
+      "unavailable": "目前无法为你的组织设置计划运行。请稍后再试。",
       "triggerTokenInvalid": "Webhook 的触发令牌不匹配。请从计划中复制当前令牌后重试。",
       "ranOnce": "此计划已运行过一次，不会再次运行；你可以删除它。",
       "notApproved": "此计划未获批准，因此没有创建。",
-      "approvalUsed": "该批准已创建过一个计划，且该计划已被删除。请重新提出请求以创建新计划。"
+      "approvalUsed": "该批准已创建过一个计划，且该计划已被删除。请重新提出请求以创建新计划。",
+      "changed": "你编辑期间，此计划在其他地方被更改了。现在显示的是已保存的内容；请重新进行更改。",
+      "storeUnavailable": "计划运行需要此服务器没有的数据库设置。请让管理员以副本集方式运行 MongoDB。"
     },
     "reason": {
       "scheduledRunsDisabled": "组织已关闭计划运行",
@@ -8049,6 +8151,7 @@
       "actorNotPerson": "其所有者不是真人",
       "orgInactive": "组织未启用",
       "agentForbidden": "其所有者已无法使用此智能体",
+      "agentVersionNotLatest": "它使用其智能体的较早版本，而未启用智能体框架的聊天只运行最新版本：请将其改为跟随最新版本",
       "agentDeleted": "其智能体已被删除",
       "narrowing": "智能体的设置已不允许此次运行",
       "rolloutLegacy": "组织已关闭持久化智能体框架",
@@ -8091,6 +8194,16 @@
       "onceTomorrow": "一次，明天 {{time}}",
       "onceOn": "一次，{{date}}",
       "withZone": "{{when}}（{{timeZone}}）"
+    },
+    "budgetNotApplied": "其 {{amount}} USD 的费用上限不适用：你的组织的运行使用经典聊天，经典聊天没有费用上限。",
+    "lastChangedFrom": "上次从聊天中更改",
+    "skippedNext": "已跳过下一次运行",
+    "skippedNextAt": "{{date}} 的运行将被跳过",
+    "edit": {
+      "title": "编辑计划",
+      "submit": "保存",
+      "fixedHint": "智能体、预算、截止时间以及重叠或错过的运行的处理方式保持原样。要更改它们，请新建一个计划。",
+      "discardTitle": "放弃你的更改？"
     }
   },
   "unknownEffectCard": {
@@ -8877,7 +8990,11 @@
       "install_packages_one": "安装软件包",
       "install_packages_other": "安装软件包 {{count}} 次",
       "scheduleCreate_one": "设置计划",
-      "scheduleCreate_other": "设置 {{count}} 个计划"
+      "scheduleCreate_other": "设置 {{count}} 个计划",
+      "scheduleUpdate_one": "更改计划",
+      "scheduleUpdate_other": "更改 {{count}} 个计划",
+      "scheduleDelete_one": "删除计划",
+      "scheduleDelete_other": "删除 {{count}} 个计划"
     },
     "engineWants": "{{engine}} 想要：",
     "childWants": "代码任务想要：",
@@ -8946,7 +9063,9 @@
     "waitingForOwner_other": "正在等待对话所有者对 {{count}} 个步骤作出决定",
     "denyAllLabel": "全部拒绝：{{title}}",
     "titleSiteUpload": "允许本次运行上传到 {{destination}}？",
-    "titleSchedule": "设置计划"
+    "titleSchedule": "设置计划",
+    "titleScheduleUpdate": "更改计划",
+    "titleScheduleDelete": "删除计划"
   },
   "engineSignIn": {
     "title": "编程引擎登录",

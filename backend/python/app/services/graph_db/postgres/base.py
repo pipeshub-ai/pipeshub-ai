@@ -7,19 +7,22 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
+from app.services.graph_db.common.grant_locks import lock_targets
 from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
     from logging import Logger
 
     from app.core.db import KernelDB, Tx
     from app.core.org_context import OrgContext
 
 _HIER = ("PARENT_CHILD", "ATTACHMENT")
+_IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one aborted the transaction
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
 VETTED_BOUND = 100_000
@@ -68,6 +71,13 @@ def _edge(e: dict) -> tuple[str, str, str, str, dict]:
     return fc, fi, tc, ti, props
 
 
+def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[str]]:
+    """The collections and keys of the nodes whose app locks a write of ``grants`` takes (``common.grant_locks.lock_targets``), as the two
+    arrays the lock binds: arrays the primary key takes as index conditions (a join to unnest() can be planned as a scan of the org's nodes)."""
+    targets = lock_targets(grants)
+    return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
@@ -110,6 +120,7 @@ class _Txn:
         self._task: asyncio.Task | None = None
         self._ended: BaseException | None = None
         self._commit_origin = None  # the frame that asked for the commit, for its db.query record
+        self._last_failure: Exception | None = None
 
     async def _main(self) -> None:
         try:
@@ -125,14 +136,25 @@ class _Txn:
                     try:
                         result = await fn(tx)
                     except Exception as e:      # the caller decides; the unit is the caller's to roll back
+                        if getattr(e, "sqlstate", None) == _IN_FAILED_TRANSACTION and self._last_failure is not None:
+                            # A caller went on after the failure that aborted the unit: raised from it, the later one is classified by it
+                            # (a timeout is retried), as the Neo4j driver raises "Transaction failed" from what ended its transaction.
+                            e.__cause__ = self._last_failure
+                        else:
+                            self._last_failure = e
                         if not fut.done():
                             fut.set_exception(e)
                     else:
+                        self._last_failure = None       # an aborted unit fails every later statement, so a call that answered followed no failure
                         if not fut.done():
                             fut.set_result(result)
         except _Rollback:
             self._ended = TransactionClosed("the transaction was rolled back")
         except BaseException as e:   # the unit did not open, the connection was lost, the commit failed, or the task was cancelled
+            if isinstance(e, FailedTransaction) and self._last_failure is not None:
+                # The COMMIT of a unit a swallowed failure aborted: raised from that failure (not from the 25P02 its probe
+                # met, which says nothing of why), as a later statement is above.
+                e.__cause__ = self._last_failure
             self._ended = e
             if isinstance(e, asyncio.CancelledError):
                 raise
@@ -299,6 +321,21 @@ class PgBase:
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return self.is_write_conflict(error)
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """A statement that ran past its ``statement_timeout`` (which also bounds a lock wait when it is the shorter one), or no pooled
+        connection in time: the unit rolled back whole, or never began. Also a failure raised from one (a statement or the COMMIT sent
+        after a caller went on past the timeout, see ``_Txn``). A lock timeout is a transient conflict already. Like
+        ``is_transient_error`` here it does not read ``explicit``: every PostgreSQL graph transaction is a real one, and a
+        decorated method that runs statements outside one re-runs them as it does after a lock timeout."""
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, DbTimeout) and not isinstance(cause, LockTimeout):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
+
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
         return _doc(r["doc"]) if r else None
@@ -347,19 +384,44 @@ def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "
     return sql, args
 
 
+# A code file carries its record's connector and record group (the scoped path lookup reads them). A write that sets either on a record
+# copies them onto its code file in the same transaction, after the write: the copy reads the record as this transaction left it (its row
+# is locked until the commit, so a concurrent writer waits and copies after it), and writes only a code file that differs.
+SCOPE_FIELDS = ("connectorId", "recordGroupId")
+CODE_FILE = "CODE_FILE"
+_SYNC_CODE_FILE_SCOPE = """/* pipeshub:graph.sync_code_file_scope */ UPDATE graph.nodes c
+    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+      AND r.doc->>'recordType' = 'CODE_FILE'
+      AND (c.doc->'connectorId' IS DISTINCT FROM r.doc->'connectorId' OR c.doc->'recordGroupId' IS DISTINCT FROM r.doc->'recordGroupId')"""
+
+
+async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None:
+    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them."""
+    if record_ids:
+        await tx.execute(_SYNC_CODE_FILE_SCOPE, org, sorted(set(record_ids)))
+
+
 def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] | None:
     """The vetted read (graph_0003) that serves a lookup by an indexed key of the document, as ``(function, its leading arguments)``, or None when the
     filters name none of them (or exceed what the function accepts). Row-level security hides the expression indexes (graph_0001) from a plain statement."""
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path = (f.get(k) if isinstance(f.get(k), str) else "" for k in ("recordId", "connectorId", "nameFolded", "filePath"))
+    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
         return "blocks_by_name", (conn, name)
+    if collection == "codeFiles" and 0 < len(path) <= 4096 and 0 < len(conn) <= 200:     # graph_0025: within the connector, and the repo
+        return ("code_files_by_repo", (conn, group, path)) if 0 < len(group) <= 200 else ("code_files_by_scope", (conn, path))
     if collection == "codeFiles" and 0 < len(path) <= 4096:
         return "code_files_by_path", (path,)
+    if collection == "recordGroups" and "repoKey" in f and isinstance(f["repoKey"], str) and len(key) <= 1000:
+        return "record_groups_by_repo_key", (key,)
+    if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
+        return "record_groups_by_parent", (conn, parent)
     return None
 
 

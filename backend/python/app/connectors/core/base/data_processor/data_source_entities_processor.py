@@ -49,8 +49,13 @@ from app.connectors.core.base.data_store.graph_data_store import (
     ends_explicit_transaction,
     is_transient_conflict,
     is_retryable,
+    is_timeout,
     is_write_conflict,
+    retried_transaction_timeout,
+    retries_timeouts,
     retry_on_deadlock,
+    take_timeout_retry,
+    wait_out_timeout,
     will_retry,
 )
 from app.connectors.core.sync.full_sync_coverage import (
@@ -330,6 +335,9 @@ _DELETE_CONFLICT_ATTEMPTS = 3
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
 _RECORDS_PER_TRANSACTION = 100
+# A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
+# timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
+_SLICE_EXPLICIT = True
 
 
 class _DeleteFailed(Exception):
@@ -711,6 +719,7 @@ class DataSourceEntitiesProcessor:
             is_transient_conflict(error)
             or is_write_conflict(error)
             or (isinstance(provider, DataStoreProvider) and provider.is_transient_error(error) is True)
+            or (isinstance(provider, DataStoreProvider) and provider.is_transaction_timeout(error) is True)
         ):
             return True
         return getattr(tx_store, "explicit", False) is True and ends_explicit_transaction(error)
@@ -3673,7 +3682,7 @@ class DataSourceEntitiesProcessor:
         moved_virtual_record_ids: list[tuple[str, str | None]] = []
         title_changes: dict[str, Record] = {}
         pending_moves: list[PendingMove] = []
-        async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=True) as store:
+        async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=_SLICE_EXPLICIT) as store:
             tx_store = _BatchLookups(store)
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
@@ -3711,7 +3720,8 @@ class DataSourceEntitiesProcessor:
             record.id, error.collection,
         )
 
-    @retry_on_deadlock()
+    # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
+    @retry_on_deadlock(timeout_attempts=1)
     async def on_new_records(
         self,
         records_with_permissions: list[tuple[Record, list[Permission]]],
@@ -3730,37 +3740,60 @@ class DataSourceEntitiesProcessor:
                 return saved
 
             narrowed_connectors: set[str] = set()
-            for start in range(0, len(records_with_permissions), _RECORDS_PER_TRANSACTION):
-                batch_slice = records_with_permissions[start:start + _RECORDS_PER_TRANSACTION]
+            # After a timeout the rest of the call goes in the halved slices: smaller transactions hold fewer
+            # locks for less time, and the next slice would meet the same contention.
+            size = _RECORDS_PER_TRANSACTION
+            start = 0
+            retried = False
+            # A slice the schema refused is written again one record per transaction up to here, through this
+            # loop, so a timeout on one of those records is retried as on any slice.
+            one_by_one_until = 0
+            while start < len(records_with_permissions):
+                slice_size = 1 if start < one_by_one_until else size
+                batch_slice = records_with_permissions[start:start + slice_size]
                 try:
-                    written = [await self._write_records_slice(batch_slice, narrowed_connectors, replace_permissions=replace_permissions)]
+                    with retries_timeouts(explicit=_SLICE_EXPLICIT), (
+                        retried_transaction_timeout() if retried else contextlib.nullcontext()
+                    ):
+                        written = await self._write_records_slice(
+                            batch_slice, narrowed_connectors, replace_permissions=replace_permissions,
+                        )
                     # Right after the commit: a step that can raise must not come between.
                     settled += len(batch_slice)
-                except SchemaValidationError:
+                except SchemaValidationError as e:
+                    if len(batch_slice) == 1:
+                        self._quarantine_record(batch_slice[0][0], e)
+                        settled += 1
+                        start += 1
+                        retried = False
+                        continue
                     # A permanent rejection must not hold the other records of the slice
                     # (or, through an unadvanced checkpoint, every later sync) hostage:
                     # redo the slice one record per transaction and quarantine the bad ones.
-                    written = []
-                    for item in batch_slice:
-                        try:
-                            one = await self._write_records_slice([item], narrowed_connectors, replace_permissions=replace_permissions)
-                        except SchemaValidationError as e:
-                            self._quarantine_record(item[0], e)
-                            settled += 1
-                            continue
-                        settled += 1
-                        # This record's transaction has committed: its post-commit work runs now,
-                        # before the next record is written, so an error on a later record (a
-                        # deadlock, say) cannot leave it unpublished with a re-run finding it unchanged.
-                        *written_slice, published = one
-                        saved.extend(written_slice[0])
-                        await self._after_slice_committed(*written_slice, published=published)
+                    one_by_one_until = start + len(batch_slice)
+                    retried = False
+                    continue
+                except Exception as e:
+                    # The server rolled the slice back whole; the slices before it stay committed.
+                    if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
+                        raise
+                    if slice_size == size:
+                        size = (len(batch_slice) + 1) // 2
+                    self.logger.warning(
+                        "Graph transaction timed out writing %d records; writing them again %d at a time",
+                        len(batch_slice), (len(batch_slice) + 1) // 2,
+                    )
+                    await wait_out_timeout()
+                    retried = True
+                    continue
+                start += len(batch_slice)
+                retried = False
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
-                for *written_slice, published in written:
-                    saved.extend(written_slice[0])
-                    await self._after_slice_committed(*written_slice, published=published)
+                *written_slice, published = written
+                saved.extend(written_slice[0])
+                await self._after_slice_committed(*written_slice, published=published)
             return saved
         except Exception as e:
             if not will_retry(self, e):
@@ -5519,6 +5552,9 @@ class DataSourceEntitiesProcessor:
                     else:
                         old_group_name = existing_record_group.name
                         record_group.id = existing_record_group.id
+                        # Read in this transaction: a sync can set the flag, never clear one that was stored since its own read
+                        # (the repository browse migration sets it once the group's files are listed elsewhere).
+                        record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()

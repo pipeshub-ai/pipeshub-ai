@@ -48,6 +48,12 @@ class DataStoreProvider(ABC):
         and can simply be run again (a deadlock or a write-write conflict)."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether a transaction that failed with *error* ran out of time and
+        rolled back whole, so it can be run again on a timeout's smaller budget.
+        *explicit* is what the failed block passed to ``transaction``."""
+        return False
+
     @abstractmethod
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str

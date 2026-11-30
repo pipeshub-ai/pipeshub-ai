@@ -230,3 +230,40 @@ async def test_a_residue_hit_is_not_a_match() -> None:
                "metadata": {"recordId": "rec-b", "isBlock": False, "isBlockGroup": False, "unitKind": "residue"}}
     out = await _search(_graph(), FakeRetrieval([residue, _hit("rec-b", 2, 0.5)]), query="imports")
     assert [m["qualified_name"] for m in out["matches"]] == ["method:run"]
+
+
+async def test_a_search_says_when_files_in_scope_are_not_indexed_yet() -> None:
+    # The vector index holds only indexed files, so the answer says what it cannot see and where to read it instead
+    graph = _graph()
+    graph.records["rec-a"]["indexingStatus"] = "IN_PROGRESS"
+    graph.records["rec-a"]["recordType"] = "CODE_FILE"
+    out = await _search(graph, FakeRetrieval([_hit("rec-b", 2, 0.9)]), query="what runs the thing")
+    assert out["matches"] and out["complete"] is False
+    assert "not indexed yet" in out["note"] and "search_code" in out["note"]
+
+    empty = await _search(graph, FakeRetrieval([], status="empty_response"), query="nothing like this")
+    assert empty["matches"] == [] and empty["complete"] is False and "not indexed yet" in empty["hint"]
+
+
+async def test_a_search_over_fully_indexed_files_adds_no_note() -> None:
+    graph = _graph()
+    for record in graph.records.values():
+        record["indexingStatus"] = "COMPLETED"
+        record["recordType"] = "CODE_FILE"
+    out = await _search(graph, FakeRetrieval([_hit("rec-b", 2, 0.9)]), query="what runs the thing")
+    assert "complete" not in out and "note" not in out
+
+
+async def test_a_file_not_indexed_in_another_repository_does_not_make_this_repositorys_search_incomplete() -> None:
+    """The check follows the repository the search was scoped to."""
+    graph = _graph()
+    for record in graph.records.values():
+        record["indexingStatus"] = "COMPLETED"
+        record["recordType"] = "CODE_FILE"
+    other = dict(next(iter(graph.records.values())), _key="rec-other", id="rec-other", recordGroupId="repo-2", indexingStatus="IN_PROGRESS")
+    graph.records["rec-other"] = other
+    graph.record_groups["repo-2"] = {**graph.record_groups["repo-1"], "_key": "repo-2", "id": "repo-2", "groupName": "acme/other", "externalGroupId": "repo-2-code-repository"}
+    scoped = await _search(graph, FakeRetrieval([_hit("rec-b", 2, 0.9)]), query="what runs the thing", repo="acme/shop")
+    assert "complete" not in scoped and "note" not in scoped
+    whole = await _search(graph, FakeRetrieval([_hit("rec-b", 2, 0.9)]), query="what runs the thing")
+    assert whole["complete"] is False

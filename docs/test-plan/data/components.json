@@ -381,6 +381,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/descriptor-pins.test.ts",
         "backend/python/tests/unit/harness/assembly/test_descriptor_pins.py",
         "backend/python/tests/unit/harness/test_pinned_run_spec.py",
+        "backend/python/tests/unit/harness/test_schedule_time_zone.py",
         "backend/python/tests/cohesion/test_c9_runspec_v3.py",
         "backend/python/tests/unit/agents/test_run_definition*.py",
         "backend/nodejs/apps/tests/modules/control-plane/**pinner*",
@@ -1020,6 +1021,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/ops/rotate-secret-key-cli.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ops/egress-rekey-step.ts",
         "backend/python/app/utils/encryption/secret_key_ring.py",
+        "backend/python/harness_core/security/derived_keys.py",
         "backend/python/app/harness/sandbox/egress_rekey.py",
         "backend/python/harness_core/sandbox/egress/aead_ring.py",
         "docs/agent-harness-v2/adr/ADR-KEY-01-secret-key-rotation.md"
@@ -1110,6 +1112,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/principal-erasure-jobs-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer.pg.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-directory.pg.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/jobs-unit-scope.pg.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/org-binding*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/uib1-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/conversation-seen*.ts",
@@ -1952,6 +1955,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
+        "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*"
       ]
     },
@@ -2753,7 +2757,13 @@
         "backend/nodejs/apps/src/modules/agent-harness/transport/held-names.ts",
         "backend/python/app/harness/schedules.py",
         "backend/nodejs/apps/src/modules/agent-harness/application/chat-schedules.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/transport/chat-schedule-controller.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/transport/chat-schedule-controller.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/harness-schedule-runner.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/classic-schedule-runner.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/schedule-runner.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/classic-schedule-conversations.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/scheduled-turn-mark.ts",
+        "backend/nodejs/apps/src/modules/enterprise_search/utils/in-process-turn.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/schedule*.ts",
@@ -2777,7 +2787,15 @@
         "backend/nodejs/apps/tests/modules/agent-harness/schedule-notifier-channels.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/adr-ui-03-admin-list-names.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sch01-schedule-from-chat.test.ts",
-        "backend/python/tests/unit/harness/test_sch01_schedule_from_chat.py"
+        "backend/python/tests/unit/harness/test_sch01_schedule_from_chat.py",
+        "backend/python/tests/unit/harness/test_schedule_time_zone.py",
+        "backend/nodejs/apps/tests/modules/agent-harness/sch02-schedules-without-harness.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/sch03-managing-schedules.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/sch03-internal-route-limits.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/sch02-classic-conversations.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/fixtures/sch03-call-tool-approval.json",
+        "backend/python/tests/unit/harness/test_sch03_call_tool_binding.py",
+        "backend/nodejs/apps/tests/modules/enterprise_search/scheduled-classic-turn.test.ts"
       ]
     },
     {

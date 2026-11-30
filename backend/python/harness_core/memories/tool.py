@@ -71,8 +71,11 @@ class RememberTool(Tool):
     @override
     def description(self) -> str:
         return (
-            "Propose durable facts or preferences worth remembering in later conversations, in your own words, only "
-            "when the user states them or clearly implies they should persist. Put exactly one fact or preference in "
+            "Propose durable facts or preferences worth remembering in later conversations, in your own words: what "
+            "the user asks you to remember, and lasting facts about themselves they mention even in passing while "
+            "asking for something else (their role or title, company, team, what they are responsible for, where they "
+            "are or their time zone, the tools they use, how they like answers). Not details of the task itself or "
+            "one-off requests. Put exactly one fact or preference in "
             f"each item of `memories` (one sentence, at most {RELEASE_DEFAULTS.memory.max_chars} characters): when the "
             "user tells you several things, give each its own item, never one item listing them, because the user "
             "reviews, corrects and deletes memories one at a time and deleting a combined one loses every fact in it. "
