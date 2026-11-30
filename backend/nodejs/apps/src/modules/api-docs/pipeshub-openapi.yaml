@@ -83507,8 +83507,11 @@ paths:
       summary: Create AI models configuration
       description: |
         Replace the organization's whole AI models configuration. The `llm` and `embedding`
-        entries are health-checked through the query service first; a failing check answers
-        500 and nothing is stored. On success every entry gets a new `modelKey` and the
+        entries are health-checked through the query service first. A failing check answers
+        with the reason the model provider or gateway gave and nothing is stored: `400` when the
+        provider or gateway refused the settings or the call (a wrong key, an unknown model, a spent
+        usage budget), `502` when the provider failed, `503` when the model service is unavailable
+        and `504` when it did not answer in time; any other failure of the check is a `500`. On success every entry gets a new `modelKey` and the
         "LLM configured" / "embedding model configured" events are published.
       operationId: createAIModelsConfig
       security:
@@ -83535,7 +83538,11 @@ paths:
                     example: AI config created successfully
         '400':
           description: |
-            The body failed validation (`VALIDATION_ERROR`). Nothing is stored.
+            The body failed validation (`VALIDATION_ERROR`), or a model check was refused: the
+            provider or gateway rejected the key, the model or the test call (`HTTP_BAD_REQUEST`).
+            For a refused check `error.message` is the reason in words, `error.reason` is the same
+            reason in the provider's short form (up to 300 characters) and `error.reasonCode` is the
+            check's machine code when it has one (for example `budget_exceeded`). Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -83560,11 +83567,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A model check failed because the provider answered with a fault (`HTTP_BAD_GATEWAY`).
+            `error.message` and `error.reason` carry the provider's reason, and `error.reasonCode`
+            the check's machine code when it has one. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            A model check could not run because the model service is unavailable
+            (`HTTP_SERVICE_UNAVAILABLE`), with `error.reason` and `error.reasonCode` when it said
+            why. Retry later. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            A model check timed out (`HTTP_GATEWAY_TIMEOUT`), with `error.reason` and
+            `error.reasonCode` when it said why. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A health check failed: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to do health check of
-            llm configuration, check credentials again` (or `... of embedding configuration ...`), and
-            `metadata` holds the query service's answer. Nothing is stored.
+            A health check failed in a way that is not the provider's answer, for example a reply
+            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
+            do health check of llm configuration, check credentials again` (or `... of embedding
+            configuration ...`). Nothing is stored.
 
             Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
             validator accepts any one model type).

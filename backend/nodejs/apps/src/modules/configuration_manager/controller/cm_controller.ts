@@ -3073,8 +3073,9 @@ const throwUnlessHealthy = (
     if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
       throw new BadRequestError(reason(), metadata);
     }
-    // A 5xx with no reason in it is the AI service itself failing, which is ours.
-    if (response?.data) {
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    if (details !== null && typeof details === 'object') {
       if (status === 502) throw new BadGatewayError(reason(), metadata);
       if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
       if (status === 504) throw new GatewayTimeoutError(reason(), metadata);

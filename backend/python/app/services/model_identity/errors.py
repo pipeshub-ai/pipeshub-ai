@@ -30,6 +30,7 @@ BUDGET_EXCEEDED_CODE = "budget_exceeded"
 MODEL_ACCESS_DENIED_CODE = "model_access_denied"
 
 _BUDGET_TYPES = frozenset({"budget_exceeded"})
+_INVALID_REQUEST_TYPES = frozenset({"invalid_request_error", "invalid_request"})
 _BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget", "budget exceeded:")
 _MODEL_ACCESS_TYPE_SUFFIX = "model_access_denied"
 _MODEL_ACCESS_PHRASES = (
@@ -133,7 +134,10 @@ def classify_gateway_error(
     message = str(error.get("message") or "").lower()
     code = _clean_code(error.get("code") or error.get("type"))
 
-    if kind_hint in _BUDGET_TYPES or any(p in message for p in _BUDGET_PHRASES):
+    # A provider's own "invalid request" error may mention a budget (a token or thinking budget over a maximum). Its type
+    # says it is the request that is wrong, so the wording alone must not turn it into a refusal that waits.
+    request_is_invalid = kind_hint in _INVALID_REQUEST_TYPES
+    if kind_hint in _BUDGET_TYPES or (not request_is_invalid and any(p in message for p in _BUDGET_PHRASES)):
         kind = GatewayPolicyKind.BUDGET
     elif kind_hint.endswith(_MODEL_ACCESS_TYPE_SUFFIX) or any(p in message for p in _MODEL_ACCESS_PHRASES):
         kind = GatewayPolicyKind.MODEL_ACCESS

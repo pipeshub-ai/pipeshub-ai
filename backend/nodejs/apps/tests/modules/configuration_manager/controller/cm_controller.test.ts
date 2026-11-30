@@ -8068,6 +8068,25 @@ describe('ConfigurationManager Controller', () => {
         })
       }
 
+      for (const proxyStatus of [502, 503, 504] as const) {
+        it(`does not show a proxy's ${proxyStatus} page as the reason (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: proxyStatus, data: 'upstream connect error or disconnect/reset before headers' }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('upstream connect error')
+        })
+      }
+
       it(`relays the model check's own error code beside the reason (${modelType})`, async () => {
         const reason = 'The gateway refused the test call because its usage limit has been reached.'
         stubAiService((uri) =>
