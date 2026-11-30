@@ -698,6 +698,12 @@ class EventProcessor:
         except Exception as error:  # diagnostic only
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
+    async def _clear_text_fallback_note(self, record_doc: dict[str, Any]) -> None:
+        """Drop the note a plain-text reading left, ahead of a parse that may read the file as its type this time.
+        The in-process path writes the note itself when it falls back again."""
+        if is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            await self.update_record_fields(record_doc, {INDEXING_NOTE_FIELD: None})
+
     async def _persist_parsing_completed(
         self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None, note: str | None = None,
     ) -> None:
@@ -2856,6 +2862,7 @@ class EventProcessor:
                 file_content = await self._redact_code_secrets(doc, record_name, file_content)
 
             route = dispatch.route if dispatch is not None else None
+            await self._clear_text_fallback_note(doc)
             if dispatch is not None and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.

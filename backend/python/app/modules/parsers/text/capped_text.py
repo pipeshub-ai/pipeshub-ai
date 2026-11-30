@@ -9,6 +9,7 @@ bytes that are not UTF-16 is binary and is not read at all.
 from __future__ import annotations
 
 import codecs
+import string
 import unicodedata
 from dataclasses import dataclass
 
@@ -367,3 +368,52 @@ def prepare_capped_text(
     omitted = max(0, total - bom_length - _raw_length(head, codec) - _raw_length(tail, codec))
     marker = _marker(head, omitted, total)
     return CappedText(f"{head}{marker}{tail}", total, omitted)
+
+
+# Text holds next to no control characters other than tab, line breaks and form feed.
+_WHOLE_FILE_CONTROL_SHARE = 0.01
+
+
+_LEGACY_PLAIN_SHARE = 0.9
+
+
+def _plain_share(text: str) -> float:
+    """The share of *text* that is letters, digits, spaces or ASCII punctuation, whatever the script."""
+    plain = sum(1 for c in text if c.isalnum() or c.isspace() or c in string.punctuation)
+    return plain / len(text)
+
+
+def decode_whole_text(content: bytes) -> str | None:
+    """*content* as text, all of it, or None when it is not text.
+
+    Decided over the whole file, not its first 8 KiB: the bytes must decode strictly as UTF-8 or as the one
+    encoding detected for them (a byte-order mark, UTF-16 without one, a legacy code page chardet is sure of),
+    and control characters must stay a small share of the text. Random bytes, a text head followed by binary,
+    and a file with NULs are refused.
+    """
+    if is_binary(content):
+        return None
+    codec, bom_length = _codec(content)
+    body = content[bom_length:]
+    legacy = codec is None
+    try:
+        if codec == "utf-8" or codec is None:
+            try:
+                text = body.decode("utf-8")
+                legacy = False
+            except UnicodeDecodeError:
+                if codec == "utf-8":
+                    return None  # the start read as UTF-8 and the rest does not: not one text
+                text = decode_text(body)  # no encoding stood out: the decoder's usual reading (Windows-1252 and kin)
+        else:
+            text = body.decode(codec)
+    except (UnicodeDecodeError, LookupError):
+        return None
+    if not text.strip():
+        return text
+    controls = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + text.count("�")
+    if controls > _WHOLE_FILE_CONTROL_SHARE * len(text):
+        return None
+    if legacy and _plain_share(text) < _LEGACY_PLAIN_SHARE:
+        return None  # 8-bit bytes read as Latin letters and symbols: noise, not prose
+    return text

@@ -93,3 +93,47 @@ async def test_a_binary_file_named_msg_keeps_its_reason() -> None:
 
     with pytest.raises(UnreadableFileError):
         await _run_msg(bytes(range(256)) * 4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["worker", "abandoned", "memory"])
+async def test_in_process_html_pool_stops_are_not_read_as_text(stop: str) -> None:
+    from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError
+
+    exc = {"worker": ParseWorkerError("Processing timed out", "timed_out"),
+           "abandoned": ParseAbandonedError("pool shutting down"), "memory": MemoryError()}[stop]
+    with pytest.raises((ParseWorkerError, ParseAbandonedError, MemoryError, DocumentProcessingError)) as caught:
+        await _run_html(b"<p>readable</p>", exc)
+    assert "plain text" not in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_in_process_structured_worker_stop_is_not_read_as_text() -> None:
+    from app.modules.parsers.parse_pool import ParseWorkerError
+    from unittest.mock import AsyncMock, MagicMock
+
+    graph = _graph("c.json", "json", "application/json")
+    proc = _processor(graph)
+    proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+    proc.parsers["json"] = MagicMock(parse=AsyncMock(side_effect=ParseWorkerError("Processing timed out", "timed_out")))
+    with pytest.raises(Exception):  # noqa: B017,PT011
+        async for _ in proc.process_structured_document(
+            recordName="c.json", recordId="rec-1", file_content=b'{"a": 1}', virtual_record_id="vr-1", extension="json",
+        ):
+            pass
+    proc._pipeline.return_value.apply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_clean_in_process_dispatch_clears_the_note_a_fallback_left() -> None:
+    from app.events.events import EventProcessor  # noqa: F401
+    from app.services.parsing.text_fallback import indexed_as_text_note
+    from tests.unit.events.test_orchestrator_flow import _make_event_processor
+
+    ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
+    ep.update_record_fields = AsyncMock(return_value=True)
+    await ep._clear_text_fallback_note({"_key": "r", "indexingNote": indexed_as_text_note("json")})
+    assert ep.update_record_fields.await_args.args[1] == {"indexingNote": None}
+    ep.update_record_fields.reset_mock()
+    await ep._clear_text_fallback_note({"_key": "r", "indexingNote": "Indexed before the 500-page limit"})
+    ep.update_record_fields.assert_not_awaited()

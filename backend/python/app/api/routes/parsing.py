@@ -72,7 +72,13 @@ from app.services.parsing.load import (
     stuck_conversions,
 )
 from app.services.parsing.registry import ParserRegistry
-from app.services.parsing.text_fallback import TEXT_FALLBACK_FORMATS, parse_as_text
+from app.services.parsing.text_fallback import (
+    TEXT_FALLBACK_FORMATS,
+    is_content_rejection,
+    note_parse,
+    read_as_text,
+    text_fallback_stats,
+)
 from app.services.parsing.thread_work import ThreadWork, track
 from app.services.resource_governor import (
     acquire_gate_with_backpressure,
@@ -157,10 +163,9 @@ class _StageDeadlineExceeded(Exception):
         self.limit_s = limit_s
 
 
-# Not a fact about the file's bytes: a verdict, a stop or a wait that reading the text would hide.
+# Verdicts, stops and waits that say nothing about the file's content.
 _NOT_A_REJECTION = (
-    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing,
-    LaneWaitTimeout, TimeoutError, asyncio.CancelledError,
+    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
 )
 
 
@@ -168,35 +173,24 @@ async def _parse_or_read_as_text(
     registry: ParserRegistry, parser: Any, content: bytes, record_name: str,  # noqa: ANN401
     config: dict[str, Any], *, fmt: str | None, extension: str, provider: ParserProvider,
 ) -> Any:  # noqa: ANN401
-    """``parser.parse``; a typed parser's rejection of a text file reads it as plain text instead.
+    """``parser.parse``; a typed parser's rejection of a text file's content reads it as plain text instead.
 
-    Only a PARSE_FAILED rejection (or an unexpected error) of a format whose files are text counts. Empty,
-    unsupported and password verdicts, stops and waits are kept, and so is the parser's error when the bytes are
-    not text.
+    Only a parser's own refusal of the content counts (``is_content_rejection``). Empty, unsupported and password
+    verdicts, a parse worker's stop, MemoryError, timeouts and waits keep their answers, and so does the parser's
+    error when the bytes are not text.
     """
+    note_parse(fmt)
     try:
         return await parser.parse(content, record_name, config)
-    except ParseError as exc:
-        if exc.code is not ParseErrorCode.PARSE_FAILED or fmt not in TEXT_FALLBACK_FORMATS:
-            raise
-        rejection: BaseException = exc
-    except _NOT_A_REJECTION:
-        raise
-    except NonRetryableError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        if fmt not in TEXT_FALLBACK_FORMATS:
+    except Exception as exc:
+        if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
             raise
         rejection = exc
-    text = await parse_as_text(
-        registry, content, record_name, config, extension=extension, provider=provider, rejection=rejection,
+    text = read_as_text(
+        content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,
     )
     if text is None:
         raise rejection
-    logger.warning(
-        "Parse rejected, indexed as plain text: record='%s' format=%s rejected_by=%s",
-        record_name, fmt, type(rejection).__name__,
-    )
     return text
 
 
@@ -291,7 +285,8 @@ def _count_rejection(tier: ParseTier, reason: str) -> None:
 def parse_admission_stats() -> dict[str, Any]:
     """Parse requests refused with a 429, by tier and reason, for the health endpoint."""
     with _rejected_lock:
-        return {"rejected": {tier: dict(reasons) for tier, reasons in _rejected.items()}}
+        rejected = {tier: dict(reasons) for tier, reasons in _rejected.items()}
+    return {"rejected": rejected, "text_fallbacks": text_fallback_stats()}
 
 
 def _config_service(request: Request) -> Any:  # noqa: ANN401

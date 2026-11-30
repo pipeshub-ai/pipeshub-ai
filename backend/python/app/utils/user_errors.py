@@ -489,8 +489,12 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-# What a library says of a locked file. A bare "password" is not one: it is also a file's name, a column, a JSON key.
-_PASSWORD_HINTS = ("file has not been decrypted", "file is encrypted", "password required", "requires a password", "incorrect password")
+# Exception types libraries raise for a locked file (pypdf, msoffcrypto, pikepdf, xlrd, PyMuPDF). Only the type counts:
+# an error's text can quote a file's name or content and is no evidence.
+_PASSWORD_ERROR_TYPES = frozenset({
+    "FileNotDecryptedError", "WrongPasswordError", "PasswordError", "InvalidKeyError", "FileIsEncryptedError",
+    "EncryptedDocumentError",
+})
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
 
@@ -709,7 +713,7 @@ def _file_problem(chain: list[BaseException]) -> str | None:
     text = " ".join(str(e) for e in chain).lower()
     if any(isinstance(e, MemoryError) for e in chain) or any(h in text for h in _TOO_LARGE_HINTS):
         return FILE_TOO_LARGE
-    if any(h in text for h in _PASSWORD_HINTS):
+    if any(type(e).__name__ in _PASSWORD_ERROR_TYPES for e in chain):
         return PASSWORD_PROTECTED
     return None
 
@@ -761,8 +765,8 @@ def is_password_protected(exc: BaseException | None) -> bool:
     ``PASSWORD_PROTECTED`` rather than ``FAILED``.
 
     Only the typed error counts, or the parsing service's PASSWORD_REQUIRED code.
-    The wording of an error does not: a reason can still read "password-protected"
-    from ``_PASSWORD_HINTS`` for a file nothing recognised as encrypted.
+    The wording of an error does not. A library's own error type can still give the reason (``_PASSWORD_ERROR_TYPES``)
+    for a file nothing recognised as encrypted.
     """
     if exc is None:
         return False

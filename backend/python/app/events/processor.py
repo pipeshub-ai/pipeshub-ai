@@ -110,7 +110,13 @@ from app.services.parsing.interface import (
     UnreadableFileError,
     damaged_file_reason,
 )
-from app.services.parsing.text_fallback import indexed_as_text_note
+from app.modules.transformers.block_container_validator import strip_base64_images
+from app.services.parsing.text_fallback import (
+    indexed_as_text_note,
+    is_content_rejection,
+    note_parse,
+    record_text_fallback,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
@@ -1853,6 +1859,8 @@ class Processor:
             except IndexingError:
                 raise
             except Exception as parse_error:
+                if not is_content_rejection(parse_error):
+                    raise
                 # A page the HTML reader cannot take is still text worth searching.
                 text = self._text_of(html_binary) if isinstance(html_binary, (bytes, bytearray)) else html_content
                 if not text:
@@ -2662,12 +2670,9 @@ class Processor:
         event_type: Optional[str], prev_virtual_record_id: Optional[str], rejection: BaseException,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
-        self.logger.warning(
-            "Parse rejected, indexed as plain text: record='%s' format=%s rejected_by=%s",
-            recordName, extension, type(rejection).__name__,
-        )
+        record_text_fallback(extension, extension, rejection)
         async for event in self.process_plain_text_document(
-            recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+            recordName, recordId, strip_base64_images(text), virtual_record_id, event_type, prev_virtual_record_id,
         ):
             if event.event == IndexingEvent.INDEXING_COMPLETE:
                 try:
@@ -2681,10 +2686,9 @@ class Processor:
     @staticmethod
     def _text_of(content: bytes) -> str | None:
         """*content* decoded as text, or None when it is binary."""
-        from app.modules.parsers.text.capped_text import BinaryFile, prepare_capped_text
+        from app.modules.parsers.text.capped_text import decode_whole_text
 
-        prepared = prepare_capped_text(content)
-        return None if isinstance(prepared, BinaryFile) else prepared.text
+        return decode_whole_text(content)
 
     async def process_structured_document(
         self,
@@ -2714,13 +2718,14 @@ class Processor:
             elif isinstance(file_content, str):
                 file_content = file_content.encode("utf-8")
 
+            note_parse(extension)
             try:
                 result = await parser.parse(file_content, recordName)
             except ParseError as e:
                 # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
                 if e.code == ParseErrorCode.EMPTY_CONTENT:
                     result = None
-                elif e.code == ParseErrorCode.PARSE_FAILED and (text := self._text_of(file_content)) is not None:
+                elif is_content_rejection(e) and (text := self._text_of(file_content)) is not None:
                     # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
                     async for event in self._read_as_text(
                         recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, e,
