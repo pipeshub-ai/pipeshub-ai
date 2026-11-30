@@ -73,7 +73,12 @@ from app.agents.mcp.url_guard import (
     private_network_allowed,
 )
 from app.agents.mcp.www_authenticate import challenge_scopes
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import (
+    refuse_delegated_caller,
+    require_interactive_session,
+    require_interactive_session_except,
+    require_scopes,
+)
 from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
@@ -243,11 +248,12 @@ def _get_config_service(request: Request) -> ConfigurationService:
 
 async def _require_mcp_enabled(request: Request) -> None:
     """FastAPI dependency — rejects the request with 403 when the ``ENABLE_MCP``
-    platform feature flag is disabled for the calling org.  Applied to every MCP
+    platform feature flag is disabled for the calling org, and 503 when the store
+    could not answer the read.  Applied to every MCP
     endpoint so that visibility, auth, and runtime are gated consistently."""
     from app.agents.mcp.service import is_mcp_enabled
 
-    if not await is_mcp_enabled(_get_config_service(request)):
+    if not await await_or_503(is_mcp_enabled(_get_config_service(request), raise_on_error=True)):
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="MCP servers are disabled for this organization.",
@@ -355,7 +361,13 @@ def _dcr_client_fits(record: dict[str, Any], redirect_uri: str) -> bool:
 
 
 _load_org_instances = load_mcp_instances
-_get_org_instance = get_mcp_instance_resolved
+
+
+async def _get_org_instance(
+    instance_id: str, config_service: ConfigurationService, org_id: str, user_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """The instance as the caller sees it, or None; a store that could not answer is a 503, not "not found"."""
+    return await await_or_503(get_mcp_instance_resolved(instance_id, config_service, org_id, user_id, raise_on_error=True))
 
 
 async def _visible_instances(
@@ -723,15 +735,38 @@ def _without_connection_details(instance: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in instance.items() if k not in _ADMIN_ONLY_CONNECTION_FIELDS}
 
 
+def _refuse_delegated_stdio(request: Request, payload: MCPServerInstanceConfig) -> None:
+    """A STDIO server runs a command on the PipesHub host; setting one up takes an
+    interactive session, so a token cannot, whatever its scopes."""
+    if payload.transport == MCPTransport.STDIO:
+        refuse_delegated_caller(request)
+
+
+# What a token may send when it adds a server. Everything else (``url``,
+# ``authorizationUrl``, ``tokenUrl``, ``headerName``, the STDIO command fields, and any key added
+# later) sets where credentials are sent or what runs, so it takes an interactive session; a
+# catalog server takes those from its template. Allowed keys, and why each is safe:
+#   name, description: labels.
+#   typeId: which catalog server; its template fixes the URLs.
+#   scope: whose server it is (the handler checks the caller may use it).
+#   transport, authMode, useAdminAuth: how it connects and signs in; credentials are elsewhere.
+#   scopes: the OAuth scopes asked of the server's own sign-in.
+_MCP_INSTANCE_ALLOWED: dict[str, Any] = {
+    "name": True, "description": True, "typeId": True, "scope": True,
+    "transport": True, "authMode": True, "useAdminAuth": True, "scopes": True,
+}
+
+
 @router.post(
     "/instances",
     status_code=HttpStatusCode.CREATED.value,
-    dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))],
+    dependencies=[Depends(require_interactive_session_except(_MCP_INSTANCE_ALLOWED)), Depends(require_scopes(OAuthScopes.MCP_WRITE))],
 )
 async def create_instance(
     request: Request,
     payload: MCPServerInstanceConfig,
 ) -> dict[str, Any]:
+    _refuse_delegated_stdio(request, payload)
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     org_id = user_context["org_id"]
@@ -793,12 +828,15 @@ async def get_instance(request: Request, instance_id: str) -> dict[str, Any]:
     return instance
 
 
-@router.put("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))])
+# An edit replaces the whole record, so any body can change where credentials are sent or clear
+# the shared one; it takes an interactive session.
+@router.put("/instances/{instance_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.MCP_WRITE))])
 async def update_instance(
     request: Request,
     instance_id: str,
     payload: MCPServerInstanceConfig,
 ) -> dict[str, Any]:
+    _refuse_delegated_stdio(request, payload)
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     org_id = user_context["org_id"]
@@ -1225,7 +1263,9 @@ async def auto_authenticate_instance(request: Request, instance_id: str) -> dict
     if not mcp_service.uses_shared_credential(instance):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="This instance does not use a shared admin credential.")
 
-    admin_record = await mcp_service.resolve_effective_user_auth(instance, user_context["user_id"], config_service)
+    admin_record = await await_or_503(
+        mcp_service.resolve_effective_user_auth(instance, user_context["user_id"], config_service, raise_on_error=True)
+    )
     if not isinstance(admin_record, dict) or not admin_record.get("isAuthenticated"):
         raise HTTPException(
             status_code=HttpStatusCode.CONFLICT.value,
@@ -1931,6 +1971,9 @@ async def handle_oauth_callback(
         "updatedAt": now_ms,
         "connectedAt": now_ms,
     }
+    if state_record.get("ownerType") == "agent":
+        # Saved through the agent guard above, admin-only where agent credentials are.
+        record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
     if not await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id):
         return _callback_failure(request, {
             "success": False,
@@ -2040,7 +2083,8 @@ def _mask_secret(value: Optional[str]) -> Optional[str]:
 
 @router.put(
     "/instances/{instance_id}/oauth-config",
-    dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))],
+    # An OAuth app holds a client secret, so setting one takes an interactive session.
+    dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.MCP_WRITE))],
 )
 async def update_oauth_config(
     request: Request,
@@ -2330,7 +2374,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
     if not instance:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
 
-    effective_auth = await _resolve_effective_user_auth(instance, user_id, config_service)
+    effective_auth = await await_or_503(_resolve_effective_user_auth(instance, user_id, config_service, raise_on_error=True))
     if effective_auth is None:
         raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail="Not authenticated for this MCP server instance.")
 
@@ -2471,6 +2515,7 @@ async def authenticate_agent_instance(
         )
     record = _build_credential_record(instance, payload, agent_key, org_id)
     record["agentKey"] = agent_key
+    record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
 
     success = await legacy_records(config_service).save(
         "mcp", org_id, instance_id, agent_key, record, user_id=user_context["user_id"]

@@ -22,6 +22,7 @@ from app.exceptions.graph_db_exceptions import (
     PermissionVerificationUnavailableError,
 )
 from app.models.entities import FileRecord, Record
+from app.services.graph_db.common.grant_locks import log_reaped
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.typed_record import typed_record
 from app.services.graph_db.common.utils import (
@@ -772,19 +773,25 @@ class LookupsMixin(PgBase):
             raise      # as the Neo4j and Arango providers: the caller must not add edges for people that were not written
 
     async def update_node_if_match(self, key: str, collection: str, node: dict, match_field: str, match_value: Any,  # noqa: ANN401
-                                   transaction: str | None = None) -> bool:
-        """Replace the document (as ``SET n = $node``) only while ``match_field`` still equals ``match_value``: one statement, so no overwrite
-        slips between the check and the write."""
+                                   transaction: str | None = None, *, expected: dict | None = None) -> bool:
+        """Replace the document (as ``SET n = $node``) only while ``match_field`` still equals ``match_value`` and every field of ``expected``
+        holds (``None`` means absent), so no overwrite slips between the check and the write."""
         org = current_org_id()
         if match_value is None:      # a node without the field is not 'null': as Neo4j's ``n[f] = null``, never a match
             return False
         doc = _node(node, collection)
         doc["id"] = key
         _VALIDATOR.validate_node(collection, doc)
-        r = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n SET doc = jsonb_strip_nulls($5::jsonb)
-            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->$4::text = $6::jsonb RETURNING 1) SELECT count(*) FROM u""",
-                                                 org, collection, key, match_field, _j(doc), _j(match_value)), transaction, write=True)
-        return bool(r)
+
+        async def go(tx: Tx) -> int:
+            # The row lock first, in a statement of its own (as update_node_fields_if_match): the expectation is an anti-join, which a writer that
+            # waited for the lock does not re-check against the row it then updates.
+            await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, collection, key)
+            return await tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n SET doc = jsonb_strip_nulls($5::jsonb)
+            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->$4::text = $6::jsonb
+                AND NOT EXISTS (SELECT 1 FROM jsonb_each($7::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
+                RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}))
+        return bool(await self._q(go, transaction, write=True))
 
     async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: str | int | bool | None, transaction: str | None = None) -> int:
         org = current_org_id()
@@ -968,25 +975,42 @@ class LookupsMixin(PgBase):
         org = current_org_id()
 
         async def go(tx: Tx) -> int:
-            # The flagged edges are locked first and decided by the next statement, which sees every grant committed by then: a writer of a grant touches
-            # its holder's edge after it (``ensure_app_membership``), so it either commits before the lock (its grant is seen) or waits for this unit and writes
-            # the edge again once it is gone.
+            # The org's lock shared, then the app's exclusively (common.grant_locks): every writer of a grant of the app holds the app's shared, and a
+            # writer of a team's membership the org's exclusively, until its transaction ends, so this unit waits for each and the next statements read
+            # its grants, or the writer waits for this unit, whose decision then predates them.
+            # Then the flagged edges, which a writer of a membership updates in place.
+            if self._REAPER_HOLDS_APP_LOCK:      # off only in the test that shows what the lock prevents
+                await tx.execute("/* pipeshub:graph.reap_lock_org */ SELECT pg_advisory_xact_lock_shared(hashtextextended('grant_org:' || $1, 0))", org)
+                await tx.execute("/* pipeshub:graph.reap_lock_app */ SELECT pg_advisory_xact_lock(hashtextextended('grant_app:' || $1 || ':' || $2, 0))", org, connector_id)
             await tx.execute("""/* pipeshub:graph.reap_lock_external_edges */ SELECT 1 FROM graph.edges u WHERE u.org_id = $1 AND u.coll = 'userAppRelation'
                 AND u.to_coll = 'apps' AND u.to_id = $2 AND u.doc->>'isExternalUser' = 'true' FOR UPDATE""", org, connector_id)
-            gone = await tx.fetch("""/* pipeshub:graph.reap_stale_external_edges */ DELETE FROM graph.edges d USING (
-                  SELECT u.from_coll, u.from_id FROM graph.edges u WHERE u.org_id = $1 AND u.coll = 'userAppRelation' AND u.to_coll = 'apps' AND u.to_id = $2
-                    AND u.doc->>'isExternalUser' = 'true'
-                    AND NOT EXISTS (SELECT 1 FROM graph.edges g JOIN graph.nodes t ON t.org_id = g.org_id AND t.coll = g.to_coll AND t.id = g.to_id
-                                    WHERE g.org_id = $1 AND g.coll = 'permission' AND g.from_coll = u.from_coll AND g.from_id = u.from_id AND g.doc->>'type' = 'USER'
-                                      AND g.to_coll IN ('records', 'recordGroups') AND t.doc->>'connectorId' = $2 AND t.doc->>'isDeleted' IS DISTINCT FROM 'true')
-                    AND NOT EXISTS (SELECT 1 FROM graph.edges m JOIN graph.edges g ON g.org_id = m.org_id AND g.coll = 'permission' AND g.from_coll = m.to_coll AND g.from_id = m.to_id
-                                      AND g.to_coll IN ('records', 'recordGroups')
-                                    JOIN graph.nodes t ON t.org_id = g.org_id AND t.coll = g.to_coll AND t.id = g.to_id
-                                    JOIN graph.nodes mg ON mg.org_id = m.org_id AND mg.coll = m.to_coll AND mg.id = m.to_id
-                                    WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = u.from_coll AND m.from_id = u.from_id AND m.doc->>'type' = 'USER'
-                                      AND m.to_coll IN ('groups', 'roles', 'teams') AND t.doc->>'connectorId' = $2 AND t.doc->>'isDeleted' IS DISTINCT FROM 'true')) s
-                WHERE d.org_id = $1 AND d.coll = 'userAppRelation' AND d.to_coll = 'apps' AND d.to_id = $2 AND d.from_coll = s.from_coll AND d.from_id = s.from_id
-                RETURNING d.from_coll, d.from_id""", org, connector_id)
+            # Two passes (common.grant_locks): a flagged edge no grant keeps is marked with this transaction's id; a later pass removes it once
+            # every transaction open at the mark has ended and it is still marked (a membership write clears the mark) and still kept by nothing.
+            gone = await tx.fetch("""/* pipeshub:graph.reap_stale_external_edges */ WITH j AS (
+                  SELECT u.from_coll, u.from_id, u.doc->>'reapMarkXid' AS mark,
+                    (NOT EXISTS (SELECT 1 FROM graph.edges g JOIN graph.nodes t ON t.org_id = g.org_id AND t.coll = g.to_coll AND t.id = g.to_id
+                                      WHERE g.org_id = $1 AND g.coll = 'permission' AND g.from_coll = u.from_coll AND g.from_id = u.from_id AND g.doc->>'type' = 'USER'
+                                        AND g.to_coll IN ('records', 'recordGroups') AND t.doc->>'connectorId' = $2 AND t.doc->>'isDeleted' IS DISTINCT FROM 'true')
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges m JOIN graph.edges g ON g.org_id = m.org_id AND g.coll = 'permission' AND g.from_coll = m.to_coll AND g.from_id = m.to_id
+                                        AND g.to_coll IN ('records', 'recordGroups')
+                                      JOIN graph.nodes t ON t.org_id = g.org_id AND t.coll = g.to_coll AND t.id = g.to_id
+                                      JOIN graph.nodes mg ON mg.org_id = m.org_id AND mg.coll = m.to_coll AND mg.id = m.to_id
+                                      WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = u.from_coll AND m.from_id = u.from_id AND m.doc->>'type' = 'USER'
+                                        AND m.to_coll IN ('groups', 'roles', 'teams') AND t.doc->>'connectorId' = $2 AND t.doc->>'isDeleted' IS DISTINCT FROM 'true')) AS stale
+                  FROM graph.edges u WHERE u.org_id = $1 AND u.coll = 'userAppRelation' AND u.to_coll = 'apps' AND u.to_id = $2
+                    AND u.doc->>'isExternalUser' = 'true'),
+                marked AS (UPDATE graph.edges m SET doc = m.doc || jsonb_build_object('reapMarkXid', txid_current()::text, 'reapMarkedAt', $3::bigint)
+                  FROM j WHERE m.org_id = $1 AND m.coll = 'userAppRelation' AND m.to_coll = 'apps' AND m.to_id = $2 AND m.from_coll = j.from_coll
+                    AND m.from_id = j.from_id AND j.stale AND j.mark IS NULL RETURNING 1),
+                cleared AS (UPDATE graph.edges c SET doc = c.doc - 'reapMarkXid' - 'reapMarkedAt'
+                  FROM j WHERE c.org_id = $1 AND c.coll = 'userAppRelation' AND c.to_coll = 'apps' AND c.to_id = $2 AND c.from_coll = j.from_coll
+                    AND c.from_id = j.from_id AND NOT j.stale AND j.mark IS NOT NULL RETURNING 1)
+                DELETE FROM graph.edges d USING j
+                WHERE d.org_id = $1 AND d.coll = 'userAppRelation' AND d.to_coll = 'apps' AND d.to_id = $2 AND d.from_coll = j.from_coll AND d.from_id = j.from_id
+                  AND j.stale AND j.mark IS NOT NULL AND pg_snapshot_xmin(pg_current_snapshot()) > j.mark::xid8
+                  AND d.doc->>'isExternalUser' = 'true' AND d.doc->>'reapMarkXid' = j.mark      -- on the row too: a mark cleared since is checked on it
+                RETURNING d.from_coll, d.from_id, j.mark""", org, connector_id, get_epoch_timestamp_in_ms())
+            log_reaped(self.logger, connector_id, [{"principal_collection": r["from_coll"], "principal_id": r["from_id"], "mark": r["mark"]} for r in gone])
             people = sorted({r["from_id"] for r in gone if r["from_coll"] == "person"})
             if not people:
                 return 0

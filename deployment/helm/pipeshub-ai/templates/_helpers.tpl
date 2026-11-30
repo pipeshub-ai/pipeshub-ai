@@ -1356,6 +1356,94 @@ capabilities:
 {{- end -}}
 
 {{/*
+The Qdrant container's securityContext: the one above, plus the Localhost seccomp profile of qdrant.ioUring
+when one is named and the operator's securityContext names no profile of its own. Only the Qdrant container
+gets it; the init container and every other pod keep the runtime's profile.
+*/}}
+{{- define "pipeshub-ai.qdrantContainerSecurityContext" -}}
+{{- $sc := include "pipeshub-ai.qdrantSecurityContext" . | fromYaml | default dict -}}
+{{- with ((.Values.qdrant).ioUring).localhostProfile -}}
+{{- if not (hasKey $sc "seccompProfile") -}}
+{{- $_ := set $sc "seccompProfile" (dict "type" "Localhost" "localhostProfile" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $sc -}}
+{{- end -}}
+
+{{/*
+The Qdrant release ("1.20.2") an image reference or tag names, or "" when it names none
+(a digest-only reference, a mirror's own tag). Usage: include "pipeshub-ai.qdrantRelease" ":v1.20.2-unprivileged"
+*/}}
+{{- define "pipeshub-ai.qdrantRelease" -}}
+{{- regexFind ":v?[0-9]+\\.[0-9]+\\.[0-9]+" (toString .) | trimPrefix ":" | trimPrefix "v" -}}
+{{- end -}}
+
+{{/*
+The latest patch of each Qdrant minor the storage passes through, as published "-unprivileged" images. The
+README's "Upgrading Qdrant" loop lists the same images.
+*/}}
+{{- define "pipeshub-ai.qdrantSteps" -}}
+"1.16": "v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92"
+"1.17": "v1.17.1-unprivileged@sha256:9ccb41c57d4297b082bfadeeb985359234c0497e6456a11b824a63a0e7a9cf65"
+"1.18": "v1.18.3-unprivileged@sha256:affb67e1d6f2f93d7d20b90d238a7d4b974d36351c162e73bda794e4b2e03483"
+"1.19": "v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b"
+"1.20": "v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277"
+{{- end -}}
+
+{{/*
+Fails the render when the Qdrant release the StatefulSet runs now (.running, an image reference) cannot
+open its storage with the release this render asks for (.target, an image tag): an older minor, or more than
+one minor newer. Either one being unreadable passes; the init container still checks each volume.
+*/}}
+{{- define "pipeshub-ai.qdrantStepCheck" -}}
+{{- $running := include "pipeshub-ai.qdrantRelease" .running -}}
+{{- $target := include "pipeshub-ai.qdrantRelease" (printf ":%s" (toString .target)) -}}
+{{- if and $running $target -}}
+{{- $r := splitList "." $running -}}
+{{- $t := splitList "." $target -}}
+{{- $readme := "Qdrant migrates its storage one minor release at a time and cannot downgrade it: deployment/helm/pipeshub-ai/README.md, \"Upgrading Qdrant\"." -}}
+{{- if ne (index $r 0) (index $t 0) -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, a different major release. Follow Qdrant's upgrade notes for it. %s" $running $target $readme) -}}
+{{- end -}}
+{{- $rm := atoi (index $r 1) -}}
+{{- $tm := atoi (index $t 1) -}}
+{{- if lt $tm $rm -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, an older minor release; its storage cannot be opened by it. Keep qdrant.image at %s or newer. %s" $running $target $running $readme) -}}
+{{- end -}}
+{{- if gt (sub $tm $rm) 1 -}}
+{{- $next := printf "%s.%d" (index $r 0) (add $rm 1) -}}
+{{- $step := get (include "pipeshub-ai.qdrantSteps" . | fromYaml) $next | default "" | toString -}}
+{{- $how := printf "Upgrade to the latest Qdrant %s first" $next -}}
+{{- if $step -}}
+{{- $how = printf "Upgrade to Qdrant %s first, with your usual flags plus --set qdrant.image.tag=%s --set qdrant.image.digest=%s, and wait for statefulset rollout" $next (first (splitList "@" $step)) (last (splitList "@" $step)) -}}
+{{- end -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, more than one minor release newer. %s. %s Nothing was changed." $running $target $how $readme) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+On an upgrade, the step check against the image the release's Qdrant StatefulSet runs now. lookup reads nothing
+under `helm template`, a client-side dry run or a GitOps controller, so those renders pass.
+*/}}
+{{- define "pipeshub-ai.qdrantUpgradeCheck" -}}
+{{- if and .Release.IsUpgrade (((.Values.qdrant).storageGuard).checkRunningImage | toString | ne "false") -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-qdrant" (include "pipeshub-ai.fullname" .)) -}}
+{{- include "pipeshub-ai.qdrantStatefulSetCheck" (dict "statefulSet" $sts "target" .Values.qdrant.image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The step check for the qdrant container of .statefulSet (a StatefulSet object, or empty). */}}
+{{- define "pipeshub-ai.qdrantStatefulSetCheck" -}}
+{{- $target := .target -}}
+{{- range (dig "spec" "template" "spec" "containers" list (.statefulSet | default dict)) -}}
+{{- if eq (toString .name) "qdrant" -}}
+{{- include "pipeshub-ai.qdrantStepCheck" (dict "running" .image "target" $target) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The environment every application-image container of this release shares (the
 main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
 their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
@@ -1418,6 +1506,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.distributedIndexingConcurrency | quote }}
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
+            - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
@@ -1536,6 +1633,18 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: PARSE_POOL_WORKERS
               value: {{ .Values.config.parsePoolWorkers | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolDir) "" }}
+            - name: INDEXING_SPOOL_DIR
+              value: {{ .Values.config.indexingSpoolDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
+            - name: INDEXING_SPOOL_THRESHOLD_BYTES
+              value: {{ .Values.config.indexingSpoolThresholdBytes | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
+            - name: INDEXING_SPOOL_BUDGET_BYTES
+              value: {{ .Values.config.indexingSpoolBudgetBytes | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY
               value: {{ .Values.config.embeddingServerMaxConcurrency | quote }}
@@ -1630,6 +1739,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: sandbox-broker-component-key
+                  optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
                   optional: true
             
             # Public endpoints
@@ -1789,6 +1905,37 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # in collections a different strategy would not resolve.
             - name: VECTOR_COLLECTION_STRATEGY
               value: {{ .Values.vectorDb.collectionStrategy | default "single" | quote }}
+            {{- /* The names Compose passes; an empty value stays unset so the code's default applies. */}}
+            {{- $vdb := .Values.vectorDb | default dict }}
+            {{- $vmem := $vdb.memory | default dict }}
+            {{- $vtune := $vdb.autotune | default dict }}
+            {{- $vectorEnv := dict
+                  "VECTOR_STORAGE_PRESET" $vdb.storagePreset
+                  "VECTOR_QUANTIZATION" $vdb.quantization
+                  "VECTOR_BINARY_ENCODING" $vdb.binaryEncoding
+                  "VECTOR_BINARY_QUERY_ENCODING" $vdb.binaryQueryEncoding
+                  "VECTOR_TURBO_BITS" $vdb.turboBits
+                  "VECTOR_MEMORY_ORIGINALS" $vmem.originals
+                  "VECTOR_MEMORY_QUANTIZED" $vmem.quantized
+                  "VECTOR_MEMORY_HNSW" $vmem.hnsw
+                  "VECTOR_MEMORY_PAYLOAD" $vmem.payload
+                  "VECTOR_MEMORY_PAYLOAD_INDEXES" $vmem.payloadIndexes
+                  "VECTOR_MEMORY_SPARSE_INDEX" $vmem.sparseIndex
+                  "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
+                  "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
+                  "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
+                  "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
+                  "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
+                  "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
+                  "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling }}
+            {{- range $name, $value := $vectorEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user

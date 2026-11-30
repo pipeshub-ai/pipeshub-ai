@@ -316,3 +316,17 @@ async def test_a_source_account_that_shares_the_viewers_id_gives_the_viewer_noth
         assert await provider.check_record_access_with_details(USER_U_ID, ORG, target["id"]) is None, "the namesake's grant is not the viewer's"
     finally:
         await provider.delete_nodes_and_edges([USER_U], CollectionNames.SOURCE_ACCOUNTS.value)
+
+
+async def test_one_batch_names_exactly_what_the_hub_opens_one_by_one(access_graph, provider) -> None:
+    """A shared chat names its sources from one ``check_access``. For every node of the graph (every route the
+    fixture holds, denials included) it must answer what the hub's own open of that node answers, name and all."""
+    ids = _node_ids(access_graph)
+    batch = (await provider.check_access(USER_U, ORG, node_ids=ids)).names
+    one_by_one: dict[str, str] = {}
+    for node_id in ids:
+        opened = await provider.get_knowledge_hub_node_access(node_id, USER_U, ORG, [])
+        if opened is not None:
+            one_by_one[node_id] = opened["name"] or ""
+    assert one_by_one and set(ids) - set(one_by_one)
+    assert batch == one_by_one

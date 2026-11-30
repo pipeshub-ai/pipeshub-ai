@@ -27,7 +27,11 @@ from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _do
 from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
-from app.services.graph_db.postgres.kh_listing import UNDECIDED_MAX, class_sets
+from app.services.graph_db.postgres.kh_listing import (
+    UNDECIDED_MAX,
+    KhGrants,
+    class_sets,
+)
 from app.services.graph_db.taxonomy import own_record_labels
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -57,6 +61,11 @@ _GRANTS_SQL = """/* pipeshub:graph.access_grants_all */ WITH acct AS (SELECT * F
 SELECT n.cid, h.to_id AS id FROM hit h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
     AND n.id = h.to_id AND NOT coalesce((n.doc->>'isDeleted')::boolean, false) OFFSET 0) n
 WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
+
+
+def _timeout_ms(timeout: float | None) -> int | None:
+    """``check_access``'s per-statement limit, in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
 _ROLE_RANK = {"OWNER": 4, "WRITER": 3, "READER": 2}
@@ -180,7 +189,8 @@ class PermissionsMixin(PgBase):
             AND a.doc->>'orgId' = $1 AND a.id = ANY($2::text[])""", org, sorted(app_ids))]
         return grantees, gated, links
 
-    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, *, transaction: str | None = None) -> dict[str, Any]:
+    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, *, transaction: str | None = None,
+                                          timeout: float | None = None) -> dict[str, Any]:
         """Who this user is (the user, the groups, roles and teams they hold a USER permission on, their organization), the apps they pass the
         connector gate for, and the records and groups granted to them, per connector. An org other than the ambient one is nobody's."""
         org = current_org_id()
@@ -200,7 +210,7 @@ class PermissionsMixin(PgBase):
                     by_conn[r["cid"]].append(r["id"])
             return {"grantee_ids": grantees, "gated_app_ids": gated, "by_connector": {k: list(dict.fromkeys(v)) for k, v in by_conn.items()}}
         # one snapshot outside a transaction: the gate and the grants are one state of the graph
-        return await self._q(go, transaction, isolation="repeatable_read")
+        return await self._q(go, transaction, isolation="repeatable_read", timeout_ms=_timeout_ms(timeout))
 
     async def _linked_holders(self, tx: Tx, org: str, links: list[Any], gated: list[str]) -> dict[str, list[tuple[str, str]]]:
         """Per gated connector, the (collection, id) of the source accounts the user authenticated it as and of their groups, roles and teams: their grants count
@@ -225,7 +235,8 @@ class PermissionsMixin(PgBase):
         return {"grantee_ids": grantees, "gated_app_ids": gated, "linked": await self._linked_holders(tx, org, links, gated)}
 
     async def _kh_v3_accessible_rows(self, user_key: str, org_id: str, node_ids: list[str], virtual_record_ids: list[str], *,
-                                     access: dict[str, Any] | None, transaction: str | None) -> list[dict[str, Any]]:
+                                     access: dict[str, Any] | None, transaction: str | None,
+                                     timeout: float | None = None) -> list[dict[str, Any]]:
         """The asked nodes and virtual record ids the user may access, as the rows ``check_access`` reads. An org other than the ambient one admits nothing.
 
         One check reads one state of the graph: outside a transaction (and in a read-only snapshot) the gate, kg's classes, the walk and every grant it reads per node
@@ -236,10 +247,11 @@ class PermissionsMixin(PgBase):
         vrids = list(dict.fromkeys(v for v in virtual_record_ids if v))
         if (not ids and not vrids) or org_id != org:
             return []
+        timeout_ms = _timeout_ms(timeout)
         # an explicit transaction sees its own writes before kg has been given them (a read-only snapshot has none: kg answers in it); the system role has no read on kg
         snapshot = getattr(self._txns.get(transaction), "snapshot", False) if transaction else False
         if access is None and transaction and not snapshot:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction)
+            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
         use_kg = (transaction is None or snapshot) and kg_read.enabled() and current_or_system().kind != "system"
 
         def unit(fn: Callable[[Tx], Awaitable[Any]]) -> Awaitable[Any]:
@@ -252,10 +264,12 @@ class PermissionsMixin(PgBase):
                 return await access_sql.accessible_rows(tx, org, i, v, a)
             if not use_kg:
                 return await walk(ids, vrids, acc)
-            # on the check's connection, in a savepoint: kg's settings end with its read. The samples run after the call, in units of their own.
+            # on the check's connection, in a savepoint: kg's settings end with its read. The samples run after the call, in units of their own,
+            # off the caller's wait, so they keep the class limits.
             return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ids, vrids, acc, walk, self._db, sample_run=unit)
-        # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises)
-        return await self._q(check, transaction, isolation="repeatable_read")
+        # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises).
+        # The check's deadline (``timeout``) bounds that unit; a caller's transaction keeps its own limit.
+        return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
 
     async def get_selection_nodes(self, org_id: str, *, group_ids: list[str], record_ids: list[str],
                                   exact_record_ids: list[str], limit: int) -> dict[str, list[dict[str, Any]]]:
@@ -459,7 +473,7 @@ class PermissionsMixin(PgBase):
         return [r["id"] for r in rows]
 
     async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
-        return await self.get_user_apps(user_key, transaction) if org_id == current_org_id() else []
+        return await self.get_user_apps(user_key, transaction=transaction) if org_id == current_org_id() else []
 
     async def get_knowledge_hub_access_context_v2(self, user_key: str, org_id: str, *, transaction: str | None = None) -> dict[str, list[str]]:
         """Who the user is and the apps they pass the gate for: the gate part of ``get_knowledge_hub_access_v3``, without reading the grants."""
@@ -933,12 +947,12 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
         return {}, apps
-    held = {g for ids in access["by_connector"].values() for g in ids}
+    held = KhGrants(held=frozenset(g for ids in access["by_connector"].values() for g in ids), access={"gated_app_ids": list(access["by_connector"])})
     out: dict[str, tuple[set[str], set[str]]] = {}
     rest: list[str] = []
     for a in apps:
         sk = await tx.fetchval(kgl.APP_KEY, org, a) if await kg_read.serves(tx, org, a) else None
-        sets = await class_sets(tx, org, sk, held) if sk is not None else None
+        sets = await class_sets(tx, org, sk, held, app_id=a) if sk is not None else None
         unvouched = sorted(sets["unvouched"]) if sets is not None else []
         q = kgl.Params([org, sk, UNDECIDED_MAX + 1])
         undecided = [r["id"] for r in await tx.fetch(kgl.undecided_sql("", q.add(unvouched)), *q.values)] if sets is not None else None

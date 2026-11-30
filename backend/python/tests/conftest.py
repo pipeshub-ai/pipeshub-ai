@@ -590,6 +590,16 @@ def _followups_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("app.harness.assembly.assembler.FOLLOWUP_SUGGESTIONS", False)
 
 
+@pytest.fixture(autouse=True)
+def _memory_extraction_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lasting facts a person says in passing (ADR-MEM-02) are one more model call after an answered top-level run
+    that may write user memories; scripted models script none, so tests run without it unless marked
+    ``memory_extraction``."""
+    if request.node.get_closest_marker("memory_extraction") is not None:
+        return
+    monkeypatch.setattr("app.harness.assembly.assembler.MEMORY_EXTRACTION", False)
+
+
 # The harness switch as the code reads it, kept before the session-wide patch below.
 _REAL_HARNESS_ENABLED: list[Callable[[], bool]] = []
 

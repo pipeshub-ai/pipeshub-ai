@@ -21,10 +21,11 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 import asyncpg
 
+from app import edition
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
 from app.core.db import catalog
@@ -159,6 +160,8 @@ class Tx:
         self.notified = False  # the unit queued a NOTIFY through notify() (COMMIT_LOCK_WAIT)
         self.kg_dirty = False  # a statement of this unit that the guard recognised writes graph.nodes or graph.edges (the capture trigger's mark is the authority)
         self.before_commit: list[Callable[[Tx], Awaitable[None]]] = []  # run last, right before COMMIT (after the pre-commit hook)
+        self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
+        self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
         self._open = True
 
     @staticmethod
@@ -326,7 +329,8 @@ class KernelDB:
 
     def __init__(self, cfg: DbConfig, *, org_limits: OrgLimitsHook | None = None) -> None:
         self.cfg = cfg
-        self._org_limits = org_limits
+        # every construction site gets the edition's hook unless the caller names one
+        self._org_limits = org_limits if org_limits is not None else cast("OrgLimitsHook | None", edition.db_org_limits())
         self._pool: asyncpg.Pool | None = None
         self._jobs_pool: asyncpg.Pool | None = None
         # asyncpg pools belong to the event loop that made them; a unit of work started from another loop (the indexing worker
@@ -552,6 +556,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
+        tx.snapshot = isolation != "read_committed"
         txn = con.transaction(isolation=isolation, readonly=not write)
         outcome = "rollback"
         try:
