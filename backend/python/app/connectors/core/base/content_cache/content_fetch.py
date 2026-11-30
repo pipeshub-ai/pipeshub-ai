@@ -505,6 +505,11 @@ class ContentCache:
             except (TimeoutError, asyncio.IncompleteReadError, BrokenPipeError, ConnectionError, ValueError):
                 self._drop_server(key)
                 return None
+            except BaseException:
+                # an outer cancel in the middle of a read leaves an answer unread in the pipe: the next caller would take it
+                # for its own, so the server goes
+                self._drop_server(key)
+                raise
 
     async def _server(self, key: RepoKey) -> _Server:
         server = self._alive(key)
@@ -604,6 +609,8 @@ class _Server:
         if not header:
             raise ConnectionError("server closed")
         if len(header) == 2 and header[1] == b"missing":
+            if header[0].decode("ascii", "replace") != sha:
+                raise ValueError("unexpected answer")  # a stale answer of an earlier read: out of step
             return None
         if len(header) != 3 or header[0].decode("ascii", "replace") != sha:
             raise ValueError("unexpected answer")

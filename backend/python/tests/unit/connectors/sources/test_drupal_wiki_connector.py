@@ -2237,7 +2237,7 @@ class TestOpenSpaceUnaffectedByRefusal:
 
 
 class TestKeptAccessNamesOnlyLivePrincipals:
-    """R1-1: stored grants stand in for a refused member list only if every principal on
+    """stored grants stand in for a refused member list only if every principal on
     them is an enabled wiki user, or a group read in full, in this very run."""
 
     async def run(self, connector: DrupalWikiConnector) -> None:
@@ -2345,7 +2345,7 @@ class TestKeptAccessNamesOnlyLivePrincipals:
 
 
 class TestKeptAccessIsBoundedInTime:
-    """R1-2: stored grants stand in for a refused member list only for a fixed time after
+    """stored grants stand in for a refused member list only for a fixed time after
     the space's members were last read."""
 
     @pytest.mark.asyncio
@@ -2423,7 +2423,7 @@ class TestKeptAccessIsBoundedInTime:
 
 
 class TestTheAdminIsToldAFullSyncEndsKeptAccess:
-    """R2-1: a full sync deletes the confirmed dates, so the admin is told it ends kept access."""
+    """a full sync deletes the confirmed dates, so the admin is told it ends kept access."""
 
     @pytest.mark.asyncio
     async def test_the_kept_line_and_the_action_item_say_so(
@@ -2456,7 +2456,7 @@ class TestTheAdminIsToldAFullSyncEndsKeptAccess:
 
 
 class TestStoredPrincipalsAreReadOncePerRun:
-    """R2-2: however many private spaces are refused, stored people and groups are read once."""
+    """however many private spaces are refused, stored people and groups are read once."""
 
     @pytest.mark.asyncio
     async def test_three_refused_spaces_read_users_and_groups_once(

@@ -296,11 +296,11 @@ class ListingRepo:
             await self._run_git(work, "update-ref", SYNCED_REF, head_sha)
             await self._compact(work, head_sha, self._synced(current) if current is not None else None)
             await self._run_git(work, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
-            # B-1: a copy that is not complete (every tree the head names present) is a failed fetch, never published.
+            # a copy that is not complete (every tree the head names present) is a failed fetch, never published.
             await self._fsck(work)
             if result.filter_ignored:
                 raise ListingError(git_cli.GitFailure("filter_ignored"))
-            if git_cli.config_names_a_remote(work):  # TG-50: a listing repository never carries a remote (a lazy fetch could use it)
+            if git_cli.config_names_a_remote(work):  # a listing repository never carries a remote (a lazy fetch could use it)
                 raise ListingError(git_cli.GitFailure("other", "remote_in_config"))
             (work / POINTER_META).write_text(json.dumps({"seen_at": seen_at, "sha": head_sha}), "utf-8")
             version = layout.listing_version(self.cache, key, token)
@@ -376,7 +376,7 @@ class ListingRepo:
             raise ListingError(git_cli.GitFailure("fsck", "missing_tree"))
 
     def _publish_pointer(self, key: RepoKey, token: str, version: Path, seen_at: float, started_on: str | None) -> None:
-        """B-1: the pointer is read again just before it is replaced. If another run replaced it while this one
+        """The pointer is read again just before it is replaced. If another run replaced it while this one
         fetched and its head was read later, the newer head stays: this run's version is left unreferenced (the
         sweeper removes it), and its caller still lists from it. Last-writer-wins would let an old head overwrite a
         newer one; it costs a rebuild, never a wrong listing, but the newer head is the one worth keeping."""

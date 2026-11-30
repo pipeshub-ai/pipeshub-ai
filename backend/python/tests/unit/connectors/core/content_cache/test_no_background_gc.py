@@ -1,4 +1,4 @@
-"""TG-28: with the housekeeping-off set no fetch leaves a background gc behind; without it git repacks on its own."""
+"""with the housekeeping-off set no fetch leaves a background gc behind; without it git repacks on its own."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""R3-7 / R4-3: the guards the stack tests run under refuse and RECORD a connection to a public address, from the test process
+"""the guards the stack tests run under refuse and RECORD a connection to a public address, from the test process
 and from a git child, by address and by name; loopback is let through; a swallowed exception does not hide a violation."""
 
 from __future__ import annotations

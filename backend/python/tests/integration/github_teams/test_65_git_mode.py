@@ -1,5 +1,5 @@
 """The connector's git mode on the stack: code is read from a git smart-HTTP host that serves the simulator's repositories
-(S8a TG-1 stack version, TG-24, TG-33, TG-42).
+(stack version).
 
 ``@pytest.mark.git_mode`` makes the harness mirror every simulator commit into a real bare repository (``sim/gitmirror.py``,
 the commit ids the REST API answers are the real ones) and points the connector's ``GitSync`` at a loopback TLS host serving them
@@ -7,7 +7,7 @@ the commit ids the REST API answers are the real ones) and points the connector'
 for REST and GraphQL, and PipesHub compared with GitHub after every sync (``world.diff()``).
 
 What the git host proves is the client side only (what the connector asks for and does with the answers); GitHub's own limits are
-Spike 1's.
+the earlier measurements'.
 """
 
 import shutil
@@ -66,7 +66,7 @@ async def test_an_incremental_sync_takes_the_delta_from_git(world, org) -> None:
 
 @pytest.mark.behaviour(tree_truncate_over=20)
 async def test_a_tree_the_rest_api_truncates_is_listed_completely_through_git(world, org) -> None:
-    """TG-24: the Trees API gives up at 20 entries here (100,000 on GitHub); git lists the whole tree."""
+    """the Trees API gives up at 20 entries here (100,000 on GitHub); git lists the whole tree."""
     gh, repo = world.gh, org["repo"]
     files = code_files(60)
     gh.commit(repo, files)
@@ -79,7 +79,7 @@ async def test_a_tree_the_rest_api_truncates_is_listed_completely_through_git(wo
 
 @pytest.mark.behaviour(tree_truncate_over=20)
 async def test_with_git_down_a_truncated_walk_prunes_nothing(world, org) -> None:
-    """TG-24: when git cannot list, the REST walk runs; it is incomplete (truncated), so a record it did not see stays."""
+    """when git cannot list, the REST walk runs; it is incomplete (truncated), so a record it did not see stays."""
     gh, repo = world.gh, org["repo"]
     gh.commit(repo, code_files(60))
     await world.sync()

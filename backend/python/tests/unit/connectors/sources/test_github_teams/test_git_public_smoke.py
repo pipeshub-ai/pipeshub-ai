@@ -1,4 +1,4 @@
-"""One unauthenticated, real fetch of a small public repository through the git source API (TG-57 smoke, no token).
+"""One unauthenticated, real fetch of a small public repository through the git source API (smoke, no token).
 
 Opt-in: it needs the network, so it runs only with ``PIPESHUB_LIVE_GIT=1`` (a manual gate, never a CI one)."""
 

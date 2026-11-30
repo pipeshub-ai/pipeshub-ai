@@ -36,8 +36,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 
 @pytest.fixture(autouse=True)
 def public_connections(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Violations]:
-    """The stack tests reach the simulator and loopback servers only (R3-7), in this process and in the connector's git
-    children (R4-3: the guard ``git`` they are given). Whatever product code caught on the way, a violation fails the test."""
+    """The stack tests reach the simulator and loopback servers only, in this process and in the connector's git
+    children. Whatever product code caught on the way, a violation fails the test."""
     violations = refuse_public(monkeypatch)
     violations.git_dir = tmp_path_factory.mktemp("git-guard")  # type: ignore[attr-defined]
     git_guard(violations.git_dir, violations)  # type: ignore[attr-defined]

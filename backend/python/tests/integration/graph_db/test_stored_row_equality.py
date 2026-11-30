@@ -1,4 +1,4 @@
-"""S8a TC-2c on a real Neo4j and ArangoDB: the stored row the git source's listing reads equals the row the processor's
+"""on a real Neo4j and ArangoDB: the stored row the git source's listing reads equals the row the processor's
 transactional read gives, for every state a synced file can be in. The PostgreSQL provider runs the same driver in
 ``postgres/test_stored_row_equality_pg.py``.
 

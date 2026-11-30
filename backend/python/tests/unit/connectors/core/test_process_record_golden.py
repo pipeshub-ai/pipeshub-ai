@@ -1,4 +1,4 @@
-"""TG-5: ``_process_record`` reproduces the golden table captured from the processor before its refactor.
+"""``_process_record`` reproduces the golden table captured from the processor before its refactor.
 
 The table is ``golden/process_record_golden.json``; ``tests/support/process_record_matrix.py`` builds the cases and the outcomes
 (and regenerates the file, for a behaviour change that is meant). The negative controls prove the table notices a refactor that

@@ -1,4 +1,4 @@
-"""The assertions of the stored-row equality test (S8a TC-2c), shared by the three stores' test files."""
+"""The assertions of the stored-row equality test, shared by the three stores' test files."""
 
 from __future__ import annotations
 

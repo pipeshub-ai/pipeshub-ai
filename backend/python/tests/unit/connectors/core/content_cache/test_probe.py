@@ -1,4 +1,4 @@
-"""Startup behaviour probes of git mode (TG-35): below the floor, or a git that reaches the network on a read, closes it."""
+"""Startup behaviour probes of git mode: below the floor, or a git that reaches the network on a read, closes it."""
 
 from __future__ import annotations
 

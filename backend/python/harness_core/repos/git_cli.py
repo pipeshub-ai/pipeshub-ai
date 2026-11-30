@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
 
-# http.curloptResolve arrived in git 2.37: an older git could not be held to the checked address.
+# http.curloptResolve (the harness fetch pins the checked address with it; the connector's git probe refuses an older git too) arrived in git 2.37.
 MIN_GIT: Final = (2, 37)
 
 HARDENED_BASE: Final = (

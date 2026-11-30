@@ -567,7 +567,7 @@ async def test_leveled_issue_jql_is_level_is_not_empty() -> None:
 
 @pytest.mark.asyncio
 async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
-    """R2-2: an issue that failed in the main walk still blocks saving the digests."""
+    """an issue that failed in the main walk still blocks saving the digests."""
     async def fail_in_main_walk(c: JiraConnector, calls: list) -> None:
         if len(calls) == 1:
             c._issue_build_failures += 1
@@ -580,7 +580,7 @@ async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
 
 @pytest.mark.asyncio
 async def test_a_stub_of_a_leveled_ancestor_takes_its_level_s_group() -> None:
-    """R2-1: browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
+    """browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
     group, so a holder leaving the level loses it with the group's write."""
     c = _connector()
     c._issue_security[PROJECT_ID] = _present()

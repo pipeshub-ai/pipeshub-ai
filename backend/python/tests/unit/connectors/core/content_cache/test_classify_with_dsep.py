@@ -1,4 +1,4 @@
-"""``RepoIndex.classify`` with the data source entities processor's real ``save_would_publish`` (TG-5, review R3-1).
+"""``RepoIndex.classify`` with the data source entities processor's real ``save_would_publish``.
 
 The cases are the ones a status list gets wrong: indexing turned back on, a trashed record the source has again, a file whose
 type changed, a record whose event was lost, and one whose indexing is pending.

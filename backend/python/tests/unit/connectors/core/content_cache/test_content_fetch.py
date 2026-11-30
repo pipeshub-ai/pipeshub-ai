@@ -1,5 +1,5 @@
 """Chunked blob-by-sha fetch, sizing checks, serving and eviction against a local smart-HTTP host
-(S8a part 2: TG-1 fetch half, TG-9, TG-17, TG-20, TG-41, TG-44, TG-50, TG-55, TG-59)."""
+(part 2: fetch half)."""
 
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ async def test_the_token_reaches_the_host_but_never_a_command_line(rig: Rig, mon
 
 
 async def test_an_omitted_blob_is_absent_after_fetch_and_goes_to_rest_never_oversized(rig: Rig, tmp_path: Path) -> None:
-    """TG-41 (iii): a host that leaves out one wanted object (the wrapper drops the first want before the fetch)."""
+    """(iii): a host that leaves out one wanted object (the wrapper drops the first want before the fetch)."""
     wrapper = tmp_path / "git-omit"
     wrapper.write_text(
         '#!/bin/sh\ncase " $* " in *" fetch "*) tail -n +2 | /usr/bin/git "$@";; *) exec /usr/bin/git "$@";; esac\n'
@@ -200,7 +200,7 @@ async def test_a_second_not_our_ref_defers_the_remaining_members(rig: Rig) -> No
 
 
 async def test_a_disk_breach_halves_the_chunk_and_a_single_member_above_the_budget_goes_to_rest(rig: Rig) -> None:
-    """TG-44 (ii): an RLIMIT_FSIZE of 400 KB holds one 300 KB blob per pack, never two; the 600 KB pair is halved."""
+    """(ii): an RLIMIT_FSIZE of 400 KB holds one 300 KB blob per pack, never two; the 600 KB pair is halved."""
     names = ("d.bin", "e.bin")
     cache = rig.cache()
     plan = rig.plan(*names, fsize=400_000)
@@ -293,7 +293,7 @@ async def test_a_corrupt_pack_is_a_miss_never_wrong_bytes_and_a_dead_server_rest
 
 
 async def test_eviction_restarts_the_server_so_the_unlinked_pack_is_unmapped(rig: Rig) -> None:
-    """TG-20: an unlinked pack stays mapped (and its disk in use) until the reader closes it."""
+    """an unlinked pack stays mapped (and its disk in use) until the reader closes it."""
     cache = rig.cache()
     try:
         await cache.fetch_chunk(KEY, rig.plan("d.bin", "e.bin", index=7), stop=Never(), budget=BUDGET)
@@ -317,7 +317,7 @@ async def test_eviction_restarts_the_server_so_the_unlinked_pack_is_unmapped(rig
 
 
 async def test_every_pack_carries_a_members_manifest_a_later_run_can_evict_from(rig: Rig) -> None:
-    """TG-59 at the cache: a new process (no RepoIndex, no chunk map) evicts earlier chunks from their manifests."""
+    """at the cache: a new process (no RepoIndex, no chunk map) evicts earlier chunks from their manifests."""
     first = rig.cache()
     members = {rig.sha["d.bin"]: ["rec-1", "rec-2"], rig.sha["e.bin"]: ["rec-3"]}
     await first.fetch_chunk(KEY, rig.plan("d.bin", "e.bin", index=0), stop=Never(), budget=BUDGET, members=members)
@@ -343,7 +343,7 @@ async def test_every_pack_carries_a_members_manifest_a_later_run_can_evict_from(
 
 
 async def test_a_promisor_content_repository_is_never_read(rig: Rig) -> None:
-    """TG-55: a read there could lazily fetch or die at the first missing object (exit 128)."""
+    """a read there could lazily fetch or die at the first missing object (exit 128)."""
     cache = rig.cache()
     await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
     pack_dir = cache.content_dir(KEY) / "objects" / "pack"
@@ -379,9 +379,9 @@ async def test_a_fetch_that_receives_no_byte_in_time_is_killed_at_the_first_byte
 
 
 async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_the_limit_the_kill_taught(rig: Rig) -> None:
-    """R4-2 (D3 rule b): refetch once before the members go to REST. The host answers after a delay, the first attempt's limit is
+    """(D3 rule b): refetch once before the members go to REST. The host answers after a delay, the first attempt's limit is
     below it and ``on_stall`` (what a caller learns from the kill) lifts the second above it. The three figures are scaled
-    from the first byte this host showed in a run with no delay, so a loaded machine moves them together (R8-3)."""
+    from the first byte this host showed in a run with no delay, so a loaded machine moves them together."""
     seen: list[git_spawn.FetchObservation] = []
     probe = rig.cache(observer=seen.append, liveness=lambda _plan: (600.0, 600.0))
     parts = [s async for s in probe.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
@@ -407,7 +407,7 @@ async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_
 
 
 async def test_the_retry_of_a_killed_chunk_reports_its_end_even_when_it_is_killed_too(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R7-3: whatever the first kill taught is spent when the retry ends; a retry killed too must not leave it for the next chunk."""
+    """whatever the first kill taught is spent when the retry ends; a retry killed too must not leave it for the next chunk."""
     events: list[str] = []
 
     async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
@@ -468,7 +468,7 @@ async def test_a_hostile_blob_the_host_serves_is_stored_by_its_hash_so_reads_are
 
 
 async def test_a_server_that_answers_with_other_bytes_than_the_sha_names_is_a_miss(tmp_path: Path) -> None:
-    """TG-20: the bytes are hashed against the sha before they are returned. The ``cat-file`` here is a stand-in that
+    """the bytes are hashed against the sha before they are returned. The ``cat-file`` here is a stand-in that
     answers every request with a well-formed blob whose bytes do not hash to the sha asked for (what a corrupted or
     swapped object file would look like); the reader must report a miss, so per-file REST serves it."""
     fake = tmp_path / "fake-git"
@@ -499,7 +499,7 @@ async def test_a_server_that_answers_with_other_bytes_than_the_sha_names_is_a_mi
 
 
 async def test_a_blob_over_the_readers_limit_is_refused_from_its_header_and_the_server_stays_in_step(rig: Rig) -> None:
-    """QA-S8a-15: the size is known from the header; a blob over the limit is read past in blocks and never held."""
+    """the size is known from the header; a blob over the limit is read past in blocks and never held."""
     from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 
     cache = rig.cache()
@@ -550,7 +550,7 @@ async def test_an_object_that_is_not_a_blob_is_never_read_into_memory_whatever_i
 
 
 async def test_admission_admits_the_chunk_the_cursor_sized_for_the_same_memory(tmp_path: Path) -> None:
-    """R2-1 / P1: the cursor sizes a chunk of unknown-size blobs against the memory budget, pricing its largest object at the
+    """/ P1: the cursor sizes a chunk of unknown-size blobs against the memory budget, pricing its largest object at the
     floor; the fetch must price the same chunk the same way, else a chunk sized to fit is refused (and the splitting that
     rescues it hides the defect from an end-to-end test)."""
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
@@ -581,7 +581,7 @@ async def test_admission_admits_the_chunk_the_cursor_sized_for_the_same_memory(t
 
 
 async def test_admission_asks_the_ledger_about_the_memory_before_its_commitments(tmp_path: Path) -> None:
-    """R3-6 / C2: the budget (``mem_anon_bytes``) is net of the commitments it saw (``mem_committed``); the ledger takes the
+    """/ C2: the budget (``mem_anon_bytes``) is net of the commitments it saw (``mem_committed``); the ledger takes the
     live ones off itself, so it is asked about the gross figure. Asked about the net one, a chunk that fits beside a running
     fetch is refused (the commitments counted twice)."""
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
@@ -624,7 +624,7 @@ async def test_the_refetch_after_a_kill_uses_the_limits_the_kill_taught_not_the_
 
 
 async def test_a_fetchs_own_git_group_is_attached_to_its_ledger_row(rig: Rig) -> None:
-    """R5-7: the memory ledger counts as 'already taken' only the resident memory of the git groups the fetch started: the
+    """the memory ledger counts as 'already taken' only the resident memory of the git groups the fetch started: the
     runner tells it which (``attach``), once per command."""
 
     class Recording:
@@ -664,3 +664,49 @@ def test_a_pack_fetched_again_keeps_the_record_ids_outstanding_for_it(tmp_path: 
     manifest.write_text("not json")
     assert merged_members(manifest, {"a" * 40: ["r"]}) == {"a" * 40: ["r"]}, "an unreadable manifest is replaced, not trusted"
     assert json.loads(json.dumps(again))
+
+
+async def test_a_cancel_in_the_middle_of_a_read_drops_the_server_and_a_stale_missing_answer_is_refused(rig: Rig) -> None:
+    """An outer cancel leaves an unread answer in the pipe, so the server is dropped (the next read starts a fresh one); a
+    ``missing`` line for another sha is out of step, not an answer."""
+    cache = rig.cache()
+    try:
+        await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) == rig.blobs["a.txt"]
+        first = cache._servers[KEY]
+
+        async def hang(self: object, sha: str, max_bytes: int | None = None) -> bytes | None:
+            await asyncio.sleep(3600)
+
+        original = type(first).read
+        type(first).read = hang  # type: ignore[method-assign]
+        task = asyncio.ensure_future(cache.read_blob(KEY, rig.sha["a.txt"]))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        type(first).read = original  # type: ignore[method-assign]
+        assert KEY not in cache._servers, "the server stayed registered after a cancel in the middle of a read"
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) == rig.blobs["a.txt"], "the next read starts a fresh server"
+    finally:
+        await cache.close()
+
+
+async def test_a_missing_answer_for_another_sha_is_out_of_step() -> None:
+    from types import SimpleNamespace
+
+    from app.connectors.core.base.content_cache.content_fetch import _Server
+
+    wanted, other = "ab" * 20, "cd" * 20
+
+    class Out:
+        async def readline(self) -> bytes:
+            return f"{other} missing\n".encode()
+
+    class In:
+        def write(self, _d: bytes) -> None: ...
+
+        async def drain(self) -> None: ...
+
+    with pytest.raises(ValueError):
+        await _Server(SimpleNamespace(stdin=In(), stdout=Out())).read(wanted)  # type: ignore[arg-type]

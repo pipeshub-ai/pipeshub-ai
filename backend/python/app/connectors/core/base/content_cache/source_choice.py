@@ -88,7 +88,7 @@ class GitRates:
     connect_s: float
     build_s: float  # server build per fetch; no warm-server effect, so paid on every chunk
     throughput_bps: float  # excluding the time to first byte
-    want_factor: float = 1.0  # bytes received / blob bytes in want mode (about 2.4 in Spike 1; 1 until observed)
+    want_factor: float = 1.0  # bytes received / blob bytes in want mode (about 2.4 in a first measurement; 1 until observed)
     requests_per_chunk: int = 1
 
 
@@ -224,7 +224,7 @@ PRIOR_GAP_S = 12.5  # (kept for callers that name it)
 
 
 def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRates:
-    """The rates D2 prices a fetch with: this account's observed medians, the prior for what has not been seen."""
+    """The rates the cost rule prices a fetch with: this account's observed medians, the prior for what has not been seen."""
     return GitRates(
         connect_s=observed.estimate("connect_s", prior.connect_s),
         build_s=observed.estimate("build_s", prior.build_s),

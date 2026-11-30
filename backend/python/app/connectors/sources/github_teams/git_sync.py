@@ -6,9 +6,9 @@ the caller then runs the per-file REST path it always had. A full sync here:
 
 1. refreshes the tree-only listing repository (one shallow fetch, ``refs/pipeshub/synced`` as negotiation tip) and
    streams ``ls-tree`` into the run's ``RepoIndex``; folders are persisted as they stream;
-2. pages the stored records into the index, classifies every kept entry with the processor's own publish rule (D1), and
+2. pages the stored records into the index, classifies every kept entry with the processor's own publish rule, and
    persists what needs no content at once;
-3. prices the remaining held blobs (D2): git when sooner and cheaper than one REST call per blob, else the records are
+3. prices the remaining held blobs (cost rule): git when sooner and cheaper than one REST call per blob, else the records are
    persisted and the content is read by REST at index time, as before;
 4. for git, fetches the held blobs by sha in chunks sized from measured disk and memory, and persists each chunk's
    records only after its blobs are in ``content.git`` (so a record never names content that is not there);
@@ -28,6 +28,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -324,7 +325,9 @@ class GitSync:
         with contextlib.suppress(Exception):
             base = self.c.external_client.client.get_base_url()
         if base and "api.github.com" not in base:
-            return base.split("/api/")[0].rstrip("/")
+            web = base.split("/api/")[0].rstrip("/")
+            # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``
+            return re.sub(r"^(https?://)api\.", r"\1", web, count=1)
         return "https://github.com"
 
     @property
@@ -696,7 +699,7 @@ class GitSync:
 
     async def _with_retries(self, run: Callable[[GhObject], Awaitable[Any]], repo: GhObject) -> Any:  # noqa: ANN401
         """Runs one attempt and applies the two retries a listing fetch is owed, each at most once whatever the order they
-        come in: a fetch killed for time is run again with the limits the kill taught (D3 rule b), and one the host redirected
+        come in: a fetch killed for time is run again with the limits the kill taught, and one the host redirected
         is run again under the name GitHub now gives the repository. Anything else ends it."""
         stalls = renames = 0
         while True:
@@ -981,7 +984,7 @@ class GitSync:
         return complete
 
     async def _price(self, n_need: int, n_known: int, known_bytes: int) -> SourceDecision:
-        """D2 for ``n_need`` held blobs: git when sooner and cheaper than one REST call per blob, the account's owed
+        """The cost rule for ``n_need`` held blobs: git when sooner and cheaper than one REST call per blob, the account's owed
         calls counted, priced with this account's observed rates and the fitted memory model."""
         await self._ensure_learned()
         window = self._account_window()
@@ -1005,7 +1008,7 @@ class GitSync:
         return decision.source.value
 
     async def _size_walk_pays(self, n_unknown: int, top_folders: int) -> bool:
-        """D2 prices the Trees API size walk (``use_size_walk``): its calls against the chunks that blob sizes save (a
+        """The cost rule prices the Trees API size walk (``use_size_walk``): its calls against the chunks that blob sizes save (a
         chunk of unmeasured blobs is planned at the p99 size, one of measured blobs at what they weigh) and the bytes
         of blobs too large to index that would be downloaded to find that out. Both come from what this account's
         fetches have shown; until something was observed nothing is saved and the walk is not run."""
@@ -1237,13 +1240,13 @@ class GitSync:
     async def delta_content(
         self, repo: GhObject, path_to_sha: dict[str, str], head_sha: str
     ) -> dict[str, int] | _GitStopped | None:
-        """Fetches the changed blobs as blob wants (when D2 says git is cheaper) and returns ``{path: size}`` of those now
+        """Fetches the changed blobs as blob wants (when the cost rule says git is cheaper) and returns ``{path: size}`` of those now
         in ``content.git``. ``None``: REST reads them at index time."""
         if not path_to_sha or not await self.enabled():
             return None
         key = self.key_of(repo.id)
         try:
-            decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same D2, from the same observations
+            decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same cost rule, from the same observations
         except Exception as exc:  # fail closed: REST reads the changed files at index time
             logger.warning("github.git_sync.delta_price_failed error_class=%s", type(exc).__name__)
             return None

@@ -26,7 +26,7 @@ MIB: Final = 1024 * 1024
 PLATFORM_MAX_BLOB: Final = 100 * MIB
 # A blob of unknown size past the first is costed at the repo's observed p99 size; until one is observed, this.
 BOOTSTRAP_P99: Final = MIB
-# Spike 1: 50,000 wants in one POST (about 1.2 MB) were served.
+# Measured: 50,000 wants in one POST (about 1.2 MB) were served.
 MAX_WANTS: Final = 50_000
 # Bytes the pack's index and the object headers add to every held blob.
 OBJECT_OVERHEAD: Final = 128
@@ -42,7 +42,7 @@ class RssPricer(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class BootstrapRss:
-    """Conservative start values from Spike 1: 50k blob wants peaked at 118 MB, index-pack of a 1.4 GB pack at about
+    """Conservative start values from a first measurement: 50k blob wants peaked at 118 MB, index-pack of a 1.4 GB pack at about
     115 MB anonymous, and a want-mode fetch holds each object it receives once. Replaced by the fitted model."""
 
     a: float = 32 * MIB

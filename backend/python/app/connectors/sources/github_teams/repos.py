@@ -42,6 +42,8 @@ or a record's identity. Source timestamps live in ``timestamps.py``.
 from __future__ import annotations
 
 import base64
+import difflib
+import os
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
@@ -110,6 +112,25 @@ from .timestamps import TimestampBackfill
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
     from app.sources.external.github.github_async import GhObject
+
+
+def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> bool:
+    """Whether a deleted and an added path look like one file moved and edited: the same file name in another directory, or in
+    the same directory a similar name with the same extension (``b.py`` to ``b2.py``). Compare is asked only then, so a sync
+    whose deletes and adds are unrelated costs no extra call (a file moved and renamed and edited at once is not paired)."""
+    if not deletes or not adds:
+        return False
+    removed = [(d.rpartition("/")[0], d.rsplit("/", 1)[-1]) for d in deletes]
+    for added in adds:
+        a_dir, a_name = added.rpartition("/")[0], added.rsplit("/", 1)[-1]
+        a_stem, a_ext = os.path.splitext(a_name)
+        for d_dir, d_name in removed:
+            if a_name == d_name:
+                return True
+            d_stem, d_ext = os.path.splitext(d_name)
+            if a_dir == d_dir and a_ext == d_ext and difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6:
+                return True
+    return False
 
 
 def _storable(path: str) -> bool:
@@ -703,7 +724,7 @@ class ReposSync:
 
         deletes, adds, extra_renames = await self._reconcile_sha_moves(repo, deletes, adds)
         renames = renames + extra_renames
-        if git_delta is not None and deletes and adds:
+        if git_delta is not None and _could_be_edited_renames(deletes, adds):
             # The listing holds no blobs, so git sees an exact move (the same blob, paired above) but not a move with an edit:
             # that is a delete and an add. The remaining pairs are asked of Compare, which detects renames from the content, so
             # the record keeps its id (and its links and citations) as it does on the Compare path.

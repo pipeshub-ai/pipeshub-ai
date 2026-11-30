@@ -1,10 +1,10 @@
-"""The connector's git mode in-process against a local smart-HTTP host (S8a integration; TG-1, TG-2, TG-7, TG-24, TG-35,
-TG-21): a 2,000-file repository is listed and fetched through ``ReposSync`` with the real processor publish rule, and
+"""The connector's git mode in-process against a local smart-HTTP host: a 2,000-file repository is listed and fetched through ``ReposSync`` with the real processor publish rule, and
 the records, the cache and the request log are checked."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import ssl
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 
-# a subprocess transport that outlives its loop is a failure here, not a warning (R2-10)
+# a subprocess transport that outlives its loop is a failure here, not a warning
 pytestmark = [needs_setpriv, pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")]
 
 N_FILES = 2000
@@ -196,7 +196,7 @@ async def test_full_sync_lists_and_fetches_2000_files_with_no_rest_and_persists_
     seen_before_persist: list[bool] = []
 
     async def at_persist(record: object) -> None:
-        # (TG-1) a held record is saved only when its blob is already readable from content.git
+        # a held record is saved only when its blob is already readable from content.git
         seen_before_persist.append(await repos.git.read_blob(42, record.file_hash) is not None)
 
     rig.proc.before_persist = at_persist
@@ -255,6 +255,17 @@ async def test_incremental_uses_the_git_delta_and_blob_wants_for_the_content(rig
     git("commit", "-q", "-m", "inc", cwd=rig.seed)
     rig.push()
     repos.git.mode = "git"
+    real_price = repos.git._price
+
+    async def git_is_cheaper(*args: object, **kwargs: object) -> object:
+        # this test is about the wiring of the delta and the blob wants; which source the cost rule picks depends on timings it
+        # observed (a loaded machine can make REST look cheaper), and has its own tests
+        decision = await real_price(*args, **kwargs)
+        from app.connectors.core.base.content_cache.types import ContentSource
+
+        return dataclasses.replace(decision, source=ContentSource.GIT)
+
+    repos.git._price = git_is_cheaper  # type: ignore[method-assign]
     assert await repos._incremental_sync(rig.repo(), first, rig.head()) is True
     assert rig.rest.await_count == 0, "no Compare and no per-file call: diff-tree and blob wants"
     files = blobs(rig.proc)
@@ -284,7 +295,7 @@ async def test_a_listing_failure_is_the_rest_path_not_a_failed_sync(rig: Rig) ->
 
 
 async def test_a_deleted_connector_gets_no_record_after_its_delete_even_when_the_fetch_finished(rig: Rig) -> None:
-    """TG-60 (ii): the tombstone and the app status are re-read before the persist, so a delete on another replica
+    """(ii): the tombstone and the app status are re-read before the persist, so a delete on another replica
     stops this one between chunks; no record is written."""
     repos, _ = rig.repos()
     rig.proc.data_store_provider = SimpleNamespace(
@@ -296,7 +307,7 @@ async def test_a_deleted_connector_gets_no_record_after_its_delete_even_when_the
 
 
 async def test_packs_of_earlier_chunks_are_evicted_by_their_manifests_once_their_records_are_terminal(rig: Rig) -> None:
-    """TG-59: every pack has a members manifest; the next run (new RepoIndex) evicts the packs whose records are all past
+    """every pack has a members manifest; the next run (new RepoIndex) evicts the packs whose records are all past
     indexing, and keeps those whose records are still pending."""
     repos, _ = rig.repos()
     assert await repos._full_sync(rig.repo(), rig.head()) is True
@@ -321,7 +332,7 @@ async def test_packs_of_earlier_chunks_are_evicted_by_their_manifests_once_their
 
 
 async def test_trees_api_mode_prunes_a_percent_name_like_any_other_and_never_creates_lossy_ones(rig: Rig) -> None:
-    """TG-24 / M1: with git mode closed, a stored record under a name with a literal ``%XX`` is pruned like any other when the
+    """/ M1: with git mode closed, a stored record under a name with a literal ``%XX`` is pruned like any other when the
     listing no longer has it (one stored form in both modes), and an API path that holds U+FFFD is never created."""
     repos, _ = rig.repos()
     repo = rig.repo()
@@ -399,7 +410,7 @@ async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
 
 
 async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig: Rig) -> None:
-    """D0/TG-37: ``p%41/x.py`` is stored as it is and the policy judges the name as git has it."""
+    """D0/``p%41/x.py`` is stored as it is and the policy judges the name as git has it."""
     for raw in (b"p%41/x.py", b"bad\xff.py"):
         full = os.path.join(bytes(rig.seed), raw)
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -515,7 +526,7 @@ async def test_the_owed_ledger_key_survives_a_token_refresh_and_old_keys_are_rem
 
 
 async def test_the_owed_sum_is_not_read_again_for_every_repository(rig: Rig) -> None:
-    """QA-S8a-8: a decision per repository used to read every key of the account each time (repositories times keys)."""
+    """a decision per repository used to read every key of the account each time (repositories times keys)."""
     repos, c = rig.repos()
     c._github_login = "octo"
     reads = 0
@@ -561,7 +572,7 @@ async def test_the_sweeper_is_built_with_the_owed_ledger_and_the_process_wide_he
 
 
 async def test_a_dead_dir_of_another_host_is_reclaimed_by_the_second_sweep_of_one_process(rig: Rig) -> None:
-    """QA-S8a-9: a replica that crashed leaves a staging dir; its counter stands still. The first sighting only starts
+    """a replica that crashed leaves a staging dir; its counter stands still. The first sighting only starts
     the clock, so the dir goes on a later sweep of the same process (a watcher per sweep never got there)."""
     from dataclasses import replace
 
@@ -608,7 +619,7 @@ async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_it
 
 
 async def test_unknown_size_content_is_fetched_when_disk_exceeds_memory(rig: Rig) -> None:
-    """R2-1: a host with a lot of free disk and little free memory. The chunk the cursor sizes is the chunk the fetch is
+    """a host with a lot of free disk and little free memory. The chunk the cursor sizes is the chunk the fetch is
     admitted for (one pricing), so the files are stored, not deferred for ever."""
     from app.connectors.core.base.content_cache.types import Budget
 
@@ -641,7 +652,7 @@ async def test_a_deferred_chunk_is_planned_smaller_at_the_next_sync(rig: Rig) ->
 
 
 async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_stall_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R2-6: the listing fetch gets the measured disk budget as its file-size limit and a derived stall limit, and each
+    """the listing fetch gets the measured disk budget as its file-size limit and a derived stall limit, and each
     chunk gets its derived limit; none of them is unbounded or a fixed 120 s."""
     from app.connectors.core.base.content_cache import content_fetch
     from app.connectors.sources.github_teams import git_source
@@ -676,7 +687,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
 
 
 async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_exists(rig: Rig) -> None:
-    """R2-7: the budget is sampled before the listing and again before each chunk, so the first chunk's reserve already
+    """the budget is sampled before the listing and again before each chunk, so the first chunk's reserve already
     rests on the drain observed over the listing, not on a single reading of all the free space."""
     repos, _ = rig.repos()
     samples: list[int] = []
@@ -692,7 +703,7 @@ async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_ex
 
 
 async def test_one_busy_sync_halves_the_next_syncs_chunks_once_not_once_per_deferred_chunk(rig: Rig) -> None:
-    """R3-1: a sync that had to defer is counted once, however many chunks it deferred; a second busy sync is the second
+    """a sync that had to defer is counted once, however many chunks it deferred; a second busy sync is the second
     count. (Counted per chunk, a 2,000-file sync took the next one to a single want per chunk: 631 s instead of 1.5 s.)"""
     repos, _ = rig.repos()
     key = repos.git.key_of(42)
@@ -718,7 +729,7 @@ async def test_a_sync_that_fetched_everything_restores_the_chunk_size_and_costs_
 
 
 async def test_the_derived_read_timeout_follows_the_rates_and_a_bad_cap_closes_git_mode(rig: Rig) -> None:
-    """R2-12: the read timeout is the callable the cache is given (not a constant) and moves with what was observed; an
+    """the read timeout is the callable the cache is given (not a constant) and moves with what was observed; an
     unreadable ``PIPESHUB_CONNECTOR_CACHE_MAX_BYTES`` ("10G") closes git mode and says so, it is not dropped."""
     repos, _ = rig.repos()
     timeout = repos.git.content._server_timeout
@@ -735,7 +746,7 @@ async def test_the_derived_read_timeout_follows_the_rates_and_a_bad_cap_closes_g
 
 
 async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later_fetch(rig: Rig) -> None:
-    """R3-11: the new name is remembered, and the remote of any later fetch (the changed blobs, a delta) is built from it."""
+    """the new name is remembered, and the remote of any later fetch (the changed blobs, a delta) is built from it."""
     repos, _ = rig.repos()
     asked: list[str] = []
     repos.git._remote_for = lambda r: (asked.append(r.full_name), GitRemote(rig.url, TOKEN))[1]  # type: ignore[assignment]
@@ -754,7 +765,7 @@ async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later
 
 
 async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_closes_its_pipes(rig: Rig) -> None:
-    """R2-10 (CL1): the cat-file server's restart closes its stdin pipe (a destructor that runs after the event loop is gone is
+    """(CL1): the cat-file server's restart closes its stdin pipe (a destructor that runs after the event loop is gone is
     what that prevents). The runner itself needs no close of a killed command's transport: ``kill_group`` ends the group and
     its stragglers, so every pipe reaches EOF and asyncio closes the transport; this module runs with
     ``error::PytestUnraisableExceptionWarning``, which is the guard for that claim."""
@@ -798,7 +809,7 @@ async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_cl
 
 
 async def test_a_repository_listed_for_the_first_time_is_priced_as_the_largest_the_account_has(rig: Rig) -> None:
-    """R5-6: nothing is known of a repository this process has not listed: its work is the largest the account has shown (the
+    """nothing is known of a repository this process has not listed: its work is the largest the account has shown (the
     median would price Chromium like a small repository and kill its listing at the first-byte limit)."""
     repos, _ = rig.repos()
     for total in (100, 150, 100_000):
@@ -810,7 +821,7 @@ async def test_a_repository_listed_for_the_first_time_is_priced_as_the_largest_t
 
 
 async def test_a_repository_listed_for_the_first_time_is_not_priced_as_small_because_the_account_has_only_small_ones(rig: Rig) -> None:
-    """R6-2: after only a 1-entry and a 287-entry repository, a repository this process has not listed is priced at the prior
+    """after only a 1-entry and a 287-entry repository, a repository this process has not listed is priced at the prior
     (large), not at 287: its first listing is not killed at a limit that only a small repository fits."""
     repos, _ = rig.repos()
     for total in (1.0, 287.0):
@@ -820,7 +831,7 @@ async def test_a_repository_listed_for_the_first_time_is_not_priced_as_small_bec
 
 
 async def test_a_chunk_killed_at_its_deadline_prices_its_own_retry_and_is_not_learned(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R5-2 / R6-1: the killed fetch's bytes over its run are a real rate. It lengthens the retry of that chunk (the second
+    """the killed fetch's bytes over its run are a real rate. It lengthens the retry of that chunk (the second
     fetch is given the time the rate needs) and is not a sample of the account's history (nothing else is learned from a
     kill either: no ease-back, no first byte)."""
     from app.connectors.core.base.content_cache import content_fetch

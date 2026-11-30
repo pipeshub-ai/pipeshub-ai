@@ -1,5 +1,5 @@
 """The connector's git mode in-process against a local smart-HTTP host: the scenarios of the test plan that need several
-repositories, stored statuses, a rewritten history or a lost cache (S8a TG-4, TG-16, TG-18, TG-23, TG-33, TG-42, and the
+repositories, stored statuses, a rewritten history or a lost cache (and the
 empty-listing prune guard).
 
 The rig is ``tests/support/git_sync_rig`` (``ReposSync`` with a real ``GitSync``, the real publish rule, a loopback git host).
@@ -12,8 +12,8 @@ import random
 import shutil
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
-# a subprocess transport that outlives its loop is a failure here, not a warning (R2-10)
+# a subprocess transport that outlives its loop is a failure here, not a warning
 pytestmark = [needs_setpriv, pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")]
 
 
@@ -50,7 +50,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[SyncRig]:
             await r.host.stop()  # the host stops whatever happened to the rig's own cleanup
 
 
-# -- TG-4 ------------------------------------------------------------------------------------------------------------------
+# -- ------------------------------------------------------------------------------------------------------------------
 async def test_held_records_are_published_only_after_their_chunk_is_in_place_over_pre_seeded_statuses(rig: SyncRig) -> None:
     """Seed 20261128: stored records in every status a sync meets, over an unchanged and a changed file. The ones the
     processor would publish are saved, each only when its blob is already readable from content.git; the rest are left."""
@@ -90,7 +90,7 @@ async def test_held_records_are_published_only_after_their_chunk_is_in_place_ove
         assert stored[path].file_hash == listing[path], "a record that needed nothing was rewritten"
 
 
-# -- TG-23 -----------------------------------------------------------------------------------------------------------------
+# -- -----------------------------------------------------------------------------------------------------------------
 async def test_the_listing_is_fetched_before_any_content_and_the_counters_equal_the_sources_counts(rig: SyncRig) -> None:
     repos = rig.repos()[0]
     head = rig.source.head()
@@ -111,7 +111,7 @@ async def test_the_listing_is_fetched_before_any_content_and_the_counters_equal_
     assert len(folders) == len(ancestors) == 7 * 3 + 7
 
 
-# -- TG-33 -----------------------------------------------------------------------------------------------------------------
+# -- -----------------------------------------------------------------------------------------------------------------
 async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothing_left_held(tmp_path: Path) -> None:
     rig = await make_rig(tmp_path, {n: tree(120, prefix=f"r{n}f") for n in range(1, 9)})
     try:
@@ -146,7 +146,7 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
         await rig.host.stop()
 
 
-# -- TG-16 -----------------------------------------------------------------------------------------------------------------
+# -- -----------------------------------------------------------------------------------------------------------------
 def _expected_delta(seed: Path, old: str, new: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """Ground truth from ``git diff --raw`` on the working copy, parsed here: deletes, adds, modifies as {path: blob sha}."""
     out = git("diff", "--raw", "--no-renames", "--no-abbrev", old, new, cwd=seed)
@@ -249,7 +249,7 @@ def test_the_diff_mapping_is_golden_for_gitlinks_mode_changes_symlinks_and_file_
     assert modifies["edited"] == b2.strip() and adds["gl_to_file"] == b2
 
 
-# -- TG-18 -----------------------------------------------------------------------------------------------------------------
+# -- -----------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("loss", ["version_dir_only_pointer_dangles", "whole_listing_dir"])
 async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_and_the_scratch_index_is_gone(rig: SyncRig, loss: str) -> None:
     repos = rig.repos()[0]
@@ -295,7 +295,7 @@ async def test_a_listing_with_nothing_in_it_never_prunes_the_stored_records(rig:
     assert set(rig.proc.records) == set(stored)
 
 
-# -- TG-42 -----------------------------------------------------------------------------------------------------------------
+# -- -----------------------------------------------------------------------------------------------------------------
 async def test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_new_name(rig: SyncRig) -> None:
     repos, _ = rig.repos()
     src = rig.source
@@ -317,7 +317,7 @@ async def test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_n
 
 
 async def test_a_renamed_repository_is_retried_on_the_incremental_path_too(rig: SyncRig) -> None:
-    """R2-2: the delta path drops the cached lookup and retries under the new name, as the full sync does; later fetches of
+    """the delta path drops the cached lookup and retries under the new name, as the full sync does; later fetches of
     that repository (the changed blobs) use the new name without another redirect."""
     repos, _ = rig.repos()
     src = rig.source
@@ -339,12 +339,12 @@ async def test_a_renamed_repository_is_retried_on_the_incremental_path_too(rig: 
 
 
 async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_kill_taught(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R3-4: a listing killed for silence does not send the sync to REST: git is tried once more with the raised limit."""
+    """a listing killed for silence does not send the sync to REST: git is tried once more with the raised limit."""
     from app.connectors.sources.github_teams import git_source
     from harness_core.repos import git_cli
 
     repos, _ = rig.repos()
-    repos.git._last_paths[repos.git.key_of(rig.source.repo().id)] = 5  # listed before: a repository never listed is not retried (R7-2)
+    repos.git._last_paths[repos.git.key_of(rig.source.repo().id)] = 5  # listed before: a repository never listed is not retried
     real = git_source.GitFetchRunner.__call__
     calls: list[float | None] = []
 
@@ -373,7 +373,7 @@ async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_
 
     monkeypatch.setattr(sync, "_full_sync", stall)
     assert await sync.full_sync(rig.source.repo(), rig.source.head()) is None
-    assert sync._stall_factor["listing"] == 2.0 and sync._dead, "a never-listed repository: one kill, marked, no retry (R7-2)"
+    assert sync._stall_factor["listing"] == 2.0 and sync._dead, "a never-listed repository: one kill, marked, no retry"
     sync._stall_factor.clear()
     sync._last_paths[sync.key_of(rig.source.repo().id)] = 5
     sync._dead.clear()
@@ -441,7 +441,7 @@ def _kill(g: object, kind: str, share: float) -> object:
 
 
 async def test_a_quarter_drip_host_lengthens_only_the_retry_of_its_own_fetch_across_eight_syncs(rig: SyncRig) -> None:
-    """R6-1: a host that sends 30 % of the expected bytes and holds makes each kill look like a slow link. That rate lengthens
+    """a host that sends 30 % of the expected bytes and holds makes each kill look like a slow link. That rate lengthens
     the retry of that fetch once; it is never learned into the history, so the next sync's first attempt has the limit the
     priors give, and a retry that is killed too teaches nothing. Eight syncs: no growth from one attempt to the next."""
     repos, _ = rig.repos()
@@ -462,7 +462,7 @@ async def test_a_quarter_drip_host_lengthens_only_the_retry_of_its_own_fetch_acr
 
 
 async def test_the_rate_of_a_kill_prices_its_retry_and_nothing_after_a_fetch_finished(rig: SyncRig) -> None:
-    """R6-1: once a fetch of that kind has finished, the next fetch is priced from the history again."""
+    """once a fetch of that kind has finished, the next fetch is priced from the history again."""
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 
     repos, _ = rig.repos()
@@ -478,7 +478,7 @@ async def test_the_rate_of_a_kill_prices_its_retry_and_nothing_after_a_fetch_fin
 
 
 async def test_a_listing_is_observed_with_the_entries_it_really_had(rig: SyncRig) -> None:
-    """R6-2: per-entry quantities divide by the count read after the fetch, not by the estimate it was priced with. After a
+    """per-entry quantities divide by the count read after the fetch, not by the estimate it was priced with. After a
     one-entry listing and a 287-entry one, a very large repository's first-byte wait is priced from what those showed."""
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
     from app.connectors.core.base.content_cache.source_choice import SLACK
@@ -564,7 +564,7 @@ def _chromium_sized_account(g: object) -> object:
 
 
 async def test_a_dead_host_on_a_never_listed_huge_repository_costs_minutes_once_and_nothing_on_the_next_syncs(rig: SyncRig) -> None:
-    """R7-2: the first-byte wait of a repository never listed is priced from its own size, not from an entry count; a first-byte
+    """the first-byte wait of a repository never listed is priced from its own size, not from an entry count; a first-byte
     kill marks it; the next syncs go straight to REST (no fetch, no retry) and git is tried again on exponential spacing."""
     from harness_core.repos import git_cli
 
@@ -608,7 +608,7 @@ async def test_a_marked_repository_is_not_fetched_and_a_listed_one_clears_its_ma
 
 
 async def test_the_retry_rate_of_a_kill_is_spent_when_the_retry_ends_killed_too(rig: SyncRig) -> None:
-    """R7-3: the stall retry ends killed; the next fetch of that kind is priced from the history, not the first kill's rate."""
+    """the stall retry ends killed; the next fetch of that kind is priced from the history, not the first kill's rate."""
     repos, _ = rig.repos()
     g = repos.git
     g._last_paths[KEY0] = 5_000
@@ -668,7 +668,7 @@ def _syncs_until_git(g: object, key: RepoKey, first_byte_needed_s: float, *, oth
 
 @pytest.mark.parametrize("others", [False, True])
 async def test_a_slow_honest_host_for_a_huge_never_listed_repository_gets_git_by_a_bounded_try(rig: SyncRig, others: bool) -> None:
-    """R8-1: 40 s to enumerate a 69 GB repository. Each first-byte kill of that repository doubles its own budget (not the shared
+    """40 s to enumerate a 69 GB repository. Each first-byte kill of that repository doubles its own budget (not the shared
     factor other repositories' finished listings ease back), so the third try is given 100 s and the sync lists by git."""
     repos, _ = rig.repos()
     g = repos.git
@@ -678,7 +678,7 @@ async def test_a_slow_honest_host_for_a_huge_never_listed_repository_gets_git_by
 
 
 async def test_a_kill_teaches_the_shared_history_nothing_and_a_dead_host_stays_bounded_beside_a_healthy_repository(rig: SyncRig) -> None:
-    """R9-1: a first-byte kill grows only that repository's own wait, up to the slowest honest first listing the priors measure
+    """a first-byte kill grows only that repository's own wait, up to the slowest honest first listing the priors measure
     for its size. It adds nothing to the history every other never-listed repository is priced from, so a dead host on a
     69 GB repository neither grows without bound over 200 syncs nor raises a healthy repository's limit."""
     from harness_core.repos import git_cli
@@ -711,7 +711,7 @@ async def test_a_kill_teaches_the_shared_history_nothing_and_a_dead_host_stays_b
 async def test_every_never_listed_repository_gets_the_floor_with_or_without_a_per_kb_history_or_a_size(
     rig: SyncRig, per_kb_history: bool, sized: bool
 ) -> None:
-    """R8-2: rates saved by an earlier build, or a repository the API gave no size, are not priced as a small repository."""
+    """rates saved by an earlier build, or a repository the API gave no size, are not priced as a small repository."""
     repos, _ = rig.repos()
     g = repos.git
     key = _first_listing_account(g, per_kb_history=per_kb_history, sized=sized)
@@ -723,7 +723,7 @@ async def test_every_never_listed_repository_gets_the_floor_with_or_without_a_pe
 
 
 async def test_a_slow_honest_host_gets_git_for_a_repository_without_a_size_by_its_own_growth(rig: SyncRig) -> None:
-    """R8-1 without the size (so nothing is learned per KB): the repository's own kills double its budget while the finished
+    """without the size (so nothing is learned per KB): the repository's own kills double its budget while the finished
     listings of other repositories ease the shared factor back."""
     repos, _ = rig.repos()
     g = repos.git
@@ -733,7 +733,7 @@ async def test_a_slow_honest_host_gets_git_for_a_repository_without_a_size_by_it
 
 
 async def test_a_first_listings_wait_never_exceeds_the_priors_slowest_honest_case_for_its_size(rig: SyncRig) -> None:
-    """R9-1: even when the history's seconds per KB would price a 69 GB repository at hours, the first listing's wait stops at the
+    """even when the history's seconds per KB would price a 69 GB repository at hours, the first listing's wait stops at the
     slowest honest first listing the priors measure for that size."""
     repos, _ = rig.repos()
     g = repos.git
@@ -1146,3 +1146,28 @@ async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig:
     await repos._incremental_sync(rig.source.repo(), "a" * 40, rig.source.head())
     assert moved == [("b.py", "b2.py", new_sha)], moved
     assert deleted == [["gone.py"]], f"the renamed file's record was deleted: {deleted}"
+
+
+@pytest.mark.parametrize(("api", "web"), [
+    ("https://api.acme.ghe.com", "https://acme.ghe.com"),
+    ("https://ghe.example.com/api/v3", "https://ghe.example.com"),
+    ("https://api.github.com", "https://github.com"),
+])
+async def test_the_git_host_of_each_kind_of_github_base_url(rig: SyncRig, api: str, web: str) -> None:
+    """A GHE.com data-residency API base maps to its git host, not to itself."""
+    repos, _ = rig.repos()
+    repos.git.c.external_client = SimpleNamespace(client=SimpleNamespace(get_base_url=lambda: api))
+    assert repos.git._web_base() == web
+
+
+def test_compare_is_asked_for_renames_only_when_a_delete_and_an_add_look_like_one_file() -> None:
+    from app.connectors.sources.github_teams.repos import (
+        _could_be_edited_renames as could,
+    )
+
+    assert could({"src/b.py": "1"}, {"src/b2.py": "2"}), "renamed in place"
+    assert could({"old/b.py": "1"}, {"new/b.py": "2"}), "moved to another directory"
+    assert not could({"d2/s2/f2.py": "1"}, {"added.py": "2"}), "unrelated: no extra call"
+    assert not could({"src/m2.py": "1"}, {"src/new.py": "2"}), "a delete and an add in one directory are not a rename for that"
+    assert not could({"src/a.py": "1"}, {"src/a.txt": "2"}), "another extension"
+    assert not could({}, {"a.py": "1"}) and not could({"a.py": "1"}, {})

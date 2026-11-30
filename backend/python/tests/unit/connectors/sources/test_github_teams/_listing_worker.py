@@ -1,4 +1,4 @@
-"""A process that refreshes a listing repository and kills itself (SIGKILL) at one step: the real-kill half of TG-12.
+"""A process that refreshes a listing repository and kills itself (SIGKILL) at one step: the real-kill half of .
 
 usage: _listing_worker.py CACHE URL CA HEAD STEP   (STEP is a to h; see test_git_kill_matrix.py)
 """

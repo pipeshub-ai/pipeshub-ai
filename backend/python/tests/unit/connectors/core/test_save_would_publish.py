@@ -1,4 +1,4 @@
-"""TG-5 / TG-2b: ``save_would_publish`` answers what the pre-refactor ``_process_record`` did, on the golden table.
+"""``save_would_publish`` answers what the pre-refactor ``_process_record`` did, on the golden table.
 
 The expected answer comes from ``golden/process_record_golden.json`` (captured before the refactor), never from the function under
 test or the refactored processor, so the check cannot agree with itself. The negative controls prove it notices a function that
@@ -66,7 +66,7 @@ def test_it_answers_every_golden_row() -> None:
 
 
 def test_it_covers_the_cases_the_status_list_missed() -> None:
-    """Rows the golden table holds for the cases of review R3-1: re-enabled indexing, a trashed restore, a file type change."""
+    """Rows the golden table holds for the cases of review re-enabled indexing, a trashed restore, a file type change."""
     rows = _rows()
     c = matrix.COLUMNS.index
     reenabled = [

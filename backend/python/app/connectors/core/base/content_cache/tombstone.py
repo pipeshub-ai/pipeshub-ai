@@ -82,6 +82,8 @@ class Tombstones:
         return found
 
     async def write_delete_marks(self, org_id: str, connector_id: str) -> None:
+        if not await asyncio.to_thread(self.cache.is_dir):
+            return  # no cache on this volume (git mode never ran here, or the home is read-only): nothing fetches, nothing to stop
         if not await asyncio.to_thread(self.write, org_id, connector_id):
             raise OSError("tombstone not written")
 

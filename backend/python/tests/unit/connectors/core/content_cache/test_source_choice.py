@@ -1,4 +1,4 @@
-"""D2 source choice (TG-7, TG-8, TG-45, TG-46, TG-56): pure decision table, properties, and the owed ledger."""
+"""D2 source choice: pure decision table, properties, and the owed ledger."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def test_small_deltas_with_a_fresh_pool_are_api(n) -> None:
 
 
 def test_want_factor_flips_a_borderline_choice() -> None:
-    """TG-46: with factor 1 git wins; with the observed 2.4 it is slower than the calls."""
+    """with factor 1 git wins; with the observed 2.4 it is slower than the calls."""
     acct = window(remaining=4500, reset_in=700)
     n, size = 4600, 30 * GB
     fast = choose_source(inputs(n, known_bytes=size, acct=acct, git=replace(RATES, want_factor=1.0, throughput_bps=100 * MB)))
@@ -167,7 +167,7 @@ def test_budget_that_never_admits_is_unpriced() -> None:
 
 
 def test_a_long_admission_wait_makes_api_win_a_short_one_does_not() -> None:
-    """TG-7: T_wait is priced; memory or disk wait that is long loses to the calls."""
+    """T_wait is priced; memory or disk wait that is long loses to the calls."""
     low_mem = Budget(disk_bytes=50 * GB, mem_anon_bytes=10 * MB, mem_cache_bytes=0, inodes=10**6)
     base = {"known_bytes": 60 * GB, "acct": window(remaining=4500, reset_in=600)}
     short = choose_source(inputs(30_000, budget=low_mem, admit_wait_s=60, **base))
@@ -315,7 +315,7 @@ def test_outstanding_is_min_of_snapshot_and_pending_for_persisted_snapshots() ->
 
 
 def test_unpersisted_snapshot_is_not_reduced_and_pending_not_asked() -> None:
-    """R4-3: A's records are not written yet, pending_now is 0, and B must still see the 4000."""
+    """A's records are not written yet, pending_now is 0, and B must still see the 4000."""
     kv = FakeKV()
     run(OwedLedger(kv, org_id="o1", connector_id="cA").write("acct", A, 4000, persisted=False))
     calls: list = []
@@ -499,7 +499,7 @@ def test_a_malformed_ledger_value_counts_as_a_full_window() -> None:
     assert run(reader.sum_for_account("acct", "o1", pending_of({}))) == 700 + 5000
 
 
-# ---- round 2: D2 learns from real fetches (QA-S8a-7), derived liveness, the owed reader ----------------------------------
+# ---- round 2: D2 learns from real fetches, derived liveness, the owed reader ----------------------------------
 
 def chunk_fetch(**kw) -> FetchObservation:
     base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7}
@@ -545,7 +545,7 @@ def _seen(first_bytes=(0.3, 0.35, 0.4, 0.3, 0.5), units=(7_000, 7_000, 40_000, 9
 
 
 def test_the_first_byte_wait_grows_with_the_size_of_the_work_and_never_with_anything_a_host_prints() -> None:
-    """R4-2: Chromium's first byte came at 1.4-1.75 s after small repositories had taught 0.3-0.5 s: the wait is a function of
+    """Chromium's first byte came at 1.4-1.75 s after small repositories had taught 0.3-0.5 s: the wait is a function of
     the units of work (tree entries), from the account's own first-byte times and their growth per unit."""
     rates = _seen()
     small, linux, chromium = (first_byte_limit_s(rates, n) for n in (1_000, 97_000, 520_000))
@@ -663,7 +663,7 @@ async def test_a_connectors_keys_under_other_accounts_are_removed_and_nobody_els
 
 
 def test_a_fetch_that_ended_at_its_first_sign_teaches_latency_never_bandwidth() -> None:
-    """R2-5: dividing the bytes by a flowing time near zero gave 130 GB/s, a tiny chunk over a whole run 2 kB/s."""
+    """dividing the bytes by a flowing time near zero gave 130 GB/s, a tiny chunk over a whole run 2 kB/s."""
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(elapsed_s=0.2, first_progress_s=0.2, bytes_received=1_000_000, blob_bytes=3_000_000))
     observe_fetch(rates, chunk_fetch(elapsed_s=0.2000001, first_progress_s=0.2, bytes_received=9_000_000, blob_bytes=9_000_000))
@@ -703,7 +703,7 @@ def test_a_stall_kill_doubles_the_next_limit_of_its_kind_and_is_not_fed_to_the_r
 
 
 def test_a_host_that_stalls_every_time_is_held_no_longer_than_the_data_deadline() -> None:
-    """R3-2 / R4-5: each kill doubles the first-byte wait, and ``fetch_limits`` stops it at the data deadline of the same
+    """each kill doubles the first-byte wait, and ``fetch_limits`` stops it at the data deadline of the same
     fetch (derived from the bytes expected and the account's low-percentile rate), on a slow account as on a fast one."""
     for sync in (_bare_sync(), _slow_sync()):
         limits = []
@@ -726,7 +726,7 @@ def _slow_sync() -> object:
 
 
 def test_after_a_stall_the_retry_gets_a_longer_limit_even_on_a_slow_account() -> None:
-    """R4-5: the same-sync retry is bounded relative to the account's own limit, not to the priors'."""
+    """the same-sync retry is bounded relative to the account's own limit, not to the priors'."""
     sync = _slow_sync()
     before = sync._listing_limits(KEY)[0]
     sync._learn_listing_stall()
@@ -791,7 +791,7 @@ def test_a_deadline_kill_gives_the_retry_a_longer_deadline_but_never_past_the_sl
 
 
 def test_an_honest_host_slower_than_the_history_is_passed_within_a_few_kills_even_when_the_data_is_small() -> None:
-    """R5-1: a host whose first byte comes at 6 s when the account has seen 0.3-0.5 s. A kill is not fed to the rates, so only the
+    """a host whose first byte comes at 6 s when the account has seen 0.3-0.5 s. A kill is not fed to the rates, so only the
     factor can raise the limit; the first-byte wait must follow the same fetch's grown deadline, or it stalls below the host
     for ever (it did: 1.2 s for four syncs while the deadline grew to 26 s). Counted in kills, not seconds."""
     sync = _bare_sync()
@@ -841,7 +841,7 @@ def test_the_data_deadline_grows_with_each_kill_but_never_past_the_slowest_hones
 
 
 def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_deadline() -> None:
-    """R5-2: 20 MB over 120 kB/s needs about 170 s. With no history the first deadline is the prior's (about 65 s); the kill had
+    """20 MB over 120 kB/s needs about 170 s. With no history the first deadline is the prior's (about 65 s); the kill had
     received real bytes at a real rate, so the retry's deadline (``kill_bps``) is the bytes over that rate and the link
     completes. The prior is a prior, not a minimum link speed."""
     rates = ObservedRates()
@@ -860,7 +860,7 @@ def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_dea
 
 
 def test_a_kill_is_never_a_sample_of_the_accounts_history() -> None:
-    """R6-1: the rate a killed fetch showed lengthens only its own retry (``kill_bps``). ``observe_fetch`` of a kill changes
+    """the rate a killed fetch showed lengthens only its own retry (``kill_bps``). ``observe_fetch`` of a kill changes
     nothing, so a host that sends a quarter of the bytes and holds cannot teach the history a rate."""
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(kind="chunk", killed=True, bytes_received=5_000_000, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6))
@@ -878,7 +878,7 @@ def test_a_host_that_drips_cannot_buy_time_with_a_kill_sample() -> None:
 
 
 def test_a_per_unit_rate_is_the_real_count_not_an_estimate_so_one_small_repository_does_not_price_a_large_one() -> None:
-    """R6-2: after a 1-entry and a 287-entry listing, a 100,000-entry repository is priced from the per-entry wait those
+    """after a 1-entry and a 287-entry listing, a 100,000-entry repository is priced from the per-entry wait those
     really showed (the second's 0.14 s beyond the fastest over its 287 entries), not from a per-entry wait that divided its
     whole first-byte time by an estimate of 1."""
     rates = ObservedRates()
@@ -889,7 +889,7 @@ def test_a_per_unit_rate_is_the_real_count_not_an_estimate_so_one_small_reposito
 
 
 def test_one_outlier_among_the_per_unit_samples_does_not_price_every_later_repository() -> None:
-    """R6-2: the per-entry first-byte wait is read at a high quantile, not the maximum: a single noisy first byte on a small
+    """the per-entry first-byte wait is read at a high quantile, not the maximum: a single noisy first byte on a small
     repository (a loaded host) among twenty ordinary ones does not set the wait of a very large one."""
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.2, elapsed_s=1.0, units=1_000, bytes_received=50_000))
@@ -902,7 +902,7 @@ def test_one_outlier_among_the_per_unit_samples_does_not_price_every_later_repos
 
 
 def test_a_small_fetch_teaches_latency_only_and_cannot_set_the_rate_later_deadlines_are_divided_by() -> None:
-    """R7-1: a one-blob chunk (250 B in 0.5 s, first byte at 0.2 s) is latency and fixed work, not bandwidth."""
+    """a one-blob chunk (250 B in 0.5 s, first byte at 0.2 s) is latency and fixed work, not bandwidth."""
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(bytes_received=28_000_000, blob_bytes=30_000_000, elapsed_s=2.0, first_progress_s=0.3))
     before = fetch_limits(rates, units=2000, expected_bytes=30e6, key="run_bps").deadline_s

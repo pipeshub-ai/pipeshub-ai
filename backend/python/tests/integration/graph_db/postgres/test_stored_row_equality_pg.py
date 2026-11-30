@@ -1,4 +1,4 @@
-"""S8a TC-2c on PostgreSQL: the stored row the git source's listing reads equals the row the processor's transactional read
+"""on PostgreSQL: the stored row the git source's listing reads equals the row the processor's transactional read
 gives, for every state a synced file can be in (the Neo4j and ArangoDB run is ``../test_stored_row_equality.py``).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.

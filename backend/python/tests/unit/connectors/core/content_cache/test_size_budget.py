@@ -1,4 +1,4 @@
-"""Chunk sizing from measured resources (S8a part 2; TG-14 model use, TG-31/TG-44 planning rules)."""
+"""Chunk sizing from measured resources (part 2; model use, planning rules)."""
 
 import os
 from collections.abc import Iterator
@@ -169,7 +169,7 @@ def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -
 
 
 def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(tmp_path, monkeypatch) -> None:
-    """R3-6: the cursor sizes a chunk to what is free after the other fetches' commitments (``mem_anon_bytes``) and the
+    """the cursor sizes a chunk to what is free after the other fetches' commitments (``mem_anon_bytes``) and the
     ledger is asked about the same memory before them (``mem_anon_bytes + mem_committed``), taking the live commitments off
     itself: a chunk sized beside a committed fetch is admitted, one that no longer fits is refused, nothing is subtracted
     twice."""
@@ -177,7 +177,7 @@ def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(t
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
     monkeypatch.setattr(rss_ledger, "group_rss_anon", lambda _pid: 0)  # nothing of the commitment is resident yet
-    # the memory reading is the host's, and moves between two calls on a busy host: the test fixes it (R9-2)
+    # the memory reading is the host's, and moves between two calls on a busy host: the test fixes it
     monkeypatch.setattr(sb, "memory_limit", lambda: 8 * GIB)
     monkeypatch.setattr(sb, "_anonymous_in_use", lambda _limit: GIB)
     ledger = RssLedger(tmp_path / "ledger")
@@ -195,7 +195,7 @@ def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(t
 
 
 def test_a_chunk_is_priced_the_same_by_the_cursor_and_by_the_admission() -> None:
-    """R2-1: one definition of a chunk's largest object (``ChunkPlan.largest``: the floor when a member's size is
+    """one definition of a chunk's largest object (``ChunkPlan.largest``: the floor when a member's size is
     unknown); the fetch used to price the whole chunk's byte estimate as one object and refuse what the cursor sized."""
     model = BootstrapRss()
     budget = Budget(8 * GIB, 400 * MIB, 0, 10**6)
@@ -213,7 +213,7 @@ def test_effective_cpus_is_at_least_one() -> None:
 
 
 def test_a_chunk_the_budget_sized_is_admitted_when_two_fetches_share_the_memory(tmp_path, monkeypatch) -> None:
-    """R4-6: with ``concurrent_fetches=2`` each gets half of what is free after the commitments; the ledger takes off all the
+    """with ``concurrent_fetches=2`` each gets half of what is free after the commitments; the ledger takes off all the
     commitments once, so admission must be asked about the gross figure whole (``mem_committed`` is the total, not a share)."""
     from app.connectors.core.base.content_cache import rss_ledger
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
@@ -229,7 +229,7 @@ def test_a_chunk_the_budget_sized_is_admitted_when_two_fetches_share_the_memory(
 
 
 def test_a_running_fetch_at_its_peak_is_counted_once_and_only_its_own_group_counts(tmp_path) -> None:
-    """R4-6 / R5-7: what a fetch committed and its own git group already holds is in the cgroup's anonymous memory, so the ledger
+    """what a fetch committed and its own git group already holds is in the cgroup's anonymous memory, so the ledger
     counts only the part not yet resident. Another child of the same process (a cat-file server, anything) is not the fetch's
     and takes nothing off the commitment."""
     import subprocess

@@ -1,6 +1,6 @@
-"""TG-12 real-kill matrix: a worker process is SIGKILLed at each step of a listing refresh (a-h), then the next fetch
+"""real-kill matrix: a worker process is SIGKILLed at each step of a listing refresh (a-h), then the next fetch
 succeeds, ``listing.current`` names a complete version, the kept version is byte- and inode-identical, no ``FETCH_HEAD``
-exists, no git of the dead worker survives, and the sweeper removes what it left (TG-12, TG-60 (i), TG-28, TG-29)."""
+exists, no git of the dead worker survives, and the sweeper removes what it left)."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ async def test_kill_each_step_then_next_fetch_succeeds(world, step: str) -> None
 
 
 async def test_two_runs_of_one_repository_each_have_their_own_staging_and_the_last_pointer_wins(world) -> None:
-    """TG-12d / TG-60 (i): concurrent refreshes (two processes' worth: two ListingRepo objects) end with a valid pointer;
+    """(i): concurrent refreshes (two processes' worth: two ListingRepo objects) end with a valid pointer;
     the sweeper removes the loser's version only when nobody reads it."""
     tmp, seed, bare, url, ca = world
     cache = tmp / "cache"

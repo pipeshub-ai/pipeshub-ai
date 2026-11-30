@@ -134,10 +134,10 @@ def test_same_head_is_no_refetch_and_new_head_seeds_from_current(tmp_path: Path,
     assert second.refetched and second.version_dir != first.version_dir and repo.current(KEY) == second.version_dir
     assert (second.version_dir / SYNCED_REF).read_text().strip() == head2
     assert {t.path for t in repo.list_tree(second)} >= {b"new.txt", b"a.txt"}
-    # the kept (previous) version is untouched, byte for byte and inode for inode (TG-12, TG-48)
+    # the kept (previous) version is untouched, byte for byte and inode for inode
     assert before == {p.name: p.stat().st_ino for p in first.version_dir.rglob("*") if p.is_file()}
     assert (first.version_dir / SYNCED_REF).read_text().strip() == head
-    # TG-48: a copy never shares an inode with the version it came from
+    # a copy never shares an inode with the version it came from
     inodes_new = {p.stat().st_ino for p in second.version_dir.rglob("*") if p.is_file() and "pack" not in p.name}
     inodes_old = {p.stat().st_ino for p in first.version_dir.rglob("*") if p.is_file() and "pack" not in p.name}
     assert not inodes_new & inodes_old
@@ -324,7 +324,7 @@ def test_fetch_runner_stop_kills_the_child(tmp_path: Path) -> None:
     assert spawned and spawned[0][0] == repo  # the owner hook saw the spawn
 
 
-# --- names (TG-37) -------------------------------------------------------------------------------------------------
+# --- names -------------------------------------------------------------------------------------------------
 
 def entries_for(paths) -> Iterator[git_cli.TreeEntry]:
     for i, p in enumerate(paths):
@@ -389,7 +389,7 @@ def test_git_and_api_listings_agree_on_a_percent_name_so_alternating_modes_neith
     gone.close()
 
 
-# --- memory (TG-22) -------------------------------------------------------------------------------------------------
+# --- memory -------------------------------------------------------------------------------------------------
 
 STREAM = """
 import resource, shutil, sys, tempfile
@@ -583,7 +583,7 @@ def test_a_run_that_read_a_newer_head_replaces_the_pointer_of_an_older_one_that_
     assert slow.current(KEY) == newer.version_dir and (newer.version_dir / SYNCED_REF).read_text().strip() == head2
 
 
-# --- QA-S8a-3: the listing never blocks the event loop -----------------------------------------------------------------
+# --- the listing never blocks the event loop -----------------------------------------------------------------
 
 FAKE_LS_TREE = """#!/usr/bin/env python3
 import sys
@@ -656,7 +656,7 @@ async def test_a_listing_that_writes_a_lot_to_stderr_cannot_block_on_the_pipe(tm
 
 
 def test_a_listing_repository_that_names_a_remote_is_never_published(tmp_path: Path, source) -> None:
-    """TG-50: after every fetch the config is checked; a remote URL in it (which a lazy fetch could follow) fails the refresh."""
+    """after every fetch the config is checked; a remote URL in it (which a lazy fetch could follow) fails the refresh."""
     src, head = source
 
     class Leaky(LocalRunner):
@@ -672,7 +672,7 @@ def test_a_listing_repository_that_names_a_remote_is_never_published(tmp_path: P
 
 
 def test_the_diff_tree_mapping_on_a_real_repository_covers_every_change_shape(tmp_path: Path) -> None:
-    """TG-16: mode-only change (no record change), file to symlink and back (a modify), gitlink added or removed (not a
+    """mode-only change (no record change), file to symlink and back (a modify), gitlink added or removed (not a
     file), file to gitlink (a delete), gitlink to file (an add), file to directory and back."""
     repo = tmp_path / "r.git"
     subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)

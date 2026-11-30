@@ -1,4 +1,4 @@
-"""Content is the blob, never the checkout (S8a TG-3), and a read that does not hash to its sha is a miss (TG-20 re-hash).
+"""Content is the blob, never the checkout, and a read that does not hash to its sha is a miss (re-hash).
 
 A repository whose ``.gitattributes`` would change bytes in a checkout or an archive (line endings, ``$Id$``, ``export-subst``,
 a working-tree encoding, an LFS pointer) is fetched through the content cache and read back: every file is the blob's bytes.
@@ -179,7 +179,7 @@ async def test_blob_bytes_not_checkout_bytes(served: Served) -> None:
 
 
 async def test_bytes_that_do_not_hash_to_their_sha_are_a_miss_never_served(served: Served) -> None:
-    """TG-20: git's own reader serves an object stored under a name its content does not hash to; the cache must not."""
+    """git's own reader serves an object stored under a name its content does not hash to; the cache must not."""
     cache = served.cache()
     try:
         await cache.fetch_chunk(KEY, served.plan(["crlf.html"]), stop=Never(), budget=BUDGET)

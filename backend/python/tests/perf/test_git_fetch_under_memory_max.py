@@ -1,4 +1,4 @@
-"""S8a TG-58 (Spike 1b gate): a pack bigger than the container's memory is fetched with no OOM kill.
+"""A pack bigger than the container's memory is fetched with no OOM kill.
 
 A Chromium-shaped fetch (many incompressible blobs, one chunk, a pack of about 1 GB) runs in a cgroup whose ``memory.max`` is a
 fraction of the pack. The pack's file-backed pages must be reclaimed, the fetch must complete, nothing may be OOM-killed, and the

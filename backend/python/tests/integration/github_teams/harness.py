@@ -415,7 +415,7 @@ class World:
         assert await connector.init() is True, self.logs.text()[-2000:]
         if getattr(self, "git_host", None) is not None:
             self._use_git_mode(connector)
-        # Whatever the mode, the connector's git is the guard (loopback only, violations recorded): R4-3.
+        # Whatever the mode, the connector's git is the guard (loopback only, violations recorded).
         if getattr(self, "guard_git", None):
             connector.repos.git.git_bin = self.guard_git
         if getattr(self, "git_host", None) is None:

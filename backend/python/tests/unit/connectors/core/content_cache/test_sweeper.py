@@ -1,4 +1,4 @@
-"""The sweeper (TG-12 g, TG-29, TG-60 i), the delete marks, the owed-ledger sweep and the RSS ledger."""
+"""The sweeper (g, i), the delete marks, the owed-ledger sweep and the RSS ledger."""
 
 from __future__ import annotations
 
@@ -425,3 +425,16 @@ def test_a_listing_whose_pointer_cannot_be_read_loses_no_version(tmp_path: Path)
     (listing / layout.LISTING_POINTER).write_bytes(b"\xff\xfe\xfd")
     Sweeper(tmp_path)._sweep_listing(listing, 10**12, SweepReport())
     assert (listing / "v.old").exists()
+
+
+async def test_a_connector_delete_on_a_host_with_no_cache_writes_no_mark_and_raises_nothing(tmp_path: Path) -> None:
+    """Every connector delete asks for a mark; where no cache exists (git mode never ran, or a read-only home) there is nothing to
+    stop and no warning to log; where it exists the mark is written."""
+    from app.connectors.core.base.content_cache.tombstone import Tombstones
+
+    marks = Tombstones(tmp_path / "cache")
+    await marks.write_delete_marks("o1", "c1")
+    assert not (tmp_path / "cache").exists(), "a delete created a cache directory"
+    (tmp_path / "cache").mkdir()
+    await marks.write_delete_marks("o1", "c1")
+    assert marks.exists("o1", "c1")

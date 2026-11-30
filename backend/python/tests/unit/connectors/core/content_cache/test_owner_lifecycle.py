@@ -1,4 +1,4 @@
-"""Owner files, orphan recovery, the spawn chain, the watchdog and the housekeeping check (TG-29, TG-34, TG-40, TG-60 ii)."""
+"""Owner files, orphan recovery, the spawn chain, the watchdog and the housekeeping check."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def reaper() -> Iterator[list[int]]:
             os.kill(pid, signal.SIGKILL)
 
 
-# ---- TG-29 ----
+# ---- ----
 
 
 def test_pdeathsig_ends_git_when_the_worker_is_killed(tmp_path: Path, reaper: list[int]) -> None:
@@ -166,7 +166,7 @@ def test_heartbeat_by_counter_on_the_readers_clock(tmp_path: Path) -> None:
     assert not watcher.is_dead(path, replace(owner, heartbeat=8))  # the counter advanced: alive again
 
 
-# ---- TG-40 ----
+# ---- ----
 
 
 def _limits(budget: int) -> dict[str, str]:
@@ -219,7 +219,7 @@ async def test_spawn_owned_records_the_group_and_limits(tmp_path: Path, reaper: 
     await proc.wait()
 
 
-# ---- TG-28 config check ----
+# ---- config check ----
 
 
 def test_housekeeping_must_be_off() -> None:
@@ -323,7 +323,7 @@ async def test_deadline_and_heartbeat(tmp_path: Path) -> None:
     assert await dog.tick() is StopReason.DEADLINE
 
 
-# ---- TG-34: two processes, one shared dir, no coordinator ----
+# ---- two processes, one shared dir, no coordinator ----
 
 
 def _replica(shared: Path, status: str, every: int = 5) -> tuple[subprocess.Popen[str], int]:

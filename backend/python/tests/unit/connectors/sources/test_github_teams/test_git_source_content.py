@@ -1,4 +1,4 @@
-"""The content half of the git source end to end over a local host (TG-1 fetch half, TG-41, TG-44, TG-31 shape)."""
+"""The content half of the git source end to end over a local host (fetch half, shape)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def held(rig: Rig, *names: str, unknown: tuple[str, ...] = ()) -> list[HeldBlob]
 
 
 async def test_oversize_is_judged_only_from_the_measured_size_of_a_blob_that_arrived(rig: Rig) -> None:
-    """TG-41 (ii): size unknown at planning, measured in content.git after the fetch, then marked."""
+    """(ii): size unknown at planning, measured in content.git after the fetch, then marked."""
     cache = rig.cache()
     names = ("a.txt", "c.bin", "d.bin")
     steps = [
@@ -41,7 +41,7 @@ async def test_oversize_is_judged_only_from_the_measured_size_of_a_blob_that_arr
 
 
 async def test_a_small_disk_budget_gives_several_chunks_and_every_blob_arrives_exactly_once(rig: Rig) -> None:
-    """TG-31 shape: the chunk is sized from the measured budget, which is read again before each chunk."""
+    """shape: the chunk is sized from the measured budget, which is read again before each chunk."""
     names = ("d.bin", "e.bin", "f.bin", "g.bin")
     reads = []
     cache = rig.cache()
@@ -65,7 +65,7 @@ async def test_a_small_disk_budget_gives_several_chunks_and_every_blob_arrives_e
 
 
 async def test_a_budget_below_the_floor_sends_unknown_members_to_rest_with_no_request(rig: Rig) -> None:
-    """TG-44 (iii): budget below the floor, git not attempted, nothing left unresolved."""
+    """(iii): budget below the floor, git not attempted, nothing left unresolved."""
     names = ("a.txt", "c.bin")
     steps = [
         s async for s in content_steps(

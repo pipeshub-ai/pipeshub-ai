@@ -1,4 +1,4 @@
-"""The git source against a hostile or faulty host and a hostile repository (S8a TG-10, TG-15, TG-38, TG-39, TG-43).
+"""The git source against a hostile or faulty host and a hostile repository.
 
 Everything runs real ``git`` against a local smart-HTTP host over TLS (``tests/support/git_host.GitHttpHost``), through the
 production fetch runner and content cache. What the host sends is data: a redirect, an error status, an ignored filter, a
@@ -106,7 +106,7 @@ async def hosts(tmp_path: Path) -> AsyncIterator[Hosts]:
     await b.stop()
 
 
-# -- TG-10: hardening ------------------------------------------------------------------------------------------------------
+# -- hardening ------------------------------------------------------------------------------------------------------
 # (a 302 to another host, a non-https remote, the token at rest and in the listing's own reads are in test_git_hostile_host.py)
 def _remote_forms(hosts: Hosts, tmp: Path) -> dict[str, str]:
     path = tmp / "srv" / "acme" / "widgets.git"
@@ -171,7 +171,7 @@ async def test_hooks_planted_in_a_repository_of_the_cache_never_run(hosts: Hosts
     assert not marker.exists(), "a hook of the repository ran"
 
 
-# -- TG-15: classes from a real git against a faulty host ----------------------------------------------------------------
+# -- classes from a real git against a faulty host ----------------------------------------------------------------
 @pytest.mark.parametrize(
     ("status", "body", "kind", "detail"),
     [
@@ -207,7 +207,7 @@ async def test_a_listing_fetch_that_works_logs_none_of_the_hosts_progress_lines(
     assert not any("remote:" in r.getMessage() for r in caplog.records)
 
 
-# -- TG-39 / TG-43 / TG-38: hostile repositories ------------------------------------------------------------------------------
+# -- hostile repositories ------------------------------------------------------------------------------
 def _raw(srv: Path, kind: str, body: bytes) -> str:
     out = subprocess.run(
         ["git", f"--git-dir={srv}", "hash-object", "-w", "--literally", "-t", kind, "--stdin"],
@@ -319,7 +319,7 @@ async def test_a_sha256_repository_is_refused_with_the_object_format_class(evil:
 
 
 async def test_a_tree_nested_beyond_any_sane_depth_is_listed_or_refused_in_bounded_time_and_memory(evil: tuple[Path, GitHttpHost, str]) -> None:
-    """TG-38: 4,200 levels (git's own default limit is 2,048 from 2.45). Either outcome is acceptable; hanging or
+    """4,200 levels (git's own default limit is 2,048 from 2.45). Either outcome is acceptable; hanging or
     consuming memory in proportion is not."""
     tmp = evil[0]
     depth = 4200

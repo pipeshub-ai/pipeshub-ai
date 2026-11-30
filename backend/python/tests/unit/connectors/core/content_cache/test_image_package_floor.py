@@ -1,4 +1,4 @@
-"""The image's package floors for git mode (S8a TG-35, image CI half): ``scripts/check_image_git_floor.py``.
+"""The image's package floors for git mode: ``scripts/check_image_git_floor.py``.
 
 The logic runs here on recorded ``dpkg-query`` answers; the real packages are checked in the image itself by the arm64-smoke
 workflow (it builds the app image and runs the script in it), and this module checks that the workflow does.

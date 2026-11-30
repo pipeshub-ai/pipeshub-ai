@@ -1,4 +1,4 @@
-"""One driver for the stored-row equality test on every graph store (S8a TC-2c).
+"""One driver for the stored-row equality test on every graph store.
 
 The git source classifies a repository's files against what is stored, reading each stored record from the record group's
 listing (``get_records_in_record_group``). The processor decides a save from a different read inside its transaction

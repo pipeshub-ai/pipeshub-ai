@@ -1,4 +1,4 @@
-"""A repository of the cache owned by another uid still reads (S8a TG-36).
+"""A repository of the cache owned by another uid still reads.
 
 A cache volume restored or shared between replicas can hold repositories owned by another uid. git refuses those ("detected
 dubious ownership") when it finds the repository from its working directory, so every command of the cache names the repository

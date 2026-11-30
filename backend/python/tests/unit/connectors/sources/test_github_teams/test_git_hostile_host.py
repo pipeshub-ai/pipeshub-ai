@@ -1,8 +1,8 @@
-"""A hostile git host or repository against the listing and content fetches (TG-9, TG-10, TG-35, TG-39, TG-50).
+"""A hostile git host or repository against the listing and content fetches.
 
 Each test starts real TLS git hosts (``tests/support/git_host.py``) and checks what the host saw and what git left on
 disk. The protocol and lazy-fetch layers are checked by behaviour (a request that must not happen), not by reading the
-configuration. Promoted from the round-1 QA probes (S8a-QA1..QA6, QA11)."""
+configuration. Promoted from the round-1 QA probes (..QA6, QA11)."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from tests.support.git_host import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-# a subprocess transport that outlives its loop is a failure here, not a warning (R4-4 / R5-4)
+# a subprocess transport that outlives its loop is a failure here, not a warning
 pytestmark = [pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")]
 
 KEY = RepoKey("org1", "conn1", "repo1")
@@ -111,7 +111,7 @@ def _plan(sha: str) -> ChunkPlan:
 
 
 async def test_redirect_is_refused_and_the_redirect_host_never_sees_the_token(two_hosts, tmp_path: Path) -> None:
-    """TG-10 (R1-14): a 302 from the git host to another host."""
+    """a 302 from the git host to another host."""
     a, b, ca, _head, sha = two_hosts
     a.redirects["/acme/"] = f"https://localhost:{b.port}/acme/widgets.git/info/refs?service=git-upload-pack"
     cache = _cache(tmp_path, f"https://localhost:{a.port}/acme/widgets.git", ca)
@@ -171,7 +171,7 @@ async def test_token_is_in_no_file_of_the_cache_and_no_owner_file(two_hosts, tmp
 
 
 async def test_reads_in_a_real_promisor_listing_repo_make_no_request(two_hosts, tmp_path: Path) -> None:
-    """TG-50 / lazy fetch: a blob read in the blob:none listing repo with the production read env and config."""
+    """/ lazy fetch: a blob read in the blob:none listing repo with the production read env and config."""
     a, _b, ca, head, sha = two_hosts
     url = f"https://localhost:{a.port}/acme/widgets.git"
     (tmp_path / "home").mkdir()
@@ -282,7 +282,7 @@ async def test_a_stalled_listing_fetch_is_killed_by_the_liveness_rule(tmp_path: 
 
 
 async def test_the_protocol_layer_alone_stops_a_read_from_reaching_a_host(two_hosts, tmp_path: Path) -> None:
-    """TG-35 second layer: even without ``GIT_NO_LAZY_FETCH`` and with a remote named in the repository's own config,
+    """second layer: even without ``GIT_NO_LAZY_FETCH`` and with a remote named in the repository's own config,
     a read command with the production read environment makes no request (the allowed protocol list is empty)."""
     a, _b, ca, head, sha = two_hosts
     url = f"https://localhost:{a.port}/acme/widgets.git"
@@ -305,7 +305,7 @@ async def test_the_protocol_layer_alone_stops_a_read_from_reaching_a_host(two_ho
 
 
 async def test_no_lazy_fetch_alone_stops_a_fetch_environment_from_reaching_a_host(two_hosts, tmp_path: Path) -> None:
-    """TG-35 first layer: the fetch environment allows https, so only ``GIT_NO_LAZY_FETCH`` keeps a missing object in
+    """first layer: the fetch environment allows https, so only ``GIT_NO_LAZY_FETCH`` keeps a missing object in
     a repository that names its remote from being fetched behind our back."""
     a, _b, ca, head, sha = two_hosts
     url = f"https://localhost:{a.port}/acme/widgets.git"
@@ -374,7 +374,7 @@ async def slow_host(tmp_path: Path) -> AsyncIterator[tuple[GitHttpHost, str, str
 
 
 async def test_a_slower_host_is_killed_once_and_the_kill_teaches_a_limit_it_passes(slow_host: tuple[GitHttpHost, str, str], tmp_path: Path) -> None:
-    """R2-4: a host answering after 1.2 s when the hosts seen so far answered within 0.5 s. The first attempt may be killed
+    """a host answering after 1.2 s when the hosts seen so far answered within 0.5 s. The first attempt may be killed
     (a limit has to start somewhere); each first-byte kill doubles the next limit (``GitSync._learn_listing_stall``) up to
     what ``fetch_limits`` allows, so the host is passed on a later attempt instead of falling to the Trees API for ever."""
     from app.connectors.core.base.content_cache.source_choice import (
@@ -486,7 +486,7 @@ async def chatty(tmp_path: Path) -> AsyncIterator[tuple[ChattyHost, str, str]]:
 
 @pytest.mark.parametrize("mode", ["flip", "label", "volume", "drip"])
 async def test_a_hostile_host_cannot_hold_a_listing_beyond_its_derived_limits(chatty: tuple[ChattyHost, str, str], tmp_path: Path, mode: str) -> None:
-    """R4-1: nothing the host prints or drips is a sign of life. With a first-byte wait of 0.5 s and a deadline of 3 s, every
+    """nothing the host prints or drips is a sign of life. With a first-byte wait of 0.5 s and a deadline of 3 s, every
     shape ends the fetch within the deadline: the printing ones at the first-byte limit (no byte of pack arrives), the dripping
     one at the deadline."""
     host, ca, head = chatty
@@ -506,7 +506,7 @@ async def test_a_hostile_host_cannot_hold_a_listing_beyond_its_derived_limits(ch
 async def test_an_honest_host_that_enumerates_for_a_while_is_killed_only_beyond_its_first_byte_limit(
     slow_host: tuple[GitHttpHost, str, str], tmp_path: Path, delay: float, limit: float, killed: bool
 ) -> None:
-    """R4-1 (honest) / R4-2: a server that takes 3 s before its first byte is healthy at a limit derived for that size of work
+    """(honest) / a server that takes 3 s before its first byte is healthy at a limit derived for that size of work
     and dead at one derived for a small repository; what it prints while it works changes neither."""
     host, ca, head = slow_host
     host.delay_s = delay
@@ -521,7 +521,7 @@ async def test_an_honest_host_that_enumerates_for_a_while_is_killed_only_beyond_
 
 
 async def test_a_stall_limit_shorter_than_the_tick_is_honoured_not_rounded_up_to_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R2-12 (TK1): with a 0.3 s limit and a 1 s tick the runner looks at least four times within the limit."""
+    """(TK1): with a 0.3 s limit and a 1 s tick the runner looks at least four times within the limit."""
     from app.connectors.core.base.content_cache.git_spawn import RunResult
     from app.connectors.sources.github_teams import git_source
 
@@ -542,7 +542,7 @@ _QUARTER_EXPECTED = 400_000.0  # the host sends about 120 kB: over a quarter (SL
 
 
 async def test_a_listing_killed_at_its_deadline_reports_the_kill_with_what_it_received(chatty: tuple[ChattyHost, str, str], tmp_path: Path) -> None:
-    """R6-4 (A5): a listing the host holds after a quarter of its bytes is reported to the observer as a kill, with the bytes
+    """(A5): a listing the host holds after a quarter of its bytes is reported to the observer as a kill, with the bytes
     it had and the bytes it was expected to bring: that is what lets the retry be given the time a slow link needs."""
     host, ca, head = chatty
     host.mode = "quarter"
@@ -563,7 +563,7 @@ async def test_a_listing_killed_at_its_deadline_reports_the_kill_with_what_it_re
 
 
 async def test_a_chunk_killed_at_its_deadline_reports_the_kill_with_what_it_received(chatty: tuple[ChattyHost, str, str], tmp_path: Path) -> None:
-    """R6-4 (A6): the same for a content chunk."""
+    """(A6): the same for a content chunk."""
     host, ca, _head = chatty
     host.mode = "quarter"
     seen: list[git_spawn.FetchObservation] = []

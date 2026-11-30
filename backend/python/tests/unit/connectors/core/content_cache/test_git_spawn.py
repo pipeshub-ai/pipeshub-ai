@@ -1,4 +1,4 @@
-"""The spawn chain and hostile-repository settings of the content fetch (TG-40, TG-39, TG-50, TG-51, TG-55, TG-9)."""
+"""The spawn chain and hostile-repository settings of the content fetch."""
 
 import asyncio
 import re
@@ -34,7 +34,7 @@ def test_ulimit_is_counted_in_512_byte_blocks() -> None:
 
 
 def test_dash_really_reads_the_limit_as_blocks(tmp_path) -> None:
-    """TG-40's unit: ``ulimit -f 10`` lets a 5,120-byte file through and no more (a bytes reading would allow 10)."""
+    """'s unit: ``ulimit -f 10`` lets a 5,120-byte file through and no more (a bytes reading would allow 10)."""
     subprocess.run(
         ["/bin/sh", "-c", "ulimit -f 10; head -c 6000 /dev/zero > out"], cwd=tmp_path, check=False,
         capture_output=True, env={"PATH": "/usr/bin:/bin"},
@@ -203,7 +203,7 @@ def _script(tmp_path, body: str) -> str:
 
 @needs_setpriv
 async def test_nothing_git_prints_is_a_sign_of_life(tmp_path) -> None:
-    """R4-1: stderr is the host's text. Flipping percentages, new labels, a flood of lines: none moves the first-byte limit,
+    """stderr is the host's text. Flipping percentages, new labels, a flood of lines: none moves the first-byte limit,
     because none is a byte received; a fetch that prints a lot and receives nothing is killed at that limit."""
     from harness_core.repos.git_cli import git_env
 
@@ -219,7 +219,7 @@ async def test_nothing_git_prints_is_a_sign_of_life(tmp_path) -> None:
 
 @needs_setpriv
 async def test_a_host_that_drips_bytes_is_held_no_longer_than_the_deadline(tmp_path) -> None:
-    """R4-1 (drip): a byte every 0.05 s is a first byte and then life for ever; only the deadline bounds it."""
+    """(drip): a byte every 0.05 s is a first byte and then life for ever; only the deadline bounds it."""
     from harness_core.repos.git_cli import git_env
 
     store = tmp_path / "store"
@@ -249,7 +249,7 @@ async def test_a_silent_phase_after_the_pack_is_in_lives_until_the_deadline_not_
 
 @needs_setpriv
 async def test_an_honest_enumeration_is_not_killed_while_it_is_inside_its_first_byte_limit(tmp_path) -> None:
-    """R4-1 (honest): a server that enumerates for 3 s before it sends, printing a growing count, is alive at a limit that
+    """(honest): a server that enumerates for 3 s before it sends, printing a growing count, is alive at a limit that
     is derived for that size of work; the same host is killed at one derived for a small repository."""
     from harness_core.repos.git_cli import git_env
 
@@ -268,7 +268,7 @@ async def test_an_honest_enumeration_is_not_killed_while_it_is_inside_its_first_
 
 @needs_setpriv
 async def test_the_first_byte_is_stamped_when_it_arrives_not_at_the_next_tick(tmp_path) -> None:
-    """R5-6: the first-byte history is learned from this stamp; at a coarse tick it was off by up to the tick (live values were
+    """the first-byte history is learned from this stamp; at a coarse tick it was off by up to the tick (live values were
     exactly 1.00 s and 2.00 s). With a 2 s tick and a byte at about 0.3 s, the stamp is far below the tick."""
     from harness_core.repos.git_cli import git_env
 
@@ -283,7 +283,7 @@ async def test_the_first_byte_is_stamped_when_it_arrives_not_at_the_next_tick(tm
 
 @needs_setpriv
 async def test_a_killed_run_reports_the_bytes_it_had_received(tmp_path) -> None:
-    """R5-2: a fetch killed at its deadline is a rate sample: ``progress_bytes`` is the growth of the store."""
+    """a fetch killed at its deadline is a rate sample: ``progress_bytes`` is the growth of the store."""
     from harness_core.repos.git_cli import git_env
 
     store = tmp_path / "store"
