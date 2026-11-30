@@ -470,8 +470,14 @@ class _ParsePool:
             threading.Thread(target=self._make_lane().serve, name=f"parse-pool-{i}", daemon=True)
             for i in range(workers)
         ]
-        for thread in self._threads:
-            thread.start()
+        for started, thread in enumerate(self._threads):
+            try:
+                thread.start()
+            except BaseException:
+                # No one will own this pool: the lanes already serving would wait on its queue for ever.
+                self._threads = self._threads[:started]
+                self.shutdown()
+                raise
 
     def _make_lane(self) -> _Lane:
         return _Lane(self)
@@ -683,11 +689,18 @@ async def submit_dedicated(
         held = await reserve_or_adopt(permit, _lane_demand(kind, size), deadline_s=wait_s)
     except AdmissionTimeout as exc:
         raise _capacity_timeout(wait_s) from exc
+    try:
+        pool = _dedicated_pool(spec)
+    except BaseException:
+        # The job never reached a queue, so its future will never finish to release the permit.
+        if held is not None:
+            held.release()
+        raise
     job = _Job(fn, args, label, size, timeout, require_worker=True, kind=kind)
     if held is not None:
         job.future.add_done_callback(lambda _f, p=held: p.release())
     try:
-        return await _dedicated_pool(spec).submit(job)
+        return await pool.submit(job)
     except _PoolClosed:
         if held is not None:
             held.release()
