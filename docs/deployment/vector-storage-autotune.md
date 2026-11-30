@@ -64,8 +64,9 @@ The point policy was also evaluated, on 100 staging records with the production 
 records split into 290 points per record under policy A and 90 under C. C kept hit@10, but on long-block
 sentence queries hit@1 fell from 0.94 to 0.51. **The point policy stays A.** An opt-in middle policy, W
 (at most 32 sentence points a block), cut points 2.2x on 300 staging records with hit@10 unchanged, but
-long-block sentence hit@1 fell from 0.90 to 0.85, so it is not the default either
-(`tests/evals/point_policy/README.md`).
+long-block sentence hit@1 fell from 0.90 to 0.85 (95% CI of the drop: 1.3 to 10.0 points, against a 1-point gate), so it
+is not the default either. The queries were verbatim sentence pieces, which favour one point per sentence; a paraphrase
+question set is the fairer test before ruling W out.
 
 ## Decisions
 
@@ -168,8 +169,8 @@ The chart README covers the last two ("Upgrading Qdrant", "Qdrant and io_uring")
 
 | Phase | Scope | Exit criterion |
 |---|---|---|
-| 0, done in this branch | Qdrant 1.20 with a stepped, guarded upgrade; configurable layout; write-amplification fixes; read/write isolation; memory guardrail; recall tool; point-policy eval | Suites green; staging upgraded without data loss |
+| 0, done in this branch | Qdrant 1.20 with a stepped, guarded upgrade; configurable layout; write-amplification fixes; read/write isolation; memory guardrail; recall tool | Suites green; staging upgraded without data loss |
 | 1, this change | Layout autotuner with rungs 1–3 | Unit tests per rung and guard; a scratch Qdrant run from insufficient to settled |
 | 2, this change | The balanced layout is the Qdrant default for **new** collections; staging moved to it | Recall ≥ int8 baseline on staging; p95 search < 1 s warm |
-| 3 | Fewer points per record: a policy between A and C (W is the opt-in candidate) | `tests/evals/point_policy` verdict `switch_ok` |
+| 3 | Fewer points per record: a policy between A and C (W is the opt-in candidate) | A paraphrase-question eval where no query class loses more than 1 point of hit@1 |
 | 4 | Scale out: alias-based blue/green rebuilds, distributed Qdrant with per-org shard keys, tenant-aware layout (`is_tenant`) | A layout change no longer rewrites a live collection in place |
