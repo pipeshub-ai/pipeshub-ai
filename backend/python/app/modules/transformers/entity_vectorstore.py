@@ -999,9 +999,9 @@ class EntityVectorStore:
             present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
         except Exception as e:
             if store_unavailable(self.vector_db_service, e) is not None:
-                # Out of reach: every create after it would wait out the same timeout. The next start ensures them.
+                # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
                 self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
-                return
+                raise
             self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
         for field, schema in wanted:
             if field in present:
@@ -1017,7 +1017,8 @@ class EntityVectorStore:
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
                 if store_unavailable(self.vector_db_service, e) is not None:
-                    return
+                    # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
+                    raise
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.

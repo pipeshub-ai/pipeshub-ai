@@ -4,6 +4,8 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock
 
+import pytest
+
 from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
 FIELDS = 9
@@ -152,7 +154,8 @@ async def test_an_unreachable_store_is_not_asked_for_every_create() -> None:
     store = _store(frozenset())
     store.vector_db_service.transient_search_error = MagicMock(return_value=None)
     store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=TimeoutError("deadline exceeded"))
-    await store._ensure_payload_indexes("entities")
+    with pytest.raises(TimeoutError):
+        await store._ensure_payload_indexes("entities")
     assert store.vector_db_service.create_index.await_count == 0
 
 
@@ -162,7 +165,8 @@ async def test_a_create_that_times_out_stops_the_rest() -> None:
     store = _store(frozenset())
     store.vector_db_service.transient_search_error = MagicMock(return_value=None)
     store.vector_db_service.create_index = AsyncMock(side_effect=TimeoutError("deadline exceeded"))
-    await store._ensure_payload_indexes("entities")
+    with pytest.raises(TimeoutError):
+        await store._ensure_payload_indexes("entities")
     assert store.vector_db_service.create_index.await_count == 1
 
 
@@ -172,5 +176,19 @@ async def test_a_read_that_fails_for_another_reason_still_creates_everything() -
     store = _store(frozenset())
     store.vector_db_service.transient_search_error = MagicMock(return_value=None)
     store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=ValueError("not a store outage"))
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == FIELDS
+
+
+async def test_an_outage_during_the_ensure_reaches_the_caller_so_initialization_is_not_recorded_as_done() -> None:
+    from unittest.mock import MagicMock
+
+    store = _store(frozenset())
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    store.vector_db_service.create_index = AsyncMock(side_effect=TimeoutError("deadline exceeded"))
+    with pytest.raises(TimeoutError):
+        await store._ensure_payload_indexes("entities")
+    assert store._index_ensures == {}  # nothing is left behind, so the next call runs again
+    store.vector_db_service.create_index = AsyncMock()
     await store._ensure_payload_indexes("entities")
     assert store.vector_db_service.create_index.await_count == FIELDS
