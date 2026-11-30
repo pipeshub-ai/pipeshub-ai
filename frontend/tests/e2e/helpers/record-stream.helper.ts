@@ -95,11 +95,11 @@ export function recordStreamLog(page: Page): StreamLog {
  * Number of `record_preview_conversion` events the connectors service logged since `since`.
  * Throws when the log cannot be read: a test that cannot count conversions must not pass.
  *
- * E2E_COMPOSE_FILE (default deployment/docker-compose/docker-compose.integration.neo4j.yml, relative to the
+ * E2E_COMPOSE_FILE (default deployment/docker-compose/integration/docker-compose.integration.neo4j.yml, relative to the
  * repository root) and E2E_COMPOSE_SERVICE (default pipeshub-ai) name the stack.
  */
 export function countConversions(since: Date): number {
-  const file = process.env.E2E_COMPOSE_FILE ?? '../deployment/docker-compose/docker-compose.integration.neo4j.yml';
+  const file = process.env.E2E_COMPOSE_FILE ?? '../deployment/docker-compose/integration/docker-compose.integration.neo4j.yml';
   const service = process.env.E2E_COMPOSE_SERVICE ?? 'pipeshub-ai';
   let out: string;
   try {

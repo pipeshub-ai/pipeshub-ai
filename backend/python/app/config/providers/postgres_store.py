@@ -182,12 +182,15 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             await self._notify_watchers(key, None)
         return bool(live)
 
-    async def may_write(self, key: str) -> bool:
-        """Whether this login's row policies let it write ``key``: asked by a write of it that is always rolled back."""
+    async def may_write(self, key: str, value: bytes | None = None) -> bool:
+        """Whether this login may write ``value`` to ``key``: asked by a write of it that is always rolled back. With no value the
+        entry's stored value is written back (empty when there is none), so a check on the value refuses no key that is kept as it is."""
         db = await self._rt.db()
         try:
             async with db.runtime_uow(write=True, org=edition.kv_key_binds_org(key)) as tx:
-                await tx.fetchval(_UPSERT, key, b"", None)
+                if value is None:
+                    value = await tx.fetchval(_GET, key) or b""
+                await tx.fetchval(_UPSERT, key, value, None)
                 raise _RolledBack
         except _RolledBack:
             return True

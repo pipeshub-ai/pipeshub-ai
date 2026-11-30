@@ -260,6 +260,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(c.diffCount + c.invariantViolations.length + c.countMismatches.length).to.be.greaterThan(0);
       });
 
+      it('the isolation probe reads as every organisation and names the rows of other organisations it can see', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const orgs = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs'))).rows[0].n);
+        expect((await run(['verify'])).out.isolation).to.deep.equal({ probed: orgs, failures: [] });
+        // a policy that lets the application read every account: each organisation that other organisations' accounts exist for sees them
+        const seeing = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs o WHERE EXISTS (SELECT 1 FROM identity.users u WHERE u.org_id <> o.org_id)'))).rows[0].n);
+        expect(seeing).to.be.greaterThan(0);
+        await stack.admin((c) => c.query('CREATE POLICY probe_leak ON identity.users FOR SELECT TO pipeshub_node USING (true)'));
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => /^identity\.users: organisation \S+ can see \d+ rows of another organisation$/.test(f))).to.have.length(seeing);
+        } finally {
+          await stack.admin((c) => c.query('DROP POLICY probe_leak ON identity.users'));
+        }
+      });
+
+      it('a probe read that runs past its statement timeout is a named failure for that table, and the tables after it are still probed', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const sql = async (q: string, p: unknown[] = []): Promise<any[]> => (await stack.admin((c) => c.query(q, p))).rows;
+        const [{ org_id: org }] = await sql('SELECT org_id FROM identity.users WHERE org_id IN (SELECT org_id FROM identity.user_activities) ORDER BY org_id LIMIT 1');
+        const [{ n }] = await sql('SELECT count(*)::int AS n FROM identity.user_activities WHERE org_id = $1', [org]);
+        // a later table (activities are probed after accounts) loses a row, so its probe result shows that it still ran
+        await sql('DELETE FROM identity.user_activities WHERE org_id = $1 AND id = (SELECT id FROM identity.user_activities WHERE org_id = $1 ORDER BY id LIMIT 1)', [org]);
+        // the organisation's account reads wait 20 s once per statement (an InitPlan), past the application login's 15 s budget
+        await sql(`CREATE POLICY probe_slow ON identity.users AS RESTRICTIVE FOR SELECT TO pipeshub_node USING (current_setting('app.org_id', true) <> '${String(org)}' OR (SELECT true FROM pg_sleep(20)))`);
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => f.includes(`organisation ${String(org)} `))).to.deep.equal([
+            `identity.users: organisation ${String(org)} could not be probed: the read ran past its statement timeout`,
+            `identity.user_activities: organisation ${String(org)} sees ${String(n - 1)} rows, the source has ${String(n)}`,
+          ]);
+        } finally {
+          await sql('DROP POLICY probe_slow ON identity.users');
+        }
+      });
+
       it('preflight refuses a target that is too small', async () => {
         const r = await run(['preflight'], { MIGRATE_PG_FREE_BYTES: '1000' });
         expect(r.code).to.equal(1);

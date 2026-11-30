@@ -5632,6 +5632,9 @@ class DataSourceEntitiesProcessor:
                     else:
                         old_group_name = existing_record_group.name
                         record_group.id = existing_record_group.id
+                        # Read in this transaction: a sync can set the flag, never clear one that was stored since its own read
+                        # (the repository browse migration sets it once the group's files are listed elsewhere).
+                        record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
