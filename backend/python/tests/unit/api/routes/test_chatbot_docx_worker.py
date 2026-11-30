@@ -16,6 +16,7 @@ from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.parsers.chat_docling import DocumentRefused
 from app.modules.parsers.parse_pool import ParseWorkerError
 from app.services.chat_attachments import documents
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from tests.support.presentation_decks import text_deck
 from tests.unit.modules.parsers.real_files.samples import make_docx
 
@@ -120,6 +121,7 @@ async def test_a_document_still_being_read_at_the_deadline_is_stopped_and_explai
         (ParseWorkerError("internal", "no_worker"), 503, "documents can't be read on this server right now"),
         (MemoryError(), 422, "too large or complex"),
         (DocumentRefused("malformed", cause="ConversionError"), 400, "It may be damaged or password-protected"),
+        (ParseAdmissionTimeout("parsing", 50.0), 503, "other documents are being read right now"),
     ],
 )
 async def test_a_document_the_worker_could_not_read_says_why(raised: BaseException, status: int, message: str) -> None:
@@ -176,3 +178,51 @@ async def test_with_the_workers_turned_off_a_document_is_still_read_in_a_thread(
     assert out["attachments"][0]["parseMode"] == "docling"
     submit.assert_not_called()
     assert read.call_args.args[1].memory_limit_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_document_still_waiting_for_capacity_near_the_deadline_is_told_the_service_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait for capacity ends while the deadline still leaves room to read the document, as the wait for the
+    worker does: a document that never started is told the service is busy, not that it took too long."""
+    from app.capacity.member_budget import AdmissionTimeout
+    from app.modules.parsers import parse_pool
+
+    waits: list[float | None] = []
+
+    async def reserve(_permit: object, _demand: object, *, deadline_s: float | None = None, **_k: object) -> None:
+        waits.append(deadline_s)
+        await asyncio.sleep(deadline_s or 0)
+        raise AdmissionTimeout
+
+    monkeypatch.setattr(parse_pool, "reserve_or_adopt", reserve)
+    monkeypatch.setattr(documents, "_PARSE_RESERVE_S", 0.5)
+
+    error, _ = await _upload(
+        make_docx("H", ["p"]), parse_pool.submit_dedicated,
+        **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 1.5},
+    )
+
+    assert error.status_code == 503 and "other documents are being read right now" in error.detail
+    [wait] = waits
+    assert wait is not None and wait <= 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_document_s_phases_are_logged_as_fields_without_the_file_name(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    from app.utils.logger import log_record_fields
+
+    caplog.set_level(logging.DEBUG, logger="app.services.chat_attachments.documents")
+    await _upload(make_docx("H", ["p"]), AsyncMock(side_effect=ParseWorkerError("internal", "crashed")))
+
+    records = [r for r in caplog.records if r.name == "app.services.chat_attachments.documents"]
+    phases = {log_record_fields(r).get("phase"): (r.getMessage(), log_record_fields(r), r.levelno) for r in records}
+    message, failed, level = phases["parse"]
+    assert message == "chat_attachment.document"
+    assert (failed["outcome"], level) == ("crashed", logging.INFO)
+    assert failed["record_id"] == phases["preflight"][1]["record_id"]
+    assert isinstance(failed["size_bytes"], int) and isinstance(failed["duration_ms"], int)
+    assert all("brief" not in r.getMessage() and "brief" not in str(log_record_fields(r)) for r in records)

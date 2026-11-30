@@ -27,6 +27,7 @@ from app.modules.parsers.encryption import has_encrypted_package
 from app.modules.parsers.parse_pool import DedicatedPool, ParseWorkerError
 from app.modules.transformers.image_description import DEFAULT_MAX_IMAGES_PER_RECORD
 from app.services.resource_governor.kinds import ParseKind
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
@@ -120,6 +121,8 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
 
     Raises :class:`DocumentAttachmentError`. A cancelled call kills the worker.
     """
+    from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
+
     loop = asyncio.get_running_loop()
     started = time.monotonic()
     gate = _gate()
@@ -128,15 +131,15 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
             await gate.acquire()
     except TimeoutError as exc:
         _log("parse", record_id, started, len(content), outcome="busy")
-        raise DocumentAttachmentError(
-            503, f"{file_name} wasn't attached because other documents are being read right now. Try again in a minute.",
-        ) from exc
+        raise DocumentAttachmentError(503, _busy(file_name)) from exc
     try:
         async with asyncio.timeout_at(deadline):
             if parse_pool.parse_pool_workers() > 0:
                 blocks = await parse_pool.submit_dedicated(
                     _POOL, docx_to_blocks, content, CAPS, label=f"chat attachment {record_id}", size=len(content),
                     timeout=max(1.0, deadline - loop.time()), kind=_PARSE_KIND,
+                    # Capacity gets what the worker gate gets: a document not started by then is told "busy".
+                    admission_timeout=max(0.0, deadline - _PARSE_RESERVE_S - loop.time()),
                 )
             else:
                 # Workers off (PARSE_POOL_WORKERS=0, or no POSIX): read in a thread as before, with no memory limit
@@ -158,6 +161,9 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
                 "Try again later, or attach it as a PDF.",
             ) from exc
         raise DocumentAttachmentError(422, too_heavy(file_name)) from exc
+    except ParseAdmissionTimeout as exc:
+        _log("parse", record_id, started, len(content), outcome="no_capacity")
+        raise DocumentAttachmentError(503, _busy(file_name)) from exc
     except (MemoryError, BrokenProcessPool) as exc:
         _log("parse", record_id, started, len(content), outcome="out_of_memory")
         raise DocumentAttachmentError(422, too_heavy(file_name)) from exc
@@ -173,10 +179,14 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
     return blocks
 
 
+def _busy(file_name: str) -> str:
+    return f"{file_name} wasn't attached because other documents are being read right now. Try again in a minute."
+
+
 def _log(phase: str, record_id: str, started: float, size: int, *, outcome: str, **facts: object) -> None:
-    extra = "".join(f" {key}={value}" for key, value in facts.items())
-    level = logging.DEBUG if outcome in ("ok", "cancelled") else logging.INFO
-    logger.log(
-        level, "chat_attachment.document phase=%s outcome=%s record_id=%s bytes=%d ms=%d%s",
-        phase, outcome, record_id, size, int((time.monotonic() - started) * 1000), extra,
+    log_event(
+        logger, "chat_attachment.document",
+        level=logging.DEBUG if outcome in ("ok", "cancelled") else logging.INFO,
+        phase=phase, outcome=outcome, record_id=record_id, size_bytes=size,
+        duration_ms=int((time.monotonic() - started) * 1000), **facts,
     )
