@@ -21,7 +21,13 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
 
   async bury(tombstone: MemoryTombstone): Promise<void> {
     const id = key(tombstone.orgId, tombstone.tombstoneId);
-    if (!this.tombstones.has(id)) this.tombstones.set(id, { ...tombstone });
+    const held = this.tombstones.get(id);
+    this.tombstones.set(
+      id,
+      held === undefined
+        ? { ...tombstone }
+        : { ...held, memoryId: tombstone.memoryId },
+    );
   }
 
   async buried(
@@ -33,8 +39,19 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  async unbury(orgId: string, tombstoneId: string): Promise<void> {
-    this.tombstones.delete(key(orgId, tombstoneId));
+  async unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
+    const id = key(orgId, tombstoneId);
+    if (
+      keep !== undefined &&
+      this.tombstones.get(id)?.memoryId === keep.buriedBy
+    ) {
+      return;
+    }
+    this.tombstones.delete(id);
   }
 
   private eraseTombstones(matches: (t: MemoryTombstone) => boolean): void {

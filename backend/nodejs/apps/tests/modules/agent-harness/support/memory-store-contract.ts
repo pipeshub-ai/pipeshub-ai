@@ -168,6 +168,23 @@ export function describeMemoryStoreContract(
       expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
     });
 
+    it('ADR-MEM-04: a tombstone names the memory whose delete buried it last; a lift that keeps that memory\'s leaves it', async () => {
+      const first = memoryFixture({ memoryId: 'mem-first', scope: 'user', content: 'Works at Acme.' });
+      const tombstone = tombstoneFor(first, 5_000)!;
+      expect(tombstone.memoryId).to.equal('mem-first');
+      await store.bury(tombstone);
+      // The same fact deleted again from another memory: one tombstone, now naming the later memory.
+      await store.bury({ ...tombstone, memoryId: 'mem-later', buriedAt: 9_000 });
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: 'mem-later' });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set([tombstone.tombstoneId]));
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: 'mem-first' });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+      // One from before the memory was recorded (null) is lifted by any acceptance.
+      await store.bury({ ...tombstone, memoryId: null });
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: 'mem-first' });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+    });
+
     it('ADR-MEM-03 D4: a tombstone goes with its person, its conversation and its org', async () => {
       const bury = async (overrides: Partial<MemoryEntry>, orgId = MEMORY_ORG): Promise<string> => {
         const tombstone = tombstoneFor(memoryFixture({ orgId, content: `fact ${Math.random()}`, ...overrides }), 1)!;

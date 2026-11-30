@@ -14,6 +14,11 @@ export interface MemoryTombstone {
   /** The conversation a session-scope memory belonged to; null for a user memory. */
   sessionId: string | null;
   buriedAt: number;
+  /**
+   * The memory whose deletion buried it last (ADR-MEM-04): accepting that same memory on review never lifts it, so a
+   * delete racing the acceptance keeps its tombstone. Null for a tombstone buried before it was recorded.
+   */
+  memoryId: string | null;
 }
 
 /**
@@ -51,7 +56,9 @@ export function tombstoneIdOf(entry: Buriable): string | null {
 }
 
 export function tombstoneFor(
-  entry: Buriable & Pick<MemoryEntry, 'orgId'>,
+  entry: Buriable &
+    Pick<MemoryEntry, 'orgId'> &
+    Partial<Pick<MemoryEntry, 'memoryId'>>,
   now: number,
 ): MemoryTombstone | null {
   const tombstoneId = tombstoneIdOf(entry);
@@ -63,5 +70,6 @@ export function tombstoneFor(
     scope: entry.scope,
     sessionId: entry.scope === 'session' ? entry.sessionId : null,
     buriedAt: now,
+    memoryId: entry.memoryId ?? null,
   };
 }

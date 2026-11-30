@@ -441,6 +441,7 @@ column harness.memories.session_id type=text notnull=false identity= generated=s
 column harness.memories.status type=text notnull=false identity= generated=s default=(doc ->> 'status'::text)
 column harness.memories.superseded_by type=text notnull=false identity= generated=s default=(doc ->> 'supersededBy'::text)
 column harness.memory_tombstones.buried_at type=bigint notnull=true identity= generated= default=-
+column harness.memory_tombstones.memory_id type=text notnull=false identity= generated= default=-
 column harness.memory_tombstones.org_id type=text notnull=true identity= generated= default=-
 column harness.memory_tombstones.owner_id type=text notnull=true identity= generated= default=-
 column harness.memory_tombstones.region type=text notnull=true identity= generated= default=-

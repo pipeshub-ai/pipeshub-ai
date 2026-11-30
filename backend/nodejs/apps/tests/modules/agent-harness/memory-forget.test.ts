@@ -233,6 +233,28 @@ describe('ADR-MEM-04: a run forgets a memory its person approved forgetting', ()
     expect(await buried({ ...acme, content: 'Works at Beta.' })).to.equal(true);
   });
 
+  it('an acceptance racing it, its re-check done before the delete, never takes the forget\'s tombstone', async () => {
+    // CodeRabbit on #6933: accept's update, lift and re-check all land between the forget's first bury and its
+    // delete (the memory is still there, so it does not bury again), then the forget's final bury fails.
+    const acme = await seed({ scope: 'user', status: 'proposed', label: null });
+    events = asked(acme.memoryId);
+    const realDelete = store.delete.bind(store);
+    const realBury = store.bury.bind(store);
+    store.delete = async (orgId, memoryId, expected) => {
+      store.delete = realDelete;
+      await service.reviewOwn({ orgId: ORG, userId: 'alice', authorization: 'Bearer alice' }, acme.memoryId, 'accepted');
+      const gone = await realDelete(orgId, memoryId, expected);
+      store.bury = async () => {
+        store.bury = realBury;
+        throw new Error('bury down');
+      };
+      return gone;
+    };
+    expect(await refusal(forget(acme.memoryId))).to.equal('Error: bury down');
+    expect(await store.get(ORG, acme.memoryId)).to.equal(null);
+    expect(await buried(acme)).to.equal(true);
+  });
+
   it("getOwn reads one of the caller's own memories for a card; anyone else's is not found", async () => {
     const acme = await seed({ scope: 'user', status: 'pending', label: null });
     expect((await service.getOwn({ orgId: ORG, userId: 'alice', authorization: 'Bearer alice' }, acme.memoryId)).content)

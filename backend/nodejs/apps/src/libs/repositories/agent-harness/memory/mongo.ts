@@ -119,9 +119,10 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async bury(tombstone: MemoryTombstone): Promise<void> {
+    const { memoryId, ...first } = tombstone;
     await AgentMemoryTombstoneModel.updateOne(
       { _id: documentId(tombstone.orgId, tombstone.tombstoneId) },
-      { $setOnInsert: { ...tombstone } },
+      { $setOnInsert: first, $set: { memoryId } },
       { upsert: true },
     );
   }
@@ -138,9 +139,17 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return new Set(found.map((document) => document.tombstoneId));
   }
 
-  async unbury(orgId: string, tombstoneId: string): Promise<void> {
+  async unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
     await AgentMemoryTombstoneModel.deleteOne({
       _id: documentId(orgId, tombstoneId),
+      // Built here from the memory's own stored id, never a request: the id guard is told so.
+      ...(keep !== undefined
+        ? { memoryId: idOperator({ $ne: keep.buriedBy }) }
+        : {}),
     });
   }
 

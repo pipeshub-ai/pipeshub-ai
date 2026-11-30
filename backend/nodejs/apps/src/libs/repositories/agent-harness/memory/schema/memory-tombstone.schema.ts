@@ -17,6 +17,7 @@ const tombstoneSchema = new Schema<MemoryTombstoneDocument>(
     scope: { type: String, required: true },
     sessionId: { type: String, default: null },
     buriedAt: { type: Number, required: true },
+    memoryId: { type: String, default: null },
   },
   { collection: 'agentMemoryTombstones', versionKey: false, autoIndex: false },
 );

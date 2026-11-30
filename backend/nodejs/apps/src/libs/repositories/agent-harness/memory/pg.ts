@@ -178,8 +178,9 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       async (k) => {
         await k.query(
           `/* pipeshub:harness.memory_tombstones_bury */ INSERT INTO harness.memory_tombstones
-            (org_id, tombstone_id, owner_id, scope, session_id, buried_at, region)
-          VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (org_id, tombstone_id) DO NOTHING`,
+            (org_id, tombstone_id, owner_id, scope, session_id, buried_at, region, memory_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          ON CONFLICT (org_id, tombstone_id) DO UPDATE SET memory_id = EXCLUDED.memory_id`,
           [
             tombstone.orgId,
             tombstone.tombstoneId,
@@ -188,6 +189,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
             tombstone.sessionId,
             tombstone.buriedAt,
             rowRegion(),
+            tombstone.memoryId,
           ],
         );
       },
@@ -212,7 +214,11 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  unbury(orgId: string, tombstoneId: string): Promise<void> {
+  unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
     return orgOrJobsUnit(
       undefined,
       orgId,
@@ -221,8 +227,8 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       async (k) => {
         await k.query(
           `/* pipeshub:harness.memory_tombstones_unbury */ DELETE FROM harness.memory_tombstones
-            WHERE org_id = $1 AND tombstone_id = $2`,
-          [orgId, tombstoneId],
+            WHERE org_id = $1 AND tombstone_id = $2 AND ($3::text IS NULL OR memory_id IS DISTINCT FROM $3::text)`,
+          [orgId, tombstoneId, keep?.buriedBy ?? null],
         );
       },
     );

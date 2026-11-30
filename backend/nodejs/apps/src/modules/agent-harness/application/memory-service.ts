@@ -1235,12 +1235,15 @@ export class MemoryService {
       );
     }
     await this.supersede(updated, now);
-    // The person kept it again: a later restatement of it is kept as any other. A delete of it that ran meanwhile
-    // buried it again, and this lift may have taken that tombstone: gone now, it is buried again (deleteOwn buries
-    // after its delete too, so whichever of the two finishes last leaves a deleted fact buried).
+    // The person kept it again: a later restatement of it is kept as any other. Never the tombstone a delete of this
+    // same memory is writing meanwhile (ADR-MEM-04: the tombstone names the memory whose delete buried it), so a
+    // forget racing this acceptance keeps it whatever the order. A tombstone from before that was recorded has no
+    // memory: gone now, the memory is buried again.
     const tombstoneId = tombstoneIdOf(updated);
     if (tombstoneId !== null) {
-      await this.store.unbury(viewer.orgId, tombstoneId);
+      await this.store.unbury(viewer.orgId, tombstoneId, {
+        buriedBy: updated.memoryId,
+      });
       if ((await this.store.get(viewer.orgId, updated.memoryId)) === null) {
         await this.bury(updated);
       }
