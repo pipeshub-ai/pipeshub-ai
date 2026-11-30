@@ -29,6 +29,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core.org_context import for_org
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
@@ -73,6 +74,24 @@ class _Org:
     odd_member: _Member  # holds a team role the product never writes
     odd_folder: str  # in shared_kb; a team edge with a role the product never writes points at it
     odd_roles_stored: bool  # ArangoDB's permissions schema refuses them; the other backends are given them unvalidated
+
+
+class _InOrg:
+    """The service as a request reaches it: every call runs with the request's organisation bound."""
+
+    def __init__(self, service: KnowledgeBaseService, org_id: str) -> None:
+        self._service, self._org_id = service, org_id
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._service, name)
+        if not callable(attr):
+            return attr
+
+        async def call(*args: object, **kwargs: object) -> object:
+            with for_org(self._org_id, job="kb-it"):
+                return await attr(*args, **kwargs)
+
+        return call
 
 
 async def _remove(graph: IGraphDBProvider, ids: dict[str, list[str]]) -> None:
@@ -148,6 +167,7 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
             return processor
 
         service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb)
+        service = _InOrg(service, org_id)
 
         kbs: dict[str, str] = {}
         folders: dict[str, str] = {}
