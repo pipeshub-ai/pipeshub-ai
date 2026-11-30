@@ -2802,6 +2802,23 @@ class TestAnonymousBrowseReachesEveryone:
         c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("hours_ago", [1, 25], ids=["fresh", "a_day_old"])
+    async def test_an_unlicensed_sync_leaves_the_confirmation_as_saved(self, hours_ago: float) -> None:
+        """Without a licence key every project comes back with no grants and the edge stays as stored, so the saved
+        confirmation stays too: zeroed, the first licensed sync would close the open edge before reading a project,
+        and a day-old one would tell the owner of a closing that did not happen."""
+        c = self._gated(confirmed_hours_ago=hours_ago)
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        saved = dict(c.stored[ANONYMOUS_GATE_KEY])
+        await c._expire_org_gate()
+        await c._admit_everyone_to_public_projects([(self.PUBLIC[0][0], [])], written_in_full=True)
+        await c._settle_org_gate(set())
+        assert c.stored[ANONYMOUS_GATE_KEY] == saved
+        c.issues_sync_point.update_sync_point.assert_not_awaited()
+        c.notify_and_wait.assert_not_awaited()
+        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_project_that_answers_no_ends_the_probe(self) -> None:
         """A no closes the gate whatever the others answer, so they are not asked (each may wait out rate limits)."""
         c = self._gated(confirmed_hours_ago=1)
