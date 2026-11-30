@@ -431,8 +431,11 @@ release in between; it reads the server's version and uses only what that releas
 
 Take a volume snapshot of every Qdrant PVC first. Compare each collection's exact point count
 (`POST /collections/{name}/points/count` with `{"exact": true}` and the API key) before the first step and after
-the last; they should match. Do not stop on a difference at a step in between: 1.18.3 has counted fewer points
-than 1.17.1 and 1.19.2 on the same storage.
+the last; they should match. The counts are comparable only if nothing writes vectors in between, so keep the app
+stopped for the whole walk: add `--set replicaCount=0 --set autoscaling.enabled=false` to every step, scale it to
+0 before the first count (`kubectl scale deployment/<release> -n <namespace> --replicas=0`), and upgrade once more
+with your usual values after the last count. Do not stop on a difference at a step in between: 1.18.3 has counted
+fewer points than 1.17.1 and 1.19.2 on the same storage.
 
 Two checks keep a release from skipping a step:
 
@@ -512,14 +515,17 @@ log line; under `hardened` the pod runs that default profile. To allow io_uring:
 
 1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
    `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
-   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, under the kubelet's
+   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, which must run
+   Linux 5.1 or later (where io_uring exists), under the kubelet's
    seccomp root: usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. Do not copy Compose's
    `deployment/docker-compose/seccomp/qdrant-io-uring.json` instead: it is in Docker's format, whose
    per-capability and per-architecture conditions containerd drops, so it would allow every call they gate. A node
    image or DaemonSet that lays down files, or the
    [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), can do it; the
    chart does not, since writing to the node takes a privileged pod. `deployment/helm/tests/seccomp_oci.py`
-   regenerates the chart's files from Compose's.
+   regenerates the chart's files from Compose's. The OCI format has no kernel condition, so the files hold Docker's
+   per-kernel rules as they apply from 5.1 up (`ptrace` and `process_vm_*` are allowed, as Docker allows them from
+   4.8); on an older kernel keep the runtime's default profile.
 2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root). A
    `qdrant.securityContext.seccompProfile` of your own wins over it: remove that, or make it `type: Localhost` with
    this `localhostProfile` yourself.
