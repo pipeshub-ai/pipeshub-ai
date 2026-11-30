@@ -105,6 +105,8 @@ while IFS= read -r _file; do
   mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
   dl "$base_url/$_file" "$DEST/$_file" \
     || err "Failed to download $_file, which docker-compose.yml needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
+  case "$_file" in neo4j/*) chmod +x "$DEST/$_file" || err "Cannot make $DEST/$_file executable" ;; esac
 done < <({ grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$DEST/docker-compose.yml" | sed 's|^seccomp=\./||'
            # Neo4j's memory wrapper, which docker-compose.yml bind-mounts as the container's entrypoint (a missing source is created as a directory).
            grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$DEST/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'

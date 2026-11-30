@@ -507,3 +507,39 @@ def test_the_smallest_limit_search_still_finds_the_exact_minimum_at_every_cpu_co
             while b._derive_default(limit, cpus, overrides)[0] < b.HEAP_FLOOR:
                 limit += 1
             assert b.smallest_limit(cpus, overrides) == limit, (cpus, overrides)
+
+
+@pytest.mark.parametrize(
+    ("limit", "env", "starts"),
+    [
+        (3072, {"NEO4J_server_memory_pagecache_size": "512m"}, True),  # heap 1323 MiB: the pin, not the default split, decides
+        (3900, {"NEO4J_server_jvm_additional": "-XX:MaxDirectMemorySize=64m"}, True),
+        (3072, {"NEO4J_server_memory_pagecache_size": "2000m"}, False),  # leaves too little heap: still refused
+        (3072, {}, False),  # nothing pinned and below the minimum: refused
+    ],
+)
+def test_a_pin_that_changes_the_split_is_judged_by_the_split(tmp_path: Path, limit: int, env: dict[str, str], starts: bool) -> None:
+    root = write(tmp_path, {"memory.max": str(limit * MIB)})
+    assert_same(root, env, f"{limit} {env}")
+    assert (run_wrapper(root, env).returncode == 0) is starts
+
+
+def test_only_a_one_turns_the_dry_run_on(tmp_path: Path) -> None:
+    """Any other value (0, false, empty) must not make the container exit before starting Neo4j."""
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    assert run_wrapper(root, {"PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1"}).stdout
+    for off in ("0", "false"):
+        proc = run_wrapper(root, {"PIPESHUB_NEO4J_MEMORY_DRY_RUN": off})
+        assert not proc.stdout, off  # not a dry run: it goes on to exec the stock entrypoint (absent here), printing no settings
+
+
+def test_a_process_in_a_child_group_is_held_by_the_childs_limit(tmp_path: Path) -> None:
+    """The mount root says 8 GiB, /proc/self/cgroup says 0::/app, and app/memory.max says 4 GiB: Linux enforces 4 GiB."""
+    root = write(tmp_path, {"memory.max": str(8192 * MIB), "app/memory.max": str(4096 * MIB), "app/inner/memory.max": "max", "proc_cgroup": "0::/app/inner\n"})
+    assert settings_of(run_wrapper(root))["limit"] == "4096" == str(reference(root).limit)
+    looser = write(tmp_path / "b", {"memory.max": str(4096 * MIB), "app/memory.max": str(8192 * MIB), "proc_cgroup": "0::/app\n"})
+    assert settings_of(run_wrapper(looser))["limit"] == "4096" == str(reference(looser).limit)
+    at_root = write(tmp_path / "c", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/\n"})
+    assert settings_of(run_wrapper(at_root))["limit"] == "6144" == str(reference(at_root).limit)
+    unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # a path that does not resolve: the mount root stands
+    assert settings_of(run_wrapper(unresolved))["limit"] == "6144" == str(reference(unresolved).limit)

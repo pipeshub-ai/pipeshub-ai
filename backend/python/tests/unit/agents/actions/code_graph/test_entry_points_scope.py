@@ -178,6 +178,7 @@ async def test_a_connector_past_the_record_limit_is_ranked_in_part_and_says_so(m
     base = (await _entry(Counting()))["total"]
     out = await _entry(g)
     assert out["scan_capped"] is True and out["truncated"] is True and "first 20 files" in out["note"]
+    assert "uncalled symbols" not in out["note"]  # only the record limit applied: the note must not blame the symbol limit
     assert out["total"] < base + 30  # only the first 20 records, in key order, were scoped
     assert max(g.page_sizes) <= 7  # every record is still read, a page at a time, to know whom the caller cannot read
 

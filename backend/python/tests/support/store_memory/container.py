@@ -74,7 +74,15 @@ def probe(
 
     own = _read(cgroup_root / "memory.max")
     if own is not None:
-        return result(_limit(own), "cgroup v2 memory.max")
+        limit = _limit(own)
+        # A process in a child group of that namespace (``0::/child``) is held by the tighter of the child's and its ancestors' limits too.
+        rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
+        directory = cgroup_root / rel.lstrip("/")
+        if rel.strip("/") and (directory / "memory.max").exists():
+            while directory != cgroup_root and cgroup_root in directory.parents:
+                limit = _min(limit, _limit(_read(directory / "memory.max")))
+                directory = directory.parent
+        return result(limit, "cgroup v2 memory.max")
     if (cgroup_root / "cgroup.controllers").exists():
         rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
         directory = cgroup_root / rel.lstrip("/")

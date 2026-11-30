@@ -94,6 +94,16 @@ proc_cg=${PIPESHUB_PROC_CGROUP:-/proc/self/cgroup}
 limit= KNOWN=1
 if [ -r "$cg/memory.max" ]; then                                   # cgroup v2, own namespace
   limit=$(bytes_mib "$(tr -d ' \n' < "$cg/memory.max")")
+  # A process in a child group of that namespace (/proc/self/cgroup says 0::/child) is held by the tighter of the child's and its
+  # ancestors' limits too; the mount root's alone would size the store for the larger limit.
+  rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
+  dir="$cg$rel"
+  if [ -n "$rel" ] && [ "$rel" != / ] && [ -r "$dir/memory.max" ]; then
+    while [ "$dir" != "$cg" ] && [ -n "${dir%/*}" ]; do
+      [ ! -r "$dir/memory.max" ] || limit=$(min_mib "$limit" "$(bytes_mib "$(tr -d ' \n' < "$dir/memory.max")")")
+      dir=${dir%/*}
+    done
+  fi
 elif [ -r "$cg/cgroup.controllers" ]; then                         # cgroup v2, the host's namespace (or a nested group)
   rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
   dir="$cg$rel"; found=0
@@ -212,8 +222,10 @@ while reserve_of $l_min; direct_of $l_min; [ $(( (l_min - R - D) * HEAP_PERCENT 
 reserve_of "$limit"; direct_of "$limit"
 # The smallest limit is about the heap this wrapper derives. An operator who pins the heap (and the page cache) has chosen the split: below the
 # minimum that is a warning, not a refusal (a laptop's .env that lowered the limit as the old guidance said must still start).
-o_heap_set=${NEO4J_server_memory_heap_max__size:-${NEO4J_dbms_memory_heap_max__size:-}}
-[ -n "$o_heap_set" ] || [ "$limit" -ge "$l_min" ] || die "${limit} MiB is too small for Neo4j: it needs at least ${l_min} MiB so that the heap is ${HEAP_FLOOR} MiB or more after ${R} MiB for native memory and ${D} MiB for direct memory. Raise the container's memory limit."
+# A pin of the heap, the page cache or direct memory changes the split the minimum is computed for, so the actual split is checked below
+# (the heap and page-cache floors) instead of the default-only minimum.
+o_pinned=${NEO4J_server_memory_heap_max__size:-${NEO4J_dbms_memory_heap_max__size:-${NEO4J_server_memory_pagecache_size:-${NEO4J_dbms_memory_pagecache_size:-$o_direct}}}}
+[ -n "$o_pinned" ] || [ "$limit" -ge "$l_min" ] || die "${limit} MiB is too small for Neo4j: it needs at least ${l_min} MiB so that the heap is ${HEAP_FLOOR} MiB or more after ${R} MiB for native memory and ${D} MiB for direct memory. Raise the container's memory limit."
 
 # Overrides.
 o_heap=$(env_size NEO4J_server_memory_heap_max__size NEO4J_dbms_memory_heap_max__size)
@@ -279,7 +291,7 @@ export NEO4J_server_memory_heap_initial__size="${initial}m" NEO4J_server_memory_
   NEO4J_db_memory_transaction_max="${tx_cap}m" NEO4J_server_jvm_additional="$jvm_additional"
 
 echo "neo4j memory: limit ${limit}m -> heap ${initial}m..${heap}m, page cache ${cache}m, direct ${direct}m, transactions ${tx_pool}m (${tx_cap}m each)" >&2
-if [ -n "${PIPESHUB_NEO4J_MEMORY_DRY_RUN:-}" ]; then
+if [ "${PIPESHUB_NEO4J_MEMORY_DRY_RUN:-}" = 1 ]; then
   printf 'limit=%s\ncpus=%s\ngc_threads=%s\nreserve=%s\ndirect=%s\nheap_initial=%s\nheap_max=%s\npage_cache=%s\ntx_pool=%s\ntx_cap=%s\njvm_flags=%s\nl_min=%s\n' \
     "$limit" "$cpus" "$par" "$reserve" "$direct" "$initial" "$heap" "$cache" "$tx_pool" "$tx_cap" "$java_opts" "$l_min"
   exit 0

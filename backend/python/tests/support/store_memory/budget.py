@@ -246,9 +246,10 @@ def derive(
     limit = effective_limit_mib(memory, share_percent)
     l_min = smallest_limit(cpus, overrides)
     warnings: list[str] = []
-    # The smallest limit is about the heap this module derives. An operator who pinned the heap has chosen the split: below the minimum that
-    # is a warning, not a refusal (an .env that lowered the limit as the old guidance said must still start).
-    if limit < l_min and overrides.heap_max is None:
+    # The smallest limit is about the default split. An operator who pinned the heap, the page cache or direct memory has chosen another: it is
+    # checked below (the heap and page-cache floors), and below the minimum that is a warning, not a refusal.
+    pinned = overrides.heap_max is not None or overrides.page_cache is not None or overrides.direct is not None
+    if limit < l_min and not pinned:
         raise BudgetError(
             f"{limit} MiB is too small for Neo4j: it needs at least {l_min} MiB so that the heap is {HEAP_FLOOR} MiB or more "
             f"after {_reserve(limit, cpus, overrides)} MiB for native memory and {_direct(limit)} MiB for direct memory. Raise the container's "

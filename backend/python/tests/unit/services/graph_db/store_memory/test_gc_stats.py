@@ -117,10 +117,10 @@ def _telemetry_block() -> str:
     return SCRIPT[start : SCRIPT.index("  oomk=", start)]
 
 
-def _run_telemetry(gct: str, up: str) -> tuple[str, str]:
+def _run_telemetry(gct: str, up: str, gct0: str = "0", up0: str = "0") -> tuple[str, str]:
     import subprocess
 
-    script = f'step=x fail=0 prev_gct=0 prev_up=0 gct="{gct}" up="{up}"\n{_telemetry_block()}\necho "fail=$fail gcpm=${{gcpm:-}} prev_up=$prev_up"'
+    script = f'step=x fail=0 gct0="{gct0}" up0="{up0}" gct="{gct}" up="{up}"\n{_telemetry_block()}\necho "fail=$fail gcpm=${{gcpm:-}}"'
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
     return proc.stdout, proc.stderr
 
@@ -131,4 +131,8 @@ def test_a_missing_gc_reading_fails_the_step_instead_of_reading_as_zero() -> Non
         out, _ = _run_telemetry(gct, up)
         assert "no GC telemetry" in out and "fail=1" in out, (gct, up, out)
     out, _ = _run_telemetry("1.5", "100.0")
-    assert "no GC telemetry" not in out and "fail=0 gcpm=15 prev_up=100.0" in out
+    assert "no GC telemetry" not in out and "fail=0 gcpm=15" in out
+    # The share is over the step's own interval: 1.0 s of GC in the 10 s between the two readings is 100 permille, however long the JVM has run.
+    out, _ = _run_telemetry("2.5", "110.0", gct0="1.5", up0="100.0")
+    assert "fail=0 gcpm=100" in out, out
+    assert "no GC telemetry" in _run_telemetry("2.5", "110.0", gct0="", up0="100.0")[0]

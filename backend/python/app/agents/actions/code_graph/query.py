@@ -691,7 +691,12 @@ async def entry_points_impl(
     }
     if scan_capped:
         out["scan_capped"] = True
-        out["note"] = (f"Only the first {_ENTRY_RECORD_LIMIT} files and {_ENTRY_SCAN_LIMIT} uncalled symbols were ranked, so "
-                       "`total` is a lower bound" + ("." if repo else "; pass `repo` to rank one repository whole."))
+        limits = []
+        if records_capped:
+            limits.append(f"the first {_ENTRY_RECORD_LIMIT} files")
+        if stopped:
+            limits.append(f"the first {_ENTRY_SCAN_LIMIT} uncalled symbols")
+        out["note"] = (f"Only {' and '.join(limits)} were ranked, so `total` is a lower bound"
+                       + ("." if repo else "; pass `repo` to rank one repository whole."))
     return touched(out, uncalled)
 

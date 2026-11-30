@@ -46,7 +46,7 @@ ALLOW=(--allow "[postgres" --allow test_file_type_requeue_real_backend --allow t
        --allow test_an_open_apps_member_is_matched_by_the_apps_handle_not_its_key)  # ArangoDB only (kh_legacy)
 export KH_PERM_NEO4J_URI="$NEO4J_IT_URI" KH_PERM_NEO4J_PASSWORD=ensure-it-pass KH_PERM_ARANGO_URL="$ARANGO_IT_URL" KH_PERM_ARANGO_PASSWORD="$ARANGO_IT_PASSWORD" KH_PERM_ARANGO_DB=kh_perm_conformance
 COST=(tests/integration/kh_browse_cost tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py tests/integration/graph_db/test_kh_browse_denied_children_real_backends.py tests/integration/graph_db/test_kh_declared_group_cross_connector_real_backends.py tests/integration/graph_db/test_permitted_entity_records_differential.py tests/integration/graph_db/test_record_diagnostics_conformance.py tests/integration/test_tool_bounds_neo4j_e2e.py tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py)
-prev_gct=0 prev_up=0
+
 for step in $STEPS; do
   case $step in
     gprov) args=(tests/integration/graph_db tests/integration/github_teams -m "integration and not redis_restart" --ignore=tests/integration/graph_db/postgres --ignore=tests/integration/graph_db/test_connector_enumeration_memory.py --timeout=300) ;;
@@ -60,20 +60,24 @@ for step in $STEPS; do
   ( a=0; while [ -r "$cg/memory.stat" ]; do x=$(awk '$1=="anon"||$1=="kernel"{n+=$2} END{print n+0}' "$cg/memory.stat"); [ "${x:-0}" -gt "$a" ] && a=$x; echo "$a" > "$HIST/anon.$step"; sleep 1; done ) & sampler=$!
   # Every distinct Cypher text this step sends, with who sent it (tests/query_text_log.py): one file per step, so each step's product texts are its own.
   rm -f "$HIST/query-texts-$step.jsonl" "$HIST/query-texts-$step.jsonl.origins"
+  # GC time over the step's own interval: the counters read immediately before and immediately after the suite, before any diagnostic runs
+  # (a forced collection, a class histogram) and not from JVM start.
+  pid="$(docker exec "$NAME" sh -c 'pgrep -f org.neo4j | head -1' 2>/dev/null)"
+  gct0="$(docker exec -u neo4j "$NAME" sh -c "jstat -gcutil $pid | tail -1 | awk '{print \$NF}'" 2>/dev/null)"
+  up0="$(docker exec -u neo4j "$NAME" sh -c "jcmd $pid VM.uptime | tail -1 | awk '{print \$1}'" 2>/dev/null)"
   ( cd "$ROOT/backend/python" && PIPESHUB_QUERY_TEXT_LOG="$HIST/query-texts-$step.jsonl" timeout 14400 python -m pytest -p no:cacheprovider "${args[@]}" --junitxml="$HIST/j-$step.xml" > "$HIST/log-$step.txt" 2>&1 ); rc=$?
   kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null; unset KH_BROWSE_MODE
-  amax="$(cat "$HIST/anon.$step" 2>/dev/null || echo 0)"
-  pid="$(docker exec "$NAME" sh -c 'pgrep -f org.neo4j | head -1' 2>/dev/null)"
-  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.class_histogram | head -40" > "$HIST/hist-$step.txt" 2>&1
-  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.heap_info" > "$HIST/heap-$step.txt" 2>&1
   gct="$(docker exec -u neo4j "$NAME" sh -c "jstat -gcutil $pid | tail -1 | awk '{print \$NF}'" 2>/dev/null)"
   up="$(docker exec -u neo4j "$NAME" sh -c "jcmd $pid VM.uptime | tail -1 | awk '{print \$1}'" 2>/dev/null)"
+  amax="$(cat "$HIST/anon.$step" 2>/dev/null || echo 0)"
+  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.class_histogram | head -40" > "$HIST/hist-$step.txt" 2>&1
+  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.heap_info" > "$HIST/heap-$step.txt" 2>&1
   # Both readings must be numbers: a failed jstat or jcmd (an empty value read as 0) would make the GC share 0 and the gate pass without a measurement.
-  if [[ "${gct:-}" =~ ^[0-9]+([.][0-9]+)?$ && "${up:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    gcpm="$(awk -v g="$gct" -v u="$up" -v pg="$prev_gct" -v pu="$prev_up" 'BEGIN { d = u - pu; if (d <= 0) d = 1; printf "%d", (g - pg) / d * 1000 }')"
-    prev_gct="$gct" prev_up="$up"
+  num='^[0-9]+([.][0-9]+)?$'
+  if [[ "${gct:-}" =~ $num && "${up:-}" =~ $num && "${gct0:-}" =~ $num && "${up0:-}" =~ $num ]]; then
+    gcpm="$(awk -v g="$gct" -v u="$up" -v pg="$gct0" -v pu="$up0" 'BEGIN { d = u - pu; if (d <= 0) d = 1; printf "%d", (g - pg) / d * 1000 }')"
   else
-    echo "FAIL $step: no GC telemetry (jstat GCT '${gct:-}', JVM uptime '${up:-}'): the GC share cannot be measured"; fail=1; gcpm=1000
+    echo "FAIL $step: no GC telemetry (jstat GCT '${gct0:-}'..'${gct:-}', JVM uptime '${up0:-}'..'${up:-}'): the GC share cannot be measured"; fail=1; gcpm=1000
   fi
   oomk="$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events" 2>/dev/null || echo 0)"
   state="$(docker inspect -f 'running={{.State.Running}} restarts={{.RestartCount}}' "$NAME")"

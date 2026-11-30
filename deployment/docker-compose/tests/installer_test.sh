@@ -183,6 +183,8 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   [[ -f "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "Neo4j's memory wrapper is downloaded beside the compose file" \
     || fail "Neo4j's memory wrapper is downloaded beside the compose file"
   check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/neo4j/memory-entrypoint.sh"
+  [[ -x "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "and it is executable (the container runs it as its entrypoint)" \
+    || fail "and it is executable (the container runs it as its entrypoint)"
   # And the tree itself: the mount source is inside the compose directory and exists there, so a clone and a download agree.
   src="$(grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||')"
   [[ -n "$src" && -f "$REPO_ROOT/deployment/docker-compose/$src" ]] && pass "the mounted wrapper exists in the repository beside the compose file" \
