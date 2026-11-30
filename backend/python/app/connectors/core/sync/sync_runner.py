@@ -74,6 +74,9 @@ def _failed_run_summary(connector: "BaseConnector", error: BaseException) -> dic
     busy to take the run's writes when that is why it failed. Never the error's text: a driver's message
     can quote the query's keys and values."""
     summary = getattr(connector, "last_sync_summary", None)
+    if isinstance(error, SyncStartNotRecorded):
+        # The run never started: its own reason stands, whatever made the start write fail.
+        return summary
     processor = getattr(connector, "data_entities_processor", None)
     seen: set[int] = set()
     cause: BaseException | None = error

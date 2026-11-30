@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from neo4j.exceptions import Neo4jError
@@ -18,7 +18,7 @@ from neo4j.exceptions import Neo4jError
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys as Keys
 from app.connectors.core.sync import run_context
-from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.core.sync.sync_runner import SyncStartNotRecorded, run_sync_task
 from tests.unit.connectors.core.test_graph_write_timeout_retry import _store_over_neo4j
 
 pytestmark = pytest.mark.asyncio
@@ -108,3 +108,21 @@ async def test_each_run_gets_its_own_timeout_budget() -> None:
     assert seen[0] is not seen[1]
     assert seen[1].retries == run_context.TIMEOUT_RETRIES_PER_RUN - 1
     assert run_context.current_timeout_budget() is None
+
+
+async def test_a_run_whose_start_timed_out_keeps_its_own_reason() -> None:
+    """Every start-status write timed out, so the run never started: ``graph_busy`` would tell the admin that items of
+    a run that never ran were left unsaved."""
+    timed_out = _error("Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration")
+    gp = _graph_provider()
+    gp.batch_upsert_nodes = AsyncMock(side_effect=timed_out)
+    run_sync = AsyncMock()
+    connector = MagicMock()
+    connector.data_entities_processor = SimpleNamespace(data_store_provider=_store_over_neo4j())
+    connector.run_sync = run_sync
+    with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
+            pytest.raises(SyncStartNotRecorded):
+        await run_sync_task(connector, "c1", gp, MagicMock())
+    run_sync.assert_not_awaited()
+    (idle,) = [c.args[2] for c in gp.update_node.await_args_list if c.args[2].get("status") == AppStatus.IDLE.value]
+    assert json.loads(idle[Keys.LAST_SYNC_SUMMARY]) == {"stopReason": "start_not_recorded"}

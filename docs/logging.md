@@ -374,7 +374,8 @@ halves and keeps the halved size for the rest of the call, so only the records o
 failed. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
 the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
 on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
-writes kept colliding with other writers past their retries. Work the run hands to `loop.run_in_executor` (which does not copy the context), or that a connector leaves running
+writes kept colliding with other writers past their retries. A run whose start status could not be written keeps
+`stopReason: start_not_recorded`, whatever made that write fail. Work the run hands to `loop.run_in_executor` (which does not copy the context), or that a connector leaves running
 after `run_sync` returns, is not counted. On Neo4j with `NEO4J_EXPLICIT_TRANSACTIONS=false` the single-record updates
 (content, metadata, moves and permissions) commit each statement on their own, so one that fails part-way is not counted
 although some of it stayed; batch writes still run in a real transaction. Records a connector writes to the graph without
