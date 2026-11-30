@@ -198,14 +198,6 @@ if TYPE_CHECKING:
     from harness_core.tools.registry import ToolRegistry
 
 
-def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, **options: object) -> "GraphSkillStore":
-    """The agent skill store a request or the builtin seeder opens. OSS: the graph store, whose builtins
-    are builtin-sourced skills and whose other skills are their creator's."""
-    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
-
-    return GraphSkillStore(graph_provider, org_id, user_id, **options)
-
-
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     """Register edition-specific agent toolsets. OSS: no-op."""
     pass
