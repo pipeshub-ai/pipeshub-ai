@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -63,7 +64,9 @@ def _spool_dir() -> str | None:
         return chosen
     data = os.path.join(os.environ.get("PIPESHUB_DATA_DIR", "/data/pipeshub"), "tmp")
     try:
-        os.makedirs(data, exist_ok=True)
+        os.makedirs(data, mode=0o700, exist_ok=True)
+        if os.stat(data).st_uid == os.getuid():
+            os.chmod(data, 0o700)  # whatever the umask said: the spooled bodies are private to this service
         return data
     except OSError:
         return None
@@ -83,7 +86,12 @@ async def read_verified_to_file(response: aiohttp.ClientResponse, digest: str, m
             total += len(chunk)
             if max_bytes is not None and total > max_bytes:
                 raise ResponseTooLargeError(max_bytes)
-            await asyncio.to_thread(lambda c=chunk: (h.update(c), spool.write(c)))
+            try:
+                await asyncio.to_thread(lambda c=chunk: (h.update(c), spool.write(c)))
+            except OSError as exc:
+                if exc.errno in (errno.ENOSPC, errno.EFBIG, errno.EDQUOT):
+                    raise SpoolFullError(f"no room to hold the download ({exc.strerror}); free space on {_spool_dir() or 'the temporary folder'}") from exc
+                raise
         if declared is not None and declared.isdigit() and int(declared) != total:
             raise ContentMismatchError(f"the body is {total} bytes, not the {declared} its sender declared")
         if h.hexdigest() != digest:
@@ -143,6 +151,10 @@ def _source_reason(headers: object, body: str) -> str | None:
     except (ValueError, AttributeError):
         return None
     return detail if isinstance(detail, str) and detail.strip() else None
+
+
+class SpoolFullError(NonRetryableError):
+    """The disk the download is spooled to is full (or over its limit): one clear error, not a download repeated three times."""
 
 
 class ContentMismatchError(Exception):
@@ -259,7 +271,7 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError, ContentMismatchError):
+    except (ApiCallError, ResponseTooLargeError, ContentMismatchError, SpoolFullError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except Exception as e:

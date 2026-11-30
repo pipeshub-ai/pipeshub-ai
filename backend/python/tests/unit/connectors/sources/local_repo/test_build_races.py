@@ -213,19 +213,20 @@ def test_a_janitor_run_resumes_where_the_last_one_stopped_so_no_repository_is_st
         r = store.Repo("org1", f"user{i}", f"repo-key-000{i}", base=tmp_path)
         r.save_meta(name=f"r{i}")
         r.store([e("a.py", "1\n")])
+    now = [0.0]
+    monkeypatch.setattr(store, "_monotonic", lambda: now[0])  # a clock the test moves: a loaded host cannot change what a "second" is
     seen = []
     real = store.Repo.janitor
 
     def slow(self):
         seen.append(self.dir.parent.name)
-        time.sleep(0.3)
+        now[0] += 0.3  # each repository costs 0.3 s of the fake clock
         return real(self)
 
     monkeypatch.setattr(store.Repo, "janitor", slow)
     for _ in range(4):
-        store.janitor_all(tmp_path, max_seconds=0.8)
-    assert len(set(seen)) == 6  # four short runs reach every repository, not the first ones each time
-
+        store.janitor_all(tmp_path, max_seconds=0.5)  # time for two repositories a run
+    assert len(set(seen)) == 6  # four short runs reach every repository, not the first two each time
 
 def test_the_slice_of_a_janitor_run_follows_the_measured_cost(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))

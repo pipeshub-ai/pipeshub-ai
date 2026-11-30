@@ -1756,7 +1756,8 @@ class Repo:
                     ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
                     if old is not None and old[3] == STAGED and old[0] != sha:
                         conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named
-                    conn.execute("DELETE FROM damaged WHERE path = ?", (path,))  # new bytes for the path: whatever was wrong with the old ones is over
+                    if conn.execute("DELETE FROM damaged WHERE path = ?", (path,)).rowcount:  # new bytes for the path: whatever was wrong with the old ones is over
+                        conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))  # and its record, which may be truncated or failed, is sent again
                     conn.execute("INSERT INTO files (path, sha, size, blocks, state, born, mtime_ns) VALUES (?, ?, ?, ?, ?, 0, ?) "
                                  "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state, "
                                  "born = 0, mtime_ns = excluded.mtime_ns",
