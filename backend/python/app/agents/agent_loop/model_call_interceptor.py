@@ -18,19 +18,24 @@ blocks, the per-call arguments, and a fingerprint of how the model is configured
 The first use is `RecordReplayInterceptor`: record every call of a run to a file once, then replay the run with no
 provider, which makes a chat turn a deterministic test.
 
-`canonical_json` is how a call becomes bytes: the repository's one canonical JSON form (RFC 8785,
-`harness_core.contracts.canonical_json`), so object keys are sorted and numbers have one spelling. Lists keep their order
-and text is never normalised, because order and every character reach the model.
+`canonical_json` is how a call becomes bytes: the RFC 8785 canonical form (the one `harness_core.contracts.canonical_json`
+writes, written here so this module needs nothing outside `app` and the standard library; golden values in its tests pin
+the two together), so object keys are sorted and numbers have one spelling. Lists keep their order and text is never
+normalised, because order and every character reach the model.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import math
+import re
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from app.agent_loop_lib.core.messages import (
@@ -53,8 +58,6 @@ from app.agent_loop_lib.core.streaming import (
 )
 from app.agent_loop_lib.transport.base import LLMTransport
 from app.utils import error_class
-from harness_core.contracts.canonical_json import canonical_json as _canonical_bytes
-from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -131,13 +134,96 @@ class ModelCall:
                         yield part
 
 
+_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_NEEDS_ESCAPE = re.compile(r'["\\\x00-\x1f]')
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_MAX_SAFE_INT = 2**53
+
+
+def _jcs_string(value: str) -> str:
+    if _SURROGATE.search(value):
+        raise ValueError("a lone surrogate has no canonical form")
+    return '"' + _NEEDS_ESCAPE.sub(lambda m: _ESCAPES.get(m.group()) or f"\\u{ord(m.group()):04x}", value) + '"'
+
+
+def _jcs_number(value: float) -> str:
+    """ECMAScript Number::toString, which RFC 8785 section 3.2.2.3 mandates."""
+    if not math.isfinite(value):
+        raise ValueError("NaN and Infinity are not JSON numbers")
+    if value == 0:
+        return "0"
+    if value < 0:
+        return "-" + _jcs_number(-value)
+    _sign, digit_tuple, exponent = Decimal(repr(value)).normalize().as_tuple()
+    if not isinstance(exponent, int):
+        raise ValueError(f"{value!r} is not finite")
+    digits = "".join(map(str, digit_tuple))
+    k = len(digits)
+    n = k + exponent
+    if k <= n <= 21:
+        return digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return "0." + "0" * -n + digits
+    e = n - 1
+    mantissa = digits[0] + ("." + digits[1:] if k > 1 else "")
+    return f"{mantissa}e{'+' if e >= 0 else '-'}{abs(e)}"
+
+
+def _jcs(value: object, out: list[str]) -> None:
+    """Appends the RFC 8785 form of a JSON value; raises ValueError for one that has none."""
+    if value is None or value is True or value is False:
+        out.append("null" if value is None else "true" if value else "false")
+    elif isinstance(value, int):
+        as_float = float(value) if abs(value).bit_length() <= 1024 else math.inf
+        if as_float != value:
+            raise ValueError("an integer that is not exactly a double has no canonical form")
+        out.append(_jcs_number(as_float))
+    elif isinstance(value, float):
+        out.append(_jcs_number(value))
+    elif isinstance(value, str):
+        out.append(_jcs_string(value))
+    elif isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("an object key is not a string")
+        if "__proto__" in value:
+            raise ValueError("the __proto__ key is reserved")         # as harness_core's writer, so both refuse alike
+        # UTF-16 code unit order; encoding a lone surrogate raises (UnicodeEncodeError is a ValueError).
+        keys = sorted(value, key=lambda key: key.encode("utf-16-be"))
+        out.append("{")
+        for i, key in enumerate(keys):
+            out.append(("," if i else "") + _jcs_string(key) + ":")
+            _jcs(value[key], out)
+        out.append("}")
+    elif isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
+        out.append("[")
+        for i, item in enumerate(value):
+            if i:
+                out.append(",")
+            _jcs(item, out)
+        out.append("]")
+    else:
+        raise ValueError(f"{type(value).__name__} is not a JSON value")
+
+
+def _canonical_text(value: object) -> str:
+    out: list[str] = []
+    _jcs(value, out)
+    return "".join(out)
+
+
+def _canonical_sha256(value: object) -> str:
+    return hashlib.sha256(_canonical_text(value).encode("utf-8")).hexdigest()
+
+
 def _canonical_payload(call: ModelCall) -> dict[str, Any]:
     return {k: v for k, v in call.payload().items() if k not in DROPPED_FIELDS}
 
 
 def canonical_json(call: ModelCall) -> str:
     """The call as the model sees it, in the canonical JSON form (RFC 8785): sorted object keys, no other change."""
-    return _canonical_bytes(_canonical_payload(call)).decode("utf-8")
+    return _canonical_text(_canonical_payload(call))
 
 
 def _output_limit(limit: int | None) -> dict[str, int]:
@@ -146,10 +232,7 @@ def _output_limit(limit: int | None) -> dict[str, int]:
 
 
 def call_digest(call: ModelCall) -> str:
-    return canonical_sha256(_canonical_payload(call))
-
-
-_MAX_SAFE_INT = 2**53
+    return _canonical_sha256(_canonical_payload(call))
 
 
 def _jsonable(value: object) -> object:
@@ -179,7 +262,7 @@ def model_fingerprint(llm: object, *, arm: str, model_name: str = "", output_cap
     seen["_arm"] = arm
     seen["_model_name"] = model_name
     seen["_output_cap"] = output_cap
-    return canonical_sha256(_jsonable(seen))[:32]
+    return _canonical_sha256(_jsonable(seen))[:32]
 
 
 @dataclass(frozen=True)

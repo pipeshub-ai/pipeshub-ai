@@ -45,7 +45,6 @@ from app.agents.agent_loop.model_call_interceptor import (
     with_model_call_interceptor,
 )
 from app.utils import error_class
-from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -396,10 +395,82 @@ class TestFailureLines:
                 str(v) for v in (record.getMessage(), record.exc_text, record.exc_info, record.__dict__.get("error_message")))
 
 
+# RFC 8785 vectors (the repository's contract vectors for canonical JSON), each input as JSON text and its canonical form.
+_JCS_VECTORS = [
+    ('1', '1'),
+    ('1.0', '1'),
+    ('1e21', '1e+21'),
+    ('1e20', '100000000000000000000'),
+    ('1E+21', '1e+21'),
+    ('-0', '0'),
+    ('-0.0', '0'),
+    ('0.1', '0.1'),
+    ('0.30000000000000004', '0.30000000000000004'),
+    ('0.000001', '0.000001'),
+    ('1e-7', '1e-7'),
+    ('0.000001234', '0.000001234'),
+    ('1.234e-7', '1.234e-7'),
+    ('4.50', '4.5'),
+    ('333333333.33333329', '333333333.3333333'),
+    ('9007199254740991', '9007199254740991'),
+    ('9007199254740992', '9007199254740992'),
+    ('-9007199254740991', '-9007199254740991'),
+    ('295147905179352830000.0', '295147905179352830000'),
+    ('1.7976931348623157e308', '1.7976931348623157e+308'),
+    ('5e-324', '5e-324'),
+    ('-1.5e-10', '-1.5e-10'),
+    ('"\\u0000\\u001f\\b\\f\\n\\r\\t"', '"\\u0000\\u001f\\b\\f\\n\\r\\t"'),
+    ('"\\"\\\\\\/"', '"\\"\\\\/"'),
+    ('"\\u007f\\u2028\\u2029"', '"\x7f\u2028\u2029"'),
+    ('"\\u00e9\\u20ac"', '"é€"'),
+    ('"\\ud83d\\ude00"', '"😀"'),
+    ('"caf\\u00e9"', '"café"'),
+    ('"cafe\\u0301"', '"café"'),
+    ('{"b":1,"a":2,"B":3,"aa":4,"A":5,"":6}', '{"":6,"A":5,"B":3,"a":2,"aa":4,"b":1}'),
+    ('{"\\u20ac":"Euro Sign","\\r":"Carriage Return","\\ufb33":"Hebrew Letter Dalet With Dagesh","1":"One","\\ud83d\\ude00":"Emoji: Grinning Face","\\u0080":"Control","\\u00f6":"Latin Small Letter O With Diaeresis"}', '{"\\r":"Carriage Return","1":"One","\x80":"Control","ö":"Latin Small Letter O With Diaeresis","€":"Euro Sign","😀":"Emoji: Grinning Face","דּ":"Hebrew Letter Dalet With Dagesh"}'),
+    ('{"numbers":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],"string":"\\u20ac$\\u000F\\u000aA\'\\u0042\\u0022\\u005c\\\\\\"\\/","literals":[null,true,false]}', '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\\u000f\\nA\'B\\"\\\\\\\\\\"/"}'),
+    ('{ "z": [ {"y": 2, "x": [1, {"b": null, "a": false}]} ], "a": {} , "m": [] }', '{"a":{},"m":[],"z":[{"x":[1,{"a":false,"b":null}],"y":2}]}'),
+    ('[true,false,null]', '[true,false,null]'),
+    ('{"":""}', '{"":""}'),
+]
+_JCS_REFUSED = ['{"a":{"__proto__":1}}', '"\\ud800"', '{"\\udc00":1}', '9007199254740993', '123456789012345678901234567890']
+
+
 class TestDigestScheme:
-    def test_the_call_digest_is_the_canonical_digest_of_the_call(self) -> None:
-        call = ModelCall(kind="stream", messages=_msgs(), fingerprint="fp")
-        assert call_digest(call) == canonical_sha256(json.loads(canonical_json(call)))
+    @pytest.mark.parametrize(("text", "expected"), _JCS_VECTORS)
+    def test_the_canonical_form_is_rfc_8785(self, text: str, expected: str) -> None:
+        call = ModelCall(kind="structured", messages=[], output_schema={"v": json.loads(text)})
+        assert canonical_json(call).endswith(',"output_schema":{"v":' + expected + '},"system":null,"system_blocks":null,'
+                                             '"thinking_budget":null,"tool_choice":null,"tools":null}')
+
+    @pytest.mark.parametrize("text", _JCS_REFUSED)
+    def test_a_value_with_no_canonical_form_is_refused(self, text: str) -> None:
+        with pytest.raises(ValueError):
+            call_digest(ModelCall(kind="structured", messages=[], output_schema={"v": json.loads(text)}))
+
+    def test_the_call_digest_and_the_fingerprint_keep_their_golden_values(self) -> None:
+        """Recorded digests must not change under a test: these are the values the canonical form gave when recordings
+        were first keyed by it (non-ASCII, astral, control and line-separator text; floats, -0.0, 1e21, 2^53; UTF-16
+        key order; non-JSON model settings)."""
+        # No messages or tools: their models' fields are not this writer's, so the call is built from plain values only.
+        call = ModelCall(
+            kind="structured", messages=[], system="s", system_blocks=["x"], fingerprint="fp", max_output_tokens=5,
+            output_schema={"b": 1, "a": [1.5, 1e21, -0.0, 2**53], "é": None, "\U0001F600": True, "\uffff": False,
+                           "t": "Grüße, 世界 😀 \u2028 tab\t \x01"},
+        )
+        assert call_digest(call) == "4835a98e01fa5217330edaac11bdac4880dc463be3279c0ec6fda70194c8cca6"
+
+        class Opaque:
+            def __repr__(self) -> str:
+                return "Opaque()"
+
+        class Llm:
+            model_name = "m"
+            temperature = 0.2
+            top_p = 1.0
+            model_kwargs = {"client": Opaque(), "ids": (1, 2), 3: "k", "big": 2**60, "nan": float("nan")}
+
+        assert model_fingerprint(Llm(), arm="direct", model_name="m", output_cap=100) == "11f7e8bf816be2616844669a702fac9c"
 
     def test_a_model_setting_that_is_not_json_still_fingerprints_stably(self) -> None:
         class Opaque:
