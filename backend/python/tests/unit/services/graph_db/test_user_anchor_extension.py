@@ -40,10 +40,16 @@ def _arango(cls: type[ArangoHTTPProvider]) -> ArangoHTTPProvider:
 
 
 @pytest.mark.parametrize("read", ["connector", "kb"])
-async def test_the_default_matches_the_user_by_id(read: str) -> None:
+async def test_the_default_matches_the_user_by_id_in_the_request_org(read: str) -> None:
     p = _neo4j(Neo4jProvider)
     await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
-    assert ":User {userId: $userId})" in p.client.execute_query.await_args.args[0]
+    call = p.client.execute_query.await_args
+    var = "u" if read == "connector" else "userDoc"
+    # a person of the request org: own orgId or a membership edge to it, the own org's node first, one row
+    assert (f"MATCH ({var}:User {{userId: $userId}}) WHERE {var}.orgId = $orgId OR EXISTS {{ MATCH ({var})-[:BELONGS_TO "
+            f"{{entityType: 'ORGANIZATION'}}]->(kh_po:Organization) WHERE kh_po.id = $orgId }} WITH {var} ORDER BY CASE WHEN "
+            f"{var}.orgId = $orgId THEN 0 ELSE 1 END LIMIT 1") in call.args[0]
+    assert (call.kwargs.get("parameters") or call.args[1])["orgId"] == ORG
 
 
 @pytest.mark.parametrize("read", ["connector", "kb"])
@@ -64,12 +70,15 @@ async def test_a_subclass_narrows_both_arango_queries_and_binds_what_it_adds(rea
     assert (call.kwargs.get("bind_vars") or call.args[1])["orgId"] == ORG
 
 
-async def test_the_arango_default_binds_nothing_new() -> None:
+@pytest.mark.parametrize("read", ["connector", "kb"])
+async def test_the_arango_default_matches_the_user_in_the_request_org(read: str) -> None:
     p = _arango(ArangoHTTPProvider)
-    await p._get_kb_virtual_ids(USER, ORG)
+    await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
     call = p.execute_query.await_args
-    assert "FILTER user.userId == @userId\n" in call.args[0]
-    assert "orgId" not in (call.kwargs.get("bind_vars") or call.args[1])
+    assert "FILTER user.userId == @userId FILTER user.orgId == @anchorOrgId OR LENGTH(" in call.args[0]
+    assert 'kh_po._to == CONCAT("organizations/", @anchorOrgId) AND kh_po.entityType == "ORGANIZATION"' in call.args[0]
+    assert "SORT user.orgId == @anchorOrgId ? 0 : 1 LIMIT 1" in call.args[0]
+    assert (call.kwargs.get("bind_vars") or call.args[1])["anchorOrgId"] == ORG
 
 
 async def test_the_accessible_read_resolves_the_asking_user_through_the_extension_point() -> None:

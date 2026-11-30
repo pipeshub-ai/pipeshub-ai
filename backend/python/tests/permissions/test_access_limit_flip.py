@@ -21,6 +21,7 @@ from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 
 from . import oracle
 from .graph import compile_world
+from .layers import world_org
 from .limit_reach import reach_findings
 from .scenario import load_all
 
@@ -63,6 +64,11 @@ async def _set_arango(settings: dict, app: str, limit: str | None, model: str | 
 
 async def step_findings(provider, world, graph, ns, team=None) -> list[str]:
     """The access check, the search access list, entity search and the team list of every viewer against the oracle."""
+    with world_org(ns):  # every read runs under the world's org, as a request of one of its viewers binds it
+        return await _step_findings(provider, world, graph, ns, team)
+
+
+async def _step_findings(provider, world, graph, ns, team=None) -> list[str]:
     found: list[str] = []
     asked = [n.id for n in world.nodes]
     store = oracle.Store(graph)

@@ -155,7 +155,7 @@ from harness_core.knowledge.publications import (
 )
 
 # OPTIMIZATION: User data cache with TTL
-_user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
+_user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
 
@@ -1792,7 +1792,7 @@ class RetrievalService:
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
             ),
-            self._get_user_cached(user_id),
+            self._get_user_cached(user_id, org_id),
         )
         admitted = effective_scope(
             ScopeInputs(principal_own=own, published=scope.published, caller_own=scope.caller_own)
@@ -1934,7 +1934,7 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return self._create_empty_response(
@@ -1991,7 +1991,7 @@ class RetrievalService:
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
         # user, and a read that ran first would answer for a user who is not there yet.
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
 
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
@@ -2783,7 +2783,7 @@ class RetrievalService:
         access too, by the same one access check: the creator's clearance never opens a record to its caller."""
         if not permitted:
             return permitted
-        caller = await self._get_user_cached(caller_user_id) if caller_user_id else None
+        caller = await self._get_user_cached(caller_user_id, org_id) if caller_user_id else None
         caller_key = (caller.get("_key") or caller.get("id")) if caller else None
         if not caller_key:
             return {}
@@ -2869,27 +2869,28 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
+        The user node of ``org_id``: a person in two orgs has one node in each, so the cache is keyed by both.
         """
         global _user_cache
 
-        # Check cache
-        if user_id in _user_cache:
-            user_data, timestamp = _user_cache[user_id]
+        cache_key = (user_id, org_id)
+        if cache_key in _user_cache:
+            user_data, timestamp = _user_cache[cache_key]
             if time.time() - timestamp < USER_CACHE_TTL:
                 self.logger.debug(f"User cache hit for user_id: {user_id}")
                 return user_data
             else:
                 # Cache expired, remove it
-                del _user_cache[user_id]
+                del _user_cache[cache_key]
 
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -2897,7 +2898,7 @@ class RetrievalService:
             return None
 
         # Store in cache
-        _user_cache[user_id] = (user_data, time.time())
+        _user_cache[cache_key] = (user_data, time.time())
 
         # Simple cache size management - keep only last MAX_USER_CACHE_SIZE users
         if len(_user_cache) > MAX_USER_CACHE_SIZE:
