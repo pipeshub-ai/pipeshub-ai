@@ -947,8 +947,11 @@ async def test_kb_rename_during_push(env, seed, run) -> None:
 
     jobs = [later(lambda: env.push(env.body(ext="u-1", name="u-1", version=2, text="v2")))]
     jobs += [later(lambda i=i: env.push(env.body(ext=f"c-{i}", name=f"c-{i}", text=f"c{i}"))) for i in range(4)]
-    renames = [later(lambda i=i: env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": f"renamed {run} {i}"}))
-               for i in range(3)]
+    async def rename(i: int) -> dict:
+        with env.bound():
+            return await env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": f"renamed {run} {i}"})
+
+    renames = [later(lambda i=i: rename(i)) for i in range(3)]
     results = await asyncio.gather(*jobs, *renames, return_exceptions=True)
     pushes, rename_results = results[: len(jobs)], results[len(jobs):]
     assert all(not isinstance(r, Exception) for r in pushes), pushes
@@ -963,7 +966,8 @@ async def test_a_rename_waits_out_a_writer_holding_the_kb_document(env, hold) ->
     tx = await env.graph.begin_transaction(read=[APPS], write=[APPS])
     try:
         assert await env.graph.update_knowledge_base(kb_id=env.kb_id, updates={"description": "held"}, transaction=tx)
-        rename = asyncio.ensure_future(env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": "renamed under a held write"}))
+        with env.bound():
+            rename = asyncio.ensure_future(env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": "renamed under a held write"}))
         await asyncio.sleep(hold)
     finally:
         await env.graph.commit_transaction(tx)
@@ -1008,15 +1012,18 @@ async def test_a_deleting_kb_shows_on_reads_and_refuses_writes(env, deleting) ->
     env.graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "injected"})
     await deleting.delete()
 
-    got = await env.kb_service.get_knowledge_base(env.kb_id, env.user_id)
+    with env.bound():
+        got = await env.kb_service.get_knowledge_base(env.kb_id, env.user_id)
     assert got["status"] == "DELETING"
     listed = await env.kb_service.list_user_knowledge_bases(user_id=env.user_id, org_id=env.org_id, page=1, limit=50)
     assert [kb["status"] for kb in listed["knowledgeBases"] if kb["id"] == env.kb_id] == ["DELETING"]
-    refused = await env.kb_service.create_folder_in_kb(env.kb_id, "f", env.user_id, env.org_id)
+    with env.bound():
+        refused = await env.kb_service.create_folder_in_kb(env.kb_id, "f", env.user_id, env.org_id)
     assert (refused["code"], refused["errorCode"]) == (409, "KB_BEING_DELETED")
-    renamed = await env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": "nope"})
+    with env.bound():
+        renamed = await env.kb_service.update_knowledge_base(env.kb_id, env.user_id, {"name": "nope"})
     assert renamed["code"] == 409
-    with pytest.raises(PushRefusal) as e:
+    with pytest.raises(PushRefusal) as e, env.bound():
         await env.service.authorize(env.kb_id, env.user_id)
     assert (e.value.status, e.value.reason) == (409, "KB_BEING_DELETED")
     env.graph.delete_connector_instance = deleting.real_cascade

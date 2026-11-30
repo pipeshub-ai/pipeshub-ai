@@ -32,6 +32,7 @@ from app.connectors.sources.localKB.push import worker as W
 from app.connectors.sources.localKB.push.contract import PushRefusal
 from app.connectors.sources.localKB.push.service import KbPushService, push_record_key
 from app.connectors.sources.localKB.push.spool import Spool
+from app.core.org_context import for_org
 from app.services.graph_db.push_claim import PushClaim
 from app.services.storage_documents import StorageUploadError
 from tests.integration.real_graph import (
@@ -142,6 +143,10 @@ class Env:
     processor: DataSourceEntitiesProcessor = None
     seeded: dict = field(default_factory=dict)
     extra_services: list = field(default_factory=list)
+
+    def bound(self):
+        """The org a request is bound to, as the app's per-request dependency (and a job's ``for_org``) does: the service's role reads need it."""
+        return for_org(self.org_id, job="kb-it")
 
     def body(self, ext="rec-1", version=1, text="hello", name="Doc", **over) -> bytes:
         obj = {"recordName": name, "mimeType": "application/blocks", "externalRecordId": ext, "version": version,
@@ -339,7 +344,8 @@ async def test_equal_version_other_content_conflicts(env) -> None:
 async def test_ui_rename_survives_identical_push(env) -> None:
     record_keys(env, "rec-1")
     r = await env.push(env.body())
-    renamed = await env.kb_service.update_record(env.user_id, r.record_id, {"recordName": "UI name"})
+    with env.bound():
+        renamed = await env.kb_service.update_record(env.user_id, r.record_id, {"recordName": "UI name"})
     assert renamed["success"] is True, renamed
     again = await env.push(env.body())
     assert again.status == "unchanged"
@@ -363,7 +369,8 @@ async def test_tag_upgrade_is_metadata_only(env) -> None:
 
 
 async def test_folder_on_create_only(env) -> None:
-    folder = await env.kb_service.create_folder_in_kb(env.kb_id, "docs", env.user_id, env.org_id)
+    with env.bound():
+        folder = await env.kb_service.create_folder_in_kb(env.kb_id, "docs", env.user_id, env.org_id)
     assert folder["success"] is not False, folder
     env.seeded[CollectionNames.RECORDS.value].append(folder["id"])
     record_keys(env, "rec-1", "rec-2")
@@ -447,18 +454,21 @@ async def test_roles_and_other_org(env) -> None:
     env.seeded[CollectionNames.USERS.value].append(ukey)
     assert await env.graph.batch_upsert_nodes(
         [{"_key": ukey, "userId": other, "orgId": f"org-b-{other}", "email": f"{other}@example.com", "isActive": True}], CollectionNames.USERS.value)
-    with pytest.raises(PushRefusal) as e:
+    # Each request is bound to its caller's org, as the app's per-request dependency does.
+    with pytest.raises(PushRefusal) as e, for_org(f"org-b-{other}", job="kb-it"):
         await env.service.authorize(env.kb_id, other)
     assert (e.value.status, e.value.reason) == (404, "KB_NOT_FOUND")
-    assert await env.service.authorize(env.kb_id, env.user_id) == env.user_key
+    with env.bound():
+        assert await env.service.authorize(env.kb_id, env.user_id) == env.user_key
     reader = f"reader-{uuid.uuid4().hex[:8]}"
     rkey = f"ukey-{reader}"
     env.seeded[CollectionNames.USERS.value].append(rkey)
     assert await env.graph.batch_upsert_nodes(
         [{"_key": rkey, "userId": reader, "orgId": env.org_id, "email": f"{reader}@example.com", "isActive": True}], CollectionNames.USERS.value)
-    granted = await env.kb_service.create_kb_permissions(env.kb_id, env.user_id, user_ids=[reader], team_ids=[], role="READER")
+    with env.bound():
+        granted = await env.kb_service.create_kb_permissions(env.kb_id, env.user_id, user_ids=[reader], team_ids=[], role="READER")
     assert granted.get("success") is not False, granted
-    with pytest.raises(PushRefusal) as e:
+    with pytest.raises(PushRefusal) as e, env.bound():
         await env.service.authorize(env.kb_id, reader)
     assert (e.value.status, e.value.reason) == (403, "KB_ROLE_INSUFFICIENT")
 

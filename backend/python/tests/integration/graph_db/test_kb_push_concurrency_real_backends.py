@@ -96,7 +96,8 @@ def soft_delete_on(env: IT.Env) -> IT.FakeConfig:
 
 
 async def trash(env: IT.Env, ext: str) -> dict:
-    return await env.kb_service.delete_records_in_kb(env.kb_id, [env.key(ext)], env.user_id)
+    with env.bound():
+        return await env.kb_service.delete_records_in_kb(env.kb_id, [env.key(ext)], env.user_id)
 
 
 @pytest.mark.parametrize("point", ["before_claim", "inside_txn", "after_commit"])
