@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any, override
 
 import pytest
 
+from harness_core.deadline import DependencyTimeout
 from harness_core.ids import RandomIds
 from harness_core.sandbox.egress.sealed import CredentialSealer
 from harness_core.sandbox.egress.trust import TRUST_BUNDLE, TRUST_SCRIPT_ENV
+from harness_core.sandbox.errors import BrokerUnavailable
 from harness_core.sandbox.mcp_runner import (
     RUNNER_LABEL,
     MCPRunnerSpec,
@@ -161,9 +163,10 @@ async def test_ms2_a_floor_above_every_broker_mode_is_refused_before_acquire(clo
 class CachingBroker(RecordingBroker):
     """Holds its modes as the remote client does: learned once, replaced only by a ``health`` that answers."""
 
-    def __init__(self, *, cached: frozenset[RuntimeMode], **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(self, *, cached: frozenset[RuntimeMode], fails: Exception | None = None, **kwargs: Any) -> None:  # noqa: ANN401
         super().__init__(**kwargs)
         self.cached = cached
+        self.fails = fails
 
     @override
     def modes(self) -> frozenset[RuntimeMode]:
@@ -171,6 +174,8 @@ class CachingBroker(RecordingBroker):
 
     @override
     async def health(self) -> BrokerHealth:
+        if self.fails is not None:
+            raise self.fails
         answer = await super().health()
         self.cached = answer.modes
         return answer
@@ -190,6 +195,37 @@ async def test_ms2b_gvisor_added_after_the_client_opened_is_used(clock: ManualCl
     assert state.spec.mode is RuntimeMode.GVISOR
     await rpc.aclose()
     _ = await runner.stop_all()
+
+
+async def test_ms2c_a_broker_that_cannot_refresh_its_modes_is_a_broker_failure_not_a_missing_runtime(
+    clock: ManualClock, env: Env
+) -> None:
+    broker = CachingBroker(
+        cached=frozenset({RuntimeMode.DOCKER_HARDENED}),
+        fails=BrokerUnavailable("broker unreachable: ClientConnectorError"),
+        clock=clock,
+        programs={**FAKE_PROGRAMS, "python3": fake_bridge()},
+        modes=frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR}),
+    )
+    runner = make_runner(broker, clock)
+    with pytest.raises(RunnerUnavailable) as refused:
+        _ = await runner.open(request(env, spec=spec_with(env, isolation_floor=RuntimeMode.GVISOR)))
+    assert refused.value.cause == "BrokerUnavailable"
+    assert broker.acquired == [] and broker.sandboxes == {}
+
+
+async def test_ms2d_a_modes_refresh_past_the_calls_deadline_is_the_calls_timeout(clock: ManualClock, env: Env) -> None:
+    broker = CachingBroker(
+        cached=frozenset({RuntimeMode.DOCKER_HARDENED}),
+        fails=DependencyTimeout("sandbox_broker", 5),
+        clock=clock,
+        programs={**FAKE_PROGRAMS, "python3": fake_bridge()},
+        modes=frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR}),
+    )
+    runner = make_runner(broker, clock)
+    with pytest.raises(DependencyTimeout):
+        _ = await runner.open(request(env, spec=spec_with(env, isolation_floor=RuntimeMode.GVISOR)))
+    assert broker.acquired == [] and broker.sandboxes == {}
 
 
 async def test_ms3_egress_hosts_become_exactly_the_allowlist(clock: ManualClock, env: Env) -> None:

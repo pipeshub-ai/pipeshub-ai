@@ -95,10 +95,10 @@ async function resetLocked(
         `/* pipeshub:reset.delete_side */ DELETE FROM ${t}`,
       );
   });
-  await clearMarkers(rt);
+  const markers = await clearMarkers(rt);
   return {
     ok: true,
-    message: `the copied rows were removed and the job was cancelled; run the copy again.${abandoned}`,
+    message: `the copied rows were removed and the job was cancelled; run the copy again.${abandoned}${markers}`,
     tables: unique.length,
   };
 }

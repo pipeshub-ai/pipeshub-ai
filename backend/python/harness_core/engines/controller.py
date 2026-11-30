@@ -178,7 +178,6 @@ from harness_core.repos.fetch import HAND_OFF_SLACK_MB, MIB
 from harness_core.sandbox.egress.sealed import new_placeholder
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
-    SandboxError,
     SandboxOutOfMemory,
     memory_limit_text,
 )
@@ -709,10 +708,13 @@ async def modes_for_floor(broker: SandboxBroker, floor: RuntimeMode) -> frozense
     A remote broker client learns the modes once, when it opens, so a runtime installed while the process runs (gVisor
     added to a running host) was refused until a restart. ``health`` refreshes the client's modes, so they are read
     after it: under failover, a provider that missed the check keeps the modes it gave before and acquire still tries
-    it, which the health answer alone would drop."""
+    it, which the health answer alone would drop.
+
+    A refresh that fails (``BrokerUnavailable``, or ``DependencyTimeout`` under a tool call's deadline) is raised, not
+    answered with the old modes: those lack the floor, so the caller would report a missing runtime for what is a
+    broker that did not answer."""
     if engine_mode(broker.modes(), floor) is None:
-        with contextlib.suppress(SandboxError):
-            _ = await broker.health()
+        _ = await broker.health()
     return broker.modes()
 
 
