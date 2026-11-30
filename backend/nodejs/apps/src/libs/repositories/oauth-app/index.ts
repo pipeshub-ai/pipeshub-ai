@@ -4,6 +4,7 @@ import type { OAuthAppRepository } from './types';
 import { pickStore } from '../store-select';
 
 export * from './types';
+export { setInstanceClientOrg } from './pg-org';
 
 let repo: OAuthAppRepository | undefined;
 
