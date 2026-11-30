@@ -330,3 +330,18 @@ def test_measuring_a_unit_starts_each_one_empty_and_counts_its_first_touches(tmp
         assert d.distinct == 3, "two keys were touched in the second unit, each counted once however often it was read"
     finally:
         store.close()
+
+
+def test_evicting_costs_nothing_for_the_units_pins(scratch) -> None:
+    """A unit pins the facts of thousands of rows; every eviction that follows must still cost what it costs without them (a
+    cache of one entry made it walk every pin each time: 55 s for a 1,200-file build, 25 s without)."""
+    import time
+    scratch.cache_bytes = 2_000
+    d = scratch.dict()
+    for i in range(50_000):
+        d.pin(f"p{i}", "x")
+    began = time.perf_counter()
+    for i in range(50_000):
+        d[f"k{i}"] = "y" * 50          # each write overshoots the cap, so each one evicts
+    assert time.perf_counter() - began < 5.0
+    assert d["p0"] == "x" and d["p49999"] == "x"

@@ -19,8 +19,8 @@ import sqlite3
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import ItemsView, Iterator, KeysView
-from itertools import islice
 from typing import Any
 
 __all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "Table", "reserve_disk",
@@ -437,6 +437,7 @@ class SpillDict(dict):
         self._spilled = False    # something left the hot tier: a key missing from it may be in the cold table
         self._dirty: dict[Any, None] = {}    # keys whose value is not yet in the cold table
         self._sz: dict[Any, int] = {}        # charged size of the entries written since they were last evicted
+        self._order: deque[Any] = deque()    # keys in the order they entered the hot tier (a key may be listed more than once)
 
     def disk_bytes(self) -> int:
         self.flush()
@@ -459,22 +460,22 @@ class SpillDict(dict):
         """Drop the oldest entries down to a tenth below the cap, so the writes go out in one batch, not one per entry. The
         proportion dropped is taken of the count, not entry by entry (the tier keeps no size per entry it did not write)."""
         self.flush()        # an entry leaves the hot tier only once it is in the cold one
-        n = dict.__len__(self)
+        pinned = self._pinned
+        n = dict.__len__(self) - len(pinned)       # what can leave: a unit's pins stay (and are charged to nothing)
         target = self._cap * 0.9
         if n <= 1 or self._used <= target:
             return
         drop = min(n - 1, int(n * (1 - target / self._used)) + 1)
-        pinned = self._pinned
-        removed = 0
-        for key in list(islice(dict.__iter__(self), drop + len(pinned))):
-            if key in pinned:
+        victims = 0
+        order = self._order
+        while victims < drop and order:
+            key = order.popleft()
+            if key in pinned or not dict.__contains__(self, key):
                 continue
             dict.__delitem__(self, key)
             self._sz.pop(key, None)
-            removed += 1
-            if removed >= drop:
-                break
-        self._used = int(self._used * (n - removed) / n)
+            victims += 1
+        self._used = int(self._used * (n - victims) / n)
         self._spilled = True
 
     def trim(self) -> None:
@@ -487,6 +488,7 @@ class SpillDict(dict):
         self.flush()
         dict.clear(self)
         self._sz.clear()
+        self._order.clear()
         self._used = 0
         self._spilled = True
         for key, value in self._pinned.items():
@@ -519,6 +521,7 @@ class SpillDict(dict):
         if value is None:
             self._charge(100)
         dict.__setitem__(self, key, value)
+        self._order.append(key)
         return value
 
     def pin(self, key: Any, value: Any) -> None:  # noqa: ANN401
@@ -561,7 +564,10 @@ class SpillDict(dict):
         if self._s.units:
             self.unit_writes += 1
         size = self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0)
-        old = self._sz.get(key, 0)
+        old = self._sz.get(key)
+        if old is None:
+            old = 0
+            self._order.append(key)
         dict.__setitem__(self, key, value)
         self._sz[key] = size
         self._dirty[key] = None      # written out when the entry is evicted (or the table is read whole), not before
@@ -667,10 +673,12 @@ class SpillDict(dict):
                 self.faults += 1
                 value = pickle.loads(v)[1]
                 dict.__setitem__(self, want[k], value)
+                self._order.append(want[k])
                 self._charge(self._overhead.size(value, 0))
             for k in chunk:
                 if k not in found:
                     dict.__setitem__(self, want[k], None)
+                    self._order.append(want[k])
                     self._charge(100)
 
     def append(self, key: Any, item: Any) -> None:  # noqa: ANN401
@@ -752,9 +760,11 @@ class SpillMulti(SpillDict):
                 if k in grouped:
                     self.faults += 1
                     dict.__setitem__(self, want[k], grouped[k])
+                    self._order.append(want[k])
                     self._charge(self._size(grouped[k]))
                 else:
                     dict.__setitem__(self, want[k], None)
+                    self._order.append(want[k])
                     self._charge(100)
 
     def append(self, key: Any, item: Any) -> None:  # noqa: ANN401
@@ -771,6 +781,7 @@ class SpillMulti(SpillDict):
             self._charge(len(item) + 56)
         elif not self._spilled:                  # the hot tier holds every key: this is the whole list
             dict.__setitem__(self, key, [item])
+            self._order.append(key)
             self._charge(self._size([item]))
         else:                                    # the rest of the list is in the cold table: read on demand
             dict.pop(self, key, None)
@@ -784,6 +795,7 @@ class SpillMulti(SpillDict):
             self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(_enc(key), v) for v in value])
             self._s.wrote()
         dict.__setitem__(self, key, list(value) or None)
+        self._order.append(key)
 
     def __delitem__(self, key: Any) -> None:  # noqa: ANN401
         self.flush()
