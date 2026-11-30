@@ -188,7 +188,7 @@ from app.utils.attachment_utils import (
 from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     get_caller_user,
     get_org_or_503,
@@ -272,7 +272,7 @@ class ChatQuery(BaseModel):
     # reasoning_effort param; absent/None means no explicit override (the LLM
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
-    timezone: str | None = None
+    timezone: UserTimeZone = None
     currentTime: str | None = None
     conversationId: str | None = None
     # Author-set instructions from the Project this conversation is linked

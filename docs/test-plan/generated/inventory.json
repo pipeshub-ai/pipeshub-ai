@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2055,
- "claimedTestFiles": 4035,
- "claimedTests": 43449,
+ "harnessTestFiles": 2056,
+ "claimedTestFiles": 4037,
+ "claimedTests": 43491,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3304
+  "unit": 3306
  },
  "components": [
   {
@@ -4437,7 +4437,7 @@
    "name": "Worker, claimer and loop kernel",
    "status": "built",
    "files": 256,
-   "tests": 1747,
+   "tests": 1749,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4451,7 +4451,7 @@
    "testsByLevel": {
     "cohesion": 8,
     "component": 23,
-    "contract": 291,
+    "contract": 293,
     "fault": 49,
     "gate-slow": 9,
     "integration": 21,
@@ -5031,7 +5031,7 @@
      "path": "backend/python/tests/unit/harness/assembly/test_pipeshub_port_contracts.py",
      "level": "contract",
      "markers": [],
-     "tests": 74
+     "tests": 76
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_qa23_credential_availability.py",
@@ -7842,7 +7842,7 @@
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
    "files": 121,
-   "tests": 2013,
+   "tests": 2014,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
@@ -7851,7 +7851,7 @@
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 1961
+    "unit": 1962
    },
    "markers": {
     "docker": 2
@@ -8487,7 +8487,7 @@
      "path": "frontend/app/(main)/workspace/mcp-servers/__tests__/mcp-server-icon.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 32
+     "tests": 33
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/__tests__/mcp-tool-rules-editor.test.tsx",
@@ -9556,19 +9556,21 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 15,
-   "tests": 119,
+   "files": 16,
+   "tests": 142,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 12
+    "unit": 13
    },
    "testsByLevel": {
     "contract": 12,
     "integration": 5,
-    "unit": 102
+    "unit": 125
    },
-   "markers": {},
+   "markers": {
+    "memory_extraction": 1
+   },
    "unmatchedTestGlobs": [],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -9600,7 +9602,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -9633,10 +9635,18 @@
      "tests": 12
     },
     {
+     "path": "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
+     "level": "unit",
+     "markers": [
+      "memory_extraction"
+     ],
+     "tests": 20
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_memories.py",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_compiler_band.py",
@@ -9648,7 +9658,7 @@
      "path": "backend/python/tests/unit/harness_core/memories/test_recall.py",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 23
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",
@@ -22882,15 +22892,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 511,
-   "tests": 4626,
+   "files": 512,
+   "tests": 4638,
    "filesByLevel": {
     "e2e-browser": 77,
-    "unit": 434
+    "unit": 435
    },
    "testsByLevel": {
     "e2e-browser": 327,
-    "unit": 4299
+    "unit": 4311
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24949,6 +24959,12 @@
      "tests": 5
     },
     {
+     "path": "frontend/lib/api/__tests__/refreshed-token-read.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "frontend/lib/api/__tests__/session-cache.test.ts",
      "level": "unit",
      "markers": [],
@@ -24976,7 +24992,7 @@
      "path": "frontend/lib/api/__tests__/session.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 52
+     "tests": 59
     },
     {
      "path": "frontend/lib/api/__tests__/stream-errors.test.ts",
@@ -25969,14 +25985,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 312,
-   "tests": 2262,
+   "tests": 2263,
    "filesByLevel": {
     "e2e-browser": 15,
     "unit": 297
    },
    "testsByLevel": {
     "e2e-browser": 53,
-    "unit": 2209
+    "unit": 2210
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27261,7 +27277,7 @@
      "path": "frontend/app/(main)/workspace/mcp-servers/__tests__/mcp-server-icon.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 32
+     "tests": 33
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/__tests__/mcp-tool-rules-editor.test.tsx",
@@ -27864,7 +27880,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 124,
-   "tests": 536,
+   "tests": 540,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 56,
@@ -27883,7 +27899,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 24,
-    "unit": 353
+    "unit": 357
    },
    "markers": {
     "docker": 2,
@@ -28661,7 +28677,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 92
+     "tests": 96
     },
     {
      "path": "scripts/test_workflow_lint.py",

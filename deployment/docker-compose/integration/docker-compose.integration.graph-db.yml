@@ -1,8 +1,8 @@
 # Graph databases for the integration tests that write through
 # IGraphDBProvider against a real server (the stranded-record sweep).
 #
-#   docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
-#     -f deployment/docker-compose/docker-compose.integration.messaging.yml \
+#   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
+#     -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml \
 #     up -d --wait neo4j-graph-it arango-graph-it redis-messaging-it
 #   cd backend/python && pytest tests/integration/test_stranded_record_sweep_e2e.py -m integration
 #
@@ -13,6 +13,10 @@
 # baseline (ADR-OPS-02): no capability but those its image proves it needs, with
 # the reason beside each, no privilege gain, and memory and process limits.
 # tests/unit/harness/security/test_container_baseline.py checks it.
+# Without a name the project would take this folder's name, integration; CI and the tests address the
+# containers as docker-compose-<service>-1 (MINIO_CONTAINER in integration-tests.yml). -p still wins.
+name: docker-compose
+
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt:

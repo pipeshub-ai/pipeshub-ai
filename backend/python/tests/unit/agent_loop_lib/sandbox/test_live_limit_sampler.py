@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from app.agent_loop_lib.sandbox.capacity import SandboxCapacity
+    from app.agent_loop_lib.sandbox.host_reading import HostSample
 
 
 def _live(
@@ -54,6 +55,56 @@ class TestSharedSteps:
         assert b.sample_once() is not None
         assert a.sample_once() is None
         assert (ra.reads, rb.reads) == (1, 1)
+
+    def test_while_one_worker_reads_the_host_the_others_read_nothing(self, tmp_path: Path) -> None:
+        # Forced contention: every worker passes the unlocked look while the first one's reading is still in flight.
+        clock, gate, inside = FakeClock(), threading.Event(), threading.Event()
+
+        class SlowReader(FakeReader):
+            def read(self) -> HostSample:
+                inside.set()
+                assert gate.wait(5.0)
+                return super().read()
+
+        slow = SlowReader()
+        first = _live(tmp_path, clock, slow)
+        readers = [FakeReader() for _ in range(5)]
+        others = [_live(tmp_path, clock, r) for r in readers]
+        stepped: list[object] = []
+        holder = threading.Thread(target=lambda: stepped.append(first.sample_once()))
+        holder.start()
+        assert inside.wait(5.0)
+        assert [o.sample_once() for o in others] == [None] * 5
+        gate.set()
+        holder.join(5.0)
+        assert stepped and stepped[0] is not None
+        assert (slow.reads, [r.reads for r in readers]) == (1, [0] * 5)
+
+    def test_a_worker_that_looked_before_another_stepped_reads_nothing(self, tmp_path: Path) -> None:
+        # Forced schedule: b's unlocked look sees no step; a reads and steps; then b takes the read lock.
+        clock = FakeClock()
+        ra, rb = FakeReader(), FakeReader()
+        a, b = _live(tmp_path, clock, ra), _live(tmp_path, clock, rb)
+        looked, go = threading.Event(), threading.Event()
+        unlocked_look = b._ledger.read
+
+        def look_then_wait() -> object:
+            record = unlocked_look()
+            if not looked.is_set():
+                looked.set()
+                assert go.wait(5.0)
+            return record
+
+        b._ledger.read = look_then_wait  # type: ignore[method-assign]
+        result: list[object] = []
+        late = threading.Thread(target=lambda: result.append(b.sample_once()))
+        late.start()
+        assert looked.wait(5.0)
+        assert a.sample_once() is not None
+        go.set()
+        late.join(5.0)
+        assert result == [None]
+        assert (ra.reads, rb.reads) == (1, 0)
 
     def test_cpu_use_is_measured_since_the_last_step_whichever_worker_took_it(self, tmp_path: Path) -> None:
         # Each worker's own previous reading is several steps old when the

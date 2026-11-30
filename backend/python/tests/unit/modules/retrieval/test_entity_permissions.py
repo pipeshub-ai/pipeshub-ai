@@ -774,6 +774,75 @@ class TestSearchEntitiesForUser:
         store.search_entities_passes.assert_not_called()
 
 
+class TestReadableMatchesCutAtTheLimit:
+    """#6827: confirmed hits past ``top_k`` come back as ``cut``, so a caller can say
+    more matched; refused and unchecked matches are never among them."""
+
+    @staticmethod
+    def _search() -> tuple[MagicMock, MagicMock]:
+        hits = [_hit(f"o{i}", "organization", 0.99 - i / 100) for i in range(9)]
+        hits += [_hit("u-ann", "person", 0.5), _hit("rec-1", "record", 0.4), _hit("rec-2", "record", 0.3)]
+        # Refused: they rank above the cut and must neither take a slot nor be counted.
+        hits += [_hit("o-hidden", "organization", 0.995), _hit("rec-hidden", "record", 0.35)]
+        readable = {h["entityId"]: [_row(f"r-{h['entityId']}", "conf-1")] for h in hits}
+        readable["rec-1"] = [_row("rec-1", "conf-1")]
+        readable["rec-2"] = [_row("rec-2", "conf-1")]
+        readable["rec-hidden"] = [_row("rec-hidden", "conf-1")]
+        graph = _graph(
+            candidates=lambda refs, org, **k: readable,
+            permitted={r[0]["_key"] for e, r in readable.items() if "hidden" not in e},
+        )
+        return _store(hits), graph
+
+    @pytest.mark.asyncio
+    async def test_readable_hits_past_the_limit_are_counted_by_type(self) -> None:
+        store, graph = self._search()
+
+        hits = await search_entities_for_user(store, graph, _context(), "acme", top_k=10)
+
+        assert [h.entity_id for h in hits] == [*(f"o{i}" for i in range(9)), "u-ann"]
+        assert [h.entity_id for h in hits.cut] == ["rec-1", "rec-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_search_that_returned_every_readable_hit_says_nothing_was_cut(self) -> None:
+        store, graph = self._search()
+
+        hits = await search_entities_for_user(store, graph, _context(), "acme", top_k=12)
+
+        assert len(hits) == 12 and hits.cut == []
+
+    @pytest.mark.asyncio
+    async def test_only_readable_hits_count_whatever_was_refused(self) -> None:
+        store, graph = self._search()
+        cut = (await search_entities_for_user(store, graph, _context(), "acme", top_k=3)).cut
+        assert [h.entity_id for h in cut] == [*(f"o{i}" for i in range(3, 9)), "u-ann", "rec-1", "rec-2"]
+
+    @pytest.mark.asyncio
+    async def test_matches_left_unchecked_by_the_deadline_are_never_cut_hits(self, monkeypatch) -> None:
+        """Three reachable record groups pass their own access check; the probe round for
+        the topic then misses the deadline, so the topic is undecided and must not count."""
+        monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
+        monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
+        store = _store([
+            _hit("space-a", "record_group", 0.9), _hit("space-b", "record_group", 0.85),
+            _hit("space-c", "record_group", 0.8), _hit("t1", "topic", 0.95),
+        ])
+
+        async def _slow(*args: object, **kwargs: object) -> dict:
+            await asyncio.sleep(5)
+            return {}
+
+        graph = _graph()
+        graph.get_permitted_entity_records = AsyncMock(side_effect=_slow)
+        context = _context(record_groups=("space-a", "space-b", "space-c"))
+
+        hits = await search_entities_for_user(store, graph, context, "q", top_k=2)
+
+        assert hits.incomplete is True
+        assert [h.entity_id for h in hits] == ["space-a", "space-b"]
+        assert [h.entity_id for h in hits.cut] == ["space-c"]
+
+
 class TestReadPathRoundTrips:
     """KG-08 and KG-38: one vector request for every pass, the union of their
     hits probed together, and one deadline over the whole call."""
