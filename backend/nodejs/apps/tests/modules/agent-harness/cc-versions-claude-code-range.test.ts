@@ -282,7 +282,18 @@ describe('CC-VERSIONS: the version a chat runs on', () => {
       .assertSessionChoice(ORG, 'claude_code', [`claude_code@${NEW}`])
       .catch((error: unknown) => error);
     expect((refused as HarnessConflictError).code).to.equal('ENGINE_UNAVAILABLE');
-    expect((refused as Error).message).to.include(`Needs Claude Code ${NEW}`);
+    expect((refused as Error).message).to.include(`Needs Claude Code ${NEW},`);
+    expect((refused as Error).message, 'the built older version cannot run this agent').not.to.include(OLD);
     await service.assertSessionChoice(ORG, 'claude_code', [`claude_code@${OLD}`]);
+  });
+
+  it('CCV-10: with none built, a bare-kind agent is offered every admitted version and a version-naming one only its own', async () => {
+    missing = new Set([ref('claude_code', NEW), ref('claude_code', OLD)]);
+    const service = engines();
+    const message = async (listed: string[]) =>
+      ((await service.assertSessionChoice(ORG, 'claude_code', listed).catch((error: unknown) => error)) as Error).message;
+    expect(await message(['claude_code'])).to.include(`Needs Claude Code ${NEW} (or ${OLD}),`);
+    expect(await message([`claude_code@${OLD}`])).to.include(`Needs Claude Code ${OLD},`);
+    expect(await message([`claude_code@${OLD}`])).not.to.include(NEW);
   });
 });

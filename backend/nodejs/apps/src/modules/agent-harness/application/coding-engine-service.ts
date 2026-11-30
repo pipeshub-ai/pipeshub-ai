@@ -636,7 +636,7 @@ export class CodingEngineService {
       throw new HarnessEngineProfileRefusedError(decision.refusal);
     }
     const refusal =
-      (await this.refusals(orgId, [decision.profile], ceiling)).get(
+      (await this.refusals(orgId, [decision.profile], ceiling, engines)).get(
         decision.profile.engine.kind,
       ) ?? null;
     if (refusal !== null) throw refusal;
@@ -816,6 +816,7 @@ export class CodingEngineService {
     orgId: string,
     profiles: readonly PinnedEngineProfile[],
     ceiling: unknown,
+    agentEngines?: readonly string[],
   ): Promise<Map<string, Refusal>> {
     const kinds = profiles.map((p) => p.engine.kind);
     const [sandboxMissing, runsOff, missing, untrusted, modes, access] =
@@ -854,7 +855,7 @@ export class CodingEngineService {
           'ENGINE_UNAVAILABLE',
           engineNotInstalledMessage(
             profile.engine,
-            this.admittedVersions(ceiling, profile.engine.kind),
+            this.admittedVersions(ceiling, profile.engine.kind, agentEngines),
           ),
         );
       }
@@ -901,14 +902,25 @@ export class CodingEngineService {
     }
   }
 
-  /** The listed versions of `kind` the org's ceiling admits, each named by its exact version. */
+  /**
+   * The listed versions of `kind` the org's ceiling admits, each named by its exact version, and, for an agent that
+   * names versions of it, only those: another one built would not run that agent's turn.
+   */
   private admittedVersions(
     ceiling: unknown,
     kind: string,
+    agentEngines?: readonly string[],
   ): PinnedEngineProfile[] {
+    const named = agentEngines?.filter(
+      (engine) => engineKindOf(engine) === kind,
+    );
     return this.releases.filter(
       (release) =>
         release.engine.kind === kind &&
+        (!named?.length ||
+          named.some(
+            (engine) => engine === kind || engine === engineRef(release.engine),
+          )) &&
         resolveEngineProfile(
           { org: ceiling, agent: { engines: [engineRef(release.engine)] } },
           this.releases,
