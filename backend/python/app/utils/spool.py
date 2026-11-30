@@ -56,6 +56,10 @@ RUN_PREFIX: Final = "run-"
 NEW_PREFIX: Final = ".new-"
 TRASH_PREFIX: Final = ".trash-"
 ALIVE: Final = ".alive"
+#: Each run's outstanding grant (reserved minus written), read by every other live run's admission check.
+GRANT: Final = ".grant"
+#: Held for a moment by whoever admits a reservation, so concurrent runs on one volume count each other's grants.
+ADMISSION_LOCK: Final = ".admission.lock"
 DISK_FULL: Final = (errno.ENOSPC, errno.EDQUOT)
 #: File systems where ``flock`` cannot be trusted across processes or hosts, and memory-backed ones where
 #: the spool would count as the container's memory. ``fuse`` matches ``fuse.*`` too.
@@ -114,6 +118,23 @@ def owner_state(path: str) -> str:
         os.close(fd)
 
 
+def _remove_tree(path: str) -> bool:
+    """Remove a directory tree; ``True`` only when this call removed it. A tree another sweeper removed first is
+    benign (not counted), and one that could not be removed is left for the next sweep (not counted)."""
+    failed: list[BaseException] = []
+    gone_first = False
+
+    def note(_func: object, failed_path: str, exc: BaseException) -> None:
+        nonlocal gone_first
+        if not isinstance(exc, FileNotFoundError):
+            failed.append(exc)
+        elif failed_path == path:
+            gone_first = True
+
+    shutil.rmtree(path, onexc=note)
+    return not failed and not gone_first and not os.path.lexists(path)
+
+
 def sweep_runs(
     root: str,
     *,
@@ -153,8 +174,7 @@ def sweep_runs(
             doomed = age > leftover_age_s
         else:
             continue
-        if doomed:
-            shutil.rmtree(entry.path, ignore_errors=True)
+        if doomed and _remove_tree(entry.path):
             removed += 1
     if unprobed:
         logger.warning("the %s sweep skipped %d run directories whose lock could not be probed", label, unprobed)
@@ -473,34 +493,111 @@ class RecordSpool(RunDirs):
         # Bytes the handles have written: they are already out of the volume's free space, so the free-space check
         # counts only the reserved-but-unwritten rest.
         self._written = 0
+        self._written_since_grant = 0
+        self._grant_warned = False
         self._budget_lock = threading.Lock()
         self._sweeper: asyncio.Task[None] | None = None
+        self._admission_fd: int | None = None
+        try:
+            if fcntl is not None:
+                self._admission_fd = os.open(
+                    os.path.join(root, ADMISSION_LOCK), os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600
+                )
+        except OSError as e:
+            self.close()
+            if e.errno in DISK_FULL:
+                raise SpoolFull("the spool volume is full") from e
+            raise SpoolUnavailable(f"the spool admission lock could not be opened (errno {e.errno})") from e
+
+    def close(self) -> None:
+        super().close()
+        fd, self._admission_fd = getattr(self, "_admission_fd", None), None
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     @property
     def reserved_bytes(self) -> int:
         return self._reserved
 
+    @contextlib.contextmanager
+    def _admission(self) -> Iterator[None]:
+        """The volume-wide admission lock: held for one free-space check and one grant file write."""
+        fd = self._admission_fd
+        if fd is None or fcntl is None:
+            yield
+            return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def _others_outstanding(self) -> int:
+        """What the other live runs on this volume have been granted and not yet written, from their grant files.
+        A run whose lock can be taken is dead and counts nothing; a file that is missing or unreadable counts
+        nothing (the free space itself still shows what it wrote)."""
+        total = 0
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError:
+            return 0
+        for entry in entries:
+            if not entry.name.startswith(RUN_PREFIX) or entry.path == self.dir:
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False) or owner_state(entry.path) != "alive":
+                    continue
+                with open(os.path.join(entry.path, GRANT), "rb") as f:
+                    total += max(0, int(f.read(32).strip() or 0))
+            except (OSError, ValueError):
+                continue
+        return total
+
+    def _publish_grant(self) -> None:
+        """Write this run's outstanding grant for the other runs' admission checks. Atomic (a reader never sees half a
+        number). Call with the budget lock held."""
+        outstanding = max(0, self._reserved - self._written)
+        self._written_since_grant = 0
+        tmp = os.path.join(self.dir, GRANT + ".tmp")
+        try:
+            with open(tmp, "w", encoding="ascii") as f:
+                f.write(str(outstanding))
+            os.replace(tmp, os.path.join(self.dir, GRANT))
+        except OSError as e:
+            if not self._grant_warned:
+                self._grant_warned = True
+                logger.warning("the indexing spool could not write its grant file (errno %s)", e.errno)
+
     def reserve(self, nbytes: int) -> None:
         """Take *nbytes* of the budget, or raise ``SpoolBudgetFull``. Also refuses when the volume's free space
-        after this record would drop under the reserve."""
+        after this record would drop under the reserve, counting what every live run on the volume has been granted
+        and not yet written (under the volume's admission lock)."""
         with self._budget_lock:
             if self._reserved + nbytes > self.budget:
                 raise SpoolBudgetFull("the spool budget is spent")
-            free = _free_bytes(self.root)
-            # What is granted but not yet written is still to come out of the free space; what is written already has.
-            promised = max(0, self._reserved - self._written)
-            if free is not None and free - promised - nbytes < FREE_RESERVE_BYTES:
-                raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
-            self._reserved += nbytes
+            with self._admission():
+                free = _free_bytes(self.root)
+                # What is granted but not yet written is still to come out of the free space; what is written already has.
+                promised = max(0, self._reserved - self._written) + self._others_outstanding()
+                if free is not None and free - promised - nbytes < FREE_RESERVE_BYTES:
+                    raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
+                self._reserved += nbytes
+                self._publish_grant()
 
     def _give_back(self, nbytes: int, written: int = 0) -> None:
         with self._budget_lock:
             self._reserved = max(0, self._reserved - nbytes)
             self._written = max(0, self._written - written)
+            self._publish_grant()
 
     def _note_written(self, nbytes: int) -> None:
         with self._budget_lock:
             self._written += nbytes
+            self._written_since_grant += nbytes
+            if self._written_since_grant >= GROW_STEP_BYTES:
+                self._publish_grant()  # the file only ever overstates between refreshes
 
     def _grow(self, handle: SpoolHandle, need: int) -> None:
         if need > self.budget:
@@ -509,19 +606,38 @@ class RecordSpool(RunDirs):
         # for room that is there).
         required = need - handle.reserved
         step = max(required, min(GROW_STEP_BYTES, self.budget - self._reserved))
-        self.reserve(step)
+        try:
+            self.reserve(step)
+        except SpoolBudgetFull:
+            # The whole step was refused (budget or free space): ask for just what the body needs now.
+            if step <= required:
+                raise
+            step = required
+            self.reserve(step)
         handle.reserved += step
 
-    def open_handle(self, size_hint: int | None) -> SpoolHandle:
-        """A new spool file for one record, with *size_hint* bytes reserved (a threshold's worth when unknown).
+    def open_handle(self, size_hint: int | None, buffered: int = 0) -> SpoolHandle:
+        """A new spool file for one record, with *size_hint* bytes reserved (a threshold's worth when unknown, or
+        just the *buffered* bytes already held when only that much is granted).
 
         ``SpoolBudgetFull`` / ``SpoolFull``: no room, the record waits. ``SpoolUnavailable``: this file cannot be
         opened, so the record holds its body in memory instead (decided here, before any byte arrives). A length above the whole budget could never be granted, so
         it is ``SpoolUnavailable`` too, not a wait."""
         if size_hint and size_hint > self.budget:
             raise SpoolUnavailable(f"the record ({size_hint} bytes) is larger than the spool budget")
-        want = size_hint if size_hint and size_hint > 0 else min(spool_threshold_bytes(), self.budget)
-        self.reserve(want)
+        if size_hint and size_hint > 0:
+            want = size_hint
+            self.reserve(want)
+        else:
+            want = min(spool_threshold_bytes(), self.budget)
+            try:
+                self.reserve(want)
+            except SpoolBudgetFull:
+                # Room for what is already held, if not for the threshold: the file grows by what each write needs.
+                if not 0 < buffered < want:
+                    raise
+                want = buffered
+                self.reserve(want)
         path = os.path.join(self.dir, f"{uuid.uuid4().hex}.rec")
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o600)
@@ -735,12 +851,14 @@ def spool_status() -> dict[str, object]:
 # ---- the body of one download ----------------------------------------------------------------------------
 
 
-async def _opened_in_thread(spool: RecordSpool, size: int | None) -> SpoolHandle:
+async def _opened_in_thread(spool: RecordSpool, size: int | None, buffered: int = 0) -> SpoolHandle:
     """``spool.open_handle`` in a thread. A cancel does not stop the thread, so a handle it makes after that is
     released here: nobody else would own it."""
     from app.core.org_context import spawn_in_request
 
     async def open_in_thread() -> SpoolHandle:
+        if buffered:
+            return await asyncio.to_thread(spool.open_handle, size, buffered)
         return await asyncio.to_thread(spool.open_handle, size)
 
     task = spawn_in_request(open_in_thread(), name="indexing-spool-open")
@@ -775,7 +893,7 @@ class BodySink:
         self._no_spool = False
         self.total = 0
 
-    async def _open(self, size: int | None) -> bool:
+    async def _open(self, size: int | None, buffered: int = 0) -> bool:
         """Open the file. The spool's creation and the file's open touch the file system (and the first one runs a
         child process), so both run in a thread; ``SpoolFull`` passes on, ``SpoolUnavailable`` is the memory fallback."""
         try:
@@ -783,11 +901,13 @@ class BodySink:
             if spool is None:
                 note_fallback("no usable spool")
                 return False
-            self.handle = await _opened_in_thread(spool, size)
+            # Before the open: a first open that is refused for room (SpoolFull) must still leave the periodic sweep
+            # running, since the room may be held by a dead run's directory. On the loop: it makes a task.
+            spool.ensure_sweeper()
+            self.handle = await _opened_in_thread(spool, size, buffered)
         except SpoolUnavailable as e:
             note_fallback(str(e))
             return False
-        spool.ensure_sweeper()  # on the loop: it makes a task
         return True
 
     async def begin(self, content_length: int | None) -> None:
@@ -805,7 +925,7 @@ class BodySink:
         self._mem.extend(chunk)
         mark = self.threshold if self._length_known else self._unknown_mark
         if len(self._mem) >= mark and not self._no_spool:
-            if not await self._open(None):
+            if not await self._open(None, len(self._mem)):
                 self._no_spool = True
                 return
             pending, self._mem = self._mem, bytearray()  # handed over as is: no bytes() copy of the held part

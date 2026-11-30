@@ -1630,11 +1630,11 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
             - name: INDEXING_SPOOL_THRESHOLD_BYTES
-              value: {{ .Values.config.indexingSpoolThresholdBytes | quote }}
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
             - name: INDEXING_SPOOL_BUDGET_BYTES
-              value: {{ .Values.config.indexingSpoolBudgetBytes | quote }}
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY

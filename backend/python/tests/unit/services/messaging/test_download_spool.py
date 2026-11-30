@@ -207,13 +207,23 @@ async def test_budget_full_three_records(serve, spool, tmp_path, monkeypatch) ->
     """Room for two 300 KiB records: the third is queue time, the two complete, nothing loops or fails, and every
     reservation is back once the handles are released."""
     gate = asyncio.Event()
-    hits: list[int] = []
-    both_arrived = asyncio.Event()
+    both_granted = asyncio.Event()
+    granted: list[int] = []
+    loop = asyncio.get_running_loop()
+    real_reserve = spool.reserve
+
+    def note_granted(_n: int) -> None:
+        granted.append(1)
+        if len(granted) >= 2:
+            both_granted.set()
+
+    def reserve(nbytes: int) -> None:
+        real_reserve(nbytes)  # raises when refused: only a granted reservation is recorded
+        loop.call_soon_threadsafe(note_granted, nbytes)  # from the worker thread that took it
+
+    monkeypatch.setattr(spool, "reserve", reserve)
 
     async def held(request: web.Request) -> web.StreamResponse:
-        hits.append(1)
-        if len(hits) >= 2:
-            both_arrived.set()
         response = web.StreamResponse()
         response.content_length = 300 * 1024
         await response.prepare(request)
@@ -230,7 +240,7 @@ async def test_budget_full_three_records(serve, spool, tmp_path, monkeypatch) ->
     handler = _make_handler()
     first = asyncio.create_task(handler._download_from_signed_url(f"{base}/held", "r1", {}))
     second = asyncio.create_task(handler._download_from_signed_url(f"{base}/held", "r2", {}))
-    await asyncio.wait_for(both_arrived.wait(), 10)
+    await asyncio.wait_for(both_granted.wait(), 10)  # r3 starts only once two reservations hold the budget
     with pytest.raises(RequeueWithoutAttempt):
         await handler._download_from_signed_url(f"{base}/held", "r3", {})
     gate.set()

@@ -226,3 +226,53 @@ async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_ups
     with pytest.raises((OSError, BaseExceptionGroup)):
         await relayed({"type": "http"}, receive, send)
     assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1
+
+
+async def test_a_slow_downstream_consumer_is_not_cut_by_a_total_timeout(serve, monkeypatch) -> None:  # noqa: F811
+    """Starlette waits for each send, so a slow client paces the whole body. The upstream is healthy: no total limit
+    may end the relay. A 0.4 s total stands in for the default 300 s; the consumer takes longer than it.
+    Kills: a session with the default timeout (its total includes the body)."""
+    import asyncio
+
+    from app.utils.api_call import relay_stored_file
+
+    monkeypatch.setattr(aiohttp.client, "DEFAULT_TIMEOUT", aiohttp.ClientTimeout(total=0.4))
+    serve.add("/f", body_handler(4 * MIB))
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    got = 0
+    async for chunk in relayed.body_iterator:
+        got += len(chunk)
+        await asyncio.sleep(0.25)  # under the read limit, 4 chunks: 1 s in all
+    assert got == 4 * MIB
+
+
+async def test_an_upstream_that_stalls_past_the_read_limit_fails_the_relay(serve, monkeypatch) -> None:  # noqa: F811
+    """Kills: no read limit at all (a stalled storage service would hold the relay for ever)."""
+    import asyncio
+
+    from app.utils import api_call
+    from app.utils.api_call import relay_stored_file
+
+    monkeypatch.setattr(api_call, "_RELAY_SOCK_READ_S", 0.3)
+
+    release = asyncio.Event()
+
+    async def stalls(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse()
+        response.content_length = 2 * MIB
+        await response.prepare(request)
+        await response.write(b"s" * MIB)
+        await release.wait()  # held until the test is done: only a read limit can end the relay before that
+        return response
+
+    serve.add("/f", stalls)
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    try:
+        with pytest.raises(aiohttp.SocketTimeoutError):
+            async with asyncio.timeout(10):  # a missing read limit shows as this deadline, not as the error
+                async for _ in relayed.body_iterator:
+                    pass
+    finally:
+        release.set()
