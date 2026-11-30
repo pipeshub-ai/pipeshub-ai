@@ -487,10 +487,25 @@ FOR e IN {_EDGE}
   FILTER e._from == CONCAT("{_RECORDS}/", @target) AND e._rev IN @revs
   REMOVE e IN {_EDGE}
 """
-REMOVE_VALUES_AQL = f"""
+# The value rows of a fenced copy on ArangoDB: each statement carries the revision check, so a record that moved writes nothing and there is
+# nothing to take back (a statement refused after an earlier one ran leaves only what the first did while the target held its revision).
+_HELD_AQL = f"""
+LET held = (
+  FOR key IN [@source, @target]
+    LET record = DOCUMENT(CONCAT("{_RECORDS}/", key))
+    RETURN record == null ? null : (record.contentRev || "")
+)
+"""
+DELETE_STALE_VALUES_FENCED_AQL = _HELD_AQL + f"""
 FOR v IN {_VALUES}
-  FILTER v.recordId == @recordId AND v._key IN @keys
+  FILTER held[0] == @sourceRev AND held[1] == @targetRev
+  FILTER v.recordId == @recordId AND v._key NOT IN @keys
   REMOVE v IN {_VALUES}
+"""
+UPSERT_VALUES_FENCED_AQL = _HELD_AQL + f"""
+FOR doc IN @docs
+  FILTER held[0] == @sourceRev AND held[1] == @targetRev
+  INSERT doc INTO {_VALUES} OPTIONS {{ overwriteMode: "replace" }}
 """
 REVISIONS_AQL = f"""
 FOR key IN [@source, @target]
@@ -1239,14 +1254,25 @@ class NamedEntityGraph:
         values = await self._execute(RECORD_VALUES_CYPHER, binds) or []
         return [row.get("entity", row) for row in (*nodes, *values)]
 
-    async def replace_values(self, record_id: str, docs: list[dict[str, Any]], transaction: str | None = None) -> None:
+    async def replace_values(
+        self, record_id: str, docs: list[dict[str, Any]], transaction: str | None = None,
+        fenced: tuple[str, CopyFence] | None = None,
+    ) -> None:
         """Make ``docs`` the record's value mentions. Rows belong to one record, so
-        this never waits on another record's write."""
+        this never waits on another record's write. ``fenced`` (the source's key and the copy's fence; ArangoDB) makes each statement check
+        the revisions of both records it writes under, and write nothing when either moved."""
         keys = [doc["id"] for doc in docs]
         # Before the stale rows are deleted. Full: each row is replaced whole.
         for doc in docs:
             _validator.validate_node(_VALUES, doc)
         if self._dialect == "arango":
+            if fenced is not None:
+                source_key, fence = fenced
+                binds = {"source": source_key, "target": record_id, "sourceRev": fence.source_rev, "targetRev": fence.target_rev}
+                await self._write(DELETE_STALE_VALUES_FENCED_AQL, {**binds, "recordId": record_id, "keys": keys}, transaction)
+                if docs:
+                    await self._write(UPSERT_VALUES_FENCED_AQL, {**binds, "docs": [arango_node(doc) for doc in docs]}, transaction)
+                return
             await self._write(DELETE_STALE_VALUES_AQL, {"recordId": record_id, "keys": keys}, transaction)
             if docs:
                 await self._write(UPSERT_VALUES_AQL, {"docs": [arango_node(doc) for doc in docs]}, transaction)
@@ -1294,7 +1320,10 @@ class NamedEntityGraph:
                 raise stale
         return await self._copy_values([row.get("entity", row) for row in values], target_key, copied, transaction)
 
-    async def _copy_values(self, rows: list[dict[str, Any]], target_key: str, copied: int, transaction: str | None = None) -> int:
+    async def _copy_values(
+        self, rows: list[dict[str, Any]], target_key: str, copied: int, transaction: str | None = None,
+        fenced: tuple[str, CopyFence] | None = None,
+    ) -> int:
         org_id = next((row.get("orgId") for row in rows if row.get("orgId")), None)
         if not org_id:
             return copied
@@ -1302,33 +1331,28 @@ class NamedEntityGraph:
         if not await self._execute(statement, {"orgId": org_id, "recordIds": [target_key]}, transaction):
             return copied
         docs = [_copied_value(row, target_key) for row in rows if row.get("orgId") == org_id]
-        await self.replace_values(target_key, docs, transaction)
+        await self.replace_values(target_key, docs, transaction, fenced)
         return copied + len(docs)
 
     async def _copy_tagged(self, source_key: str, target_key: str, fence: CopyFence) -> int:
-        """The fenced copy on ArangoDB: the edges are created only where the target has none. Both records are read again after the edges
-        and after the value rows; a record that moved gets what this call created taken back (the edges still at the document revision they
-        were written with, the value rows the target did not hold before) and the copy raises."""
+        """The fenced copy on ArangoDB: the edges are created only where the target has none, and every statement of the value rows checks
+        the revisions it writes under. Both records are read again after the edges and after the value rows; a record that moved gets the
+        edges this call created taken back (those still at the document revision they were written with) and the copy raises. The value
+        rows need no undo: a statement that ran, ran while both records held their revisions."""
         stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
         if not await self._fence_holds(source_key, target_key, fence):
             raise stale
         made: list[str] = []
-        new_values: list[str] = []
         try:
             made = [str(rev) for rev in await self._execute(COPY_FENCED_AQL, {"source": source_key, "target": target_key}) or [] if rev]
             rows = await self._execute(RECORD_VALUES_AQL, {"recordId": source_key}) or []
             if not await self._fence_holds(source_key, target_key, fence):
                 raise stale
-            before = {str(v.get("_key") or v.get("id")) for v in await self._execute(RECORD_VALUES_AQL, {"recordId": target_key}) or []}
-            total = await self._copy_values(rows, target_key, len(made))
-            now = {str(v.get("_key") or v.get("id")) for v in await self._execute(RECORD_VALUES_AQL, {"recordId": target_key}) or []}
-            new_values = sorted(now - before)
+            total = await self._copy_values(rows, target_key, len(made), None, (source_key, fence))
             if not await self._fence_holds(source_key, target_key, fence):
                 raise stale
         except BaseException:
             with contextlib.suppress(Exception):
-                if new_values:
-                    await self._write(REMOVE_VALUES_AQL, {"recordId": target_key, "keys": new_values})
                 if made:
                     await self._write(REMOVE_CREATED_AQL, {"target": target_key, "revs": made})
             raise

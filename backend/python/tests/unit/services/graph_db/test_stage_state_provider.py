@@ -643,3 +643,31 @@ class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
         first.http_client.execute_aql = AsyncMock(return_value=[1])
         assert await first.update_node_fields_if_match("r1", "records", {"duplicateReconcilePending": True, "duplicateReconcileToken": 2}, {"duplicateReconcilePending": None})
         assert "duplicateReconcileToken" not in first.http_client.execute_aql.await_args.kwargs["bind_vars"]["updates"]
+
+    @pytest.mark.asyncio
+    async def test_a_schema_that_cannot_be_read_is_an_outage_not_a_narrow_schema(self) -> None:
+        """A failed read must not answer "no" (the copy would be written COMPLETED with no markers and never settled): it raises, and the
+        next call reads again."""
+        _live, first, _second = self._fleet()
+        first.http_client.get_collection_schema = AsyncMock(side_effect=ConnectionError("database down"))
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        assert first.http_client.get_collection_schema.await_count == 2, "a failed read is not remembered as a no"
+
+    @pytest.mark.asyncio
+    async def test_the_promotion_arms_the_primary_without_the_token_while_the_schema_lacks_it(self) -> None:
+        """``batch_update_nodes`` does not strip the token itself: the promotion leaves it out by the same answer its copies' payload was
+        built with, so the write is not refused and the copies are promoted from a payload that agrees with it."""
+        _live, first, _second = self._fleet()
+        primary = {"_key": "r1", "id": "r1", "md5Checksum": "m", "orgId": "org", "extractionStatus": "COMPLETED", "contentRev": "r1"}
+        queued = {"_key": "copy", "id": "copy", "indexingStatus": "QUEUED", "orgId": "org", "md5Checksum": "m"}
+        first.http_client.execute_aql = AsyncMock(side_effect=[[primary], [queued]])
+        first.batch_update_nodes = AsyncMock(return_value=True)
+        first._promote_queued_copies = AsyncMock(return_value=1)
+        assert await first.update_queued_duplicates_status("r1", "COMPLETED", "vr-1") == 1
+        nodes = first.batch_update_nodes.await_args.args[0]
+        assert "duplicateReconcileToken" not in nodes[0] and nodes[0]["duplicateReconcilePending"] is True
+        promoted = first._promote_queued_copies.await_args.args[0]
+        assert "classifyOwed" not in promoted[0], "the payload agrees: no owed markers either"

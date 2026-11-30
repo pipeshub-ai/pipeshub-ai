@@ -18272,7 +18272,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             REMOVE n.{_MATCH_LOCK}
             WITH n
             WHERE n.orgId = $org AND ({has_any})
-              AND NOT (n.indexingStatus = 'COMPLETED' AND coalesce(n.contentRev, '') = $rev)
+              AND n.indexingStatus <> 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
             REMOVE {removed}
             RETURN n.id AS id
             """,

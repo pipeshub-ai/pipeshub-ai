@@ -252,16 +252,17 @@ async def test_a_null_read_of_the_due_time_means_must_be_absent(w: World, stage:
     assert DUE[stage] not in await w.get("c1") and (await w.get("c1"))[MARKER[stage]] is True
 
 
-async def test_an_orphaned_marker_is_removed_and_a_live_one_is_left(w: World) -> None:
+async def test_an_orphaned_marker_is_removed_only_from_a_record_on_the_revision_that_is_not_completed(w: World) -> None:
     await w.owed("live")
     await w.owed("moved", rev="rev-2")
     await w.owed("queued", status="QUEUED")
     assert await w.p.remove_orphan_owed_markers("live", REV) is False
-    assert (await w.get("live"))["classifyOwed"] is True
-    for key in ("moved", "queued"):
-        assert await w.p.remove_orphan_owed_markers(key, REV) is True
-        copy = await w.get(key)
-        assert not any(k in copy for pair in zip(MARKER.values(), DUE.values(), strict=True) for k in pair)
+    assert await w.p.remove_orphan_owed_markers("moved", REV) is False, "the markers of a newer revision are not the cleanup's to take"
+    for key in ("live", "moved"):
+        assert (await w.get(key))["classifyOwed"] is True
+    assert await w.p.remove_orphan_owed_markers("queued", REV) is True
+    copy = await w.get("queued")
+    assert not any(k in copy for pair in zip(MARKER.values(), DUE.values(), strict=True) for k in pair)
 
 
 # ---- the keyset reads -----------------------------------------------------------------------------------------------

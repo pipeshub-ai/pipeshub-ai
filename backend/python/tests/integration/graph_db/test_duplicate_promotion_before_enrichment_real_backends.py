@@ -90,17 +90,20 @@ async def world(
         run = uuid.uuid4().hex[:10]
 
         async def remove() -> None:
-            with contextlib.suppress(Exception):
-                if isinstance(provider, Neo4jProvider):
+            # Each cleanup query has its own boundary: a failed one must not skip the others.
+            if isinstance(provider, Neo4jProvider):
+                with contextlib.suppress(Exception):
                     await provider.client.execute_query(
                         "MATCH (n) WHERE n.id ENDS WITH $run OR n.orgId ENDS WITH $run DETACH DELETE n",
                         parameters={"run": run},
                     )
-                    return
+                return
+            with contextlib.suppress(Exception):
                 await provider.http_client.execute_aql(
                     f"FOR e IN {BELONGS_TO_TOPIC} FILTER CONTAINS(e._from, @run) REMOVE e IN {BELONGS_TO_TOPIC}", {"run": run},
                 )
-                for collection in (RECORDS, STAGES, TOPICS):
+            for collection in (RECORDS, STAGES, TOPICS):
+                with contextlib.suppress(Exception):
                     await provider.http_client.execute_aql(
                         "FOR d IN @@c FILTER CONTAINS(d._key, @run) OR (d.orgId != null AND CONTAINS(d.orgId, @run)) "
                         "REMOVE d IN @@c",
@@ -385,7 +388,7 @@ async def test_a_null_read_of_the_due_time_means_must_be_absent(world) -> None:
     assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None)
 
 
-async def test_orphaned_markers_are_removed_only_from_a_record_off_the_revision(world) -> None:
+async def test_orphaned_markers_are_removed_only_from_a_record_on_the_revision_that_is_not_completed(world) -> None:
     provider, run = world
     org = f"org-orphan-{run}"
     await _owed_copy(provider, f"on-{run}", org)
@@ -393,12 +396,12 @@ async def test_orphaned_markers_are_removed_only_from_a_record_off_the_revision(
     await _owed_copy(provider, f"queued-{run}", org, indexingStatus="QUEUED")
 
     assert not await _bound(provider).remove_orphan_owed_markers(f"on-{run}", REV)
-    assert await _bound(provider).remove_orphan_owed_markers(f"moved-{run}", REV)
+    assert not await _bound(provider).remove_orphan_owed_markers(f"moved-{run}", REV), "the markers of a newer revision are not the cleanup's to take"
     assert await _bound(provider).remove_orphan_owed_markers(f"queued-{run}", REV)
 
-    assert (await _get(provider, f"on-{run}"))[CLASSIFY_OWED] is True
-    for key in ("moved", "queued"):
-        assert _present(await _get(provider, f"{key}-{run}"), *(n for pair in OWED_FIELDS.values() for n in pair)) == []
+    for key in ("on", "moved"):
+        assert (await _get(provider, f"{key}-{run}"))[CLASSIFY_OWED] is True
+    assert _present(await _get(provider, f"queued-{run}"), *(n for pair in OWED_FIELDS.values() for n in pair)) == []
 
 
 # ---- the revision rule -------------------------------------------------------------------------------------

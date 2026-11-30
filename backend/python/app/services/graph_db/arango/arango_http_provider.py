@@ -4217,8 +4217,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key == @key AND doc.orgId == @org AND ({has_any})
-                        AND NOT (doc.indexingStatus == 'COMPLETED'
-                                 AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)))
+                        AND doc.indexingStatus != 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null))
                     UPDATE doc WITH @removed IN @@collection OPTIONS {{ keepNull: false }}
                     RETURN 1
                 """,
@@ -4710,17 +4710,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def accepts_owed_copy_fields(self) -> bool:
         """See the interface. Read from the live ``records`` schema (not this process's own): a yes is kept, a no is read again after a few seconds,
-        so a replica that started before the schema was widened starts writing the fields once it is."""
+        so a replica that started before the schema was widened starts writing the fields once it is. Only a schema that was read and does not
+        declare the fields answers no; a read that fails raises (the caller's attach or promotion is retried), because a copy written without its
+        owed markers is never settled."""
         if self._owed_schema_accepted:
             return True
         now = time.monotonic()
         if now < self._owed_schema_recheck_at:
             return False
-        try:
-            schema = await self.http_client.get_collection_schema(CollectionNames.RECORDS.value)
-        except Exception:
-            self._owed_schema_recheck_at = now + self._OWED_SCHEMA_RECHECK_S
-            return False
+        schema = await self.http_client.get_collection_schema(CollectionNames.RECORDS.value)
         rule = schema.get("rule") if isinstance(schema, dict) else None
         properties = rule.get("properties") if isinstance(rule, dict) else None
         # No validation schema, or one that does not name properties, refuses nothing.
@@ -11712,11 +11710,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # The reference's bookkeeping goes first: a crash between the two writes leaves a pending marker that finds no
             # copies, never copies promoted with nothing to trigger their taxonomy. Only an indexed primary has anything to copy.
             if new_indexing_status in _RECONCILED_STATUSES:
+                # The token only while the live schema declares it, by the same answer the copies' payload was built with (a write that
+                # carried it against a narrow schema would be refused, or widen the schema mid-call and leave the payload without markers).
                 bookkeeping_ok = await self.batch_update_nodes([{
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
-                    DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record),
+                    **({DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record)} if owed_markers else {}),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:

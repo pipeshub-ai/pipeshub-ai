@@ -337,5 +337,5 @@ class SyncStateMixin(PgBase):
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.remove_orphan_owed_markers */ WITH u AS (UPDATE graph.nodes n
             SET doc = n.doc - $4::text[]
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
-              AND (n.doc->>'indexingStatus' IS DISTINCT FROM 'COMPLETED' OR coalesce(n.doc->>'contentRev', '') IS DISTINCT FROM $3)
+              AND n.doc->>'indexingStatus' IS DISTINCT FROM 'COMPLETED' AND coalesce(n.doc->>'contentRev', '') = $3
               AND n.doc ?| $4::text[] RETURNING 1) SELECT count(*) FROM u""", org, record_id, rev, keys), None, write=True))

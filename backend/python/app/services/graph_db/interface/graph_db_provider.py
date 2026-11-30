@@ -3294,8 +3294,9 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
-        """Remove both markers and due times when the record is not COMPLETED on ``rev`` (a writer
-        missed the revision rule). A record that is on ``rev`` is left alone. True when removed."""
+        """Remove both markers and due times when the record is still on ``rev`` and is not COMPLETED. A record that moved to another
+        revision is left alone, whatever its status: its markers were written for that revision (a revision change drops the old ones in
+        the same write), so a cleanup that observed an older row must not take them. True when removed."""
 
     @abstractmethod
     async def stage_state_followers_cas(

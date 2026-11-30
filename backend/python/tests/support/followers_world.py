@@ -117,7 +117,7 @@ class FakeGraph:
 
     async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
         row = self.rows.get(record_id)
-        if row is None or (row.get("indexingStatus") == "COMPLETED" and row.get("contentRev") == rev):
+        if row is None or row.get("indexingStatus") == "COMPLETED" or row.get("contentRev") != rev:
             return False
         await self.world.write(f"orphan:{record_id}")
         for marker, due in OWED_FIELDS.values():

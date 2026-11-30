@@ -508,29 +508,33 @@ async def test_without_explicit_transactions_the_mention_copy_rechecks_before_it
 
 
 async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
-    """After the value rows the source moves: the mention edges and the value rows this copy created go, an earlier value row of the
-    target stays, and a mention the target's own next revision rewrote since is not the copy's to take back."""
+    """The source moves after the edges and before the value rows: the edges this copy created go, the value rows are not written at all
+    (their statements check the revisions), the target's own value rows are all still there, and a mention the target's own next revision
+    rewrote since is not the copy's to take back."""
     from app.modules.named_entities import graph_ops
 
     provider, org_id, backend = graph
     if backend != "arango":
         return  # the Neo4j copy holds locks instead: see the test above
     source, target = await _fenced_pair(provider, org_id, _org(org_id, "Acme"), _quarter(org_id))
+    await _writer(provider).write(org_id, target, [_amount(org_id, "1250")])  # the target's own mention and value row
     fence = CopyFence(target_rev="r1", source_rev="r1")
     gnode = provider._named_entity_graph()
+    own_values = await gnode._execute(graph_ops.RECORD_VALUES_AQL, {"recordId": target})
+    own_entities = sorted(row["name"] for row in await provider.get_named_entities_for_record(target))
+    assert own_values and own_entities
     real_values = graph_ops.NamedEntityGraph._copy_values
 
-    async def move_after_values(self: Any, rows: Any, target_key: str, copied: int, transaction: str | None = None) -> int:  # noqa: ANN401
-        total = await real_values(self, rows, target_key, copied, transaction)
+    async def move_before_values(self: Any, rows: Any, target_key: str, copied: int, transaction: str | None = None, fenced: Any = None) -> int:  # noqa: ANN401
         assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
-        return total
+        return await real_values(self, rows, target_key, copied, transaction, fenced)
 
-    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_copy_values", move_after_values)
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_copy_values", move_before_values)
     with pytest.raises(CopyFenceError):
         await provider.copy_named_entity_mentions(source, target, fence=fence)
     monkeypatch.undo()
-    assert await provider.get_named_entities_for_record(target) == [], "the edges the copy created are taken back"
-    assert await gnode._execute(graph_ops.RECORD_VALUES_AQL, {"recordId": target}) == [], "and so are the value rows"
+    assert sorted(row["name"] for row in await provider.get_named_entities_for_record(target)) == own_entities, "the copy's own edges are taken back, the target's stay"
+    assert await gnode._execute(graph_ops.RECORD_VALUES_AQL, {"recordId": target}) == own_values, "no value row was deleted or written"
 
     # the target's own next revision rewrites the mention after the copy wrote it
     assert await provider.update_node(source, RECORDS, {"contentRev": "r1"})
@@ -547,7 +551,7 @@ async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_an
     monkeypatch.setattr(graph_ops.NamedEntityGraph, "_fence_holds", rewrite_then_move)
     with pytest.raises(CopyFenceError):
         await provider.copy_named_entity_mentions(source, target, fence=fence)
-    assert [row["name"] for row in await provider.get_named_entities_for_record(target)] == ["Acme"], "the rewritten mention stays"
+    assert "Acme" in [row["name"] for row in await provider.get_named_entities_for_record(target)], "the rewritten mention stays"
 
 
 async def test_copy_then_clear_then_orphan_cleanup(graph) -> None:
