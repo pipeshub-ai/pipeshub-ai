@@ -642,6 +642,8 @@ class JiraDataCenterConnector(BaseConnector):
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
         self._unreadable_security: dict[str, str] = {}
+        # Issue ids whose viewers read failed for now: the write keeps their stored rule and grants.
+        self._viewers_kept: set[str] = set()
         self._never_tightened_security: set[str] = set()
         self._skipped_holders_logged: set[tuple[str, str | None, str]] = set()
         self._app_roles_mapping: dict[str, list[dict[str, Any]]] = {}
@@ -3444,6 +3446,7 @@ class JiraDataCenterConnector(BaseConnector):
         self._issue_security = {}
         self._people_read_due = []
         self._unreadable_security = {}
+        self._viewers_kept = set()
         self._never_tightened_security = set()
         self._skipped_holders_logged = set()
         self._parent_levels = {}
@@ -4001,10 +4004,13 @@ class JiraDataCenterConnector(BaseConnector):
 
     async def _viewer_grants(
         self, record: Record, issue_key: str, project_key: str, users: dict[str, AppUser],
+        *, stored: Record | None = None,
     ) -> list[Permission]:
         """Grant a leveled issue to exactly the synced users Jira lists as able to browse it: their own grants, inheriting
         nothing, since a reader need not read its project or its parent (a Browse holder such as its reporter). OPEN, as
-        a grant alone admits there; a read that fails leaves it RESTRICTED with no grant (no one) until the next sync."""
+        a grant alone admits there. A read that fails for now (5xx, 429, no answer) keeps the rule and grants of
+        ``stored``, the stored issue when Jira did not change it. Any other failed read leaves it RESTRICTED with no
+        grant (no one) until the next sync."""
         record.inherit_permissions, record.rewrite_permissions, record.inherit_permissions_from_group = False, True, False
         record.access_rule = AccessRule.RESTRICTED
         directory = self._grant_directory(users)
@@ -4020,6 +4026,13 @@ class JiraDataCenterConnector(BaseConnector):
         if viewers is None:
             if status == HttpStatusCode.FORBIDDEN.value:
                 self._unreadable_security[project_key] = UNREADABLE_VIEWERS_PERMISSION
+            elif stored is not None and http_status_is_transient(status):
+                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes.
+                self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); "
+                                    "it keeps what is stored")
+                record.access_rule, record.rewrite_permissions = stored.access_rule, False
+                self._viewers_kept.add(record.external_record_id)
+                return []
             self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); it stays closed")
             return []
         record.access_rule = AccessRule.OPEN
@@ -4417,9 +4430,12 @@ class JiraDataCenterConnector(BaseConnector):
         Browse holders not read, which may pass on a retry), so the grants it has stay."""
         context = self._issue_security.get(record.external_record_group_id)
         browse_unread = context is not None and context.browse_holders is None
+        viewers_kept = record.external_record_id in self._viewers_kept
+        self._viewers_kept.discard(record.external_record_id)
         if (
             not isinstance(record, TicketRecord) or record.rewrite_permissions or record.is_placeholder
-            or not (record.access_rule == AccessRule.RESTRICTED or (record.access_rule == AccessRule.OPEN and browse_unread))
+            or not (viewers_kept or record.access_rule == AccessRule.RESTRICTED
+                    or (record.access_rule == AccessRule.OPEN and browse_unread))
         ):
             return False
         stored = await self.data_entities_processor.get_record_by_external_id(
@@ -5783,7 +5799,9 @@ class JiraDataCenterConnector(BaseConnector):
                 if security is not None and security.viewers and read_security_level(fields)[1] is not None:
                     permissions = await self._viewer_grants(
                         issue_record, str(issue_key),
-                        (fields.get("project") or {}).get("key") or str(issue_key).rsplit("-", 1)[0], level_users)
+                        (fields.get("project") or {}).get("key") or str(issue_key).rsplit("-", 1)[0], level_users,
+                        stored=existing_record if existing_record and not existing_record.is_placeholder
+                        and not is_issue_changed and not self._rereading_children else None)
                 elif security is not None:
                     issue_project_key = (fields.get("project") or {}).get("key") or str(issue_key).rsplit("-", 1)[0]
                     permissions, skipped_holders = apply_issue_access(

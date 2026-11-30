@@ -528,12 +528,12 @@ class TestFailClosed:
         assert "does not list who holds" not in warning["message"]
         assert not jira.calls("GET", f"{API}/issuesecurityschemes/{SCHEME}/members")
 
-    @pytest.mark.parametrize("status", [403, 404, 503])
-    async def test_a_viewers_read_that_fails_closes_the_issue_until_one_passes(
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_viewers_read_refused_closes_the_issue_until_one_passes(
         self, jira, db, store, jql_search, status,
     ) -> None:
-        """Who may browse the issue is not known: no one keeps it (fail closed), and the next sync that reads it opens it
-        to its viewers again, though the issue did not change."""
+        """Who may browse the issue is not known and a retry will not tell: no one keeps it (fail closed), and the next
+        sync that reads it opens it to its viewers again, though the issue did not change."""
         stub_site(jira, jql_search)
         serve_scheme(jira, {SECRET: [ALICE]})
         secured = sec_issue("2", "ENG-2", level=SECRET)
@@ -545,12 +545,46 @@ class TestFailClosed:
         serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"message": "no"}, status=status))
         await sync(connector, jql_search, recent=[])
         assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
+        assert db.records["2"].access_rule == AccessRule.RESTRICTED
         notices = [n for n in notes.sent if "issue security levels" in n["title"]]
         assert bool(notices) is (status == 403)
 
         serve_scheme(jira, {SECRET: [ALICE]})
         await sync(connector, jql_search, recent=[])
         assert readers(db, "2") == {("USER", "alice@example.com")}
+
+    @pytest.mark.parametrize("failure", ["503", "429", "timeout"])
+    async def test_a_viewers_read_that_fails_for_now_keeps_an_unchanged_issue_as_stored(
+        self, jira, db, store, jql_search, failure,
+    ) -> None:
+        """A 5xx, a 429 after the retries, or no answer may pass on the next sync: a stored issue Jira did not change
+        keeps its stored rule and grants (a failed read keeps what is stored). An issue Jira changed may have a new
+        level, and a new one has nothing stored: both stay closed until a read passes."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        secured, edited = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(secured, edited)
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[secured, edited])
+        assert readers(db, "2") == readers(db, "3") == {("USER", "alice@example.com")}
+        stored_rule = db.records["2"].access_rule
+
+        def timeout(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        viewers = timeout if failure == "timeout" else json_response({"message": "busy"}, status=int(failure))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        edited, new = sec_issue("3", "ENG-3", level=SECRET, updated=ts(2)), sec_issue("4", "ENG-4", level=SECRET, updated=ts(2))
+        jql_search.put(edited, new)
+        await sync(connector, jql_search, recent=[edited, new])
+        assert db.records["2"].access_rule == stored_rule and readers(db, "2") == {("USER", "alice@example.com")}
+        for changed in ("3", "4"):
+            assert db.records[changed].access_rule == AccessRule.RESTRICTED and readers(db, changed) == set()
+        assert not [n for n in notes.sent if "issue security levels" in n["title"]]
+
+        serve_scheme(jira, {SECRET: [ALICE]})
+        await sync(connector, jql_search, recent=[])
+        assert all(readers(db, i) == {("USER", "alice@example.com")} for i in ("2", "3", "4"))
 
     async def test_an_account_refused_the_scheme_hides_secured_issues_and_names_the_permission(
         self, jira, db, store, jql_search,
