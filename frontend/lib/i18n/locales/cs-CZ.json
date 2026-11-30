@@ -270,6 +270,7 @@
       "budgetInsufficient": "Tato odpověď se zastavila, protože jejímu limitu výdajů zbývalo na další krok příliš málo. Požádejte správce o zvýšení limitu, nebo žádejte méně najednou.",
       "approvalExpired": "Tato úloha čekala na schválení, které nikdo včas neudělil, proto se akce neprovedla. Odešlete zprávu znovu a zkuste to ještě jednou."
     },
+    "errorDetail": "Poskytovatel uvedl: {{detail}}",
     "providerWait": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus za {{seconds}} s…",
     "providerWaitNow": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus…",
     "sandboxWait": "Čeká se na volný sandbox…",

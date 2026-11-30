@@ -244,6 +244,7 @@
       "budgetInsufficient": "此回复已停止，因为其支出上限剩余不足以完成下一步。请让管理员提高上限，或每次少问一些。",
       "approvalExpired": "此任务一直在等待一项无人及时给出的批准，因此未执行该操作。请重新发送你的消息再试一次。"
     },
+    "errorDetail": "提供商返回：{{detail}}",
     "providerWait": "正在等待 AI 模型（繁忙或请求过多），{{seconds}} 秒后重试…",
     "providerWaitNow": "正在等待 AI 模型（繁忙或请求过多），正在重试…",
     "sandboxWait": "正在等待空闲的沙箱…",

@@ -159,6 +159,7 @@
       "budgetInsufficient": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit für den nächsten Schritt nicht mehr ausreichte. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
       "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen."
     },
+    "errorDetail": "Der Anbieter meldete: {{detail}}",
     "providerWait": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch in {{seconds}} s…",
     "providerWaitNow": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch…",
     "sandboxWait": "Warten auf eine freie Sandbox…",

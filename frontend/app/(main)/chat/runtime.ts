@@ -51,7 +51,7 @@ import {
   parseAnswerMessage,
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts } from './utils/tool-display';
-import { answerErrorText } from './harness-errors';
+import { answerErrorText, withErrorDetail } from './harness-errors';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';
@@ -699,7 +699,11 @@ export function loadHistoricalMessages(
         content: [
           {
             type: 'text' as const,
-            text: failureWords ?? (msg.content || 'An error occurred. Please try again.'),
+            // With the provider's reason a saved error answer kept, as the live answer showed it.
+            text: withErrorDetail(
+              failureWords ?? (msg.content || 'An error occurred. Please try again.'),
+              msg.errorDetail,
+            ),
           },
         ],
         metadata: {

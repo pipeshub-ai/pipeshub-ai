@@ -84,6 +84,50 @@ class TestErrorPath:
         assert result["answer"] == (
             "The AI model rejected this request: invalid Qwen3.8 reasoning_effort"
         )
+        assert result["errorDetail"] == "invalid Qwen3.8 reasoning_effort"
+
+    async def test_a_rejected_key_answers_with_the_providers_reason_beside_its_code(self) -> None:
+        """The web app words `auth_error` itself; `errorDetail` is what it shows after those words, so the person
+        sees what the provider said was wrong (here, the key), with the key itself masked."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: OpenAI API error (complete): Error code: 401 - {'error': {'message': "
+                "'Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuvwxyz0123456789. You can find your "
+                "API key at https://platform.openai.com/account/api-keys.', 'type': 'invalid_request_error', "
+                "'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "auth_error"
+        assert result["answer"] == _USER_MESSAGES["auth_error"]
+        assert result["errorDetail"].startswith("Incorrect API key provided")
+        assert "abcdefghijklmnopqrstuvwxyz0123456789" not in result["errorDetail"]
+        assert "platform.openai.com" not in result["errorDetail"]
+        completion = next(e["data"] for e in sink.events if e["event"] == "complete")
+        assert completion["errorDetail"] == result["errorDetail"]
+
+    async def test_a_passing_failure_carries_no_detail(self) -> None:
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have "
+                "exceeded rate limit.'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "rate_limit"
+        assert "errorDetail" not in result
 
 
 def _failure_line(context: object) -> tuple:

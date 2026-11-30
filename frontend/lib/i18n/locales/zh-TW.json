@@ -244,6 +244,7 @@
       "budgetInsufficient": "此回覆已停止，因為其支出上限剩餘不足以完成下一步。請請管理員提高上限，或每次少問一些。",
       "approvalExpired": "此任務一直在等待一項無人及時給予的核准，因此未執行該操作。請重新傳送你的訊息再試一次。"
     },
+    "errorDetail": "供應商回覆：{{detail}}",
     "providerWait": "正在等待 AI 模型（忙碌或請求過多），{{seconds}} 秒後重試…",
     "providerWaitNow": "正在等待 AI 模型（忙碌或請求過多），正在重試…",
     "sandboxWait": "正在等待可用的沙箱…",

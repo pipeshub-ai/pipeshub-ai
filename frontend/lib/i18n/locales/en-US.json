@@ -244,6 +244,7 @@
       "budgetInsufficient": "This reply stopped because its spending limit had too little left for the next step. Ask your admin to raise the limit, or ask for less at a time.",
       "approvalExpired": "This task waited for an approval that nobody gave in time, so the action was not taken. Send your message again to try once more."
     },
+    "errorDetail": "The provider said: {{detail}}",
     "providerWait": "Waiting for the AI model (busy or too many requests), retrying in {{seconds}} s…",
     "providerWaitNow": "Waiting for the AI model (busy or too many requests), retrying…",
     "sandboxWait": "Waiting for a free sandbox…",

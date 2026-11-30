@@ -7,7 +7,7 @@ import { ANSWER_ERROR_CODES } from '@/lib/contracts/harness/generated/ext/pipesh
 import type { SSEEvent } from '@/lib/api';
 import { createAGUIEventHandler } from '../agui-event-handler';
 import type { StreamMessageCallbacks } from '../api';
-import { answerErrorText, providerWaitText, runErrorText, toolFailureText } from '../harness-errors';
+import { answerErrorText, providerWaitText, runErrorText, toolFailureText, withErrorDetail } from '../harness-errors';
 import type { MessagePart } from '../types';
 
 /** EU-7, EU-8, EU-11 (ERR-UX): failures and the provider's wait in the reader's words, in every locale. */
@@ -72,6 +72,22 @@ describe('ERR-UX: failures in the reader\'s words', () => {
     });
   });
 
+  it("the provider's reason is worded in every locale and shown as plain text", async () => {
+    await inEveryLocale((locale) => {
+      const text = withErrorDetail('Words.', 'Incorrect API key provided');
+      const [first, line] = text.split('\n\n');
+      expect(first, locale).toBe('Words.');
+      expect(line, locale).toContain('Incorrect API key provided');
+      expect(line, locale).not.toContain('chatStream.');
+    });
+    await i18n.changeLanguage('en-US');
+    // Markdown's own characters render as the provider wrote them.
+    expect(withErrorDetail('Words.', 'The model `gpt_9` does not exist <b>')).toBe(
+      'Words.\n\nThe provider said: The model \\`gpt\\_9\\` does not exist \\<b\\>',
+    );
+    for (const none of [undefined, null, '', '   ', 42]) expect(withErrorDetail('Words.', none)).toBe('Words.');
+  });
+
   it('EU-8: an unknown code is not worded', () => {
     expect(answerErrorText('provider says: invalid_request_error')).toBeNull();
     expect(answerErrorText(undefined)).toBeNull();
@@ -116,6 +132,48 @@ describe('ERR-UX: the live stream', () => {
     expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: '', accumulated: i18n.t('chatStream.answerError.timeout'), citations: [] });
     expect(spies.onAnswerFinal).toHaveBeenCalled();
     await i18n.changeLanguage('en-US');
+  });
+
+  it("a final error answer shows the provider's reason after the reader's words for its code", async () => {
+    await i18n.changeLanguage('de-DE');
+    const { spies, callbacks: cb } = callbacks();
+    const handle = createAGUIEventHandler(cb);
+    handle(frame('STATE_SNAPSHOT', {
+      snapshot: {
+        final: true,
+        answer: "The AI model's provider rejected its API key.",
+        answerMatchType: 'Error',
+        errorCode: 'auth_error',
+        errorDetail: 'Incorrect API key provided',
+      },
+    }));
+    expect(spies.onChunk).toHaveBeenLastCalledWith({
+      chunk: '',
+      accumulated: `${i18n.t('chatStream.answerError.authError')}\n\n${i18n.t('chatStream.errorDetail', { detail: 'Incorrect API key provided' })}`,
+      citations: [],
+    });
+    await i18n.changeLanguage('en-US');
+  });
+
+  it("an error answer whose code the web app does not word keeps the server's words, with the reason after them", () => {
+    const { spies, callbacks: cb } = callbacks();
+    const handle = createAGUIEventHandler(cb);
+    const answer = 'Your usage limit for AI models has been reached.';
+    handle(frame('STATE_DELTA', { delta: [{ op: 'replace', path: '/normalizedAnswer', value: answer }] }));
+    handle(frame('STATE_SNAPSHOT', {
+      snapshot: {
+        final: true,
+        answer,
+        answerMatchType: 'Error',
+        errorCode: 'budget_exceeded',
+        errorDetail: 'Budget has been exceeded! Current cost: 12.5, Max budget: 10.0',
+      },
+    }));
+    expect(spies.onChunk).toHaveBeenLastCalledWith({
+      chunk: '',
+      accumulated: `${answer}\n\nThe provider said: Budget has been exceeded! Current cost: 12.5, Max budget: 10.0`,
+      citations: [],
+    });
   });
 
   it('EU-11: waiting_provider shows the wait from the injected clock', async () => {

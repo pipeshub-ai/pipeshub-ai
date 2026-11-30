@@ -34,7 +34,11 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.services.model_identity.errors import classify_for_user
+from app.services.model_identity.errors import (
+    BUDGET_EXCEEDED_CODE,
+    MODEL_ACCESS_DENIED_CODE,
+    classify_for_user,
+)
 from app.utils.log_redaction import URL_PATTERN, redact_secrets_in_text
 
 if TYPE_CHECKING:
@@ -200,7 +204,8 @@ def register_error_classifier(fn: Callable[[str], tuple[str, str] | None]) -> No
 
 
 _ERROR_PAYLOAD_RE = re.compile(
-    r"Error code:\s*\d+\s*-\s*(\{.*\})\s*$",
+    # OpenAI / Anthropic SDKs: `Error code: 401 - {...}`. Google's genai SDK: `400 INVALID_ARGUMENT. {...}`.
+    r"(?:Error code:\s*\d+\s*-|\b\d{3}\s+(?-i:[A-Z][A-Z_]+)\.)\s*(\{.*\})\s*$",
     re.DOTALL | re.IGNORECASE,
 )
 _MAX_PROVIDER_MESSAGE_LEN = 240
@@ -315,6 +320,38 @@ def classify_error(error_msg: str) -> tuple[str, str]:
         return error_code, _MODEL_CALL_FAILED_MESSAGE
 
     return error_code, _USER_MESSAGES[error_code]
+
+
+# Failures someone has to fix in the model's settings or its provider account: a rejected key, an account out of
+# credit, a model the endpoint doesn't have, a request the model refuses, a usage limit or model access the
+# gateway enforces, or a refusal nothing here recognises. The provider's own words say exactly which, so the
+# answer carries them beside its code. A passing failure (rate limit, provider outage, timeout) carries none:
+# waiting fixes it, and its text changes from call to call.
+_DETAIL_CODES = frozenset({
+    "auth_error",
+    "quota_exceeded",
+    "model_not_found",
+    "invalid_request",
+    "request_too_large",
+    "unknown",
+    BUDGET_EXCEEDED_CODE,
+    MODEL_ACCESS_DENIED_CODE,
+})
+
+
+def error_detail(error_msg: str | None) -> str | None:
+    """The provider's own reason for a failure an admin has to fix, for the answer's `errorDetail`.
+
+    The web app words an error answer from its code, in the reader's language; this is what it shows beside
+    those words, so the person sees why (`Incorrect API key provided`, `Budget has been exceeded`). Read only
+    from the provider's error body (its `error.message`), with links, keys and account ids removed and the
+    length capped. ``None`` for a passing failure, or when the body has no message.
+    """
+    if not error_msg:
+        return None
+    if classify_error(error_msg)[0] not in _DETAIL_CODES:
+        return None
+    return _extract_provider_message(error_msg)
 
 
 def _status_phrase(status_code: int) -> str | None:
@@ -456,6 +493,7 @@ __all__ = [
     "classify_error",
     "classify_exception",
     "classify_model_exception",
+    "error_detail",
     "model_call_failure_message",
     "register_error_classifier",
     "run_error_text",

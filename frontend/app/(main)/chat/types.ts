@@ -1746,6 +1746,8 @@ export interface ConversationMessage {
   runId?: string;
   /** An error answer's code (`messageType: 'error'`): shown in the reader's words (QA17-O2). */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, shown after the code's words (a rejected key, a used-up budget). */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the labels of the servers the words name (WP-84). */
   errorServers?: string[];
   /** An answer a limit cut short (BUDGETEND): the spending limit, the turn limit or the working time. */

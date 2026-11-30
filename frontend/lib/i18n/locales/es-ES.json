@@ -161,6 +161,7 @@
       "budgetInsufficient": "Esta respuesta se detuvo porque a su límite de gasto le quedaba muy poco para el siguiente paso. Pide a tu administrador que aumente el límite, o pide menos cada vez.",
       "approvalExpired": "Esta tarea esperó una aprobación que nadie dio a tiempo, así que la acción no se realizó. Vuelve a enviar tu mensaje para intentarlo otra vez."
     },
+    "errorDetail": "El proveedor indicó: {{detail}}",
     "providerWait": "Esperando al modelo de IA (saturado o demasiadas solicitudes), se reintentará en {{seconds}} s…",
     "providerWaitNow": "Esperando al modelo de IA (saturado o demasiadas solicitudes), reintentando…",
     "sandboxWait": "Esperando un sandbox libre…",

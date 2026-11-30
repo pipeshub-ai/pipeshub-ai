@@ -309,6 +309,83 @@ def test_classify_exception_classifies_other_exceptions_by_text() -> None:
     assert classify_exception(RuntimeError("Error code: 429 - rate limit"))[0] == "rate_limit"
 
 
+class TestErrorDetail:
+    """`error_detail`: the provider's own reason for a failure someone has to fix, which the web app shows beside its
+    words for the answer's code; nothing for a failure that waiting fixes."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (
+                "LLM call failed: Anthropic API error (complete): Error code: 401 - {'type': 'error', 'error': "
+                "{'type': 'authentication_error', 'message': 'invalid x-api-key'}}",
+                "invalid x-api-key",
+            ),
+            (
+                "LLM call failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please "
+                "check your plan and billing details.', 'type': 'insufficient_quota'}}",
+                "You exceeded your current quota, please check your plan and billing details.",
+            ),
+            (
+                "Error code: 404 - {'error': {'message': 'The model `gpt-9` does not exist', 'code': 'model_not_found'}}",
+                "The model `gpt-9` does not exist",
+            ),
+            (
+                # A gateway's per-user budget: its own code, and the reason says which limit.
+                "LLM call failed: Error code: 400 - {'error': {'message': 'Budget has been exceeded! Current cost: "
+                "12.5, Max budget: 10.0', 'type': 'budget_exceeded', 'code': '400'}}",
+                "Budget has been exceeded! Current cost: 12.5, Max budget: 10.0",
+            ),
+            (
+                # Google's genai SDK words its errors `<status> <STATUS>. {...}`, and a bad key is a 400 there.
+                "LLM call failed: Gemini transport error (complete): 400 INVALID_ARGUMENT. {'error': {'code': 400, "
+                "'message': 'API key not valid. Please pass a valid API key.', 'status': 'INVALID_ARGUMENT'}}",
+                "API key not valid. Please pass a valid API key.",
+            ),
+        ],
+    )
+    def test_a_failure_to_fix_gives_the_providers_reason(self, raw: str, expected: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have exceeded rate limit.'}}",
+            "Error code: 503 - {'error': {'message': 'The engine is currently overloaded on host 10.0.0.4'}}",
+            "Request timed out after 30s",
+            "401 Unauthorized: invalid api key",  # no provider body to read a reason from
+            "tool exploded",
+            "",
+            None,
+        ],
+    )
+    def test_a_passing_failure_or_one_without_a_body_gives_none(self, raw: str | None) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) is None
+
+    def test_keys_links_and_account_ids_are_removed(self) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail(
+            "Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 for organization org-AbC123xyz. You can find your API key "
+            "at https://platform.openai.com/account/api-keys.', 'code': 'invalid_api_key'}}"
+        )
+        assert detail is not None and detail.startswith("Incorrect API key provided")
+        assert "abcdefghijklmnopqrstuvwxyz0123456789" not in detail
+        assert "org-AbC123xyz" not in detail
+        assert "https://" not in detail
+
+    def test_a_long_reason_is_capped(self) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail("Error code: 401 - {'error': {'message': '" + "bad key " * 100 + "'}}")
+        assert detail is not None and len(detail) <= 240 and detail.endswith("…")
+
+
 class TestRunErrorText:
     """What the user's answer is classified from: the raw text an `AgentResult` keeps, else `error` (a duck-typed
     result, like the stubs the chat-stream e2e tests and older callers pass, keeps none)."""
