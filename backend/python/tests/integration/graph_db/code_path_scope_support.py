@@ -118,6 +118,9 @@ async def backfill(g: IGraphDBProvider, logger: Any, *, fresh: bool = True) -> i
         if orgs:
             with for_org(min(orgs), job="code-path-scope-test"):
                 await g.remove_sync_point(migration.settled_key(), CollectionNames.SYNC_POINTS.value)
+        for org in orgs:          # an org another test left skipped would keep this store out of a store-wide walk
+            with for_org(org, job="code-path-scope-test"):
+                await g.remove_sync_point(migration.skipped_key(org), CollectionNames.SYNC_POINTS.value)
     return await run_code_path_scope_backfill(g, logger)
 
 
@@ -425,3 +428,29 @@ async def marked_org_is_skipped(g: IGraphDBProvider, logger: Any, monkeypatch: A
     for org in (marked, unmarked):
         with for_org(org, job="code-path-scope-test"):
             assert await migration.scope_ready(g, org)
+
+
+async def stamp_leaves_another_orgs_group_alone(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+    """A group of another org that shares the connector id and the external group id of a parent (ids are not unique across orgs) is not stamped
+    when a code record of this org is written."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    org, other, connector = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24], f"conn-{_uuid.uuid4().hex[:6]}"
+    with for_org(org, job="code-path-scope-test"):
+        world = await write_world(g, org, connector, 2)
+        top, code_group = world["groups"][1]
+        parent_external = (await g.get_document(top, "recordGroups"))["externalGroupId"]
+    await backfill(g, logger)
+    await strip(org)
+    foreign = f"foreign-{_uuid.uuid4().hex[:8]}"
+    with for_org(other, job="code-path-scope-test"):
+        await g.batch_upsert_nodes([{"_key": other, "accountType": "enterprise", "isActive": True, "name": "other"}], CollectionNames.ORGS.value)
+        await g.batch_upsert_nodes([{"id": foreign, "orgId": other, "groupName": "Someone Else/Repo", "externalGroupId": parent_external, "connectorId": connector,
+                                     "groupType": "REPOSITORY", "connectorName": "GITHUB", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "recordGroups")
+    with for_org(org, job="code-path-scope-test"):
+        doc = await g.get_document(world["records"][1], "records")
+        await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
+    with for_org(other, job="code-path-scope-test"):
+        after = await g.get_document(foreign, "recordGroups")
+    assert after is None or not after.get("repoKey"), after

@@ -296,3 +296,22 @@ async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_
 
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(pg_provider, monkeypatch) -> None:
     await world_of.marked_org_is_skipped(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_stamp_leaves_another_orgs_group_alone(pg_provider) -> None:
+    await world_of.stamp_leaves_another_orgs_group_alone(pg_provider, LOG, _strip)
+
+
+async def test_the_code_scope_sweep_walks_internal_organisations_only(pg_provider) -> None:
+    """An external organisation (an account or entity of an org) holds no code files: the store-wide backfill does not enumerate it. On PostgreSQL its node
+    lives in its parent's partition, so the sweep lists the parent once (a set of org ids) and never a partition of its own."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.core.org_context import system
+    org, external = new_org(), new_org()
+    with ctx(org):
+        await pg_provider.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "internal"}], CollectionNames.ORGS.value)
+        await pg_provider.batch_upsert_nodes([{"_key": external, "accountType": "enterprise", "isActive": True, "name": "Acme Ltd", "isExternal": True,
+                                               "parentOrgId": org}], CollectionNames.ORGS.value)
+    with system("code-path-scope-test"):
+        swept = await pg_provider._code_scope_orgs(None)
+    assert org in swept and external not in swept, (org in swept, external in swept)

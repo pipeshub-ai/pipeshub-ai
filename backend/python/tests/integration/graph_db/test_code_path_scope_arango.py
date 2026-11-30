@@ -290,3 +290,7 @@ async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(ara
 
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(arango, monkeypatch) -> None:
     await world_of.marked_org_is_skipped(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_the_stamp_leaves_another_orgs_group_alone(arango) -> None:
+    await world_of.stamp_leaves_another_orgs_group_alone(arango, LOG, lambda org: _strip_scope(arango, org))

@@ -5762,7 +5762,8 @@ class IGraphDBProvider(ABC):
 
         With a ``cursor``, a batch examines the next ``limit`` code files lacking ``connectorId`` past it in key order, moves the cursor, and sets
         ``exhausted`` when the code files are all walked (the record groups are then filled, ``limit`` at a time, as without one). A batch may
-        update 0 rows while the walk goes on: stop on ``exhausted``, not on a count.
+        update 0 rows while the walk goes on: stop on ``exhausted``, not on a count. ``exhausted`` ends only the code-file walk; the record groups are
+        filled ``limit`` at a time, so keep calling, and stop only when ``code_path_scope_pending`` is false.
         """
         pass
 

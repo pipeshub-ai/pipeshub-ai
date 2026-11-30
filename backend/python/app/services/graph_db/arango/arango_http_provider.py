@@ -11819,9 +11819,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FILTER r != null AND r.recordType == "CODE_FILE" AND r.recordGroupId != null
             LET g = DOCUMENT(@@groups, r.recordGroupId)
             FILTER g != null AND g.groupName != null
-            COLLECT gk = g._key, name = g.groupName, key = g.repoKey, conn = g.connectorId, parent = g.parentExternalGroupId
-            LET parents = (conn != null AND parent != null ? (
-                FOR p IN @@groups FILTER p.connectorId == conn AND p.externalGroupId == parent AND p.groupName != null
+            COLLECT gk = g._key, name = g.groupName, key = g.repoKey, org = g.orgId, conn = g.connectorId, parent = g.parentExternalGroupId
+            LET parents = (conn != null AND parent != null AND org != null ? (
+                FOR p IN @@groups FILTER p.orgId == org AND p.connectorId == conn AND p.externalGroupId == parent AND p.groupName != null
                     RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }) : [])
             RETURN { key: gk, name: name, repoKey: key, parents: parents }
         """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []

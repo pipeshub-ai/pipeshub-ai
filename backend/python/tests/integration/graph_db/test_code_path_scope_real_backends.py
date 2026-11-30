@@ -257,3 +257,8 @@ async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(sto
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(store, monkeypatch) -> None:
     g, strip = store
     await world_of.marked_org_is_skipped(g, LOG, monkeypatch, lambda org: strip(g, org))
+
+
+async def test_the_stamp_leaves_another_orgs_group_alone(store) -> None:
+    g, strip = store
+    await world_of.stamp_leaves_another_orgs_group_alone(g, LOG, lambda org: strip(g, org))

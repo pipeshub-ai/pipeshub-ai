@@ -32,6 +32,8 @@ class FakeStore:
         self.total = sum(self.pending.values())
         self.examined = 0
         self.calls_with_cursor = 0
+        self.global_calls = 0          # calls with no org: a walk of the whole store
+        self.walk_calls = 0
 
     async def get_all_orgs(self, *, active: bool = True, is_external: bool = False, raise_on_error: bool = False) -> list[dict]:
         if is_external:
@@ -49,6 +51,7 @@ class FakeStore:
 
     async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         self.file_reads += 1
+        self.global_calls += org_id is None
         self.calls_with_cursor += cursor is not None
         if cursor is not None and not cursor.exhausted:
             # A keyed page: it examines only rows past the cursor (``walked``), once each.
@@ -72,6 +75,7 @@ class FakeStore:
 
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         self.file_reads += 1
+        self.global_calls += org_id is None
         return any(self.pending.get(o, 0) for o in self._orgs(org_id))
 
 
@@ -189,11 +193,13 @@ async def test_a_skipped_org_is_marked_when_a_later_pass_settles(monkeypatch: py
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         await migration.run_code_path_scope_backfill(store, LOG)
     assert store.file_reads == 0 and any("1 org(s) skipped" in r.getMessage() for r in caplog.records)
-    # A new org makes a start walk; the rows are repaired, the pass settles and marks the skipped org with the rest.
+    # A new org arrives and the rows are repaired: the store is not walked again, the new org and the skipped org are each filled and marked.
     stuck["on"] = False
     store.real.append("org9")
+    store.global_calls = 0
     await migration.run_code_path_scope_backfill(store, LOG)
-    assert migration.settled_key() in store.points and migration.marker_key("org1") in store.points and migration.marker_key("org9") in store.points
+    assert migration.marker_key("org1") in store.points and migration.marker_key("org9") in store.points
+    assert store.global_calls == 0, store.global_calls
 
 
 def test_every_provider_method_that_writes_a_record_is_a_driven_stamp_path_or_says_why_not() -> None:
@@ -237,3 +243,52 @@ def test_no_caller_writes_a_records_group_through_a_generic_writer() -> None:
                 if "recordGroupId" in literals or creates_records:
                     offenders.append(f"{path.name}:{node.lineno}")
     assert not offenders, offenders
+
+
+async def test_a_new_org_next_to_a_skipped_org_costs_no_store_wide_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """While an org is skipped the store cannot settle; a new org must not meet three full walks at every start."""
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    store = FakeStore(3, external=0)
+    real = store.code_path_scope_pending
+
+    async def pending(*, org_id: str | None = None) -> bool:
+        return True if org_id in (None, "org1") else await real(org_id=org_id)
+    monkeypatch.setattr(store, "code_path_scope_pending", pending)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.skipped_key("org1") in store.points
+    for i in range(3):
+        store.real.append(f"new{i}")
+        store.global_calls = 0
+        await migration.run_code_path_scope_backfill(store, LOG)
+        assert migration.marker_key(f"new{i}") in store.points
+        assert store.global_calls == 0, (i, store.global_calls)
+
+
+async def test_a_stall_is_found_when_every_walk_starts_with_a_page_that_updates_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rows that stay pending in a store of several pages: a page that updates nothing must not reset the stall count, or the walk repeats forever."""
+    monkeypatch.setattr(migration, "_BATCH", 10)
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 3)
+    store = FakeStore(2, external=0, pending={"org0": 35})
+
+    async def stuck_pages(limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
+        store.walk_calls += 1
+        assert store.walk_calls < 200, "the walk never ends"
+        if cursor is not None and not cursor.exhausted:
+            cursor.walked = getattr(cursor, "walked", 0) + limit
+            if cursor.walked >= 35:
+                cursor.exhausted = True
+        return 0
+    monkeypatch.setattr(store, "backfill_code_path_scope", stuck_pages)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.skipped_key("org0") in store.points
+
+
+async def test_a_skipped_org_is_marked_again_when_the_store_had_settled_but_its_marker_write_failed() -> None:
+    store = FakeStore(3, external=0)
+    await migration.run_code_path_scope_backfill(store, LOG)          # settles, marks all
+    del store.points[migration.marker_key("org2")]                    # its readiness write had failed
+    store.points[migration.skipped_key("org2")] = {"done": False}
+    store.file_reads = 0
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.marker_key("org2") in store.points
+    assert store.file_reads == 0
