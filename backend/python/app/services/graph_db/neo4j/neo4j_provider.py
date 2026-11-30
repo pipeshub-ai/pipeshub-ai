@@ -166,9 +166,11 @@ from app.services.graph_db.common.full_sync_unlink import (
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
+    cypher_app_in_org,
     cypher_app_org,
     cypher_group_or_role_of_org,
     cypher_principal_of_org,
+    cypher_team_of_org,
     request_org,
 )
 from app.services.graph_db.common.record_visibility import (
@@ -20095,6 +20097,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self,
         user_id: str,
         transaction: str | None = None,
+        org_id: str | None = None,
     ) -> list[str]:
         """Return the ``id`` list of team-scoped apps this user may access.
 
@@ -20114,6 +20117,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Args:
             user_id: MongoDB userId value (``user.userId`` in Neo4j).
             transaction: Optional Neo4j transaction ID.
+            org_id: The request's organisation. The team and the user must be of it, and so must the app: stamped with it, or (an app
+                the orgId backfill has not reached) unstamped and linked to it, and to no other, by ``ORG_APP_RELATION``. None or
+                empty gives no apps.
 
         Returns:
             List of app ``id`` strings the user can access (empty list when
@@ -20123,12 +20129,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # Match by userId (MongoDB ID) — not by id (the graph-internal key).
         # Intermediate WITH after the first OPTIONAL MATCH avoids an M×N
         # Cartesian product when both paths return multiple rows.
-        query = """
-        MATCH (u:User {userId: $user_id})
-        OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {scope: $team_scope})
+        if not org_id:
+            return []
+        query = f"""
+        MATCH (u:User {{userId: $user_id}})
+        OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {{scope: $team_scope}})
+        WHERE u.orgId = $org_id AND {cypher_app_in_org('a1', '$org_id')}
         WITH u, collect(DISTINCT a1.id) AS direct_ids
-        OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {scope: $team_scope})
-        WHERE t.orgId = a2.orgId AND u.orgId = a2.orgId
+        OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {{scope: $team_scope}})
+        WHERE {cypher_team_of_org('t', '$org_id')} AND u.orgId = $org_id AND {cypher_app_in_org('a2', '$org_id')}
         WITH direct_ids, collect(DISTINCT a2.id) AS team_ids
         WITH direct_ids + team_ids AS all_ids
         UNWIND all_ids AS app_id
@@ -20137,7 +20146,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         results = await self.client.execute_query(
             query,
-            parameters={"user_id": user_id, "team_scope": "team"},
+            parameters={"user_id": user_id, "team_scope": "team", "org_id": org_id},
             txn_id=transaction,
         )
         return [r["app_id"] for r in results] if results else []
@@ -20208,7 +20217,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 params["team_scope"] = "team"
                 if not is_admin:
                     accessible_team_ids = await self._get_user_accessible_team_app_ids(
-                        user_id, transaction
+                        user_id, transaction, org_id=org_id
                     )
                     if not accessible_team_ids:
                         self.logger.info(

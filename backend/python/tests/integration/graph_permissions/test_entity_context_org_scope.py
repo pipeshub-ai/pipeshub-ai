@@ -82,9 +82,9 @@ async def test_a_grant_through_a_foreign_principal_does_not_keep_an_external_col
 
 async def test_the_team_scoped_app_ids_are_the_same_org_ones(be) -> None:
     if isinstance(be, _Neo4j):
-        got = await be.provider._get_user_accessible_team_app_ids(UA_M)
+        got = await be.provider._get_user_accessible_team_app_ids(UA_M, org_id=ORG)
     else:
-        got = await be.provider._get_user_accessible_team_app_keys(UA_M)
+        got = await be.provider._get_user_accessible_team_app_keys(UA_M, org_id=ORG)
     assert sorted(got) == [A_OK]
 
 

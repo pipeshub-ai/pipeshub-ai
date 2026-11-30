@@ -210,9 +210,11 @@ from app.services.graph_db.common.full_sync_unlink import (
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
+    aql_app_in_org,
     aql_app_org,
     aql_group_or_role_of_org,
     aql_principal_of_org,
+    aql_team_of_org,
     request_org,
 )
 from app.services.graph_db.common.record_visibility import (
@@ -3025,6 +3027,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self,
         user_id: str,
         transaction: str | None = None,
+        org_id: str | None = None,
     ) -> list[str]:
         """Return the ``_key`` list of team-scoped apps this user may access.
 
@@ -3048,12 +3051,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                      the ArangoDB ``_key``.  The query resolves the ``_key``
                      internally.
             transaction: Optional ArangoDB transaction ID.
+            org_id: The request's organisation. The team and the user must be of it, and so must the app: stamped with it, or (an app
+                the orgId backfill has not reached) unstamped and linked to it, and to no other, by ``orgAppRelation``. None or
+                empty gives no apps.
 
         Returns:
             List of app ``_key`` strings the user can access (empty list when
             the user has no accessible team connectors).  Any DB error is
             propagated to the caller so it is never silently swallowed.
         """
+        if not org_id:
+            return []
         query = f"""
         LET user_doc = FIRST(
             FOR u IN {CollectionNames.USERS.value}
@@ -3066,6 +3074,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET direct_keys = (
             FOR app IN OUTBOUND user_from {CollectionNames.USER_APP_RELATION.value}
                 FILTER app.scope == @team_scope
+                FILTER user_doc.orgId == @org_id AND {aql_app_in_org("app", "@org_id")}
                 RETURN app._key
         )
         LET team_keys = (
@@ -3077,7 +3086,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 LET org_team_doc = DOCUMENT(perm._to)
                 FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
                     FILTER app.scope == @team_scope
-                    FILTER app.orgId != null AND org_team_doc.orgId == app.orgId AND user_doc.orgId == app.orgId
+                    FILTER {aql_team_of_org("org_team_doc", "@org_id")} AND user_doc.orgId == @org_id AND {aql_app_in_org("app", "@org_id")}
                     RETURN app._key
         )
         FOR key IN UNION_DISTINCT(direct_keys, team_keys)
@@ -3085,7 +3094,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         results = await self.execute_query(
             query,
-            bind_vars={"user_id": user_id, "team_scope": "team"},
+            bind_vars={"user_id": user_id, "team_scope": "team", "org_id": org_id},
             transaction=transaction,
         )
         return results or []
@@ -3176,7 +3185,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind_vars["team_scope"] = "team"
                 if not is_admin:
                     accessible_team_keys = await self._get_user_accessible_team_app_keys(
-                        user_id, transaction
+                        user_id, transaction, org_id=org_id
                     )
                     if not accessible_team_keys:
                         self.logger.info(
