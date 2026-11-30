@@ -739,20 +739,21 @@ export class UserController {
     user: UserDto,
     disabled: boolean,
   ): Promise<void> {
+    const payload: UserUpdatedEvent = {
+      orgId: user.orgId,
+      userId: user._id,
+      fullName: user.fullName,
+      ...(user.firstName ? { firstName: user.firstName } : {}),
+      ...(user.lastName ? { lastName: user.lastName } : {}),
+      ...(user.designation ? { designation: user.designation } : {}),
+      email: user.email,
+      isDisabled: disabled,
+    };
     await this.eventService.start();
     await this.eventService.publishEvent({
       eventType: EventType.UpdateUserEvent,
       timestamp: Date.now(),
-      payload: {
-        orgId: String(user.orgId),
-        userId: String(user._id),
-        fullName: user.fullName,
-        ...(user.firstName && { firstName: user.firstName }),
-        ...(user.lastName && { lastName: user.lastName }),
-        ...(user.designation && { designation: user.designation }),
-        email: user.email,
-        isDisabled: disabled,
-      } as UserUpdatedEvent,
+      payload,
     });
     await this.eventService.stop();
   }
