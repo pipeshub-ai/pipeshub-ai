@@ -19,6 +19,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     _named_entities_enabled,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    ENTITY_INDEX_CACHE_KEY,
     load_entity_access_context,
     remember_entities,
 )
@@ -42,6 +43,7 @@ from app.modules.named_entities.domain.kinds import (
 )
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
+    SEARCHABLE_ENTITY_TYPES,
     SEARCH_SCOPE_MAX_ENTITIES,
     SEARCH_SCOPE_MAX_RECORDS,
     SEARCH_SCOPE_MAX_SCAN,
@@ -108,6 +110,13 @@ def _wanted_kinds(requested: list[str] | None) -> tuple[frozenset[str], list[str
     return frozenset(kinds), notes
 
 
+def _entity_type_for(state: ChatState, entity_id: str) -> str:
+    """Resolve an entity's searchable type from the turn's search_entities index."""
+    indexed = (state.get(ENTITY_INDEX_CACHE_KEY) or {}).get(entity_id) or {}
+    resolved = str(indexed.get("type") or "").strip().lower()
+    return resolved if resolved in SEARCHABLE_ENTITY_TYPES else NAMED_ENTITY_TYPE
+
+
 async def execute_find_co_mentioned_entities(
     state: ChatState,
     *,
@@ -134,11 +143,23 @@ async def execute_find_co_mentioned_entities(
     try:
         context = await load_entity_access_context(state)
         org_id = context.org_id
+        entity_types = {i: _entity_type_for(state, i) for i in ids}
         # An id from an earlier answer may have been merged since: list the node it moved to.
-        redirects = await graph.resolve_named_entity_redirects(org_id, ids) or {}
-        ids = list(dict.fromkeys(redirects.get(i) or i for i in ids))
+        named_ids = [i for i in ids if entity_types[i] == NAMED_ENTITY_TYPE]
+        redirects = (await graph.resolve_named_entity_redirects(org_id, named_ids) or {}) if named_ids else {}
+        resolved_ids: list[str] = []
+        resolved_types: dict[str, str] = {}
+        for i in ids:
+            target = redirects.get(i) or i if entity_types[i] == NAMED_ENTITY_TYPE else i
+            if target not in resolved_types:
+                resolved_ids.append(target)
+                resolved_types[target] = entity_types[i]
+        ids = resolved_ids
         try:
-            await asyncio.wait_for(_fill_readable(graph, context, ids, readable), deadline - time.monotonic())
+            await asyncio.wait_for(
+                _fill_readable(graph, context, ids, readable, resolved_types),
+                deadline - time.monotonic(),
+            )
         except TimeoutError:
             # Keep what was listed: a sample, said so, rather than nothing.
             readable.complete = False
@@ -237,10 +258,14 @@ async def _render(
 
 
 async def _fill_readable(
-    graph: IGraphDBProvider, context: EntityAccessContext, entity_ids: list[str], readable: _Readable,
+    graph: IGraphDBProvider,
+    context: EntityAccessContext,
+    entity_ids: list[str],
+    readable: _Readable,
+    entity_types: dict[str, str] | None = None,
 ) -> None:
-    """Readable records mentioning any of ``entity_ids``, one per document (copies of a
-    file count once), up to the search-scope cap shared across the ids. Fills
+    """Readable records mentioning or related to any of ``entity_ids``, one per document
+    (copies of a file count once), up to the search-scope cap shared across the ids. Fills
     ``readable`` as it goes, so a deadline keeps what was listed."""
     seen: set[str] = set()
     if len(entity_ids) > SEARCH_SCOPE_MAX_ENTITIES:
@@ -250,8 +275,9 @@ async def _fill_readable(
         if remaining <= 0:
             readable.complete = False
             return
+        entity_type = (entity_types or {}).get(entity_id, NAMED_ENTITY_TYPE)
         page = await list_accessible_entity_records(
-            graph, context, entity_id=entity_id, entity_type=NAMED_ENTITY_TYPE,
+            graph, context, entity_id=entity_id, entity_type=entity_type,
             limit=remaining, max_scan=SEARCH_SCOPE_MAX_SCAN,
         )
         if page.next_cursor is not None or page.capped:
