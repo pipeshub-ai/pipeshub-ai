@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
+import importlib
 import io
 import re
 import zipfile
@@ -23,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from app.models.blocks import BlocksContainer
 
@@ -37,6 +39,8 @@ _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+# What the read imports; ``_read`` loads them before it sets the memory limit.
+_READER_MODULES = ("lxml.etree", "pptx", "pptx.enum.shapes", "PIL.Image", "app.models.blocks", "app.utils.image_utils")
 
 
 @dataclass(frozen=True)
@@ -156,17 +160,27 @@ def _check_pictures(archive: zipfile.ZipFile, caps: PresentationCaps) -> None:
 
 
 @contextlib.contextmanager
-def _memory_limited(limit_bytes: int) -> Iterator[None]:
+def _memory_limited(limit_bytes: int) -> Iterator[Callable[[], bool]]:
     """Let this worker's data segment grow by at most *limit_bytes* while the deck is read (Linux). Past it an
-    allocation raises ``MemoryError`` in this job, rather than the kernel picking a process to kill."""
-    from app.modules.parsers.excel.workbook_model import _enforce_growth_limit
+    allocation raises ``MemoryError`` in this job, rather than the kernel picking a process to kill.
 
-    restore, _ = _enforce_growth_limit(limit_bytes)
-    try:
-        yield
-    finally:
-        if restore is not None:
-            restore()
+    Yields a check of whether the read came near the limit. libxml2 reports an allocation it was refused as a syntax
+    error, so python-pptx fails with ``XMLSyntaxError``: an error that close to the limit is the limit (as in the
+    workbook load).
+    """
+    from app.modules.parsers.excel.workbook_model import (
+        _NEAR_LIMIT,
+        _enforce_growth_limit,
+        _GrowthWatcher,
+    )
+
+    with _GrowthWatcher() as growth:
+        restore, cap = _enforce_growth_limit(limit_bytes)
+        try:
+            yield lambda: cap is not None and growth.peak_growth_kb() * 1024 >= limit_bytes * _NEAR_LIMIT
+        finally:
+            if restore is not None:
+                restore()
 
 
 # -- reading the slides ---------------------------------------------------------------------------------------------
@@ -428,15 +442,19 @@ def presentation_to_blocks(content: bytes, caps: PresentationCaps) -> BlocksCont
 
 
 def _read(content: bytes, caps: PresentationCaps) -> BlocksContainer:
-    with _memory_limited(caps.memory_limit_bytes):
+    # Imported before the limit: on a cold worker the imports would count against the deck, and an allocation
+    # refused during an import surfaces as OSError (ENOMEM), not MemoryError.
+    for module in _READER_MODULES:
+        importlib.import_module(module)
+    import pptx
+
+    with _memory_limited(caps.memory_limit_bytes) as near_limit:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             _check_xml_parts(archive)
             _check_pictures(archive, caps)
-        from pptx import Presentation
-
         builder = _Builder(caps)
         try:
-            slides = list(Presentation(io.BytesIO(content)).slides)
+            slides = list(pptx.Presentation(io.BytesIO(content)).slides)
             if len(slides) > caps.max_slides:
                 raise PresentationRefused("too_many_slides", len(slides))
             for number, slide in enumerate(slides, start=1):
@@ -444,5 +462,7 @@ def _read(content: bytes, caps: PresentationCaps) -> BlocksContainer:
         except (PresentationRefused, MemoryError):
             raise
         except Exception as exc:  # a part python-pptx cannot read: a missing relationship, bad XML, a bad zip member
+            if (isinstance(exc, OSError) and exc.errno == errno.ENOMEM) or near_limit():
+                raise MemoryError("the deck needed more than its memory limit") from exc
             raise PresentationRefused("malformed", cause=type(exc).__name__) from exc
         return builder.container()

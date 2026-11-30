@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import zipfile
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -18,6 +19,10 @@ from app.modules.parsers.pptx.chat_presentation import (
 )
 from app.services.chat_attachments.presentations import CAPS
 from tests.support import presentation_decks as decks
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 
 def _texts(container: object) -> list[str]:
@@ -293,6 +298,78 @@ def test_reading_a_deck_loads_neither_docling_nor_torch() -> None:
     out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True)
 
     assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+def test_a_cold_worker_imports_its_readers_before_the_memory_limit(tmp_path: Path) -> None:
+    """Under the limit, a cold import counts against the deck, and a refused allocation while importing is an
+    OSError (ENOMEM), not a MemoryError: the deck would fail as neither too large nor malformed."""
+    import subprocess
+    import sys
+
+    deck = tmp_path / "deck.pptx"
+    deck.write_bytes(decks.text_deck(2))
+    script = (
+        "import contextlib, sys\n"
+        "from app.modules.parsers.pptx import chat_presentation\n"
+        "from app.services.chat_attachments.presentations import CAPS\n"
+        "readers = ('pptx', 'pptx.enum.shapes', 'lxml.etree', 'PIL.Image', 'app.models.blocks', 'app.utils.image_utils')\n"
+        "cold = []\n"
+        "@contextlib.contextmanager\n"
+        "def recorded(limit_bytes):\n"
+        "    cold.extend(m for m in readers if m not in sys.modules)\n"
+        "    yield lambda: False\n"
+        "chat_presentation._memory_limited = recorded\n"
+        "chat_presentation.presentation_to_blocks(open(sys.argv[1], 'rb').read(), CAPS)\n"
+        "print(sorted(cold))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", script, str(deck)], capture_output=True, text=True, timeout=120, check=True)
+
+    assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+def test_an_allocation_the_kernel_refuses_mid_read_is_a_memory_error_not_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    import pptx
+
+    deck = decks.text_deck(2)
+
+    def refused(*_a: object, **_k: object) -> None:
+        raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+    monkeypatch.setattr(pptx, "Presentation", refused)
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
+
+
+def test_an_error_with_the_worker_near_its_memory_limit_is_a_memory_error_not_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """libxml2 reports a refused allocation as a syntax error; a deck that fails at its limit is too large."""
+    import contextlib
+
+    import pptx
+    from lxml import etree
+
+    from app.modules.parsers.pptx import chat_presentation
+
+    deck = decks.text_deck(2)
+
+    @contextlib.contextmanager
+    def at_the_limit(_limit_bytes: int) -> Iterator[Callable[[], bool]]:
+        yield lambda: True
+
+    def unreadable(*_a: object, **_k: object) -> None:
+        raise etree.XMLSyntaxError("Memory allocation failed", None, 0, 0)
+
+    monkeypatch.setattr(chat_presentation, "_memory_limited", at_the_limit)
+    monkeypatch.setattr(pptx, "Presentation", unreadable)
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
 
 
 def test_a_zip64_record_is_refused_before_zipfile_parses_the_directory_it_points_at() -> None:
