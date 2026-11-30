@@ -453,6 +453,7 @@ services:
     # it (SETUID, SETGID); redis-server holds none of them. The command goes through
     # that entrypoint: started straight from sh, redis-server ran as root.
     cap_add: [CHOWN, DAC_READ_SEARCH, SETUID, SETGID]
+    # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
     image: redis:7.4.12-bookworm
     ulimits:
       nofile:
