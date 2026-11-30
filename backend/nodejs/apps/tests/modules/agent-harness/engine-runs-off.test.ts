@@ -167,7 +167,7 @@ describe('engine runs off is told apart from a missing engine sandbox', () => {
     expect((refused as HarnessConflictError).code).to.equal('ENGINE_RUNS_OFF');
     expect((refused as Error).message).to.equal(ENGINE_RUNS_OFF_MESSAGE);
     expect(ENGINE_RUNS_OFF_MESSAGE).to.equal(
-      'Coding engines are turned off on this server. On Docker Compose run ./install.sh --enable-engines, or set HARNESS_ENGINE_RUNS=true in .env and restart the app',
+      'Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app',
     );
   });
 
