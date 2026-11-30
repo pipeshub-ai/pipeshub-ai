@@ -646,11 +646,7 @@ export {
 
 export { startAIStream };
 
-export {
-  checkServiceAccountAccess,
-  hydrateScopedRequestAsUser,
-  stableObjectIdHexForExternalEmail,
-} from '../utils/scoped-request';
+export { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 
 export { handleBackendError };
 

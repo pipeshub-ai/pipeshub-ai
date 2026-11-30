@@ -61,10 +61,6 @@ async def _stream(agent_id: str, extension: ChatExtension) -> tuple[str, MagicMo
     with ExitStack() as stack:
         for target, kwargs in route_patches.items():
             stack.enter_context(patch(f"app.api.routes.agent.{target}", **kwargs))
-        # Whatever the installed policy checks of the agent, this test's agent passes it.
-        from app.modules.agents.caller_policy import get_agent_caller_policy
-
-        stack.enter_context(patch.object(type(get_agent_caller_policy()), "admit_agent", new_callable=AsyncMock))
         for target in (
             "app.services.featureflag.platform_settings.is_actions_enabled",
             "app.services.featureflag.platform_settings.is_user_context_enabled",

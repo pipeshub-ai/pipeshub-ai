@@ -244,7 +244,7 @@ class AgentService:
             )
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
-            service_account=is_service_account and get_agent_caller_policy().service_agents_run_as_themselves(),
+            service_account=is_service_account and get_agent_caller_policy().service_agents_keep_their_own_access(),
         )
 
         # Create agent document
@@ -718,8 +718,10 @@ class AgentService:
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
             )
-        # A service agent that runs as itself takes only API actions with a shared credential.
-        api_actions_as_agent = final_service_account and get_agent_caller_policy().service_agents_run_as_themselves()
+        # A service agent that keeps its own access takes only API actions with a shared credential.
+        api_actions_as_agent = (
+            final_service_account and get_agent_caller_policy().service_agents_keep_their_own_access()
+        )
         if "apiToolsetTools" in body or (api_actions_as_agent and not agent.get("isServiceAccount")):
             # Becoming a service account re-checks what is already attached.
             body["apiToolsetTools"] = await _checked_api_toolset_tools(

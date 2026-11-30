@@ -730,10 +730,10 @@ def _mcp_attachments_unreadable() -> AgentError:
 
 def _or_runs_as_a_service_account() -> str:
     """How a refusal names the agents other people run: one shared with the organization, and a
-    service agent where service agents run as themselves (`AgentCallerPolicy`)."""
+    service agent where service agents keep their own access (`AgentCallerPolicy`)."""
     from app.modules.agents.caller_policy import get_agent_caller_policy
 
-    return " or runs as a service account" if get_agent_caller_policy().service_agents_run_as_themselves() else ""
+    return " or runs as a service account" if get_agent_caller_policy().service_agents_keep_their_own_access() else ""
 
 
 def _assert_no_personal_mcp_servers(
@@ -1557,10 +1557,10 @@ def _assert_no_personal_toolsets(
 async def _assert_service_account_knowledge(
     connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, user_id: str, *, bound: bool,
 ) -> None:
-    """A service-account agent is run by anyone in the organisation on one identity, so it may
-    only be given sources shared with the whole organisation: no personal connector, and a
-    collection only when it runs as a bound service account. A source that is not the
-    organisation's (or no longer exists) is refused too. The run applies the same rule."""
+    """A service-account agent may be used by anyone in the organisation, so it may only be
+    given sources shared with the whole organisation: no personal connector, and a collection
+    only when it is bound to a service account. A source that is not the organisation's (or no
+    longer exists) is refused too. The run applies the same rule."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return

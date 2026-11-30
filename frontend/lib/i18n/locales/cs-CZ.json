@@ -3501,7 +3501,8 @@
         "aiAccounts": "Účty AI",
         "schedules": "Plány",
         "memories": "Vzpomínky",
-        "aiSettings": "Nastavení AI"
+        "aiSettings": "Nastavení AI",
+        "agentActivity": "Aktivita agentů"
       }
     },
     "actions": {
@@ -6568,6 +6569,29 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
+    },
+    "agentActivity": {
+      "title": "Aktivita agentů",
+      "subtitle": "Volání v tomto pracovním prostoru provedená s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny, od nejnovějších. Úspěšná čtení jsou seskupena po minutách. Volání z přihlášeného panelu se nezaznamenávají a záznamy se uchovávají 30 dní.",
+      "filterKind": "Typ tokenu",
+      "filterStatus": "Stav",
+      "allKinds": "Všechny typy tokenů",
+      "allStatuses": "Všechny stavy",
+      "kindPat": "Osobní přístupový token",
+      "kindOauth": "Aplikace OAuth",
+      "kindDelegated": "Servisní token",
+      "columnUser": "Uživatel",
+      "columnToken": "Token",
+      "columnRequest": "Požadavek",
+      "columnStatus": "Stav",
+      "columnTime": "Čas",
+      "scopeDenied": "Chybí oprávnění",
+      "rolledUp": "Volání: {{calls}}",
+      "loadMore": "Načíst další",
+      "retry": "Zkusit znovu",
+      "loadError": "Aktivitu agentů se nepodařilo načíst.",
+      "emptyTitle": "Zatím žádná volání",
+      "emptyDescription": "Zde se zobrazí volání provedená s přístupovými tokeny."
     }
   },
   "filePreview": {
@@ -6599,7 +6623,7 @@
     "createdBy": "Vytvořil(a)",
     "agentNamePlaceholder": "např. Bot podpory",
     "serviceAgentBadge": "Servisní agent",
-    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem svého autora, takže všichni, kdo ho používají, vidí výsledky z toho, co může číst autor.",
+    "serviceAgentBadgeTooltip": "Tento servisní agent používá vlastní přihlašovací údaje sad nástrojů. Ve znalostech vyhledává s přístupem servisního účtu, se kterým je svázán, nebo s přístupem svého autora, pokud svázán není, takže všichni, kdo ho používají, vidí stejné výsledky.",
     "convertToServiceAgentTooltip": "Trvalé: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s přístupem autora. Nelze vrátit zpět.",
     "convertToServiceAgentTooltipNewAgent": "Vytvoří tohoto agenta jako servisního agenta: sady nástrojů na úrovni agenta, sdílení s celou organizací a vyhledávání ve znalostech s vaším přístupem.",
     "convertToServiceAgentTooltipNoOrg": "Trvalé: sady nástrojů na úrovni agenta a vyhledávání ve znalostech s přístupem autora. Pomocí tlačítka Sdílet určete, kdo k němu má přístup. Nelze vrátit zpět.",
@@ -6799,6 +6823,8 @@
     "notAuthenticatedReason": "neověřeno",
     "manageAgentCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tuto sadu nástrojů",
     "setAgentCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tuto sadu nástrojů",
+    "setAgentMcpCredentialsTooltip": "Nastavit přihlašovací údaje agenta pro tento MCP server",
+    "manageAgentMcpCredentialsTooltip": "Spravovat přihlašovací údaje agenta pro tento MCP server",
     "notConfiguredTooltip": "Nenakonfigurováno (pouze položka registru)",
     "configureToolsetTooltip": "Nastavit sadu nástrojů",
     "authenticateToolsetTooltip": "Ověřit tuto sadu nástrojů",
@@ -6815,10 +6841,10 @@
     "svcAcctAgentLabel": "Agent",
     "svcAcctUnnamed": "(bez názvu)",
     "svcAcctKnowledgeTitle": "Zdroje znalostí",
-    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci — nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
+    "svcAcctKnowledgeNote1": "Používají se pouze zdroje znalostí, které připojíte v tvůrci, nikoli celý váš pracovní prostor. Vyhledávání a odpovědi používají vaše oprávnění jako osoby, která tohoto agenta uložila.",
     "svcAcctKnowledgeNote2": "Uživatelé ve vaší organizaci mohou vidět odpovědi čerpané z obsahu, ke kterému máte v těchto zdrojích přístup vy, i když by k němu sami běžně přístup neměli.",
     "svcAcctToolsetsTitle": "Sady nástrojů používají přihlašovací údaje agenta",
-    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji — nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
+    "svcAcctToolsetsNote1": "Tento agent si uchovává vlastní přihlašovací údaje pro každou sadu nástrojů v toku. Když někdo s agentem chatuje, volání nástrojů se spouštějí jménem agenta s těmito uloženými přihlašovacími údaji, nikoli s osobním přihlášením k sadám nástrojů jednotlivých návštěvníků. Až zde skončíte, pomocí ikony klíče v levé paletě připojte nebo obnovte přihlašovací údaje pro každou sadu nástrojů.",
     "svcAcctToolsetsNote2Convert": "Před převodem odeberte z plátna všechny uzly sad nástrojů, které stále používají přihlášení jednotlivých uživatelů. Poté je přidejte zpět a pomocí ikony klíče uložte přihlašovací údaje pro tohoto agenta.",
     "svcAcctOrgTitle": "Přístup v celé organizaci",
     "svcAcctOrgDesc": "Kdokoli ve vaší organizaci může tohoto agenta najít, otevřít a spustit. Neexistuje žádná samostatná soukromá kopie.",
@@ -8329,7 +8355,7 @@
       },
       "notInstalledHow": "{{engine}} není na tomto serveru nainstalován, takže ho zatím nelze vybrat. Nejde o nastavení: kdo spravuje váš server PipesHub, ho nainstaluje příkazem {{command}} a pak ho tu půjde vybrat.",
       "notInstalledClaudeCode": "{{engine}} není na tomto serveru nainstalovaný, takže ho zatím nelze vybrat. Vyžaduje Claude Code {{version}} sestavený z vaší vlastní binárky claude – viz {{command}}.",
-      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. Nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
+      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. V Docker Compose spusťte ./install.sh --enable-engines. Jinak nastavte HARNESS_ENGINE_RUNS=true (.env) a restartujte.",
       "runsOffMember": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "isolation": {
         "required": "Kódovací enginy vyžadují na tomto serveru běhové prostředí sandboxu gVisor —",
@@ -8769,6 +8795,7 @@
   },
   "memoryChip": {
     "saved": "Uloženo do vašich vzpomínek",
+    "waiting": "Čeká na tvou kontrolu",
     "review": "Zkontrolovat"
   },
   "activityPanel": {

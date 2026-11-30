@@ -44,6 +44,7 @@ from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
 from app.services.graph_db.interface.graph_db_provider import ALLOWED_FILTER_KEYS
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -299,7 +300,7 @@ async def plan_listing(
     logger_instance = state.get("logger", logger)
     graph_provider = state.get("graph_provider")
     org_id = bound_org_id() or ""
-    user_id = state.get("user_id", "")
+    user_id = knowledge_user_id_of(state)
 
     if not graph_provider:
         return False, "Graph provider not available."

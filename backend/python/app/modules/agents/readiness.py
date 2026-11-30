@@ -294,7 +294,7 @@ async def compute_agent_readiness(
     mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     prefetched_mcp: Mapping[str, dict[str, Any]] | None = None,
     bound: frozenset[str] = frozenset(),
-    runs_as_agent: bool = False,
+    agent_credentials: bool = False,
     stubs: bool = True,
 ) -> AgentReadiness:
     """`toolsets` overrides the agent's own list (the chat route narrows it by the request's tool filter).
@@ -304,12 +304,12 @@ async def compute_agent_readiness(
     stops until it is set up.
 
     Credentials are read under the caller's own user id, never another person's; with
-    `runs_as_agent` (a service-account agent that runs as itself) under the agent key.
+    `agent_credentials` (a service-account agent that keeps its own access) under the agent key.
     """
     agent_toolsets = list(agent.get("toolsets", []) if toolsets is None else toolsets)
     service_agent = bool(agent.get("isServiceAccount", False))
     executing_user_id = user["userId"]
-    credential_owner = str(agent_id) if runs_as_agent and agent_id else executing_user_id
+    credential_owner = str(agent_id) if agent_credentials and agent_id else executing_user_id
     agent_owned = credential_owner != executing_user_id
     named_toolsets = [t for t in agent_toolsets if t.get("instanceId") or t.get("name")]
     named_servers = [m for m in (mcp_servers or []) if m.get("instanceId")]

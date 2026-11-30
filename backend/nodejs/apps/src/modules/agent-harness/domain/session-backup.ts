@@ -105,6 +105,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
     excluded:
       "a user's or agent's memories are principal data (P7.3); restoring a session never brings back a memory erased since",
   },
+  agentMemoryTombstones: {
+    excluded:
+      'what a person deleted from their memories (ADR-MEM-03 D4) is principal data, as their memories are',
+  },
   agentErasures: {
     excluded:
       'agent erasures still to retry (H4), ids only; a restored session needs none of them',

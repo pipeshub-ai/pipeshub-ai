@@ -54,6 +54,7 @@ from app.utils.chat_helpers import (
     keep_row_summaries_inside_connection,
     resolve_frontend_url,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
@@ -472,7 +473,7 @@ class KnowledgeGraph:
         state = self.state
         graph_provider = state.get("graph_provider")
         org_id = state.get("org_id", "")
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
 
         if not graph_provider:
             return False, "Graph provider not available."
@@ -643,10 +644,10 @@ class KnowledgeGraph:
             limit_sources = connection_sources_of(state.get("filters"))
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
-                state.get("user_id", ""), org_id, limit_sources,
+                knowledge_user_id_of(state), org_id, limit_sources,
             )
             await keep_row_summaries_inside_connection(
-                [*view.rows, *view.related], graph_provider, state.get("user_id", ""), org_id, limit_sources,
+                [*view.rows, *view.related], graph_provider, knowledge_user_id_of(state), org_id, limit_sources,
             )
         except ListingFailedError as exc:
             logger.warning("navigate listing failed for node_id=%s: %s", node_id, exc)
@@ -740,7 +741,7 @@ class KnowledgeGraph:
         state = self.state
         graph_provider = state.get("graph_provider")
         org_id = state.get("org_id", "")
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
 
         if not graph_provider:
             return False, "Graph provider not available."
@@ -807,7 +808,7 @@ class KnowledgeGraph:
             logger.exception("lookup_record resolve_many failed for %s", idents)
             return False, _NOT_FOUND_MSG
         await keep_context_blocks_inside_connection(
-            [(m.id, m) for m in result.matches], graph_provider, state.get("user_id", ""), org_id,
+            [(m.id, m) for m in result.matches], graph_provider, knowledge_user_id_of(state), org_id,
             connection_sources_of(state.get("filters")),
         )
 

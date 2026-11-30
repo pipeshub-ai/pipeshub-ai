@@ -435,6 +435,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
+  {
+    store: 'agentMemoryTombstones',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
   { store: 'liveBus', kind: 'redis', coverage: { step: 'live_bus' } },
   // The worker's per-run spend (Python `RedisSpendCounter`, `harness:spend:`).
   {

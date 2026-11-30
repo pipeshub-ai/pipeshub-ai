@@ -106,6 +106,10 @@ class AgentContext(BaseModel):
     user_key: str = ""
     # Who owns the artifacts the run makes; see `chat_state.ChatState`.
     artifact_owner_user_id: str = ""
+    # Whose grants knowledge reads are checked under; see `chat_state.ChatState`. Empty: user_id.
+    knowledge_user_id: str = ""
+    # A service-account agent: its actions use the agent's own connections (`credential_owner`).
+    service_agent: bool = False
     user_info: dict[str, Any] = Field(default_factory=dict)
     org_info: dict[str, Any] = Field(default_factory=dict)
     is_service_account: bool = False
@@ -559,6 +563,8 @@ class AgentContext(BaseModel):
             org_id=state.get("org_id", ""),
             user_id=state.get("user_id", ""),
             artifact_owner_user_id=state.get("artifact_owner_user_id") or state.get("user_id", ""),
+            knowledge_user_id=state.get("knowledge_user_id") or state.get("user_id", ""),
+            service_agent=bool(state.get("service_agent", False)),
             user_email=state.get("user_email", ""),
             user_key=_user_key_of(state.get("user_info")),
             user_info=state.get("user_info") or {},
@@ -800,6 +806,8 @@ class AgentContext(BaseModel):
             "invocation": self.invocation,
             "user_id": self.user_id,
             "artifact_owner_user_id": self.artifact_owner_user_id or self.user_id,
+            "knowledge_user_id": self.knowledge_user_id or self.user_id,
+            "service_agent": self.service_agent,
             "user_email": self.user_email,
             "user_info": self.user_info,
             "org_info": self.org_info,

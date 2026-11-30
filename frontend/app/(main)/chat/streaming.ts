@@ -1705,6 +1705,8 @@ export async function streamMessageForSlot(
         accumulatedContent = '';
         pendingCitationMaps = null;
         lastCitationKey = '';
+        // The run parks here, so no later flush lands trail parts still in the throttle.
+        flushContentToStore();
         useChatStore.getState().updateSlot(slotId, {
           streamingContent: '',
           streamingCitationMaps: null,
@@ -2580,6 +2582,8 @@ export async function streamRegenerateForSlot(
       accumulatedContent = '';
       pendingCitationMaps = null;
       lastCitationKey = '';
+      // The run parks here, so no later flush lands trail parts still in the throttle.
+      flushContentToStore();
       useChatStore.getState().updateSlot(slotId, {
         streamingContent: '',
         streamingCitationMaps: null,
@@ -3072,7 +3076,9 @@ function turnRouteCallbacks(
       }
       if (!slotIsOnRun(slotId, streamRunId)) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
-      useChatStore.getState().updateSlot(slotId, { durableRun, lastDurableRun: durableRun, routePending: false });
+      useChatStore
+        .getState()
+        .updateSlot(slotId, { durableRun, lastDurableRun: durableRun, sentRunId: durableRun.runId, routePending: false });
       if (stopped) cancelDurableRun(durableRun);
     },
     onLegacyTurn: () => {

@@ -257,7 +257,8 @@ def _build_auth_status_section(state: dict[str, Any], *, parts: list[str]) -> No
     if not unauthenticated:
         return
 
-    where = where_to_authenticate(is_service_account=bool(state.get("is_service_account")))
+    # A service-account agent keeps the run the caller's (is_service_account False) and signs in on the agent.
+    where = where_to_authenticate(is_service_account=bool(state.get("is_service_account") or state.get("service_agent")))
     parts.append("### Needs Authentication")
     parts.append(
         "The following toolsets are configured for this agent but are NOT "

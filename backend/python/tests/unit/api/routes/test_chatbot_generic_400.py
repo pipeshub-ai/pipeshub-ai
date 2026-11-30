@@ -29,7 +29,7 @@ class _Registry:
 
 async def _refused(body: object) -> HTTPException:
     with pytest.raises(HTTPException) as err:
-        await _parse_chat_query(_request(body), _Registry(), streaming=True)
+        await _parse_chat_query(_request(body), _Registry(), AsyncMock(), streaming=True)
     return err.value
 
 

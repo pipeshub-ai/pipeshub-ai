@@ -30,6 +30,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -422,7 +423,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
     try:
         from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
         org_id = state.get("org_id", "")
         user = await graph_provider.get_user_by_user_id(user_id=user_id)
         user_key = (user.get("_key") or user.get("id")) if user else None

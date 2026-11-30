@@ -114,7 +114,7 @@ class TestReadinessRoute:
 
     @pytest.mark.usefixtures("default_caller_policy")
     def test_a_service_agent_cannot_send_until_its_own_credentials_are_set_up(self) -> None:
-        """The base caller policy runs a service-account agent as itself, on the credentials kept for it."""
+        """The base caller policy keeps a service-account agent's own access: the credentials kept for it."""
         # The caller's own connection never counts for a service agent's run.
         client, _ = make_client(_graph_with_a_service_agent(), _config("u-bob", **{"inst-ts-x": {"isAuthenticated": True}}))
         body = client.get("/api/v1/agent/sa/readiness", headers=as_user("bob")).json()
@@ -236,7 +236,7 @@ class TestReadinessRoute:
 
 
 class TestComputeAgentReadiness:
-    async def test_without_running_as_itself_a_service_agent_reads_the_callers_credentials(self) -> None:
+    async def test_without_its_own_access_a_service_agent_reads_the_callers_credentials(self) -> None:
         agent = {"isServiceAccount": True, "toolsets": [{"instanceId": "i1", "name": "slack"}]}
         config = FakeConfigService({
             "/services/toolsets/i1/agent-7": {"isAuthenticated": True, "token": "agent"},
@@ -248,14 +248,14 @@ class TestComputeAgentReadiness:
         assert result.toolset_configs == {"i1": toolset_reference("i1", "u-bob")}
         assert "toolsetConfigs" not in result.model_dump(by_alias=True)
 
-    async def test_a_service_agent_that_runs_as_itself_reads_the_agent_key(self) -> None:
+    async def test_a_service_agent_that_keeps_its_own_access_reads_the_agent_key(self) -> None:
         agent = {"isServiceAccount": True, "toolsets": [{"instanceId": "i1", "name": "slack"}]}
         config = FakeConfigService({
             "/services/toolsets/i1/agent-7": {"isAuthenticated": True, "token": "agent"},
             "/services/toolsets/i1/u-bob": {"isAuthenticated": True, "token": "bob"},
         })
         result = await compute_agent_readiness(
-            agent, {"userId": "u-bob"}, config_service=config, agent_id="agent-7", runs_as_agent=True,
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="agent-7", agent_credentials=True,
             prefetched_auth={"i1": {"isAuthenticated": True, "token": "bob"}},
         )
         assert result.can_send is True and result.is_service_account is True
@@ -281,10 +281,10 @@ class TestComputeAgentReadiness:
             "Please connect your actions in Workspace → Actions before using this agent."
         )
 
-    async def test_a_service_agent_that_runs_as_itself_names_the_agent_builder(self) -> None:
+    async def test_a_service_agent_that_keeps_its_own_access_names_the_agent_builder(self) -> None:
         agent = {"isServiceAccount": True, "toolsets": [{"instanceId": "i1", "name": "gmail_app"}]}
         result = await compute_agent_readiness(
-            agent, {"userId": "u-bob"}, config_service=FakeConfigService(), agent_id="a", runs_as_agent=True,
+            agent, {"userId": "u-bob"}, config_service=FakeConfigService(), agent_id="a", agent_credentials=True,
         )
         assert result.can_send is False
         assert result.blocked_message == (

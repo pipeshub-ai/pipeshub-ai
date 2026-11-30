@@ -44,6 +44,10 @@ from app.api.middlewares.auth import (
     require_scopes,
     require_service_token,
 )
+from app.api.middlewares.identified_caller import (
+    require_identified_caller,
+    require_live_person,
+)
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -2363,6 +2367,7 @@ def _invalid_parameters(e: Exception) -> HTTPException:
 async def _parse_chat_query(
     request: Request,
     cancellation_registry: RunCancellationRegistry,
+    graph_provider: IGraphDBProvider,
     *,
     streaming: bool,
 ) -> tuple["ChatQuery", ResolvedTurn | None]:
@@ -2382,6 +2387,8 @@ async def _parse_chat_query(
         raise HTTPException(status_code=409, detail=f"runId '{query_info.runId}' is already active")
 
     _chat_user = getattr(request.state, "user", {}) or {}
+    # The auth layer may still accept a session for a short while after the account is switched off.
+    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId")))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
     record_event("chat_session_started", {
@@ -2398,7 +2405,11 @@ async def _parse_chat_query(
 
 @router.post(
     "/chat",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(guard_agent_route)],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)),
+        Depends(require_identified_caller),
+        Depends(guard_agent_route),
+    ],
 )
 @inject
 async def askAI(
@@ -2414,7 +2425,7 @@ async def askAI(
     Called by Node's `POST /api/v1/conversations/create` and
     `POST /api/v1/conversations/:id/messages`.
     """
-    query_info, resolved = await _parse_chat_query(request, cancellation_registry, streaming=False)
+    query_info, resolved = await _parse_chat_query(request, cancellation_registry, graph_provider, streaming=False)
     await assert_identity_allowed(
         _chat_principal(request),
         Workload.CHAT,
@@ -2438,7 +2449,11 @@ async def askAI(
 
 @router.post(
     "/chat/stream",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(guard_agent_route)],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)),
+        Depends(require_identified_caller),
+        Depends(guard_agent_route),
+    ],
 )
 @inject
 async def askAIStream(
@@ -2454,7 +2469,7 @@ async def askAIStream(
     agent loop (`app.agents.chat_modes.run_chat_stream`) — see that package
     for the mode → tool/prefetch behavior.
     """
-    query_info, resolved = await _parse_chat_query(request, cancellation_registry, streaming=True)
+    query_info, resolved = await _parse_chat_query(request, cancellation_registry, graph_provider, streaming=True)
     await assert_identity_allowed(
         _chat_principal(request),
         Workload.CHAT,

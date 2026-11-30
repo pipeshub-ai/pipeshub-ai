@@ -48,6 +48,22 @@ def service_account_upload_permission_edges(
     ]
 
 
+def knowledge_reader_of(context: object) -> str:
+    """``knowledge_user_id_of`` for a run's typed context (``AgentContext``) rather than its state."""
+    reader = getattr(context, "knowledge_user_id", "")
+    return reader if isinstance(reader, str) and reader else str(getattr(context, "user_id", "") or "")
+
+
+def knowledge_user_id_of(state: object) -> str:
+    """Whose grants a run's knowledge reads are checked under: a service-account agent's own identity (its bound
+    account, else its creator), set by the route as ``knowledge_user_id``; otherwise the run's own ``user_id``."""
+    from collections.abc import Mapping
+
+    if not isinstance(state, Mapping):
+        return ""
+    return str(state.get("knowledge_user_id") or state.get("user_id") or "")
+
+
 def attachment_reader_id(user_id: str | None, user_info: object) -> str | None:
     """Whose grant a chat attachment is read under: the person who sent the turn (R33JGAPS-FU-6).
 

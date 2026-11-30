@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -23,9 +23,9 @@ _CHECKS = [(_assert_no_personal_toolsets, "Personal actions"), (_assert_no_perso
 
 
 class _AsTheCaller(AgentCallerPolicy):
-    """A policy that runs every agent, a service agent included, as the person asking."""
+    """A policy under which a service agent, too, uses the person asking's own credentials and knowledge."""
 
-    def service_agents_run_as_themselves(self) -> bool:
+    def service_agents_keep_their_own_access(self) -> bool:
         return False
 
 
@@ -34,21 +34,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, policy: AgentCallerPolicy) -> None:
 
 
 class TestTheBasePolicy:
-    def test_a_service_agent_runs_as_itself(self) -> None:
-        assert default_agent_caller_policy().service_agents_run_as_themselves() is True
+    def test_a_service_agent_keeps_its_own_access(self) -> None:
+        assert default_agent_caller_policy().service_agents_keep_their_own_access() is True
 
-    async def test_it_refuses_no_caller_and_admits_every_agent_and_person(self) -> None:
-        policy = default_agent_caller_policy()
-        await policy.guard_route(MagicMock())
-        policy.check_caller({"userId": "u-1", "orgId": "org-1", "isScopedToken": True})
-        await policy.admit_agent({"orgId": "org-2"}, graph_provider=AsyncMock(), org_id="org-1", agent_id="a1")
-        policy.admit_person({"kind": "service", "isActive": False})
-
-    def test_it_adds_nothing_to_the_caller_context_or_the_run(self) -> None:
-        policy = default_agent_caller_policy()
-        assert policy.caller_fields({"userId": "u-1", "principalKind": "app"}) == {}
-        assert policy.run_query_fields(service_agent=True) == {}
-        assert policy.run_loop_options(service_agent=True) == {}
+    async def test_its_route_guard_refuses_no_caller(self) -> None:
+        await default_agent_caller_policy().guard_route(MagicMock())
 
 
 class TestTheEditionsPolicyIsRead:
@@ -81,7 +71,7 @@ class TestTheEditionsPolicyIsRead:
 
 class TestAPersonalToolOnAnAgentOthersRun:
     """A service agent refuses a personal tool in every edition; the refusal names service agents only
-    where they run as themselves."""
+    where they keep their own access."""
 
     @pytest.mark.parametrize(("check", "what"), _CHECKS)
     def test_the_base_policy_names_service_agents(
@@ -92,7 +82,7 @@ class TestAPersonalToolOnAnAgentOthersRun:
             check(_PERSONAL, shared_with_org=False, service_account=True)
 
     @pytest.mark.parametrize(("check", "what"), _CHECKS)
-    def test_a_policy_that_runs_agents_as_the_caller_names_sharing_only(
+    def test_a_policy_that_gives_service_agents_the_callers_access_names_sharing_only(
         self, monkeypatch: pytest.MonkeyPatch, check: object, what: str,
     ) -> None:
         _serve(monkeypatch, _AsTheCaller())

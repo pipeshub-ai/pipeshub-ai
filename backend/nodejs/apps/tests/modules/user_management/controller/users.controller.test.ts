@@ -31,6 +31,8 @@ import type { UserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import * as auditService from '../../../../src/libs/services/audit';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
+import { setActivityRepository } from '../../../../src/libs/repositories/activity';
+import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { principalErasers } from '../support/principal-erasers';
@@ -1022,6 +1024,76 @@ describe('UserController', () => {
       expect(returnedUser.email).to.be.undefined;
 
       process.env.HIDE_EMAIL = originalEnv;
+    });
+  });
+
+  describe('deactivateUser / reactivateUser: the permission graph learns of it', () => {
+    const memberId = '507f1f77bcf86cd799439099';
+    const member = (isDisabled: boolean) => ({
+      _id: memberId,
+      orgId: '507f1f77bcf86cd799439012',
+      email: 'dee@acme.test',
+      fullName: 'Dee Member',
+      firstName: 'Dee',
+      lastName: 'Member',
+      role: 'member',
+      isDisabled,
+    });
+    const published = () =>
+      mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0]);
+
+    beforeEach(() => {
+      setActivityRepository({ record: sinon.stub().resolves() } as unknown as ActivityRepository);
+      sinon.stub(Users, 'updateOne').resolves({ modifiedCount: 1 } as any);
+      req.params.id = memberId;
+    });
+    afterEach(() => setActivityRepository());
+
+    it('a deactivated person is sent to the graph as disabled, with their profile', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(res.status.calledWith(200)).to.be.true;
+      expect(published()).to.have.length(1);
+      expect(published()[0].eventType).to.equal('userUpdated');
+      expect(published()[0].payload).to.deep.equal({
+        orgId: '507f1f77bcf86cd799439012',
+        userId: memberId,
+        fullName: 'Dee Member',
+        firstName: 'Dee',
+        lastName: 'Member',
+        email: 'dee@acme.test',
+        isDisabled: true,
+      });
+    });
+
+    it('a retry of a deactivation sends it again, so a lost event is not final', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(published().map((e: { payload: { isDisabled?: boolean } }) => e.payload.isDisabled)).to.deep.equal([true]);
+    });
+
+    it('a deactivation the graph was not told of answers 503 to retry', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+      mockEventService.publishEvent.rejects(new Error('broker down'));
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
+    });
+
+    it('a reactivated person is sent to the graph as enabled', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.reactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(published()).to.have.length(1);
+      expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
   });
 

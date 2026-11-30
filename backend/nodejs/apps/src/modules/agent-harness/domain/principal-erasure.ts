@@ -158,6 +158,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   },
   outbox_events: 'org_stores',
   agentMemories: 'principals',
+  agentMemoryTombstones: 'principals',
   notifications: 'org_stores',
   agentHarnessLiveness: { none: 'deployment-wide heartbeats' },
   agentHarnessProbes: { none: 'one deployment-wide probe document' },

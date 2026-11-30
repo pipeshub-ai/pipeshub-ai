@@ -64,6 +64,7 @@ from app.services.artifact_registry.models import artifact_owner_id
 from app.services.graph_db.interface.graph_db_provider import CONNECTION_APPS_FILTER_KEY
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
+from app.utils.record_access import knowledge_user_id_of
 from harness_core.mcp_hub.names import export_description
 from harness_core.tool_identity import ToolBinding, scoped_group, scoped_tool
 
@@ -232,7 +233,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 org_id=state.get("org_id"),
                 conversation_id=state.get("conversation_id"),
                 blob_store=state.get("blob_store"),
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
                 run_id=Actor.from_context(context).run_id,
                 allowed_connector_ids=allowed_sql_connector_ids,
                 artifact_owner_user_id=artifact_owner_id(state),
@@ -261,7 +262,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 blob_store=state.get("blob_store"),
                 config_service=config_service,
                 tool_state=state,
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
                 caller_user_id=caller_user_id_of(state.get("user_info")),
             )
             setattr(slack_thread_tool, "_original_name", "slack.fetch_slack_thread")
@@ -274,7 +275,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 config_service=config_service,
                 graph_provider=state.get("graph_provider"),
                 org_id=state.get("org_id", ""),
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
                 caller_user_id=caller_user_id_of(state.get("user_info")),
                 tool_state=state,
             )

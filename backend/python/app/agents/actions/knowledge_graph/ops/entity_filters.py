@@ -34,6 +34,7 @@ from app.modules.retrieval.entity_permissions import (
 )
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -93,7 +94,7 @@ async def load_entity_access_context(
             state,
             state.get("graph_provider"),
             org_id=state.get("org_id", ""),
-            user_id=state.get("user_id", ""),
+            user_id=knowledge_user_id_of(state),
             source_ids=list(source_ids) if source_ids else [*scope.app_ids, *scope.kb_ids],
             strict=bool(filters.get(STRICT_SCOPE_FILTER_KEY)),
             exclude_app_ids=excluded_app_ids(state),

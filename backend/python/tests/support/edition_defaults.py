@@ -83,9 +83,11 @@ def model_call_dirs_extra() -> tuple[str, ...]:
 
 
 def agents_run_as_the_caller() -> bool:
-    """Whether every agent run, a service-account agent's included, is the identified person asking: no service
-    token starts one, and its tools list and run with that person's own credentials. Here not: a service-account
-    agent runs as its creator, bounded by the person asking."""
+    """Whether every agent, a service-account agent included, works with the identified person asking's own
+    access: its tools list and run with that person's own credentials and its knowledge is searched as them. The
+    run itself is that person's in every build (no service token starts one), so this asks only about access.
+    Here not: a service-account agent keeps its own access, the connections stored on the agent and its bound
+    service account, else its creator, for knowledge."""
     return False
 
 
