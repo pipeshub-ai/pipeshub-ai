@@ -83175,7 +83175,9 @@ paths:
         `enableMetricCollection` is answered as the default that takes effect (`"true"`), so the
         answer with nothing stored is `{"enableMetricCollection": "true", "telemetryEnabled": true}`,
         and `{"enableMetricCollection": "false", "telemetryEnabled": false}` when telemetry cannot
-        run. The stored value is never changed. The query string is not read.
+        run. A stored switch is answered as `"true"` or `"false"` the way the telemetry service
+        reads it (a boolean, or a string in any case). The stored value is never changed. The
+        query string is not read.
 
         **Admin Access Required:** This endpoint requires administrator privileges.
       operationId: getMetricsCollection

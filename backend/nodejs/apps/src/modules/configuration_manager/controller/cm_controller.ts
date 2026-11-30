@@ -34,6 +34,7 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { parseBoolean } from '../../storage/utils/utils';
 import {
   COLLECTION_NEEDS_CONSENT,
   METRICS_CONSENT_DEFAULT,
@@ -2988,12 +2989,13 @@ export const getMetricsCollection =
       const telemetryEnabled = isTelemetryEnabled();
       if (!telemetryEnabled) {
         metricsCollection.enableMetricCollection = 'false';
-      } else if (
-        metricsCollection.enableMetricCollection == null ||
-        metricsCollection.enableMetricCollection === ''
-      ) {
-        // Never set: answer the default the telemetry service applies, so the page shows what takes effect.
-        metricsCollection.enableMetricCollection = String(METRICS_CONSENT_DEFAULT);
+      } else {
+        // Read as the telemetry service reads it (unset or empty takes the default; a boolean or any-case
+        // string counts), so the page shows what takes effect.
+        const stored = metricsCollection.enableMetricCollection;
+        metricsCollection.enableMetricCollection = String(
+          stored == null || stored === '' ? METRICS_CONSENT_DEFAULT : parseBoolean(stored),
+        );
       }
       res
         .status(200)

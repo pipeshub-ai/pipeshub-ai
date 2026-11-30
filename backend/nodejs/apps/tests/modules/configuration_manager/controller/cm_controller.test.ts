@@ -1774,7 +1774,7 @@ describe('ConfigurationManager Controller', () => {
     afterEach(() => {
       sinon.restore()
     })
-    const read = async (flagValue: string, stored: Record<string, string> | null) => {
+    const read = async (flagValue: string, stored: Record<string, unknown> | null) => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       process.env.TELEMETRY_COLLECTION_FLAG = flagValue
       try {
@@ -1824,6 +1824,15 @@ describe('ConfigurationManager Controller', () => {
       expect(await read('false', null)).to.deep.equal({ enableMetricCollection: 'false', telemetryEnabled: false })
     })
 
+    it('answers the switch as "true" or "false" the way the telemetry service reads it, for a stored boolean or any-case string', async () => {
+      for (const [stored, expected] of [[true, 'true'], [false, 'false'], ['TRUE', 'true'], ['False', 'false']] as const) {
+        expect(await read('true', { enableMetricCollection: stored }), `stored ${String(stored)}`)
+          .to.deep.equal({ enableMetricCollection: expected, telemetryEnabled: true })
+      }
+      expect(await read('false', { enableMetricCollection: true }))
+        .to.deep.equal({ enableMetricCollection: 'false', telemetryEnabled: false })
+    })
+
     it('the spec documents telemetryEnabled on the metrics settings response', () => {
       const spec = yaml.load(readFileSync(
         join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8')) as any
@@ -1864,7 +1873,7 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledWith({ enableMetricCollection: true, telemetryEnabled: true })).to.be.true
+      expect(res.json.calledWith({ enableMetricCollection: 'true', telemetryEnabled: true })).to.be.true
     })
   })
 
@@ -3693,7 +3702,7 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.firstCall.args[0]).to.have.property('enableMetricCollection', true)
+      expect(res.json.firstCall.args[0]).to.have.property('enableMetricCollection', 'true')
     })
 
     it('should call next on error', async () => {
