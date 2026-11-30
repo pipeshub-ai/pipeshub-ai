@@ -312,25 +312,35 @@ async def test_the_relay_bounds_its_connection_phase_but_not_the_body(monkeypatc
 @pytest.mark.parametrize("status", [500, 200])
 async def test_a_buffered_answer_that_drips_is_cut_at_its_overall_limit(serve, monkeypatch, status) -> None:  # noqa: F811
     """An error body (non-2xx) and the legacy JSON answer are read whole; a chunk now and then resets the read stall,
-    so only an overall limit ends them. Kills: reading them with no overall limit."""
+    so only an overall limit ends them. The proof is an order, not a duration: the client leaves (and the server sees
+    it) while the drip still has most of its chunks to send. Kills: reading them with no overall limit (the drip then
+    runs to its end before the call returns)."""
     from app.utils import api_call
+    from tests.support.settle import settle
 
     monkeypatch.setattr(api_call, "_RELAY_BUFFERED_READ_S", 0.3)
+    chunks, sent = 100, {"n": 0}
+    server_done = asyncio.Event()
 
     async def drip(req: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse(status=status, headers={"Content-Type": "application/json"})
         await resp.prepare(req)
-        for _ in range(100):
-            await resp.write(b" ")
-            await asyncio.sleep(0.05)
-        await resp.write_eof()
+        try:
+            for _ in range(chunks):
+                await resp.write(b" ")
+                sent["n"] += 1
+                await asyncio.sleep(0.05)
+            await resp.write_eof()
+        except (ConnectionResetError, ConnectionError):
+            pass  # the client left: what this test waits for
+        finally:
+            server_done.set()
         return resp
 
     serve.add("/f", drip)
     base = await serve.up()
-    loop = asyncio.get_running_loop()
-    started = loop.time()
     with pytest.raises(TimeoutError):
         await api_call.relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
-    assert loop.time() - started < 3.0   # cut near the limit, not after the 5 s drip
-
+    assert sent["n"] < chunks              # the call returned while the drip was still sending
+    await settle(server_done.wait())       # a hang guard only: the server sees the client gone
+    assert sent["n"] < chunks              # and it never got to send them all
