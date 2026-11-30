@@ -29,20 +29,20 @@ def _arango() -> ArangoHTTPProvider:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
-async def test_the_unscoped_mapping_page_reaches_the_store_inside_a_system_scope(make) -> None:  # noqa: ANN001
+async def test_the_unscoped_mapping_page_reaches_the_store_inside_a_system_scope(make) -> None:
     provider = make()
     with system("orphan_mapping_unscoped"):
         try:
             assert await provider.get_virtual_record_mappings_page(None, "", 5) is not None
         except MissingOrgContext:
             pytest.fail("the system scope's unscoped read was refused before it reached the store")
-        except Exception as exc:  # noqa: BLE001 - the mocked store may fail later; the org check is what this case is about
+        except Exception as exc:
             assert not isinstance(exc, (MissingOrgContext, OrgMismatch))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
-async def test_the_unscoped_mapping_page_is_still_refused_outside_a_system_scope(make) -> None:  # noqa: ANN001
+async def test_the_unscoped_mapping_page_is_still_refused_outside_a_system_scope(make) -> None:
     provider = make()
     with pytest.raises(MissingOrgContext):
         await provider.get_virtual_record_mappings_page(None, "", 5)
