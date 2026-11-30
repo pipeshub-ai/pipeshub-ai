@@ -113,10 +113,10 @@ class LeaseLostError(RuntimeError):
 _UNINFORMATIVE_MIMES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 
 
-async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> tuple[Any, str | None] | None:
-    """The base record (no type document in the typed batch) and the extension of its file document when the graph has one, or None when
-    the record cannot be read, or its way of being read cannot be told: no extension to go by and a mime that says nothing. The caller
-    then holds the marker back; it does not guess."""
+async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> tuple[Any, str | None, bool] | None:
+    """The base record (no type document in the typed batch), the extension of its file document when the graph has one, and whether its way
+    of being read could be told (False: no extension to go by and a mime that says nothing; the caller holds the marker back only if the
+    record has points). None when the record cannot be read at all: its virtual record id is unknown, so it is always held."""
     from app.models.entities import Record
 
     try:
@@ -129,9 +129,17 @@ async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> tupl
         return None
     extension = file_doc.get("extension") if isinstance(file_doc, dict) else None
     mime = getattr(getattr(record, "mime_type", None), "value", getattr(record, "mime_type", None))
-    if not extension and not reads_as_code(record) and (mime or "") in _UNINFORMATIVE_MIMES:
-        return None
-    return record, extension
+    return record, extension, not (not extension and not reads_as_code(record) and (mime or "") in _UNINFORMATIVE_MIMES)
+
+
+async def _has_points(vector_db: Any, collections: list[str], org_id: str, virtual_record_id: str | None) -> bool:  # noqa: ANN401
+    if not virtual_record_id:
+        return False
+    flt = FilterExpression(must=[FieldCondition("metadata.orgId", org_id), FieldCondition("metadata.virtualRecordId", virtual_record_id)])
+    for collection in collections:
+        if await vector_db.count_points(collection, flt) > 0:
+            return True
+    return False
 
 
 async def backfill_symbol_unit_kind(
@@ -168,7 +176,14 @@ async def backfill_symbol_unit_kind(
                         if base is None:
                             page_skipped.append(record_id)
                             continue
-                        records[record_id], extensions[record_id] = base
+                        record, extensions[record_id], decided = base
+                        if not decided:
+                            # Undecidable. A record with no points cannot leak a symbol point (a never indexed or failed one): it holds nothing
+                            # back. One with points is held, and the operator is told which.
+                            if await _has_points(vector_db, collections, org_id, getattr(record, "virtual_record_id", None)):
+                                page_skipped.append(record_id)
+                            continue
+                        records[record_id] = record
                 skipped += page_skipped
                 vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r, extensions.get(r.id))})
                 if vrids:
@@ -188,7 +203,8 @@ async def backfill_symbol_unit_kind(
     if skipped:
         raise RuntimeError(
             f"the symbol unit kind back-fill could not read {len(skipped)} record(s) from the graph (first: {skipped[0]}); "
-            "the marker is not set, and the next pass looks at them again"
+            "the marker is not set, and the next pass looks at them again. For a record id named here: fix its type document "
+            "(its isOfType edge) or give its file document an extension, or delete the record's vector points, and the next pass goes on"
         )
     return done
 
@@ -232,6 +248,8 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
             except Exception:
                 logger.exception("Symbol unit kind back-fill failed; the next pass resumes from the saved position")
                 if lock is not None:
+                    with contextlib.suppress(Exception):
+                        await lock.release()      # not only closed: a lease kept to its TTL would make the next pass wait up to ten minutes
                     await lock.close()
                     lock = None
             await asyncio.sleep(interval)

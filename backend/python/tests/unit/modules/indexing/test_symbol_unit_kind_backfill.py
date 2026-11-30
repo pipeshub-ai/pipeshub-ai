@@ -72,6 +72,7 @@ def _vector_db() -> MagicMock:
     db = MagicMock()
     db.set_payload = AsyncMock()
     db.make_searchable = AsyncMock()
+    db.count_points = AsyncMock(return_value=0)
     return db
 
 
@@ -390,6 +391,7 @@ async def test_an_untyped_file_record_whose_way_of_being_read_cannot_be_told_hol
         untyped={"f": _base_doc("f", "vr-f", recordType="FILE", mimeType="application/octet-stream", recordName="blob")},
     )
     db, (config, store) = _vector_db(), _config()
+    db.count_points = AsyncMock(return_value=7)      # it has points: a symbol point could leak
 
     with pytest.raises(RuntimeError, match="could not read 1 record"):
         await _run(graph, db, config, ["c"])
@@ -445,3 +447,46 @@ async def test_the_marker_is_not_set_when_a_collection_joined_while_the_pass_ran
 
     assert ran.await_count == 2                                         # the first pass saw one collection, the set grew: run again
     assert [c.kwargs["collections"] for c in ran.call_args_list] == [["a"], ["a", "b"]] and config[MARKER_KEY] is True
+
+
+async def test_an_undecidable_record_with_no_vector_points_holds_nothing_back() -> None:
+    """A never indexed or failed record cannot leak a symbol point: it must not keep the scope refused for ever."""
+    graph = _graph(
+        {"o": [_rec("f", "vr-f", record_type="FILE", mime="application/octet-stream", name="blob")]},
+        untyped={"f": _base_doc("f", "vr-f", recordType="FILE", mimeType="application/octet-stream", recordName="blob")},
+    )
+    db, (config, _) = _vector_db(), _config()
+
+    assert await _run(graph, db, config, ["c1", "c2"]) == 0
+
+    asked = [(c.args[0], [x.value for x in c.args[1].must]) for c in db.count_points.call_args_list]
+    assert asked == [("c1", ["o", "vr-f"]), ("c2", ["o", "vr-f"])]
+
+
+async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_for_its_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    config: dict[str, object] = {}
+    service = MagicMock()
+    service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
+    service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    container = MagicMock()
+    container.config_service = lambda: service
+    container.logger = lambda: LOG
+    pipeline = SimpleNamespace(vector_db_service=MagicMock(), collection_locator=MagicMock(all_collections=AsyncMock(return_value=["c"])))
+    lock = MagicMock(try_acquire=AsyncMock(return_value=True), release=AsyncMock(), close=AsyncMock())
+    ran = AsyncMock(side_effect=[RuntimeError("down"), 1])
+    monkeypatch.setattr(mod, "backfill_symbol_unit_kind", ran)
+    monkeypatch.setattr(mod, "_resolve_indexing_pipeline", AsyncMock(return_value=pipeline))
+    monkeypatch.setattr(mod, "VectorMembershipBackfillLeaderLock", lambda *a, **k: lock)
+    monkeypatch.setattr(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_startup_grace_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_interval_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+    order: list[str] = []
+    lock.release.side_effect = lambda: order.append("release")
+    lock.close.side_effect = lambda: order.append("close")
+
+    await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
+
+    assert order[:2] == ["release", "close"]      # released before it was closed, after the failure
