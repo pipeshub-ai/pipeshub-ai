@@ -30,8 +30,11 @@ services:
         soft: 100000
         hard: 100000
     container_name: kafka-messaging-it
+    # Kafka's start script gives up after 40 s of not reaching ZooKeeper and the container then stays down: start it only once ZooKeeper
+    # answers, however long that takes the runner.
     depends_on:
-      - zookeeper-messaging-it
+      zookeeper-messaging-it:
+        condition: service_healthy
     ports:
       - "29192:29192"
     environment:
@@ -72,6 +75,13 @@ services:
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
+    healthcheck:
+      # The same probe Kafka's start script uses: a client connection to the port.
+      test: ["CMD", "cub", "zk-ready", "localhost:2181", "5"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+      start_period: 5s
     deploy:
       resources:
         limits:

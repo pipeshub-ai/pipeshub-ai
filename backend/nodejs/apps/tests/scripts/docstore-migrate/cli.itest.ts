@@ -13,6 +13,7 @@ import { expect } from 'chai';
 import { Pool } from 'pg';
 import { runCli } from '../../../src/scripts/docstore-migrate/cli';
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config';
+import { isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { verifyAll } from '../../../src/scripts/docstore-migrate/verify';
@@ -43,7 +44,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     before(async () => {
       process.env.DOC_STORE = 'postgres';
       process.env.MIGRATE_TEST_HOOKS = '1';
-      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true });
+      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 });
       process.env.MIGRATE_FENCE_TEST_MS = '200';
       stack = await startPgStack(bin, 'migrate_cli', { importer: true });
       mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp');
@@ -58,7 +59,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         MIGRATE_BATCH_SIZE: '2',
         // the cutover waits as long as the client could hold a write (2 minutes with the usual options); the tests shorten it
         MIGRATE_TEST_HOOKS: '1',
-        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true }),
+        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 }),
         MIGRATE_PG_FREE_BYTES: String(10 ** 12),
       };
     });
@@ -695,6 +696,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
       it('credentials are copied in small batches and the newest credential of an account still wins; pending device sign-ins come along', async () => {
         const one = { MIGRATE_BATCH_SIZE: '1' };
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+          expect((await run(['bulk'], one)).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          const v = await run(['verify'], one);
+          expect(v.code, JSON.stringify(v.out.global?.filter((g: any) => !g.ok))).to.equal(0);
+          return;
+        }
         const dup = (await mongo.client.db(DB).collection<any>('userCredentials').findOne({ isDeleted: { $ne: true } }))!;
         await mongo.client.db(DB).collection<any>('userCredentials').insertOne({ ...dup, _id: new ObjectId(), hashedPassword: '$2b$10$newest-wins', updatedAt: new Date(Date.now() + 1000) });
         expect((await run(['bulk'], one)).code).to.equal(0);
@@ -881,6 +890,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('credentials followed: a changed password reaches PostgreSQL, a changed address leaves the row alone, a removed account leaves no credential', async () => {
         expect((await run(['follow', 'start'])).code).to.equal(0);
         expect((await run(['bulk'])).code).to.equal(0);
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection follows it through its own carrier: the generic follower leaves it alone
+          expect((await run(['follow', 'run', '--until-idle', '3'])).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          expect((await run(['verify'])).code).to.equal(0);
+          return;
+        }
         const db = mongo.client.db(DB);
         const users = db.collection<any>('users');
         // the winning credential of the first three accounts that have a row

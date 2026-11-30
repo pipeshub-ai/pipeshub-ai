@@ -233,6 +233,7 @@ export class OAuthProviderContainer {
         encryptionService,
         scopeValidatorService,
         appConfig,
+        dynamicClientOrg,
       );
       container
         .bind<FirstPartyDeviceAppService>('FirstPartyDeviceAppService')
