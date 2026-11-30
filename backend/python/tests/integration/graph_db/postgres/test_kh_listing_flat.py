@@ -318,6 +318,53 @@ async def folder_arrow(p, org: str, granted: list[str]) -> bool:
 
 
 @pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
+async def test_an_arrow_the_check_decides_asks_about_one_readable_child_not_the_whole_sample(pg_db, monkeypatch, served) -> None:
+    """Too many classes for the page (CLASS_MAX), so the access check decides the folders' children. ``all`` reads every child, ``last`` its last one only, ``none`` none of
+    them: the arrows are on, on, off, and the check is asked about one child of ``all`` (its first is readable), then about the rest of the others' samples only."""
+    p, org = prov(pg_db), new_org()
+    kids = {"all": 12, "last": 12, "none": 12}
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": "g1", "groupName": "G", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([*({"_key": f, "recordName": f, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR", "mimeType": "application/vnd.folder"}
+                                      for f in kids),
+                                    *({"_key": f"{f}{i:02d}", "recordName": f"{f}{i:02d}", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}
+                                      for f, n in kids.items() for i in range(n))], "records")
+        await p.batch_create_edges([edge(f, "records", f"{f}{i:02d}", "records", relationshipType="PARENT_CHILD") for f, n in kids.items() for i in range(n)], "nodeRelations")
+        await p.batch_create_edges([edge(k, "records", "g1", "recordGroups") for f, n in kids.items() for k in (f, *(f"{f}{i:02d}" for i in range(n)))], "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        granted = [*kids, *(f"all{i:02d}" for i in range(12)), "last11"]
+        await p.batch_create_edges([edge("u1", "users", i, "records", type="USER", role="READER") for i in granted], "permission")
+    await flip(pg_db, org)
+    if not served:
+        await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    asked: list[str] = []
+    inside: list[bool] = []
+    real_check, real_arrows = kh_listing.access_sql.accessible_rows, kh_listing.KhListingMixin._kh_arrows_read
+
+    async def check(tx, o, ids, vrids, access) -> object:
+        if inside:
+            asked.extend(ids)
+        return await real_check(tx, o, ids, vrids, access)
+
+    async def arrows(self, *a, **kw) -> object:
+        inside.append(True)
+        try:
+            return await real_arrows(self, *a, **kw)
+        finally:
+            inside.pop()
+    monkeypatch.setattr(kh_listing.access_sql, "accessible_rows", check)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_arrows_read", arrows)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50)
+    assert {r["id"]: r["hasChildren"] for r in page["rows"] if r["id"] in kids} == {"all": True, "last": True, "none": False}, page["rows"]
+    # all00 alone for ``all``; every child of ``last`` and ``none`` (their first is not readable), each once
+    assert sorted(asked) == sorted(["all00", *(f"{f}{i:02d}" for f in ("last", "none") for i in range(12))]), asked
+
+
+@pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
 async def test_a_folder_whose_only_readable_child_is_the_twenty_first_shows_its_arrow(pg_db, served) -> None:
     p, org = prov(pg_db), new_org()
     await seed_folder(p, pg_db, org, 25, readable_kids=["c0024"])
