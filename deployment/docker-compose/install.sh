@@ -1248,8 +1248,18 @@ engines_compose_files() {
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
 
+# SERVICE's running container id, or nothing when it is not running. A lookup that fails is not "not running": the run
+# stops, since nothing after it can tell what the stack runs. Call it outside a command substitution, which would only
+# end the subshell: it sets ENGINES_CID.
+engines_container_id() { # args: service
+  ENGINES_CID="$(engines_compose ps -q "$1" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+  ENGINES_CID="${ENGINES_CID%%$'\n'*}"
+}
+
 engines_service_running() { # args: service
-  [[ -n "$(engines_compose ps -q "$1" 2>/dev/null | head -n 1)" ]]
+  engines_container_id "$1"
+  [[ -n "$ENGINES_CID" ]]
 }
 
 # A data store's container must keep the image it runs: when the files this run reads would give it another one (an
@@ -1293,20 +1303,48 @@ engines_app_env_differs() { # args: true|false
   return 1
 }
 
-# Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
-# Compared here and never printed, since the value can be a credential. Not running: nothing to recreate. A lookup
-# that fails is not "not running": the run stops, since it cannot tell how the container was started.
-engines_env_differs() { # args: service key value
-  local cid env line val=""
-  cid="$(engines_compose ps -q "$1" 2>/dev/null)" \
-    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
-  cid="${cid%%$'\n'*}"
-  [[ -n "$cid" ]] || return 1
-  env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
+# SERVICE's container environment (one VAR=value a line) in ENGINES_ENV, "" when SERVICE is not running. A lookup or
+# an inspect that fails stops the run: an outage is not "not running", and nothing after it could tell what runs.
+engines_service_env() { # args: service
+  engines_container_id "$1"
+  ENGINES_ENV=""
+  [[ -n "$ENGINES_CID" ]] || return 0
+  ENGINES_ENV="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$ENGINES_CID" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker inspect failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+}
+
+# KEY's value in an ENGINES_ENV listing, "" when absent. Read into a variable, never printed: it can be a credential.
+engines_env_get() { # args: env key
+  local line val=""
   while IFS= read -r line; do
     [[ "$line" == "$2="* ]] && val="${line#*=}"
-  done <<< "$env"
-  [[ "$val" != "$3" ]]
+  done <<< "$1"
+  printf '%s' "$val"
+}
+
+# Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
+# Not running: nothing to recreate. A failed lookup stops the run (engines_service_env).
+engines_env_differs() { # args: service key value
+  engines_service_env "$1"
+  [[ -n "$ENGINES_CID" ]] || return 1
+  [[ "$(engines_env_get "$ENGINES_ENV" "$2")" != "$3" ]]
+}
+
+# The EXIT trap of --enable-engines once the move to the broker has written SANDBOX_MODE=broker and the proxy may no
+# longer admit the app's Docker API credential. Any failing exit after that point (a die in any helper, a lookup that
+# fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
+# SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
+engines_recover_after_move() {
+  local status=$?
+  trap - EXIT
+  (( status == 0 )) && exit 0
+  warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
+  # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  engines_compose up -d --no-deps pipeshub-ai \
+    || warn "Could not restart pipeshub-ai either; start it with: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} up -d --no-deps pipeshub-ai"
+  exit "$status"
 }
 
 # The broker reaches Docker only through the proxy, and --no-deps waits for nothing, so each one is started and
@@ -2352,12 +2390,35 @@ if $ENGINES_ONLY; then
   ENGINES_STRICT=true
   ENGINES_REQUESTED=true
 
+  # Everything the run decides on is read here, before gVisor, an image build or any write to .env: a lookup that fails
+  # stops the run with nothing changed. Only checks of what this run itself restarted look again later.
+  engines_service_env pipeshub-ai
+  _engines_app_env="$ENGINES_ENV"
+  _engines_app_ok=false
+  [[ "$(engines_env_get "$_engines_app_env" HARNESS_ENGINE_RUNS)" == true \
+     && "$(engines_env_get "$_engines_app_env" SANDBOX_MODE)" == broker \
+     && "$(engines_env_get "$_engines_app_env" HARNESS_ENGINE_IMAGE_REGISTRY)" == "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
+    && _engines_app_ok=true
+  engines_service_env docker-socket-proxy
+  _engines_proxy_has_token=false
+  [[ -n "$(engines_env_get "$ENGINES_ENV" DOCKER_PROXY_TOKEN)" ]] && _engines_proxy_has_token=true
+  engines_service_env sandbox-broker
+  _engines_broker_registry_differs=false
+  [[ -n "$ENGINES_CID" && "$(engines_env_get "$ENGINES_ENV" HARNESS_ENGINE_IMAGE_REGISTRY)" != "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
+    && _engines_broker_registry_differs=true
+  _engines_plane_down=false
+  for _svc in "${ENGINES_PLANE_SERVICES[@]}"; do
+    engines_container_id "$_svc"
+    [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
+  done
+
   engines_ensure_images || die "Coding engines: ${ENGINES_FAIL}. No setting was changed."
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi
 
   ensure_gvisor true
 
   _engines_plane_changed=false
+  _engines_broker_started=false
   _engines_migrated=false
   if [[ "${SANDBOX_MODE-}" != broker ]]; then
     # The broker starts with credentials an .env from before it may lack (SEC-D-06, ADR-KEY-02).
@@ -2367,10 +2428,12 @@ if $ENGINES_ONLY; then
     export COMPOSE_PROFILES
     info "Starting the sandbox broker before the app moves code execution to it..."
     engines_start_plane || die "The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s. Code execution stays on SANDBOX_MODE=${SANDBOX_MODE:-docker} and coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
+    trap engines_recover_after_move EXIT
     engines_set_env SANDBOX_MODE broker
     sync_docker_proxy_app_token broker
     remove_legacy_socket_proxies
     _engines_plane_changed=true
+    _engines_broker_started=true
     _engines_migrated=true
   fi
   SANDBOX_PLAN=broker
@@ -2378,20 +2441,19 @@ if $ENGINES_ONLY; then
   export COMPOSE_PROFILES
   _engines_broker_line="The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s; coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
   if ! $_engines_plane_changed; then
-    for _svc in "${ENGINES_PLANE_SERVICES[@]}"; do
-      engines_service_running "$_svc" && continue
+    if $_engines_plane_down; then
       info "Starting the sandbox broker and its proxies..."
       engines_start_plane || die "$_engines_broker_line"
       _engines_plane_changed=true
-      break
-    done
+      _engines_broker_started=true
+    fi
     # Containers that already run are not proof the broker serves: engines would be on with no sandbox to run in.
     $_engines_plane_changed || wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
   fi
   engines_set_env COMPOSE_PROFILES "$COMPOSE_PROFILES"
   # The proxy dropped the app's credential with the move (SEC-A-04): recreate it from the new .env. The running proxy
   # is what counts: a run that stopped after writing SANDBOX_MODE=broker left it holding the old credential.
-  if $_engines_migrated || engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
+  if $_engines_migrated || $_engines_proxy_has_token; then
     engines_compose up -d --no-deps docker-socket-proxy \
       || die "Could not restart docker-socket-proxy (output above); it may still admit the app's old Docker API credential. Coding engines stay off; re-run ./install.sh --enable-engines."
     if engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
@@ -2401,7 +2463,8 @@ if $ENGINES_ONLY; then
   fi
   # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
   # it starts: a changed value restarts the broker here and the app below.
-  if engines_env_differs sandbox-broker HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+  # A proxy restart above is not a broker restart: only a broker this run started already has this registry.
+  if $_engines_broker_registry_differs && ! $_engines_broker_started; then
     info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
     engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
     wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
@@ -2411,8 +2474,8 @@ if $ENGINES_ONLY; then
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 
-  if engines_app_env_differs true \
-      || engines_env_differs pipeshub-ai HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+  # The app is restarted only at the end, so the snapshot of it still holds.
+  if ! $_engines_app_ok; then
     info "Restarting the app with coding engines on..."
     engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
     if wait_service_healthy pipeshub-ai "$HEALTH_WAIT_SECS" 5; then
@@ -2436,6 +2499,7 @@ if $ENGINES_ONLY; then
   fi
   engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
+  trap - EXIT
   exit 0
 fi
 
@@ -3405,7 +3469,7 @@ printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
-printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; broker) echo "sandbox broker" ;; docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; *) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
+printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in (migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; (broker) echo "sandbox broker" ;; (docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; (*) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
 # The engine images are checked just before the stack starts, so the state it starts with is printed at the end.
 if $ENGINES_REQUESTED; then
   printf "  %-22s %s\n" "Coding engines:" "requested; on once their images are ready (checked before the stack starts)"
@@ -3414,7 +3478,7 @@ elif [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)"
 fi
 printf "  %-22s %s\n" "Security profile:" "$([[ "${PIPESHUB_HARDENED:-false}" == true ]] && echo "hardened (PIPESHUB_HARDENED=true)" || echo "compatibility (PIPESHUB_HARDENED=false; PIPESHUB_HARDENED=true ./install.sh --upgrade to adopt)")"
 printf "  %-22s %s\n" "Local URL:"     "http://localhost:${APP_PORT}"
-printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in 127.0.0.1|localhost|::1) echo " (this machine only)" ;; *) echo " (every interface, plain HTTP)" ;; esac)"
+printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in (127.0.0.1|localhost|::1) echo " (this machine only)" ;; (*) echo " (every interface, plain HTTP)" ;; esac)"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
