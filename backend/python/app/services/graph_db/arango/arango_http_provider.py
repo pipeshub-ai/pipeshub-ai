@@ -24556,7 +24556,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             user_from = f"{CollectionNames.USERS.value}/{user_key}"
             apps = await self.execute_query(
                 f"""
-                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER app.orgId == @org_id RETURN app)
+                // the user is of the organisation too (as the Neo4j twin's first match): a user of another one reaches nothing here
+                LET user_in_org = DOCUMENT(@user_from).orgId == @org_id
+                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER user_in_org AND app.orgId == @org_id RETURN app)
                 LET via_team = (
                     FOR perm IN {CollectionNames.PERMISSION.value}
                         FILTER perm._from == @user_from AND perm.type == "USER"
@@ -24575,7 +24577,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                         FILTER link._from == @user_from
                         LET app = DOCUMENT("{CollectionNames.APPS.value}", link.connectorId)
-                        FILTER app != null AND app.orgId == @org_id
+                        FILTER user_in_org AND app != null AND app.orgId == @org_id
                         RETURN app
                 )
                 FOR app IN UNION_DISTINCT(direct, via_team, linked)
