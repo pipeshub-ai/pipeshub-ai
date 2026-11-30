@@ -718,7 +718,7 @@ async def test_copies_of_a_revision_the_runtime_never_recorded_end_final_with_no
     reads it once, whether or not the twin has a revision (a copy with no ``contentRev`` is fenced on ``""``)."""
     provider, run = world
     org = f"org-legacy-{run}"
-    twin = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": f"vr-{org}"}
+    twin = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5, "virtualRecordId": f"vr-{org}"}
     if rev:
         twin["contentRev"] = rev
     await _put(provider, _record(f"twin-{run}", org, **twin))
@@ -851,6 +851,8 @@ class _LegacyRig:
 
 async def _twin(provider: IGraphDBProvider, key: str, org: str, **fields: Any) -> None:
     row = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": f"vr-{org}", "contentRev": REV, **fields}
+    if row["extractionStatus"] == "COMPLETED" and "lastExtractionTimestamp" not in fields:
+        row["lastExtractionTimestamp"] = 5  # a real classification stamps it, and a legacy source must carry the stamp
     await _put(provider, _record(key, org, **{k: v for k, v in row.items() if v is not None}))
 
 
@@ -874,7 +876,7 @@ async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_ski
     assert (await _get(provider, f"copy0-{run}"))["extractionStatus"] == "NOT_STARTED"
 
     with for_org(org, job="dup-test"):
-        assert await provider.update_node(f"twin-{run}", RECORDS, {"extractionStatus": "COMPLETED"})
+        assert await provider.update_node(f"twin-{run}", RECORDS, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5})
     assert await rig.sweep_pass() == 6
     for i in range(3):
         copy = await _get(provider, f"copy{i}-{run}")
@@ -1666,7 +1668,7 @@ class _MemoryPlaces:
         self.place = place
 
 
-async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(world) -> None:
+async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(world, monkeypatch: pytest.MonkeyPatch) -> None:
     """The copy is attached while its twin's classification is still to run, in the shape ``copy_enrichment_fields`` gives a store whose
     schema lacks the markers (COMPLETED, nothing owed). The upgrade finishes: one pass marks it owed, the follower flow waits for the twin,
     and when the twin's classification ends the copy has its edges and its outcome, searchable all along."""
@@ -1683,9 +1685,11 @@ async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_o
     places = _MemoryPlaces()
     rig = _LegacyRig(provider, org)
 
+    monkeypatch.setattr(provider, "has_owed_copy_schema_gate", lambda: True)  # only ArangoDB can narrow; the mechanics are the same on every store
+
     async def repair() -> Any:
         with for_org(org, job="dup-test"):
-            return await repair_unmarked_copies(provider, org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+            return await repair_unmarked_copies(provider, org, places, entities_owed=False, now_ms=int(time.time() * 1000), seconds=20.0)
 
     first = await repair()
     assert first.marked == 1 and first.done
@@ -1708,14 +1712,40 @@ async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_o
     assert (again.marked, again.done) == (0, True), "a second pass has nothing to do"
 
 
-async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(world) -> None:
+async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(world, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.pipeline.owed_repair import repair_unmarked_copies
 
     provider, run = world
+    monkeypatch.setattr(provider, "has_owed_copy_schema_gate", lambda: True)
     org = f"org-window2-{run}"
     await _put(provider, _record(f"lone-{run}", org, indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{org}"))
     with for_org(org, job="dup-test"):
-        result = await repair_unmarked_copies(provider, org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000))  # type: ignore[arg-type]
+        result = await repair_unmarked_copies(provider, org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000), seconds=20.0)  # type: ignore[arg-type]
     assert result.marked == 0 and result.done
     lone = await _get(provider, f"lone-{run}")
     assert lone["extractionStatus"] == "COMPLETED" and _present(lone, CLASSIFY_OWED, ENTITIES_OWED) == []
+
+
+async def test_an_unmarked_window_copy_is_not_taken_as_the_source_of_an_owed_copy(world) -> None:
+    """Before the repair reaches it, a copy attached in the window (COMPLETED, never stamped, owing nothing, no edges) sits beside the twin.
+    An owed copy of the same content settles from the stamped twin and gets its edges, not from the window copy and nothing."""
+    provider, run = world
+    org = f"org-srcstamp-{run}"
+    await _twin(provider, f"z-twin-{run}", org, lastExtractionTimestamp=5)
+    topic = await _give_topic(provider, org, run, f"z-twin-{run}")
+    await _put(provider, _record(f"a-window-{run}", org, indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{org}", hasIndexedCopy=True))
+    await _owed_copy(provider, f"m-copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    copy = await _get(provider, f"m-copy-{run}")
+    assert copy["extractionStatus"] == "COMPLETED" and _present(copy, CLASSIFY_OWED) == []
+    assert await _topics_of(provider, f"m-copy-{run}") == [topic], "the owed copy took the twin's edges"
+
+
+async def test_a_copy_with_only_an_unmarked_window_copy_beside_it_has_no_source_and_is_ended_for_want_of_one(world) -> None:
+    provider, run = world
+    org = f"org-srcstamp2-{run}"
+    await _put(provider, _record(f"a-window-{run}", org, indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{org}", hasIndexedCopy=True))
+    await _owed_copy(provider, f"m-copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    copy = await _get(provider, f"m-copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")

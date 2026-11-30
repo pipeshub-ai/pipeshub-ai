@@ -6653,6 +6653,11 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    def has_owed_copy_schema_gate(self) -> bool:
+        """Whether ``accepts_owed_copy_fields`` can answer no on this store, so that a copy can be attached without its owed markers during
+        an upgrade (only ArangoDB's validated schema can); on the others no such copy exists and the owed-copy repair has nothing to read."""
+        return False
+
     async def accepts_owed_copy_fields(self) -> bool:
         """Whether the store takes the fields a duplicate copy carries while it owes enrichment (the owed markers and their due times, the
         reconcile token). True except on a store whose record schema is validated and does not declare them yet: while a mixed fleet is

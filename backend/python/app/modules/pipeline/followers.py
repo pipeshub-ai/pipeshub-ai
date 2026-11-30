@@ -407,6 +407,11 @@ class FollowerEnrichment:
             if document.get("reason") == NO_ENRICHMENT_SOURCE:
                 continue
             if status == ProgressStatus.COMPLETED.value:
+                # A source holds an enrichment: every real classification stamps ``lastExtractionTimestamp``, and so does a settle. A
+                # COMPLETED sibling with no stamp is a copy attached while the schema could not take the markers (it holds nothing, and the
+                # owed-copy repair has yet to reach it), never a source.
+                if document.get("lastExtractionTimestamp") is None:
+                    continue
                 return document, None, None
             if status in _IN_FLIGHT_EXTRACTION or (
                 status == ProgressStatus.NOT_STARTED.value and document.get("extractionDeferred")

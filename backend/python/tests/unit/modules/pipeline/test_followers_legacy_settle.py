@@ -23,6 +23,7 @@ ROW: dict[str, Any] = {
 }
 TWIN: dict[str, Any] = {
     "id": "twin", "orgId": "org", "virtualRecordId": "vr", "contentRev": "r1", "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED",
+    "lastExtractionTimestamp": 5,
 }
 
 

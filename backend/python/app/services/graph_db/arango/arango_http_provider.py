@@ -4710,6 +4710,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     _owed_schema_accepted = False
     _owed_schema_recheck_at = 0.0
 
+    def has_owed_copy_schema_gate(self) -> bool:
+        return True
+
     async def accepts_owed_copy_fields(self) -> bool:
         """See the interface. Read from the live ``records`` schema (not this process's own): a yes is kept, a no is read again after a few seconds,
         so a replica that started before the schema was widened starts writing the fields once it is. Only a schema that was read and does not

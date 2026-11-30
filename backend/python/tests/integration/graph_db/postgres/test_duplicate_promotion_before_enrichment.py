@@ -480,7 +480,7 @@ async def _legacy_sweep(w: World, passes: int = 3) -> list[int]:
 
 @pytest.mark.parametrize("rev", [REV, None], ids=["twin-has-rev", "twin-no-rev"])
 async def test_copies_of_a_revision_the_runtime_never_recorded_end_final_with_no_marker_left(w: World, rev: str | None) -> None:
-    twin: dict[str, object] = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID}
+    twin: dict[str, object] = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5, "virtualRecordId": VRID}
     if rev:
         twin["contentRev"] = rev
     await w.record("twin", **twin)
@@ -604,7 +604,7 @@ async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_ski
         assert copy[MARKER["classify"]] is True and copy[DUE["classify"]] > rig.clock[0]
     assert await rig.sweep_pass() == 6
     assert (await w.get("copy0"))["extractionStatus"] == "NOT_STARTED"
-    await w.p.update_node("twin", "records", {"extractionStatus": "COMPLETED"})
+    await w.p.update_node("twin", "records", {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5})
     assert await rig.sweep_pass() == 6
     for i in range(3):
         copy = await w.get(f"copy{i}")
@@ -621,7 +621,7 @@ async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_ski
     ids=["other-rev", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
 )
 async def test_a_sibling_that_is_not_a_source_lends_nothing(w: World, twin_fields: dict[str, Any]) -> None:
-    await w.record("twin", **{"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV, **twin_fields})
+    await w.record("twin", **{"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5, "virtualRecordId": VRID, "contentRev": REV, **twin_fields})
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     await _Rig(w).sweep_pass()
     copy = await w.get("copy")
@@ -632,7 +632,7 @@ async def test_a_sibling_that_is_not_a_source_lends_nothing(w: World, twin_field
 async def test_a_failed_entity_sync_keeps_the_legacy_copy_owed_until_it_succeeds(w: World) -> None:
     from unittest.mock import AsyncMock
 
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     sync = AsyncMock(return_value=False)
     rig = _Rig(w, sync_entities=sync)
@@ -648,7 +648,7 @@ async def test_a_failed_entity_sync_keeps_the_legacy_copy_owed_until_it_succeeds
 async def test_the_follower_handler_and_the_inline_settle_take_the_legacy_path_too(w: World) -> None:
     from app.modules.pipeline.models import FollowerJob
 
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     for key in ("handler", "inline"):
         await w.owed(key, due=int(time.time() * 1000) - 10)
     rig = _Rig(w)
@@ -828,7 +828,7 @@ async def _topics_of(w: World, key: str) -> list[str]:
 
 async def test_a_twin_with_no_revision_is_the_source_of_a_copy_that_has_one(w: World) -> None:
     """Same virtual record and same org is the same content: a twin indexed before revisions were recorded lends its outcome and its edges."""
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID)
     topic = await _give_topic(w, "twin")
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     await _Rig(w).sweep_pass()
@@ -859,7 +859,7 @@ async def test_a_siblings_final_outcome_without_enrichment_is_the_copys_outcome(
 async def test_a_completed_sibling_outranks_a_final_one_and_a_pending_one_outranks_both(w: World) -> None:
     base = {"indexingStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV}
     await w.record("a-failed", **base, extractionStatus="FAILED", reason="parse_error")
-    await w.record("b-done", **base, extractionStatus="COMPLETED")
+    await w.record("b-done", **base, extractionStatus="COMPLETED", lastExtractionTimestamp=5)
     topic = await _give_topic(w, "b-done")
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     await _Rig(w).sweep_pass()
@@ -907,7 +907,7 @@ async def test_a_legacy_copy_whose_twin_or_own_revision_moves_while_it_settles_g
 ) -> None:
     """The source is chosen for the copy's revision; before the edges are copied the twin (or the copy) moves to another revision.
     The copy must not take the newer edges, and must not settle."""
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     await _give_topic(w, "twin")
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     original = w.p.get_document
@@ -977,7 +977,7 @@ async def _copy_with_a_reindex_waiting(w: World, monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.parametrize("who", ["twin", "copy"])
 async def test_a_reindex_during_the_relationship_copy_waits_for_its_commit(w: World, monkeypatch: pytest.MonkeyPatch, who: str) -> None:
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     topic = await _give_topic(w, "twin")
     await w.owed("copy")
 
@@ -990,7 +990,7 @@ async def test_a_reindex_during_the_relationship_copy_waits_for_its_commit(w: Wo
 
 
 async def test_a_reindex_during_the_mention_copy_waits_for_its_commit(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     await w.owed("copy")
 
     async def copy() -> None:
@@ -1021,7 +1021,7 @@ async def test_a_sibling_finalised_for_want_of_a_source_does_not_hide_a_failed_o
 
 async def test_the_entities_legacy_settle_is_fenced_too(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The twin moves to another revision after the entities settle chose it: the copy gets none of its mentions and stays owed."""
-    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", lastExtractionTimestamp=5, virtualRecordId=VRID, contentRev=REV)
     await w.p.create_named_entities_if_absent([{"id": "ent", "orgId": w.org, "kind": "org", "name": "Acme", "normKey": "acme", "aliases": ["Acme"],
                                                 "normalizedAliases": ["acme"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
     await w.p.batch_create_edges([{"from_collection": "records", "from_id": "twin", "to_collection": "namedEntities", "to_id": "ent", "orgId": w.org,
@@ -1060,7 +1060,7 @@ class _MemoryPlaces:
         self.place = place
 
 
-async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(w: World) -> None:
+async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.pipeline.owed_repair import repair_unmarked_copies
     from app.services.graph_db.interface.graph_db_provider import copy_enrichment_fields
 
@@ -1068,8 +1068,9 @@ async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_o
     shape = copy_enrichment_fields("COMPLETED", {"extractionStatus": "QUEUED", "contentRev": REV}, 1, entities_owed=True, owed_markers=False)
     await w.record("copy", indexingStatus="COMPLETED", contentRev=REV, virtualRecordId=VRID, hasIndexedCopy=True, **shape)
     places, rig = _MemoryPlaces(), _Rig(w)
+    monkeypatch.setattr(w.p, "has_owed_copy_schema_gate", lambda: True)  # only ArangoDB can narrow; the mechanics are the same on every store
 
-    first = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+    first = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000), seconds=20.0)
     assert first.marked == 1 and first.done
     marked = await w.get("copy")
     assert marked[MARKER["classify"]] is True and marked["extractionStatus"] == "NOT_STARTED" and marked["indexingStatus"] == "COMPLETED"
@@ -1082,15 +1083,36 @@ async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_o
     filled = await w.get("copy")
     assert (filled["extractionStatus"], filled["indexingStatus"]) == ("COMPLETED", "COMPLETED") and filled.get("lastExtractionTimestamp") and _no_marker(filled)
     assert await _topics_of(w, "copy") == [topic]
-    again = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+    again = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000), seconds=20.0)
     assert (again.marked, again.done) == (0, True)
 
 
-async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(w: World) -> None:
+async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.modules.pipeline.owed_repair import repair_unmarked_copies
 
+    monkeypatch.setattr(w.p, "has_owed_copy_schema_gate", lambda: True)
     await w.record("lone", indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=VRID)
-    result = await repair_unmarked_copies(w.p, w.org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000))
+    result = await repair_unmarked_copies(w.p, w.org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000), seconds=20.0)
     assert result.marked == 0 and result.done
     lone = await w.get("lone")
     assert lone["extractionStatus"] == "COMPLETED" and _no_marker(lone)
+
+
+async def test_an_unmarked_window_copy_is_not_taken_as_the_source_of_an_owed_copy(w: World) -> None:
+    base = {"indexingStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV}
+    await w.record("z-twin", **base, extractionStatus="COMPLETED", lastExtractionTimestamp=5)
+    topic = await _give_topic(w, "z-twin")
+    await w.record("a-window", **base, extractionStatus="COMPLETED", hasIndexedCopy=True)
+    await w.owed("m-copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("m-copy")
+    assert copy["extractionStatus"] == "COMPLETED" and _no_marker(copy)
+    assert await _topics_of(w, "m-copy") == [topic], "the owed copy took the twin's edges"
+
+
+async def test_a_copy_with_only_an_unmarked_window_copy_beside_it_has_no_source_and_is_ended_for_want_of_one(w: World) -> None:
+    await w.record("a-window", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV, hasIndexedCopy=True)
+    await w.owed("m-copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("m-copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")

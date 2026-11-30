@@ -2123,32 +2123,47 @@ def _clock_or(value: object, default: float) -> float:
 async def _repair_unmarked_copies(
     app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, org_ids: Sequence[str]
 ) -> None:
-    """The owed-copy repair (``modules/pipeline/owed_repair.py``) for each organisation, a bounded slice per recovery pass; one organisation's
-    failure does not stop the later ones."""
+    """The owed-copy repair (``modules/pipeline/owed_repair.py``) for the organisations it has not finished, within its share of the recovery
+    pass (``REPAIR_SHARE``) divided among them; one organisation's failure does not stop the later ones. A store whose schema cannot refuse
+    the owed fields has nothing to repair and is not read."""
     from app.modules.pipeline.owed_repair import (
+        REPAIR_SHARE,
         ConfigPlaceStore,
+        RepairBudget,
         repair_unmarked_copies,
     )
     from app.services.featureflag.platform_settings import (
         is_named_entity_extraction_enabled,
     )
 
+    if not graph_provider.has_owed_copy_schema_gate():
+        return
     places = ConfigPlaceStore(app_container.config_service(), logger)
     try:
         entities_owed = await is_named_entity_extraction_enabled(app_container.config_service())
+        _ = await places.forget_organisations_not_in(set(org_ids))
+        budget = await RepairBudget.plan(
+            places, org_ids, total_seconds=max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
+        )
     except Exception as exc:
-        logger.warning("The owed-copy repair is off this pass: the named-entity setting could not be read (%s)", type(exc).__name__)
+        logger.warning("The owed-copy repair is off this pass (%s)", type(exc).__name__)
         return
-    for org_id in org_ids:
+    for org_id in list(budget.queue):
+        seconds = budget.next_slice(org_id)
+        if seconds is None:
+            continue
+        started = time.monotonic()
         try:
             with for_org(org_id, job="owed_copy_repair"):
                 outcome = await repair_unmarked_copies(
-                    graph_provider, org_id, places, entities_owed=entities_owed, now_ms=get_epoch_timestamp_in_ms()
+                    graph_provider, org_id, places, entities_owed=entities_owed, now_ms=get_epoch_timestamp_in_ms(), seconds=seconds
                 )
             if outcome.marked:
                 logger.info("owed_copy_repair org=%s marked=%d scanned=%d done=%s", org_id, outcome.marked, outcome.scanned, outcome.done)
         except Exception as exc:
             _org_pass_failed(logger, "owed_copy_repair", org_id, exc)
+        finally:
+            budget.spent(time.monotonic() - started)
 
 
 async def _republish_stranded_records(

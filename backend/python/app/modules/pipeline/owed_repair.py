@@ -31,22 +31,22 @@ from app.modules.pipeline.followers import (
     _parked_while_connector_off,
 )
 from app.services.graph_db.interface.graph_db_provider import (
-    CLASSIFY_OWED_DUE_AT_FIELD,
     CLASSIFY_OWED_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
-    ENTITIES_OWED_DUE_AT_FIELD,
     ENTITIES_OWED_FIELD,
     OWED_FIELDS,
+    copy_enrichment_fields,
 )
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 REPAIR_PAGE = 500
-REPAIR_SECONDS = 20.0
+# The repair's share of one recovery pass, spent by the organisations it still has to read (see ``RepairBudget``).
+REPAIR_SHARE = 0.1
 _LAST_EXTRACTION = "lastExtractionTimestamp"
 
 
@@ -54,15 +54,16 @@ _LAST_EXTRACTION = "lastExtractionTimestamp"
 class RepairPlace:
     after: str = ""
     done: bool = False
+    walked_at: int = 0  # when a pass last read for the organisation: the ones read longest ago go first
 
     def to_json(self) -> str:
-        return json.dumps({"after": self.after, "done": self.done})
+        return json.dumps({"after": self.after, "done": self.done, "walkedAt": self.walked_at})
 
     @classmethod
     def from_json(cls, raw: object) -> RepairPlace:
         try:
             data = json.loads(raw) if isinstance(raw, str) else raw
-            return cls(after=str(data.get("after") or ""), done=data.get("done") is True)  # type: ignore[union-attr]
+            return cls(after=str(data.get("after") or ""), done=data.get("done") is True, walked_at=int(data.get("walkedAt") or 0))  # type: ignore[union-attr]
         except (TypeError, ValueError, AttributeError):
             return cls()
 
@@ -90,6 +91,54 @@ class ConfigPlaceStore:
                 self._logger.warning("The owed-copy repair's place of %s was not saved", org_id)
         except Exception as exc:
             self._logger.warning("Could not save the owed-copy repair's place of %s (%s)", org_id, type(exc).__name__)
+
+    async def forget_organisations_not_in(self, org_ids: Collection[str]) -> int:
+        """Delete the place of every organisation that is gone (one small key each). Nothing is deleted when the list of live
+        organisations is empty (a failed read of it reads the same), and a store that cannot list or delete costs only this tidy-up."""
+        if not org_ids:
+            return 0
+        removed = 0
+        try:
+            for key in await self._config.list_keys_in_directory(self.PREFIX):
+                org_id = str(key).removeprefix(self.PREFIX).strip("/")
+                if org_id and org_id not in org_ids and await self._config.delete_config(self.PREFIX + org_id):
+                    removed += 1
+        except Exception as exc:
+            self._logger.warning("Could not tidy the owed-copy repair's places (%s)", type(exc).__name__)
+        return removed
+
+
+class RepairBudget:
+    """The repair's time for one recovery pass, shared by the organisations it still has to read.
+
+    ``total_seconds`` is the pass's share. Organisations whose pass is not finished are queued, the ones read longest ago first; each, in
+    turn, may spend what is left of the share divided among the organisations still to be read, so what one does not spend goes on to the
+    rest. The one-page floor belongs to the pass, not to each organisation: once the share is spent the others are not read this pass and
+    go first in the next one."""
+
+    def __init__(self, total_seconds: float, queue: list[str]) -> None:
+        self.remaining = total_seconds
+        self.queue = list(queue)
+        self.read = 0
+
+    @classmethod
+    async def plan(cls, places: ConfigPlaceStore, org_ids: Sequence[str], *, total_seconds: float) -> RepairBudget:
+        loaded = [(org_id, await places.load(org_id)) for org_id in org_ids]
+        pending = sorted((p.walked_at, org_id) for org_id, p in loaded if not p.done)
+        return cls(total_seconds, [org_id for _, org_id in pending])
+
+    def next_slice(self, org_id: str) -> float | None:
+        """The seconds ``org_id`` may spend now, or None when it is not queued or the share is spent after the first one read."""
+        if org_id not in self.queue:
+            return None
+        if self.remaining <= 0 and self.read > 0:
+            return None
+        self.queue.remove(org_id)
+        return max(0.0, self.remaining) / (len(self.queue) + 1)
+
+    def spent(self, seconds: float) -> None:
+        self.read += 1
+        self.remaining -= seconds
 
 
 @dataclass
@@ -128,18 +177,13 @@ def _gives_enrichment(document: Mapping[str, Any]) -> bool:
     )
 
 
-async def _mark(graph: IGraphDBProvider, row: Mapping[str, Any], *, entities_owed: bool, due_ms: int) -> bool:
+async def _mark(graph: IGraphDBProvider, row: Mapping[str, Any], updates: Mapping[str, Any]) -> bool:
     key = str(row.get("id") or row.get("_key") or "")
-    updates: dict[str, Any] = {
-        "extractionStatus": ProgressStatus.NOT_STARTED.value, CLASSIFY_OWED_FIELD: True, CLASSIFY_OWED_DUE_AT_FIELD: due_ms,
-    }
-    if entities_owed:
-        updates |= {ENTITIES_OWED_FIELD: True, ENTITIES_OWED_DUE_AT_FIELD: due_ms}
     expected = {
         "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
         "contentRev": row.get("contentRev"), _LAST_EXTRACTION: None, CLASSIFY_OWED_FIELD: None, ENTITIES_OWED_FIELD: None,
     }
-    return bool(await graph.update_node_fields_if_match(key, CollectionNames.RECORDS.value, updates, expected))
+    return bool(await graph.update_node_fields_if_match(key, CollectionNames.RECORDS.value, dict(updates), expected))
 
 
 async def _mark_group(graph: IGraphDBProvider, row: Mapping[str, Any], *, entities_owed: bool, due_ms: int) -> int:
@@ -148,7 +192,7 @@ async def _mark_group(graph: IGraphDBProvider, row: Mapping[str, Any], *, entiti
     rev = str(row.get("contentRev") or "")
     org = org_of(row)
     members = [row]
-    giver = False
+    giver: Mapping[str, Any] | None = None
     for sibling_key in sorted(await graph.get_records_by_virtual_record_id(str(row["virtualRecordId"]), raise_on_error=True) or []):
         if not sibling_key or sibling_key == key:
             continue
@@ -157,13 +201,18 @@ async def _mark_group(graph: IGraphDBProvider, row: Mapping[str, Any], *, entiti
             continue
         if has_the_shape_of_an_unmarked_copy(document):
             members.append(document)
-        elif _gives_enrichment(document):
-            giver = True
-    if not giver:
+        elif giver is None and _gives_enrichment(document):
+            giver = document
+    if giver is None:
+        return 0
+    # What the attach would have written beside this twin: no classification marker while the twin's classification waits for first use.
+    fields = copy_enrichment_fields(ProgressStatus.COMPLETED.value, giver, due_ms - DUPLICATE_RECONCILE_GRACE_MS, entities_owed=entities_owed)
+    updates = {name: value for name, value in fields.items() if name != "contentRev"}
+    if updates.get("extractionStatus") != ProgressStatus.NOT_STARTED.value:
         return 0
     marked = 0
     for member in members:
-        marked += int(await _mark(graph, member, entities_owed=entities_owed, due_ms=due_ms))
+        marked += int(await _mark(graph, member, updates))
     return marked
 
 
@@ -174,12 +223,16 @@ async def repair_unmarked_copies(
     *,
     entities_owed: bool,
     now_ms: int,
+    seconds: float,
     page: int = REPAIR_PAGE,
-    seconds: float = REPAIR_SECONDS,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> RepairResult:
-    """One pass for one organisation (under its org context): pages of its indexed records from the saved place, for ``seconds``."""
+    """One pass for one organisation (under its org context): pages of its indexed records from the saved place, for ``seconds`` (at least
+    one page). A store whose schema cannot refuse the owed fields has no copy to repair and nothing is read."""
     result = RepairResult()
+    if not graph.has_owed_copy_schema_gate():
+        result.done = True
+        return result
     place = await places.load(org_id)
     if place.done:
         result.done = True
@@ -200,11 +253,11 @@ async def repair_unmarked_copies(
             if has_the_shape_of_an_unmarked_copy(row):
                 result.marked += await _mark_group(graph, row, entities_owed=entities_owed, due_ms=due_ms)
         if len(rows) < page:
-            place = RepairPlace(after=place.after, done=True)
+            place = RepairPlace(after=place.after, done=True, walked_at=now_ms)
             result.done = True
             await places.save(org_id, place)
             return result
-        place = RepairPlace(after=str(rows[-1].get("_key") or rows[-1].get("id") or ""))
+        place = RepairPlace(after=str(rows[-1].get("_key") or rows[-1].get("id") or ""), walked_at=now_ms)
         await places.save(org_id, place)
         if monotonic() >= deadline:
             return result
