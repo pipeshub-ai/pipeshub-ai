@@ -274,11 +274,14 @@ class TestPdfiumErrorCodesAreReadInOnePlace:
         return found
 
     def test_no_other_module_reads_pdfiums_error_code(self) -> None:
+        # Parsing every module of the app takes tens of seconds on a loaded runner; only a file that contains one of the names can read it, so only
+        # those are parsed (a name in a comment or a string still costs a parse, and is then cleared by the AST).
+        sources = ((path, path.read_text(encoding="utf-8-sig")) for path in sorted(Path("app").rglob("*.py")) if path != self.ALLOWED)
         offenders = [
             f"{path}:{line}: {name}"
-            for path in sorted(Path("app").rglob("*.py"))
-            if path != self.ALLOWED
-            for line, name in self._error_code_reads(path.read_text(encoding="utf-8-sig"))
+            for path, source in sources
+            if any(name in source for name in self.NAMES)
+            for line, name in self._error_code_reads(source)
         ]
 
         assert offenders == [], "classify pdfium failures with open_pdfium_document instead:\n" + "\n".join(offenders)
@@ -295,6 +298,15 @@ class TestPdfiumErrorCodesAreReadInOnePlace:
     )
     def test_the_scan_finds_a_raw_classification(self, source: str) -> None:
         assert self._error_code_reads(source)
+
+    def test_the_scan_reads_a_module_that_names_the_code(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The guard still fails a module that reads the code: a mutant module under ``app/`` is reported, and a clean one is not."""
+        (tmp_path / "app" / "modules").mkdir(parents=True)
+        (tmp_path / "app" / "modules" / "mutant.py").write_text("def f(e):\n    return e.err_code == 4\n")
+        (tmp_path / "app" / "modules" / "clean.py").write_text("def f(e):\n    return e.args\n")
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(AssertionError, match="mutant.py:2: err_code"):
+            self.test_no_other_module_reads_pdfiums_error_code()
 
     def test_the_scan_passes_code_that_uses_the_helper(self) -> None:
         source = "from app.modules.parsers.encryption import open_pdfium_document\nopen_pdfium_document(b'')\n"
