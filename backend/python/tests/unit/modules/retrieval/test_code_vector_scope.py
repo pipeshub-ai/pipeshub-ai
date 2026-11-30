@@ -307,3 +307,18 @@ async def test_a_marker_that_cannot_be_read_is_not_a_yes() -> None:
     ok = AsyncMock()
     ok.get_config = AsyncMock(return_value=True)
     assert await is_backfilled(ok) is True
+
+
+@pytest.mark.asyncio
+async def test_a_marker_seen_set_is_not_read_again_by_the_next_summary_search() -> None:
+    """The marker is never taken back: a summary search does not read the configuration store once it has seen it set."""
+    from app.services.vector_db.symbol_unit_kind import is_backfilled
+
+    service = AsyncMock()
+    service.get_config = AsyncMock(return_value=True)
+    assert await is_backfilled(service) is True and await is_backfilled(service) is True
+    assert service.get_config.await_count == 1
+    unset = AsyncMock()
+    unset.get_config = AsyncMock(return_value=False)
+    assert await is_backfilled(unset) is False and await is_backfilled(unset) is False
+    assert unset.get_config.await_count == 2            # a no is asked again

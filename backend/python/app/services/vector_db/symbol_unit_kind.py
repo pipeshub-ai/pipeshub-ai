@@ -5,11 +5,15 @@ scope, and a code file would be cut to its summary in some answers and not in ot
 """
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from app.services.vector_db.const.const import VECTOR_DB_COLLECTION_NAME
 
 MARKER_KEY = f"/services/vector-db/{VECTOR_DB_COLLECTION_NAME}/symbolUnitKindBackfilled"
+
+POSITION_KEY = f"{MARKER_KEY}/position"      # where the back-fill is: {"org": ..., "after": ...}, so a restart goes on from it
+_SEEN = "_symbol_units_marked_seen"
 
 NOT_READY_MESSAGE = (
     "Summary-only code search is not ready yet: the code files already indexed are still being prepared for it. "
@@ -18,11 +22,20 @@ NOT_READY_MESSAGE = (
 
 
 async def is_backfilled(config_service: Any) -> bool:  # noqa: ANN401
-    """Whether the symbol points are all marked. Anything but a clear yes (a store that cannot be read, a malformed value) is a no."""
+    """Whether the symbol points are all marked. Anything but a clear yes (a store that cannot be read, a malformed value) is a no.
+
+    A yes is kept in this process: the marker is never taken back, and a summary search should not read the configuration store first.
+    """
+    if vars(config_service).get(_SEEN):
+        return True
     try:
-        return await config_service.get_config(MARKER_KEY, False, use_cache=False, raise_on_error=True) is True
+        marked = await config_service.get_config(MARKER_KEY, False, use_cache=False, raise_on_error=True) is True
     except Exception:
         return False
+    if marked:
+        with contextlib.suppress(Exception):      # a service that takes no attribute just asks again
+            setattr(config_service, _SEEN, True)
+    return marked
 
 
 async def mark_backfilled(config_service: Any) -> None:  # noqa: ANN401
