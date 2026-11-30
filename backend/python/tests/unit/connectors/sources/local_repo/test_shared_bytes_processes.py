@@ -29,15 +29,17 @@ def e(p, t):
 
 
 def refs_exact(repo):
-    """refs equal, sha by sha, the count of rows (files and history) naming it, and the counter equals their bytes."""
+    """refs equal, sha by sha, the rows naming it (``n_all``: rows that hold bytes; ``n_ch``: those with an inode of their own in a generation, the
+    committed ones and the history), and the counter equals what that costs: one inode for the object, one for each path that has its own."""
     with repo._db(create=True).read() as conn:
-        rows = {s: (n, b) for s, n, b in conn.execute(
-            "SELECT sha, COUNT(*), MAX(MAX(blocks, ((size + 4095) / 4096) * 4096)) FROM "
-            "(SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) GROUP BY sha")}
-        refs = {s: (n, b) for s, n, b in conn.execute("SELECT sha, n, blocks FROM refs")}
+        rows = {s: (n, c, b) for s, n, c, b in conn.execute(
+            "SELECT sha, COUNT(*), SUM(ch), MAX(MAX(blocks, ((size + 4095) / 4096) * 4096)) FROM "
+            "(SELECT sha, size, blocks, CASE state WHEN 0 THEN 1 ELSE 0 END AS ch FROM files WHERE state != 2 "
+            "UNION ALL SELECT sha, size, blocks, 1 FROM history) GROUP BY sha")}
+        refs = {s: (n, c, b) for s, n, c, b in conn.execute("SELECT sha, n_all, n_ch, blocks FROM refs")}
         counter = int(ManifestDB.get_meta(conn, "physical_bytes", "0"))
     assert refs == rows
-    assert counter == sum(b for _, b in rows.values())
+    assert counter == sum(b * max(1, c) for _, c, b in rows.values())
 
 
 def _writer(base, seed, n):

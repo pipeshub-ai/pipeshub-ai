@@ -1,5 +1,5 @@
-"""What a repository holds is the bytes of its distinct objects: a file many paths share is held once, superseded versions count until collected, and the
-counter equals a recount after every kind of change."""
+"""What a repository holds is counted in inodes: staged copies of bytes share one object, and once committed each path has an inode of its own (the
+first takes over the object's); superseded versions count until collected; the counter equals a recount, and the disk, after every kind of change."""
 
 # ruff: noqa: ANN201, ANN202, ANN001
 from __future__ import annotations
@@ -35,21 +35,65 @@ def held(repo):
     with repo._db().read() as conn:
         counter = int(ManifestDB.get_meta(conn, "physical_bytes", "0"))
         shas, recount = ManifestDB.refs_recount(conn)
-        refs = conn.execute("SELECT COUNT(*), COALESCE(SUM(blocks), 0) FROM refs").fetchone()
+        refs = conn.execute("SELECT COUNT(*), COALESCE(SUM(blocks * MAX(1, n_ch)), 0) FROM refs").fetchone()
     assert counter == recount == refs[1] and shas == refs[0], (counter, recount, refs)
     return counter
 
 
-def test_identical_files_on_many_paths_are_held_once(repo):
+def inode_bytes(repo):
+    """What the disk holds for the repository: every distinct inode under its objects and its generations (a hard link is one inode), block-rounded."""
+    seen: dict[tuple[int, int], int] = {}
+    for root in (repo.objects, repo.generations):
+        for p in root.rglob("*"):
+            if p.is_file() and not p.is_symlink() and ".build-" not in str(p):
+                st = p.stat()
+                seen[(st.st_dev, st.st_ino)] = budget.physical(st.st_size)
+    return sum(seen.values())
+
+
+def test_identical_files_on_many_paths_share_one_object_until_they_are_committed(repo):
     repo.store([e(f"d{i}/OWNERS", "someone@example.com\n") for i in range(40)])
-    assert held(repo) == budget.physical(len("someone@example.com\n"))  # one block, not forty
+    assert held(repo) == budget.physical(len("someone@example.com\n")) == inode_bytes(repo)  # one object, not forty
     repo.commit()
-    assert held(repo) == 4096
-    repo.diff([], False, [f"d{i}/OWNERS" for i in range(39)])  # all but one removed: the bytes are still held by the last
-    assert held(repo) == 4096 + 0
+    assert held(repo) == 40 * 4096  # the first path took over the object's inode, and each of the other 39 has one of its own
+    repo.diff([], False, [f"d{i}/OWNERS" for i in range(39)])  # removed from the current rows, kept as versions for the readers of the generation
+    assert held(repo) == 40 * 4096
     repo.diff([], False, ["d39/OWNERS"])
     repo.commit()  # nothing names the bytes now; the history of the removed versions is collected at the commit
     assert held(repo) == 0
+
+
+@pytest.mark.parametrize("reflink", [False, True], ids=["copy", "reflink"])
+def test_the_counter_equals_the_disk_after_a_commit_of_many_paths_to_the_same_bytes(repo, monkeypatch, reflink):
+    """A clone is an inode of its own as a copy is (it only shares the extents): the counter is in inodes either way, so it equals what the generation
+    holds. The file system here has no reflinks; ``reflink`` makes the clone call succeed by writing the bytes itself."""
+    import os
+
+    if reflink:
+        def clone(dst_fd, _request, src_fd):
+            os.sendfile(dst_fd, src_fd, 0, os.fstat(src_fd).st_size)
+
+        monkeypatch.setattr(store.fcntl, "ioctl", clone)
+    repo.store([e(f"d{i}/OWNERS", "someone@example.com\n") for i in range(40)] + [e("a.py", "x = 1\n" * 900), e("b.py", "x = 1\n" * 900)])
+    repo.commit()
+    assert held(repo) == inode_bytes(repo) == 40 * 4096 + 2 * 8192
+    repo.store([e("c.py", "x = 1\n" * 900)])  # a third path to bytes that are committed: the object is shared until it is committed too
+    assert held(repo) == inode_bytes(repo) == 40 * 4096 + 2 * 8192
+    repo.commit()
+    assert held(repo) == inode_bytes(repo) == 40 * 4096 + 3 * 8192
+
+
+def test_a_commit_that_would_make_copies_the_volume_cannot_take_is_refused_before_it_writes_any(repo, monkeypatch):
+    monkeypatch.setattr(budget, "statvfs", lambda path: (10 * 1024**3, 10 * 1024**3, 100 * 1024**3))
+    repo.store([e(f"d{i}/OWNERS", "someone@example.com\n") for i in range(40)])
+    monkeypatch.setattr(budget, "statvfs", lambda path: (4 * 4096, 10 * 1024**3, 100 * 1024**3))  # room for four inodes, 39 are needed
+    with pytest.raises(store.StoreError, match="insufficient_space"):
+        repo.commit()
+    assert not [p for p in repo.generations.rglob("*") if p.is_file()] and repo.commit_status()["state"] == "failed"
+    assert held(repo) == 4096 == inode_bytes(repo)  # nothing was written, nothing is counted
+    monkeypatch.setattr(budget, "statvfs", lambda path: (10 * 1024**3, 10 * 1024**3, 100 * 1024**3))
+    repo.commit()  # once there is room the same commit goes through
+    assert held(repo) == 40 * 4096 == inode_bytes(repo)
 
 
 def test_a_superseded_version_counts_until_it_is_collected(repo):
@@ -105,17 +149,16 @@ def disk_bytes(repo):
 
 
 def test_an_older_writers_figure_is_replaced_by_the_recount_after_a_rollback(repo, tmp_path):
-    """The older release counts per row: two paths to one new content make its figure differ from the recount (one new content would not)."""
+    """The older release counts per row: two staged paths to one new content make its figure differ from the recount (they share one object)."""
     from tests.support.old_release_e1 import store as old
 
     repo.store([e("a.py", "a\n"), e("b.py", "a\n")])
     repo.commit()
     prior = old.Repo("org1", "user1", KEY, base=tmp_path)
     prior.store([{"path": "c.py", "sha256": sha("c\n"), "content": "c\n"}, {"path": "d.py", "sha256": sha("c\n"), "content": "c\n"}])
-    prior.commit()
     again = store.Repo("org1", "user1", KEY, base=tmp_path)
     again.manifest()
-    assert held(again) == 2 * 4096
+    assert held(again) == 2 * 4096 + 4096  # a.py and b.py committed (an inode each), c.py and d.py staged (one object)
 
 
 @pytest.mark.parametrize("what", ["shared_upload", "removal", "both"])

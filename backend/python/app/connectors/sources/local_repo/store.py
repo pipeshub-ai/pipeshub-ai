@@ -1024,6 +1024,21 @@ class Repo:
                     except Exception:  # noqa: BLE001 - a callback must not end the build thread
                         logger.warning("local repo: a commit callback failed", exc_info=True)
 
+    def _admit_copies(self, db: ManifestDB) -> None:
+        """Refuse the build (``insufficient_space``, nothing written) when the volume cannot take the files it is about to make.
+
+        The staged copies of one object share it; once committed, the first path takes the object's inode and every other path gets one of its own (a
+        copy or a clone, which the counter counts as an inode either way). That growth is what the counter will rise by when the rows are committed."""
+        with db.read() as conn:
+            extra = ManifestDB.commit_growth(conn)
+        if extra <= 0:
+            return
+        base = self.dir.parents[2]
+        admitted = self.budget()
+        if extra > admitted.available - admitted.reserve - budget.reserved_by_others(base, str(self.dir.relative_to(base))):
+            logger.warning("local repo: a commit needs room for %d bytes of copies and the volume has not got it", extra)
+            raise StoreError("insufficient_space")
+
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
         with db.tx() as conn:
             ManifestDB.set_meta(conn, "snapshot_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
@@ -1031,6 +1046,7 @@ class Repo:
             ManifestDB.set_meta(conn, "commit_heartbeat", _now_ms())
             ManifestDB.set_meta(conn, "commit_done", 0)
             ManifestDB.set_meta(conn, "commit_total", ManifestDB.counters(conn)[0])
+        self._admit_copies(db)  # the inodes this build makes for paths that share bytes are bytes the volume must have, before the first is written
         meta = self.meta()
         current = self.current_tree()
         carried = current is not None and meta.get("pendingCodeChange") == current.name  # a commit that switched but did not finish
@@ -1805,17 +1821,6 @@ class Repo:
                             count -= 1
                             total -= gone[1]
                             user_total -= gone[1]
-                    sha = hashlib.sha256(data).hexdigest()
-                    try:
-                        blocks = self._put_object(sha, data, written)
-                    except StoreError as exc:
-                        rejected.append({"path": path, "reason": exc.reason})
-                        continue
-                    except OSError as exc:
-                        if exc.errno != errno.ENOSPC:
-                            raise
-                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
-                        continue
                     ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
                     if old is not None and old[3] == STAGED and old[0] != sha:
                         conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named

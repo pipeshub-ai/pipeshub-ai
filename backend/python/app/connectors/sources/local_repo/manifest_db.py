@@ -44,32 +44,50 @@ CREATE INDEX IF NOT EXISTS history_sha ON history (sha);
 """
 SCHEMA_VERSION = 1
 
-# What the repository holds on disk is the bytes of the DISTINCT objects its rows name (current rows, staged and missing ones included, and the
-# superseded versions in history until they are collected): a file that many paths share is held once. ``refs`` counts the rows that name each sha;
-# triggers keep it, and the ``physical_bytes`` counter, in step in the transaction of whatever changes a row, so no writer has to remember to.
+# What the repository holds on disk, counted in inodes, a block-rounded size for each. ``refs`` keeps, for each sha, how many rows name it (``n_all``:
+# staged and committed current rows and history versions; a missing row holds no bytes) and how many of those have a file of their own in a generation
+# tree (``n_ch``: committed rows and history versions). The bytes of one sha are one object (``objects/<sha>``), which the first path placed in a
+# generation takes over by a hard link; every further path has an inode of its own (a copy or a clone), so the sha costs ``blocks x max(1, n_ch)``:
+# staged copies of it share the object and cost nothing more until they are committed. Triggers keep ``refs`` and the ``physical_bytes`` counter in step
+# in the transaction of whatever changes a row, so no writer has to remember to. (The object's own inode outlives the path it was linked to when that
+# path goes while others stay: at most one block-rounded size per sha, until the last row naming it is gone and the object is removed.)
 _ROW_BYTES = "MAX({r}.blocks, (({r}.size + 4095) / 4096) * 4096)"
+_COST = "COALESCE((SELECT blocks * (CASE WHEN n_all > 0 THEN MAX(1, n_ch) ELSE 0 END) FROM refs WHERE sha = {r}.sha), 0)"
 
 
 def _refs_triggers() -> str:
     out = []
-    for table in ("files", "history"):
-        add = lambda r: f"""
-            INSERT INTO refs (sha, n, blocks) VALUES ({r}.sha, 1, {_ROW_BYTES.format(r=r)}) ON CONFLICT(sha) DO UPDATE SET n = n + 1;
-            UPDATE meta SET v = CAST(CAST(v AS INTEGER) + {_ROW_BYTES.format(r=r)} AS TEXT)
-              WHERE k = 'physical_bytes' AND (SELECT n FROM refs WHERE sha = {r}.sha) = 1;"""
-        drop = lambda r: f"""
-            UPDATE meta SET v = CAST(MAX(CAST(v AS INTEGER) - (SELECT blocks FROM refs WHERE sha = {r}.sha), 0) AS TEXT)
-              WHERE k = 'physical_bytes' AND (SELECT n FROM refs WHERE sha = {r}.sha) = 1;
-            UPDATE refs SET n = n - 1 WHERE sha = {r}.sha;
-            DELETE FROM refs WHERE sha = {r}.sha AND n <= 0;"""
+    for table, held, own in (("files", "({r}.state != 2)", "({r}.state = 0)"), ("history", "1", "1")):
+        def add(r: str, held: str = held, own: str = own) -> str:
+            h, o = held.format(r=r), own.format(r=r)
+            return f"""
+            UPDATE meta SET v = CAST(MAX(CAST(v AS INTEGER) - {_COST.format(r=r)}, 0) AS TEXT) WHERE k = 'physical_bytes' AND {h};
+            INSERT INTO refs (sha, n_all, n_ch, blocks) SELECT {r}.sha, 1, {o}, {_ROW_BYTES.format(r=r)} WHERE {h}
+              ON CONFLICT(sha) DO UPDATE SET n_all = n_all + 1, n_ch = n_ch + {o}, blocks = MAX(blocks, excluded.blocks);
+            UPDATE meta SET v = CAST(CAST(v AS INTEGER) + {_COST.format(r=r)} AS TEXT) WHERE k = 'physical_bytes' AND {h};"""
+
+        def drop(r: str, held: str = held, own: str = own) -> str:
+            h, o = held.format(r=r), own.format(r=r)
+            return f"""
+            UPDATE meta SET v = CAST(MAX(CAST(v AS INTEGER) - {_COST.format(r=r)}, 0) AS TEXT) WHERE k = 'physical_bytes' AND {h};
+            UPDATE refs SET n_all = n_all - 1, n_ch = n_ch - {o} WHERE sha = {r}.sha AND {h};
+            DELETE FROM refs WHERE sha = {r}.sha AND n_all <= 0;
+            UPDATE meta SET v = CAST(CAST(v AS INTEGER) + {_COST.format(r=r)} AS TEXT) WHERE k = 'physical_bytes' AND {h};"""
+
         out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_ins AFTER INSERT ON {table} BEGIN {add('new')} END;")
         out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_del AFTER DELETE ON {table} BEGIN {drop('old')} END;")
-        out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_upd AFTER UPDATE OF sha ON {table} WHEN old.sha != new.sha BEGIN {drop('old')} {add('new')} END;")
+        cols = "sha, state" if table == "files" else "sha"
+        when = "old.sha != new.sha OR old.state != new.state" if table == "files" else "old.sha != new.sha"
+        out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_upd AFTER UPDATE OF {cols} ON {table} WHEN {when} BEGIN {drop('old')} {add('new')} END;")
     return "\n".join(out)
 
 
-_REFS = ("CREATE TABLE IF NOT EXISTS refs (sha TEXT PRIMARY KEY, n INTEGER NOT NULL, blocks INTEGER NOT NULL) WITHOUT ROWID;\n"
+_REFS = ("CREATE TABLE IF NOT EXISTS refs (sha TEXT PRIMARY KEY, n_all INTEGER NOT NULL, n_ch INTEGER NOT NULL, blocks INTEGER NOT NULL) WITHOUT ROWID;\n"
          "INSERT OR IGNORE INTO meta (k, v) VALUES ('physical_bytes', '0');\n" + _refs_triggers())
+
+# (distinct shas, bytes) from the rows themselves, by the rule above: what ``refs`` and ``physical_bytes`` must equal.
+_RECOUNT_ROWS = ("SELECT sha, size, blocks, 0 AS ch FROM files WHERE state = 1 UNION ALL SELECT sha, size, blocks, 1 FROM files WHERE state = 0 "
+                 "UNION ALL SELECT sha, size, blocks, 1 FROM history")
 
 
 class ManifestDB:
@@ -116,9 +134,9 @@ class ManifestDB:
             if not conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
                 conn.execute("DELETE FROM refs")
                 # the triggers are not firing for this bulk insert into refs itself; it counts files and history together
-                conn.execute(f"INSERT INTO refs (sha, n, blocks) SELECT sha, COUNT(*), MAX({_ROW_BYTES.format(r='u')}) "
-                             "FROM (SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) u GROUP BY sha")
-                conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
+                conn.execute(f"INSERT INTO refs (sha, n_all, n_ch, blocks) SELECT sha, COUNT(*), SUM(ch), MAX({_ROW_BYTES.format(r='u')}) "
+                             f"FROM ({_RECOUNT_ROWS}) u GROUP BY sha")
+                conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks * MAX(1, n_ch)), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
                 conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
                 conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
             conn.execute("COMMIT")
@@ -178,14 +196,22 @@ class ManifestDB:
 
     @staticmethod
     def ref_count(conn: sqlite3.Connection, sha: str) -> int:
-        row = conn.execute("SELECT n FROM refs WHERE sha = ?", (sha,)).fetchone()
+        row = conn.execute("SELECT n_all FROM refs WHERE sha = ?", (sha,)).fetchone()
         return int(row[0]) if row else 0
+
+    @staticmethod
+    def commit_growth(conn: sqlite3.Connection) -> int:
+        """What ``physical_bytes`` rises by when every staged row is committed: each staged sha costs ``blocks x max(1, n_ch)`` and costs it once
+        whatever its staged copies, so the growth is the part past the object that is already counted."""
+        row = conn.execute("SELECT COALESCE(SUM(r.blocks * (MAX(1, r.n_ch + s.k) - MAX(1, r.n_ch))), 0) FROM "
+                           "(SELECT sha, COUNT(*) AS k FROM files WHERE state = 1 GROUP BY sha) s JOIN refs r ON r.sha = s.sha").fetchone()
+        return int(row[0])
 
     @staticmethod
     def refs_recount(conn: sqlite3.Connection) -> tuple[int, int]:
         """(distinct shas, bytes) from the rows themselves: what ``refs`` and ``physical_bytes`` must equal (a check, never on the request path)."""
-        row = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(b), 0) FROM (SELECT sha, MAX({_ROW_BYTES.format(r='u')}) AS b FROM "
-                           "(SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) u GROUP BY sha)").fetchone()
+        row = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(b * MAX(1, c)), 0) FROM (SELECT sha, MAX({_ROW_BYTES.format(r='u')}) AS b, SUM(ch) AS c "
+                           f"FROM ({_RECOUNT_ROWS}) u GROUP BY sha)").fetchone()
         return int(row[0]), int(row[1])
 
     @classmethod
