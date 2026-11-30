@@ -14,9 +14,10 @@ from app.core import org_context
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.transformers import entity_vectorstore as module
 from app.modules.transformers.entity_vectorstore import EntityVectorStore
-from app.services.vector_db.errors import OrgRequired
+from app.services.vector_db.errors import OrgRequired, SpaceMismatch
 from app.services.vector_db.models import (
     ScrollResult,
+    VectorCollectionInfo,
     VectorDBCapabilities,
     VectorPoint,
 )
@@ -156,3 +157,86 @@ async def test_an_empty_id_list_deletes_nothing_and_never_widens_to_the_org() ->
     await store.delete_entities(ORG_A, "topic", ["", None])
 
     assert db.entity_points == before
+
+
+class _PinnedSpaceDB(_OrgSpaceDB):
+    """One org's space as pgvector keeps it: tied to the model and dimension of the first write, replaced by a write of another
+    only while the org holds no point (of any collection), and a query of another dimension is refused."""
+
+    def __init__(self, model: str, dimension: int, record_points: int = 0) -> None:
+        super().__init__(dimension)
+        self.space = (model, dimension)
+        self.record_points = record_points
+
+    async def get_collection_info(self, collection_name: str) -> VectorCollectionInfo:
+        return VectorCollectionInfo(name=collection_name, exists=True, dense_dimension=self.space[1], points_count=len(self.points))
+
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        org_context.current_org_id()
+        return self.record_points > 0 or (except_collection != "entities" and bool(self.entity_points))
+
+    async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
+        return self.space == (identity, dimension)
+
+    async def upsert_points(self, collection_name: str, points: list[VectorPoint], *a: object, **k: object) -> None:
+        models = {p.payload["metadata"].get("embeddingModel") for p in points if p.payload["metadata"].get("entityId")}
+        for model in models:
+            wanted = (model, len(points[0].dense_vector or []))
+            if wanted != self.space:
+                if self.record_points or self.entity_points:
+                    raise SpaceMismatch(f"the organisation's embedding space is {self.space}, not {wanted}")
+                self.space, self.dimension = wanted, wanted[1]
+        await super().upsert_points(collection_name, points)
+
+    async def delete_points(self, collection_name: str, filter: dict, refresh: bool = False) -> None:  # noqa: A002
+        for point in self._matching(filter):
+            del self.points[point.id]
+
+    async def query_nearest_points(self, collection_name: str, requests: list) -> list:
+        for request in requests:
+            if len(request.dense_query or []) != self.space[1]:
+                raise SpaceMismatch(f"the query has {len(request.dense_query or [])} dimensions; the organisation's embedding space has {self.space[1]}")
+        return await super().query_nearest_points(collection_name, requests)
+
+
+def _pinned_by_old_entities(db: _PinnedSpaceDB) -> None:
+    for i in range(4):          # what the entity index embedded at the org's creation, with the built-in model
+        db.points[f"old{i}"] = VectorPoint(id=f"old{i}", dense_vector=[1.0] * 6, payload={"metadata": {
+            "orgId": ORG_A, "entityId": f"old{i}", "entityType": "topic", "embeddingModel": "default:built-in:6"}})
+
+
+async def test_entity_points_alone_no_longer_pin_the_orgs_space_after_a_model_change() -> None:
+    """The space was pinned (6 dims) by entity points only; the model now in use has 4. The rebuild leader drops those points,
+    its next write re-pins the space at 4 dims, and a search at the new size works."""
+    db = _PinnedSpaceDB("default:built-in:6", 6)
+    _pinned_by_old_entities(db)
+    store = _store(db)
+
+    await store.recreate_stale_collection(ORG_A)          # what the rebuild does for the org before it projects it
+
+    assert not db.entity_points
+    outcome = await store.upsert_entities_batch([_entity(ORG_A, "t1")])
+    assert outcome.failed == 0 and db.space == (await store.embedding_fingerprint(), 4)
+    hits = await store.search_entities("Name t1", ORG_A, {"g1"}, {"c1"}, score_threshold=0.0)
+    assert [h["entityId"] for h in hits] == ["t1"]
+    await store.recreate_stale_collection(ORG_A)          # the space takes the model now: nothing more is dropped
+    assert set(db.entity_points) == {store._point_id(ORG_A, "topic", "t1")}
+
+
+async def test_indexed_content_keeps_the_space_and_its_entity_points() -> None:
+    """Record points tie the space to the old model for real: the entity points are not dropped (the guard refuses the change)."""
+    db = _PinnedSpaceDB("default:built-in:6", 6, record_points=3)
+    _pinned_by_old_entities(db)
+    store = _store(db)
+
+    await store.recreate_stale_collection(ORG_A)
+
+    assert len(db.entity_points) == 4 and db.space == ("default:built-in:6", 6)
+
+
+async def test_a_store_that_never_drops_leaves_the_space_alone() -> None:
+    db = _PinnedSpaceDB("default:built-in:6", 6)
+    _pinned_by_old_entities(db)
+    store = EntityVectorStore(logger=logging.getLogger("org-space-test"), config_service=config_service(), vector_db_service=db)
+    await store.recreate_stale_collection(ORG_A)
+    assert len(db.entity_points) == 4

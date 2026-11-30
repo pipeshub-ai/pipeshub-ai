@@ -685,11 +685,41 @@ class EntityVectorStore:
         (see ``_ensure_initialized``). Raises instead of dropping without
         ``recreate_on_dimension_mismatch``. Does nothing when the collection
         is missing, or for the shared collection, which
-        ``embedding_fingerprint`` handles."""
+        ``embedding_fingerprint`` handles. A provider with one embedding space
+        per org frees the org's space instead (``_free_stale_org_space``)."""
+        if getattr(self._capabilities, "spaces_per_org", False) is True:
+            await self._free_stale_org_space(org_id)
+            return
         if self._collection_name_for(org_id) == self.collection_name:
             return
         await self._ensure_initialized(recreate=True)
         await self._ensure_collection(self._collection_name_for(org_id), create=False, recreate=True)
+
+    async def _free_stale_org_space(self, org_id: str) -> None:
+        """Drop *org_id*'s entity points when they alone tie its embedding
+        space to another model.
+
+        Such a space takes one model, and a write of another replaces it only
+        while the org holds no point, so entity points embedded at the org's
+        creation (with the built-in model) would refuse every write and search
+        of the model an admin picks afterwards. They are a projection of the
+        graph that the rebuild writes again, and its next write re-pins the
+        space. Points of any other collection keep the space as it is: the
+        embedding-change guard refuses a change while they exist."""
+        if not self.recreate_on_dimension_mismatch:
+            return
+        await self._ensure_initialized(recreate=True)
+        vdb, name, fingerprint = self.vector_db_service, self._collection_name_for(org_id), self._fingerprint()
+        with org_context.for_org(org_id, job="entity_store"):
+            if not await vdb.org_holds_points() or await vdb.org_space_accepts(fingerprint, self._embedding_size, fingerprint):
+                return
+            if await vdb.org_holds_points(except_collection=name):
+                return
+            self.logger.warning(
+                "Dropping the entity points of org %s: they tie its embedding space to another model than %s; "
+                "the rebuild embeds them again", org_id, fingerprint,
+            )
+            await vdb.delete_points(name, await vdb.filter_collection(must={"metadata.orgId": org_id}))
 
     async def _init_embeddings(self, embedding_configs: list[dict[str, Any]] | None = None) -> None:
         if not embedding_configs:
