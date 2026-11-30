@@ -54,3 +54,21 @@ def test_comments_around_a_broken_object_still_raise() -> None:
     text = '// header\n{\n  "a": {"b": 1\n  //}  make this invalid\n}\n'
     with pytest.raises(json.JSONDecodeError):
         _loads_allowing_comments(text)
+
+
+@pytest.mark.asyncio
+async def test_a_base64_image_inside_a_string_does_not_fail_block_validation() -> None:
+    """Doodle and trace JSON carries the image itself in a field; a TEXT block with an image payload is refused."""
+    import base64
+    import logging
+
+    from app.modules.transformers.block_container_validator import BlockContainerValidator
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 12).decode()
+    body = json.dumps({"ddljson": {"alt_text": "Doodle for the day", "data_uri": f"data:image/png;base64,{png}", "n": 1}})
+    result = await JSONParser().parse(body.encode(), "ddljson.json")
+    BlockContainerValidator(logger=logging.getLogger("t"), record_id="r", virtual_record_id="v", record_name="d.json").validate(
+        result.block_container
+    )
+    text = " ".join(str(b.data) for b in result.block_container.blocks)
+    assert "Doodle for the day" in text and png[:40] not in text

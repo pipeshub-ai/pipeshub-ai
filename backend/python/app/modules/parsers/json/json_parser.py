@@ -46,6 +46,7 @@ from app.modules.parsers.json.structured_data_utils import (
     stringify_scalar_array,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.transformers.block_container_validator import strip_base64_images
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.utils.logger import create_logger
 
@@ -319,6 +320,9 @@ class JSONParser:
         path: str,
         data_format: DataFormat,
     ) -> int:
+        # A field that carries an image (a doodle, a trace) is not text: block validation refuses a TEXT block
+        # with an image payload, and the payload would take the whole file with it.
+        text = strip_base64_images(text)
         idx = len(self._blocks)
         block = Block(
             index=idx,
