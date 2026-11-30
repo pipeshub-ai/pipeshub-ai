@@ -113,6 +113,28 @@ async def served(tmp_path: Path) -> AsyncIterator[Served]:
     await host.stop()
 
 
+def isolated_git_env(**extra: str) -> dict[str, str]:
+    """The environment of a git command that is a test's own reading of a repository: no system or global configuration. A CI
+    image's system config can name the ``lfs`` filter as required, and ``git archive`` then runs its smudge on ``lfs.bin`` (a
+    pointer with a made-up oid) and dies with 128: the host's filters are not what these tests are about."""
+    return {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, **extra}
+
+
+def test_the_archive_control_does_not_depend_on_the_hosts_git_configuration(tmp_path: Path, served: Served) -> None:
+    """The failure seen on CI (exit 128 from ``git archive``): a system config that requires the lfs filter. Simulated with a
+    system config file; the plain environment fails, the isolated one does not."""
+    system = tmp_path / "gitconfig-system"
+    system.write_text('[filter "lfs"]\n\tsmudge = git-lfs-not-installed smudge %f\n\trequired = true\n')
+    commit = subprocess.run(
+        ["git", f"--git-dir={served.bare}", "for-each-ref", "--count=1", "--format=%(objectname)", "refs/heads"],
+        capture_output=True, check=True, env=isolated_git_env(), text=True,
+    ).stdout.strip()
+    archive = ["git", f"--git-dir={served.bare}", "archive", "--format=tar", commit]
+    plain = {"PATH": os.environ["PATH"], "GIT_CONFIG_SYSTEM": str(system)}
+    assert subprocess.run(archive, env=plain, capture_output=True, check=False).returncode == 128, "the premise: a host config can break it"
+    assert subprocess.run(archive, env=isolated_git_env(GIT_CONFIG_SYSTEM=str(system)), capture_output=True, check=False).returncode == 0
+
+
 def test_the_traps_bite_a_checkout_of_the_same_repository_gives_other_bytes(tmp_path: Path, served: Served) -> None:
     """The control: without it the next test could pass on a repository whose attributes change nothing."""
     out = tmp_path / "checkout"
@@ -122,7 +144,7 @@ def test_the_traps_bite_a_checkout_of_the_same_repository_gives_other_bytes(tmp_
     assert (out / "crlf.html").read_bytes().count(b"\r\n") == 4
     assert (out / "ident.txt").read_bytes().startswith(b"$Id: ")
     assert (out / "utf16.txt").read_bytes() == FILES["utf16.txt"].decode().encode("utf-16-le")
-    env = {"PATH": os.environ["PATH"]}
+    env = isolated_git_env()
     # the commit by branch, not "HEAD": on a host whose default branch is not the one the repository was pushed to, HEAD names nothing
     commit = subprocess.run(
         ["git", f"--git-dir={served.bare}", "for-each-ref", "--count=1", "--format=%(objectname)", "refs/heads"],
