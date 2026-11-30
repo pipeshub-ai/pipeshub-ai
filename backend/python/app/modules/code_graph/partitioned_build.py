@@ -81,7 +81,7 @@ async def _in_thread(fn, *args):  # noqa: ANN001, ANN002, ANN202
 
 def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
     """The unit's own facts, read through its records' blocks (not by walking every row of the repo)."""
-    return [(b, f) for r in sorted(records) for b in index.blocks_by_record.get(r, ()) for f in index.rows[b].pending_edges]
+    return [(b, f) for r in sorted(records) for b in (index.blocks_by_record[r] or ()) for f in index.rows[b].pending_edges]
 
 
 # The least a unit may be sized to, as a share of the budget's own floor (64 MiB by default: 2 MiB of facts).
@@ -94,15 +94,15 @@ _IMPORT_RELATIONS = eb._MODULE_RELATIONS | {RecordRelations.IMPORTS.value}
 
 def import_work(index: SymbolIndex, record_id: str) -> list[tuple[str, dict]]:
     """The file's import facts in block order: all that binds anything, and the edges the file's imports write."""
-    return [(b, f) for b in index.blocks_by_record.get(record_id, ()) for f in index.rows[b].pending_edges
+    return [(b, f) for b in (index.blocks_by_record[record_id] or ()) for f in index.rows[b].pending_edges
             if f.get("relation") in _IMPORT_RELATIONS]
 
 
 def _cluster_root(index: SymbolIndex, block_id: str) -> str:
     """A function nested in a function or method is resolved with its owner (the owner is credited with its calls)."""
     for _ in range(16):
-        row = index.rows.get(block_id)
-        parent = index.rows.get(row.parent_block_id) if row is not None and row.parent_block_id else None
+        row = index.rows[block_id]
+        parent = index.rows[row.parent_block_id] if row is not None and row.parent_block_id else None
         if row is None or parent is None or row.kind != "function" or parent.kind not in ("function", "method"):
             return block_id
         block_id = row.parent_block_id
@@ -113,7 +113,7 @@ def giant_steps(index: SymbolIndex, record_id: str, facts_per_step: int) -> list
     """The steps one oversized file is resolved in: ``(import facts, other facts)`` each, in the order that keeps the whole
     build's result. The first step has the file's imports and its file-level facts (they all write from the file, so they
     stay in one step in block order); the rest hold clusters of blocks, in block order, of about ``facts_per_step`` facts."""
-    blocks = list(index.blocks_by_record.get(record_id, ()))
+    blocks = list((index.blocks_by_record[record_id] or ()))
     file_level: list[tuple[str, dict]] = []
     clusters: dict[str, list[tuple[str, dict]]] = {}
     for block in blocks:
@@ -285,7 +285,7 @@ async def _build_partitioned_edges(
     phase('files scanned', files=len(files.paths))
     ts_configs = await eb._load_ts_configs(facts_source, org_id, files.paths)
     await eb._index_blocks(graph_provider, org_id, record_group_id, files, index)
-    pairs = [(index.file_by_record.get(r) or "", r) for r in index.blocks_by_record]
+    pairs = [(index.file_by_record[r] or "", r) for r in index.blocks_by_record]
     order: Any = list(scratch.ordered(pairs)) if scratch is not None else [r for _, r in sorted(pairs)]
     del pairs
     phase('blocks indexed', blocks=len(index.rows), files=len(order))
@@ -310,10 +310,10 @@ async def _build_partitioned_edges(
     async def facts_for(records: set[str]) -> dict[str, object]:
         """Load the records' full facts into the index; returns the rows to put back afterwards."""
         _prefetch(index.blocks_by_record, records)
-        _prefetch(index.rows, [b for r in records for b in index.blocks_by_record.get(r, ())])
-        keep = {} if hasattr(index.rows, "pin") else {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
+        _prefetch(index.rows, [b for r in records for b in (index.blocks_by_record[r] or ())])
+        keep = {} if hasattr(index.rows, "pin") else {b: index.rows[b] for r in records for b in (index.blocks_by_record[r] or ())}
         unreadable.update(await eb._load_facts(
-            facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
+            facts_source, index, org_id, {r for r in records if (index.blocks_by_record[r] is not None)}, eb.EdgeBuildResult(), log))
         return keep
 
     async def oversized(records: set[str]) -> set[str]:
@@ -381,7 +381,7 @@ async def _build_partitioned_edges(
     fact_bytes = [0.0]   # live bytes per pending fact, learned from a sample of each unit's facts
 
     def facts_of(records: set[str]) -> list[list[dict]]:
-        return [index.rows[b].pending_edges for r in records for b in index.blocks_by_record.get(r, ())]
+        return [index.rows[b].pending_edges for r in records for b in (index.blocks_by_record[r] or ())]
 
     def learn_fact_bytes(records: set[str]) -> None:
         sample = [f for lst in facts_of(records) for f in lst][:200]
@@ -390,7 +390,7 @@ async def _build_partitioned_edges(
             fact_bytes[0] = per if not fact_bytes[0] else 0.7 * fact_bytes[0] + 0.3 * per
 
     def file_bytes(record_id: str) -> int:
-        return int(sum(len(index.rows[b].pending_edges) for b in index.blocks_by_record.get(record_id, ()))
+        return int(sum(len(index.rows[b].pending_edges) for b in (index.blocks_by_record[record_id] or ()))
                    * fact_bytes[0])
 
     def learn_state_factor(rss_before: int, records: set[str]) -> None:
@@ -453,7 +453,7 @@ async def _build_partitioned_edges(
         """Pre-pass of a file too big for a unit: only its imports bind anything, so only they are read."""
         b = await _in_thread(unit_builder, None)
         await _in_thread(b.resolve_imports, import_work(index, record_id))
-        own = index.file_by_record.get(record_id)
+        own = index.file_by_record[record_id]
         for name in BINDING_MAPS:
             for path, value in dict.items(getattr(b, name)):
                 if path == own:
@@ -512,7 +512,7 @@ async def _build_partitioned_edges(
         the blocks defining those names (what the resolution ladder will otherwise read one lookup at a time)."""
         if scratch is None:
             return
-        own = list(blocks) if blocks is not None else [b for r in records for b in index.blocks_by_record.get(r, ())]
+        own = list(blocks) if blocks is not None else [b for r in records for b in (index.blocks_by_record[r] or ())]
         names = {f.get("toName") for _, f in work if f.get("toName")}
         _prefetch(index.by_name, names)
         # Only the names few blocks define: the ladder reads those candidates' rows. A name a thousand blocks define
@@ -527,7 +527,7 @@ async def _build_partitioned_edges(
                 break
         for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block):
             _prefetch(table, own + candidates)
-        by_record = {index.record_by_block.get(b) for b in candidates} - {None}
+        by_record = {index.record_by_block[b] for b in candidates} - {None}
         _prefetch(index.blocks_by_record, by_record)
         _prefetch(index.file_by_record, by_record)
 
@@ -553,7 +553,7 @@ async def _build_partitioned_edges(
             unit = scratch_factory() if scratch_factory else None
             b = await _in_thread(unit_builder, unit)
             await _in_thread(b.resolve_imports, _work(index, batch))
-            own = {index.file_by_record.get(r) for r in batch}
+            own = {index.file_by_record[r] for r in batch}
             for name in BINDING_MAPS:
                 for path, value in dict.items(getattr(b, name)):
                     if path in own:

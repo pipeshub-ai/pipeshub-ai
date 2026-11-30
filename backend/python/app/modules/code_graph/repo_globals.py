@@ -40,7 +40,7 @@ async def _go_specifiers(index: SymbolIndex, org_id: str, facts_source: CodeFact
     go_records = sorted({row.record_id for block_id, row in index.rows.items()
                          if index.family_by_block.get(block_id) == "go"})
     if facts_source is None:
-        return [fact.get("toName") or "" for record_id in go_records for block_id in index.blocks_by_record[record_id]
+        return [fact.get("toName") or "" for record_id in go_records for block_id in (index.blocks_by_record[record_id] or ())
                 for fact in index.rows[block_id].pending_edges
                 if fact.get("relation") == RecordRelations.IMPORTS_FROM.value]
     specifiers: set[str] = set()

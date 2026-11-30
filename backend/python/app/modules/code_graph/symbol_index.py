@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.guards import CALLABLE_KINDS, TYPE_KINDS, lang_family
+from app.modules.code_graph.symbol_store import Table
 from app.modules.parsers.code_parser.models import DECLARATION, EXPLICIT
 
 if TYPE_CHECKING:
@@ -194,7 +194,7 @@ class KindFlag:
                 return True
         else:
             KindFlag.answered_by_row += 1
-        row = self._index.rows.get(block)
+        row = self._index.rows[block]
         if row is None:
             return False
         kind = row.kind
@@ -213,7 +213,7 @@ class MethodsByOwner:
 
     def __init__(self, table: Any = None, current: Any = None) -> None:  # noqa: ANN401
         self._table = table
-        self._plain: dict[str, list[tuple[str, str]]] = {}
+        self._plain: dict[str, list[tuple[str, str]]] = Table()
         # ``method_index``: where two methods of an owner share a name (overloads) it keeps the last one, and so must this.
         self._current = current
 
@@ -225,15 +225,15 @@ class MethodsByOwner:
 
     def of(self, owner: str) -> list[tuple[str, str]]:
         if self._table is None:
-            items = self._plain.get(owner, [])
+            items = (self._plain[owner] or [])
         else:
-            items = [tuple(item.split("\x1f", 1)) for item in self._table.get(owner, ())]
+            items = [tuple(item.split("\x1f", 1)) for item in (self._table[owner] or ())]
         if self._current is None:
             return items
         seen: set[tuple[str, str]] = set()
         out = []
         for name, key in items:
-            if (name, key) not in seen and self._current.get((owner, name)) == key:
+            if (name, key) not in seen and self._current[(owner, name)] == key:
                 seen.add((name, key))
                 out.append((name, key))
         return out
@@ -243,34 +243,34 @@ class MethodsByOwner:
 class SymbolIndex:
     """Every lookup the resolution ladder performs."""
 
-    by_name: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
-    rows: dict[str, BlockRow] = field(default_factory=dict)
-    file_by_block: dict[str, str] = field(default_factory=dict)
-    record_by_block: dict[str, str] = field(default_factory=dict)
-    family_by_block: dict[str, str] = field(default_factory=dict)
+    by_name: dict[str, list[str]] = field(default_factory=Table)
+    rows: dict[str, BlockRow] = field(default_factory=Table)
+    file_by_block: dict[str, str] = field(default_factory=Table)
+    record_by_block: dict[str, str] = field(default_factory=Table)
+    family_by_block: dict[str, str] = field(default_factory=Table)
     callable_blocks: set[str] = field(default_factory=set)
     type_blocks: set[str] = field(default_factory=set)
     # (parent_block_id, method_name) -> block key. Derived from parentBlockId +
     # kind rather than re-reading the METHOD edges, which saves a query.
-    method_index: dict[tuple[str, str], str] = field(default_factory=dict)
+    method_index: dict[tuple[str, str], str] = field(default_factory=Table)
     # owner block -> its methods (name, block key): what OVERRIDES linking reads for the owners a unit resolves, so it
     # never walks every method of the repo.
     methods_by_owner: MethodsByOwner = field(default_factory=MethodsByOwner)
     # Explicit interface implementations (block key -> the interface's name), kept out of method_index.
-    explicit_impls: dict[str, str] = field(default_factory=dict)
-    blocks_by_record: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
-    file_by_record: dict[str, str] = field(default_factory=dict)
-    record_by_file: dict[str, str] = field(default_factory=dict)
-    type_table_by_record: dict[str, dict[str, str]] = field(default_factory=dict)
-    macro_table_by_record: dict[str, dict[str, list]] = field(default_factory=dict)
-    names_by_record: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    explicit_impls: dict[str, str] = field(default_factory=Table)
+    blocks_by_record: dict[str, list[str]] = field(default_factory=Table)
+    file_by_record: dict[str, str] = field(default_factory=Table)
+    record_by_file: dict[str, str] = field(default_factory=Table)
+    type_table_by_record: dict[str, dict[str, str]] = field(default_factory=Table)
+    macro_table_by_record: dict[str, dict[str, list]] = field(default_factory=Table)
+    names_by_record: dict[str, set[str]] = field(default_factory=Table)
     # Names each file references: its `referencedNames` list plus the names in
     # whatever facts its blocks carry, so a node projected before the residue
     # change (full facts, no list) is covered the same way.
-    referenced_names_by_record: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    referenced_names_by_record: dict[str, set[str]] = field(default_factory=Table)
     # Qualified paths of the types defined so far, and the forward declarations standing in for undefined ones.
     defined_types: set[str] = field(default_factory=set)
-    declared_types: dict[str, list[str]] = field(default_factory=dict)
+    declared_types: dict[str, list[str]] = field(default_factory=Table)
     # C/C++ per-file lookups memoized for one build (resolvers/c_family.py): same-stem sources, and the files seen.
     c_paired: dict[str, list[str]] = field(default_factory=dict)
     c_visible: dict[str, set[str]] = field(default_factory=dict)
@@ -307,10 +307,10 @@ class SymbolIndex:
 
     def candidates(self, name: str) -> list[str]:
         if not self.denormalised:
-            return self.by_name.get(name, [])
+            return (self.by_name[name] or [])
         found = self._cands.get(name)
         if found is None:
-            found = [decode_candidate(item) for item in self.by_name.get(name, ())]
+            found = [decode_candidate(item) for item in (self.by_name[name] or ())]
             if self._cand_items > _CAND_CACHE_ITEMS:
                 self._cands.clear()
                 self._cand_items = 0
@@ -406,7 +406,7 @@ def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:  # noqa: AN
         current.update(items)
         table[key] = current
     else:
-        table[key].update(items)
+        table.setdefault(key, set()).update(items)
 
 
 def build_symbol_index(

@@ -23,7 +23,7 @@ from collections.abc import ItemsView, Iterator, KeysView
 from itertools import islice
 from typing import Any
 
-__all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "reserve_disk",
+__all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "Table", "reserve_disk",
            "scratch_dir", "sweep_stale"]
 
 _MISSING = object()
@@ -382,6 +382,16 @@ def _enc(key: Any) -> str:  # noqa: ANN401
     if isinstance(key, tuple):
         return "\x00" + "\x1f".join(str(part) for part in key)
     return "\x01" + repr(key)
+
+
+class Table(dict):
+    """The in-memory twin of ``SpillDict``: ``t[key]`` is the value or ``None``, and nothing is cached for an absent key.
+
+    The ladder reads every table (spilled or not) with ``t[key]``, so it is one code path; an in-memory table pays a Python
+    call only for a key it does not hold."""
+
+    def __missing__(self, key: Any) -> None:  # noqa: ANN401
+        return None
 
 
 class SpillDict(dict):

@@ -15,6 +15,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.resolvers import IN_REPO, RESOLVERS
+from app.modules.code_graph.symbol_store import Table
 from app.modules.code_graph.ts_config import TsConfigs
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ class ImportResolution:
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
         def table() -> Any:   # in the build's scratch store when it has one (G-43), else a plain dict  # noqa: ANN401
-            return store.multi(.1) if store is not None else {}
+            return store.multi(.1) if store is not None else Table()
 
         self._modules_by_suffix: dict[str, list[str]] = table()
         self._packages_by_suffix: dict[str, list[str]] = table()
@@ -224,7 +225,7 @@ class ImportResolution:
         When copies of the package sit in several source trees (guava/ and
         android/guava/), the one sharing the importer's tree wins, as in a build.
         """
-        matches = self._jvm_by_suffix.get(specifier.replace(".", "/"), ())
+        matches = (self._jvm_by_suffix[specifier.replace(".", "/")] or ())
         if len(matches) <= 1:
             return matches[0] if matches else None
         shared = {m: len(posixpath.commonpath([m, from_file])) for m in matches}
