@@ -477,6 +477,10 @@ class HubSpotConnector(BaseConnector):
         owner_id = next((oid for oid, o in directory.owners.items() if o.get("user_id") == user_id), None)
         # The users API has no active flag; a deactivated user keeps no active owner.
         if owner_id is None:
+            # Deactivated in HubSpot: records an earlier sync stored must stop being readable now.
+            users = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            if users:
+                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, users)
             raise ConnectorInitError(
                 f"The HubSpot user of the PipesHub account that set up {self.display_name} is deactivated or has no "
                 "HubSpot owner record, so nothing was synced."
@@ -673,8 +677,17 @@ class HubSpotConnector(BaseConnector):
         # Files have no owner and the API does not say who may open the file manager: Super Admins only.
         if not me.super_admin:
             # Every stored file, not what the file search returns: it hides archived and hidden files.
+            failed_files = 0
             for record in await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE):
-                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record.external_record_id)
+                try:
+                    await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record.external_record_id)
+                except Exception:
+                    # One file that cannot be deleted must not keep the others readable.
+                    self.logger.exception("HubSpot connector %s: deleting a file record failed", self.connector_id)
+                    failed_files += 1
+            if failed_files:
+                self._coverage_complete = False
+                raise RuntimeError(f"{failed_files} HubSpot file records could not be deleted for a user who is not a Super Admin")
             return
         saved = await self.records_sync_point.read_sync_point(FILES_SYNC_KEY)
         since = None if reread else (saved or {}).get("lastModifiedMs")
