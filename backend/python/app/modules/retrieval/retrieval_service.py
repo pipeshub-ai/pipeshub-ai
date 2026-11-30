@@ -1634,10 +1634,21 @@ class RetrievalService:
                     else:
                         final_search_results.append(result)
 
+            # Equal scores keep the search's order. A hit whose file or mail was fetched is appended after the others,
+            # and a section's passages are new objects, so each is placed by its own position in the search, or by
+            # the first hit on its record.
+            hit_rank = {id(hit): i for i, hit in enumerate(search_results)}
+            record_first_hit: dict[Any, int] = {}
+            for i, hit in enumerate(search_results):
+                if isinstance(hit, dict):
+                    record_first_hit.setdefault((hit.get("metadata") or {}).get("virtualRecordId"), i)
+            unranked = len(search_results)
             final_search_results = sorted(
                 final_search_results,
-                key=lambda x: x.get("score") or 0,
-                reverse=True,
+                key=lambda x: (
+                    -(x.get("score") or 0),
+                    hit_rank.get(id(x), record_first_hit.get((x.get("metadata") or {}).get("virtualRecordId"), unranked)),
+                ),
             )
             if record_rank:
                 # The varied first page, then the records it demoted; each
