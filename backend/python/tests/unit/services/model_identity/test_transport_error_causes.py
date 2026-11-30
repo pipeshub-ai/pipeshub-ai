@@ -14,27 +14,25 @@ _SOURCES = [*(_ROOT / "app").rglob("*.py"), *(_ROOT / "harness_core").rglob("*.p
 
 
 def _transport_raises_in_handlers(tree: ast.AST) -> list[ast.Raise]:
-    found: list[ast.Raise] = []
-    for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)):
-        for node in ast.walk(handler):
-            if (
-                isinstance(node, ast.Raise)
-                and isinstance(node.exc, ast.Call)
-                and getattr(node.exc.func, "id", getattr(node.exc.func, "attr", None)) == "TransportError"
-            ):
-                found.append(node)
-    return found
+    return [
+        node
+        for handler in ast.walk(tree)
+        if isinstance(handler, ast.ExceptHandler)
+        for node in ast.walk(handler)
+        if isinstance(node, ast.Raise)
+        and isinstance(node.exc, ast.Call)
+        and getattr(node.exc.func, "id", getattr(node.exc.func, "attr", None)) == "TransportError"
+    ]
 
 
 def test_every_transport_error_raised_in_a_handler_keeps_its_cause() -> None:
-    lost = []
-    for path in _SOURCES:
-        text = path.read_text(encoding="utf-8-sig")
-        if "TransportError" not in text:
-            continue
-        for node in _transport_raises_in_handlers(ast.parse(text)):
-            if node.cause is None:
-                lost.append(f"{path.relative_to(_ROOT)}:{node.lineno}")
+    lost = [
+        f"{path.relative_to(_ROOT)}:{node.lineno}"
+        for path in _SOURCES
+        if "TransportError" in (text := path.read_text(encoding="utf-8-sig"))
+        for node in _transport_raises_in_handlers(ast.parse(text))
+        if node.cause is None
+    ]
     assert not lost, f"TransportError raised in an except block without `from`: {lost}"
 
 
