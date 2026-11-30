@@ -778,9 +778,10 @@ async def recover_in_progress_records(
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
         unowned_connectors: list[str] = []
+        owned_by_org: dict[str, list[str]] = {}
         if org_ids and messaging_env.stranded_record_republish_after_seconds > 0:
             try:
-                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size)
+                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size, owned_by_org)
             except Exception as exc:
                 # Said, not silent: the records of those connectors wait for the next pass, which asks again.
                 logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
@@ -789,6 +790,7 @@ async def recover_in_progress_records(
                 with for_org(org_id, job="stranded_republish"):
                     total_records += await _republish_stranded_records(
                         unowned_connectors=unowned_connectors,
+                        owned_connectors=owned_by_org.get(org_id),
                         graph_provider=graph_provider,
                         logger=logger,
                         producer=retry_producer,
@@ -1091,6 +1093,7 @@ async def _sweep_pipeline_stages(
                 is_job_active=is_job_active,
             )
     except GraphIndexNotReady:
+        INDEX_NOT_READY_SKIPS.inc("stage_states")
         return 0          # the stage states' index is missing or populating: the sweep waits for the next pass (the provider said so, once)
     if report.republished or report.reclaimed:
         logger.info(
@@ -1294,6 +1297,7 @@ async def _sweep_orphaned_virtual_record_mappings(
         try:
             page = await graph_provider.get_virtual_record_mappings_page(org_id, after_key, page_size)
         except GraphIndexNotReady:
+            INDEX_NOT_READY_SKIPS.inc("orphan_mappings")
             break           # skipped for this pass (the provider said so, once); the cursor stays
         except Exception as exc:
             # A page that could not be read is not the end of the collection: the cursor stays where it was, and the next tick reads it again.
@@ -1935,7 +1939,18 @@ def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
-async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int) -> list[str]:
+# A recovery scan whose index is missing or populating is skipped for the pass. The provider says so once per index; this counts every skipped pass, so
+# a scan that never runs (an index that never comes online) shows as a rate, not as one old line.
+INDEX_NOT_READY_SKIPS = METRICS_BACKEND.counter(
+    "pipeshub_recovery_index_not_ready_skips_total",
+    "Recovery scans skipped for a pass because the index they seek is missing or still populating",
+    ["sweep"],
+)
+
+
+async def unowned_connector_ids(
+    graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int, owned_by_org: dict[str, list[str]] | None = None,
+) -> list[str]:
     """The ids of the connector instances that belong to no organisation: every app document, minus each org's own (``org_connector_ids``).
 
     A legacy app has no org link and no ``orgId``, yet its records name their org and are swept today (the loop asks the app document, not the org). Skipping
@@ -1944,7 +1959,10 @@ async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Seque
     owned: set[str] = set()
     for org_id in org_ids:
         with for_org(org_id, job="stranded_republish"):
-            owned.update(await org_connector_ids(graph_provider, org_id, page_size))
+            ids = await org_connector_ids(graph_provider, org_id, page_size)
+        owned.update(ids)
+        if owned_by_org is not None:
+            owned_by_org[org_id] = ids      # the org's own walk reads these again: the pass lists them once
     every: set[str] = set()
     after_key = ""
     try:
@@ -2001,6 +2019,7 @@ async def _republish_stranded_records(
     org_id: str,
     read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
     unowned_connectors: Sequence[str] = (),
+    owned_connectors: Sequence[str] | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2265,7 +2284,7 @@ async def _republish_stranded_records(
         if connector_ids is None:
             # The org's connectors, and the connectors that belong to no org at all (a legacy app with no org link and no orgId): their records name
             # their org themselves, and the page read filters on it, so each org sees only its own.
-            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+            connector_ids = sorted({*(owned_connectors if owned_connectors is not None else await org_connector_ids(graph_provider, org_id, page_size)), *unowned_connectors})
         for connector_id in connector_ids:
             if not await _is_active(connector_id):
                 continue
@@ -2276,6 +2295,7 @@ async def _republish_stranded_records(
                         org_id, connector_id, status_value, after_key, page_size, count_foreign=connector_id not in unowned_set,
                     )
                 except GraphIndexNotReady:
+                    INDEX_NOT_READY_SKIPS.inc("stranded_waiting")
                     return          # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 except Exception as exc:
                     logger.warning(
@@ -2324,6 +2344,7 @@ async def _republish_stranded_records(
                         after_key=after_key,
                     )
                 except GraphIndexNotReady:
+                    INDEX_NOT_READY_SKIPS.inc("stranded_parked")
                     break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
