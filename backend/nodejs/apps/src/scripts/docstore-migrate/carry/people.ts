@@ -65,6 +65,7 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
       { col: 'scope', path: 'scope', kind: 'text' },
       { col: 'session_id', path: 'sessionId', kind: 'text', absentAs: null },
       { col: 'buried_at', path: 'buriedAt', kind: 'int' },
+      { col: 'memory_ids', path: 'memoryIds', kind: 'texts', absentAs: [] },
     ],
     newId: orgScoped('tombstoneId'),
   },
