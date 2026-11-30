@@ -27,8 +27,7 @@ Usage::
 """
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, AsyncIterator
 
 from redis.crc import key_slot
 
@@ -68,7 +67,7 @@ class FakeRedisConnectionProvider(IRedisConnectionProvider):
         self.get_client_calls += 1
         return self._shared_client
 
-    def create_client(self, options: "ClientOptions | None" = None) -> FakeClusterRedis:
+    def create_client(self, options: "ClientOptions | None" = None) -> FakeClusterRedis:  # noqa: ARG002
         self.create_client_calls += 1
         client = self._new_client()
         self.created_clients.append(client)
