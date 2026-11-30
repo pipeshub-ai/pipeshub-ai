@@ -350,6 +350,20 @@ describe('P7.3 memory service (SV)', () => {
         expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
       });
 
+      it("a rejection racing an acceptance: the acceptance's lift lands between the rejection's delete and its last bury", async () => {
+        const memory = await waiting();
+        const real = store.delete.bind(store);
+        store.delete = async (orgId, memoryId) => {
+          store.delete = real;
+          const gone = await real(orgId, memoryId);
+          await store.unbury(orgId, id());
+          return gone;
+        };
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'rejected');
+        expect(await store.get(ORG, memory.memoryId)).to.equal(null);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+
       it('the lift lands between the delete and its last bury', async () => {
         const memory = await waiting();
         await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'accepted');

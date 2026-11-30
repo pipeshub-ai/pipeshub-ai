@@ -1033,6 +1033,8 @@ export class MemoryService {
     if (decision === 'rejected') {
       await this.bury(entry);
       await this.store.delete(viewer.orgId, entry.memoryId);
+      // As deleteOwn: an acceptance of it racing this one may have lifted the tombstone meanwhile.
+      await this.bury(entry);
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }
