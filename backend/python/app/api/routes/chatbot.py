@@ -151,7 +151,7 @@ from app.utils.llm import (
     build_chat_model,
 )
 from app.utils.streaming import create_sse_event
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -191,7 +191,7 @@ class ChatQuery(BaseModel):
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
     mode: str | None = "json"  # "json" for full metadata, "simple" for answer only
-    timezone: str | None = None  # IANA timezone id from the client (e.g., "America/New_York")
+    timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
     # Author-set instructions from the Project this conversation is linked
