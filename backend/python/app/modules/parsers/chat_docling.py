@@ -20,9 +20,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.modules.parsers.pptx.chat_presentation import (
+    _MAX_DIRECTORY_BYTES,
+    _directory_size,
+    _memory_limited,
+)
+from app.modules.parsers.pptx.chat_presentation import (
     PresentationRefused as DocumentRefused,
 )
-from app.modules.parsers.pptx.chat_presentation import _memory_limited
 
 if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
@@ -30,7 +34,6 @@ if TYPE_CHECKING:
 __all__ = ["DocumentCaps", "DocumentRefused", "docx_to_blocks", "package_check"]
 
 _MAIN_PART = "word/document.xml"
-_MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -44,16 +47,15 @@ class DocumentCaps:
 
 def package_check(content: bytes, caps: DocumentCaps) -> None:
     """Refuse what will never be read, from the zip's central directory alone (cheap enough for the event loop)."""
-    tail = content[-(65535 + 22):]
-    at = tail.rfind(b"PK\x05\x06")
-    if not content.startswith(b"PK\x03\x04") or at < 0 or len(tail) - at < 22:
+    directory_size = _directory_size(content)  # the deck's bound: ZIP64 counts as over it
+    if not content.startswith(b"PK\x03\x04") or directory_size is None:
         raise DocumentRefused("not_document")
-    if int.from_bytes(tail[at + 12:at + 16], "little") > _MAX_DIRECTORY_BYTES:
+    if directory_size > _MAX_DIRECTORY_BYTES:
         raise DocumentRefused("too_complex")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             infos = archive.infolist()
-    except (zipfile.BadZipFile, ValueError, OSError, EOFError) as exc:
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError, NotImplementedError) as exc:  # NotImplemented: a version
         raise DocumentRefused("malformed") from exc
     if len(infos) > caps.max_entries or sum(info.file_size for info in infos) > caps.max_uncompressed_bytes:
         raise DocumentRefused("too_complex")

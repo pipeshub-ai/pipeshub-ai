@@ -155,3 +155,35 @@ def test_a_document_that_runs_out_of_memory_is_a_memory_error_not_malformed(
     else:
         with pytest.raises(MemoryError):
             docx_to_blocks(make_docx("Plan", ["A line."]), CAPS)
+
+
+def test_a_zip64_record_is_refused_before_zipfile_parses_the_directory_it_points_at() -> None:
+    """The same bound as a deck's: the classic end record's size field can claim a tiny directory while a ZIP64
+    record, which zipfile prefers, points at a huge one."""
+    import struct
+
+    from app.modules.parsers.chat_docling import package_check
+
+    document = bytearray(make_docx("Plan", ["A line."]))
+    end = document.rfind(b"PK\x05\x06")
+    hostile = bytes(document[:end]) + b"PK\x06\x07" + struct.pack("<IQI", 0, 0, 1) + bytes(document[end:])
+
+    with pytest.raises(DocumentRefused) as refused:
+        package_check(hostile, CAPS)
+
+    assert refused.value.reason == "too_complex"
+
+
+def test_a_zip_of_a_version_python_cannot_read_is_refused() -> None:
+    from app.modules.parsers.chat_docling import package_check
+
+    document = bytearray(make_docx("Plan", ["A line."]))
+    at = document.find(b"PK\x01\x02")
+    while at >= 0:
+        document[at + 6] = 99
+        at = document.find(b"PK\x01\x02", at + 4)
+
+    with pytest.raises(DocumentRefused) as refused:
+        package_check(bytes(document), CAPS)
+
+    assert refused.value.reason == "malformed"
