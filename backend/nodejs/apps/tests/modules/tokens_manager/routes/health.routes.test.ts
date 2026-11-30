@@ -611,6 +611,37 @@ describe('tokens_manager/routes/health.routes', () => {
       }
     })
 
+    it('answers within 5s when a slow deployment read is followed by a stalled graph probe', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        mockAppConfig.deployment.kvStoreType = 'redis'
+        mockConfigService.readDeploymentConfig = sinon.stub().callsFake(
+          () => new Promise((resolve) => setTimeout(() => resolve({ ...mockAppConfig.deployment }), 1900)),
+        )
+        // Behaves as axios does: no answer, then a timeout error once `timeout` ms pass.
+        sinon.stub(require('axios'), 'get').callsFake((url: any, opts: any) =>
+          String(url).endsWith('/health/graph-db')
+            ? new Promise((_resolve, reject) =>
+                setTimeout(
+                  () => reject(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })),
+                  opts.timeout,
+                ))
+            : Promise.resolve({ status: 200 }))
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.graphDb).to.equal('unhealthy')
+        expect(jsonArg.services.vectorDb).to.equal('healthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
     it('should mark mongodb as unhealthy when mongo healthCheck returns false', async () => {
       mockMongo.healthCheck.resolves(false)
       const handler = findHandler('/', 'get')
@@ -957,7 +988,8 @@ describe('tokens_manager/routes/health.routes', () => {
       )
       expect(graphDbCall).to.exist
       expect(graphDbCall!.args[0]).to.equal('http://localhost:8088/health/graph-db')
-      expect(graphDbCall!.args[1]).to.include({ timeout: 5000 })
+      // What is left of the route's 4.5s window, never above 5s.
+      expect(graphDbCall!.args[1].timeout).to.be.within(250, 4500)
 
       const jsonArg = res.json.firstCall.args[0]
       expect(jsonArg.services.graphDb).to.equal('healthy')

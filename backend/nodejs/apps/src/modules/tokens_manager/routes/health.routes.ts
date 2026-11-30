@@ -47,6 +47,11 @@ const STORAGE_WARNING_TIMEOUT_MS = 2000;
 // The deployment read plus one round of checks stays under the 5s Helm probe.
 const STORE_CHECK_TIMEOUT_MS = 2000;
 
+// GET / answers within this, inside the 5s Helm probe timeout. The connector
+// probes get what the deployment read left of it, never less than the floor.
+const RESPONSE_BUDGET_MS = 4500;
+const MIN_CONNECTOR_PROBE_MS = 250;
+
 // GET /services: each Python /health answers from memory, so a slow answer
 // means that service's event loop is busy, not down. 3s marked busy services
 // unhealthy under load. Kept under the 10s docker-compose healthcheck timeout,
@@ -311,6 +316,12 @@ export function createHealthRouter(
 
   router.get('/', audience, async (_req, res, next) => {
     try {
+      const respondBy = Date.now() + RESPONSE_BUDGET_MS;
+      const connectorProbeTimeout = (): number =>
+        Math.min(
+          5000,
+          Math.max(MIN_CONNECTOR_PROBE_MS, respondBy - Date.now()),
+        );
       const deployment = await getDeploymentConfig();
       const services: Record<string, string> = {
         redis: 'unknown',
@@ -453,12 +464,12 @@ export function createHealthRouter(
           // to manage DB credentials or knowing which HTTP ports to probe —
           // both of which break for managed cloud deployments (e.g. Neo4j Aura
           // doesn't expose the HTTP discovery ports 7474/7473).
-          // Stay at 5s. Helm startup, readiness, and liveness probes call this
-          // route with timeoutSeconds 5; a longer wait here fails the probe
-          // and restarts the pod. The connector probe returns before this.
+          // At most 5s, and only what is left of the route's window: Helm
+          // startup, readiness, and liveness probes call this route with
+          // timeoutSeconds 5; a longer wait fails the probe and restarts the pod.
           const graphDbResp = await axios.get(
             `${appConfig.connectorBackend}/health/graph-db`,
-            { timeout: 5000, validateStatus: () => true },
+            { timeout: connectorProbeTimeout(), validateStatus: () => true },
           );
           const state: CheckState =
             graphDbResp.status === 200 ? 'healthy' : 'unhealthy';
@@ -488,7 +499,7 @@ export function createHealthRouter(
         try {
           const vectorDbResp = await axios.get(
             `${appConfig.connectorBackend}/health/vector-db`,
-            { timeout: 5000, validateStatus: () => true },
+            { timeout: connectorProbeTimeout(), validateStatus: () => true },
           );
           const state: CheckState =
             vectorDbResp.status === 200 ? 'healthy' : 'unhealthy';
