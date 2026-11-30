@@ -53,14 +53,18 @@ def ratios(inproc: dict, bounded: dict) -> dict[str, float]:
     }
 
 
-def verdict(real: dict[str, float], control: dict[str, float], max_ratio: float) -> list[str]:
-    """What fails: the ratio gate on the real run, and the control, which must breach it (else the gate cannot tell)."""
+def verdict(real: dict[str, float], control: dict[str, float] | None, max_ratio: float,
+            perfect_cache: float | None = None, max_perfect: float = 1.8) -> list[str]:
+    """What fails: the ratio gate on the real run (whenever it ran), the unbounded-cache gate (whenever that ran) and, when the
+    one-entry-cache control ran, that it breaches the gate (else the gate cannot tell)."""
     problems = []
     if real["cpu_ratio"] > max_ratio:
         problems.append(f"bounded/in-process cpu {real['cpu_ratio']} > {max_ratio}")
+    if perfect_cache is not None and perfect_cache > max_perfect:
+        problems.append(f"unbounded-cache/in-process cpu {perfect_cache} > {max_perfect}")
     if real["rows_writes_after_scan"] != 0:
         problems.append(f"{real['rows_writes_after_scan']} rows-table writes after the scan")
-    if control["cpu_ratio"] <= max_ratio:
+    if control is not None and control["cpu_ratio"] <= max_ratio:
         problems.append(f"the one-entry-cache control passed the gate ({control['cpu_ratio']} <= {max_ratio}): the gate measures nothing")
     return problems
 
@@ -110,6 +114,7 @@ def main() -> None:
     ap.add_argument("--fit", type=float, default=0.8, help="reservation as a share of the in-process estimate (the recorded headroom)")
     ap.add_argument("--unit-files", type=int, default=320, help="files per unit of the no-store (pm) run: the bounded run's average")
     ap.add_argument("--max-ratio", type=float, default=2.0)
+    ap.add_argument("--max-perfect", type=float, default=1.8, help="gate on the unbounded-cache run (bf) over in-process")
     ap.add_argument("--scratch", default=tempfile.gettempdir())
     ap.add_argument("--modes", default=",".join(MODES), help=f"of {','.join(MODES)}: in-process, no store, perfect cache, bounded, 1-entry control, bounded with the distinct-key count")
     ap.add_argument("--calls", action="store_true")
@@ -170,9 +175,12 @@ def main() -> None:
         out["inproc_dict_gets_per_block"] = gets
         out["store_calls_vs_dict_gets"] = round(out.get("store_calls_per_block", 0) / max(gets, 1e-9), 2)
     problems = [] if out["digests_equal"] else ["digests differ"]
-    if "br" in runs and "ctl" in runs and ip:
+    if "br" in runs and ip:
         problems += verdict({"cpu_ratio": out["cpu_ratio"]["br"], "rows_writes_after_scan": out["rows_writes_after_scan"]},
-                            {"cpu_ratio": out["cpu_ratio"]["ctl"]}, a.max_ratio)
+                            {"cpu_ratio": out["cpu_ratio"]["ctl"]} if "ctl" in runs else None, a.max_ratio,
+                            out["cpu_ratio"].get("bf"), a.max_perfect)
+    elif "bf" in runs and ip and out["cpu_ratio"]["bf"] > a.max_perfect:
+        problems.append(f"unbounded-cache/in-process cpu {out['cpu_ratio']['bf']} > {a.max_perfect}")
     problems += tier_problems(out, a.baseline_calls)
     out["problems"] = problems
     print("RATIO " + json.dumps(out))

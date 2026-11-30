@@ -186,3 +186,11 @@ def test_the_tier_gates_fail_what_they_are_meant_to_fail() -> None:
     assert tier_problems({**good, "table_calls_per_block": 65.0}, 427.0), "0.15 x 427 = 64.05"
     assert tier_problems({**good, "table_calls_per_block": 65.0}, 0.0) == [], "not gated without a baseline"
     assert tier_problems({**good, "absence_control_changes_digest": False}, 427.0)
+
+
+def test_the_verdict_gates_the_ratio_without_the_control_and_gates_the_unbounded_cache() -> None:
+    """QA-G43-33: a run without the one-entry-cache control used to pass at any ratio, and nothing held the unbounded-cache run."""
+    assert any("2.87" in p for p in verdict({"cpu_ratio": 2.87, "rows_writes_after_scan": 0}, None, 2.0))
+    assert verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0) == []
+    assert any("unbounded-cache" in p for p in verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0, perfect_cache=2.05))
+    assert verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0, perfect_cache=1.76) == []
