@@ -830,3 +830,49 @@ async def test_an_attachment_refusal_keeps_the_file_name_off_the_request_log() -
 
     assert exc.value.status_code == 503 and "roadmap.pptx" in exc.value.detail
     assert error_class._hides_text(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_refusal_names_the_file_in_the_answer_and_nowhere_in_the_request_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Through the request middleware: the person reads which file was refused; http.request.end does not say."""
+    import httpx
+    from fastapi import FastAPI, Request
+
+    from app.api.middlewares.request_log import EVENT, install_request_logging
+    from app.utils.logger import log_record_fields
+
+    upload = _Upload()
+    app = FastAPI()
+    app.container = MagicMock()  # type: ignore[attr-defined]
+    install_request_logging(app)
+
+    async def attachments(request: Request) -> dict[str, Any]:
+        request.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+        return await upload(request, **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 10.3})
+
+    attachments.__annotations__ = {"request": Request, "return": dict}  # this module's annotations are strings
+    app.add_api_route("/attachments", attachments, methods=["POST"])
+
+    caplog.set_level(logging.DEBUG)
+    gate = presentations._gate()
+    for _ in range(presentations._POOL.workers):
+        await gate.acquire()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/attachments", json={"conversationId": "conv-1", "attachments": [_item("roadmap.pptx", decks.text_deck(1))]},
+            )
+    finally:
+        for _ in range(presentations._POOL.workers):
+            gate.release()
+
+    assert response.status_code == 503
+    assert "roadmap.pptx" in response.json()["detail"]
+    [end] = [r for r in caplog.records if r.getMessage() == EVENT]
+    assert log_record_fields(end)["outcome"] == "failure"
+    assert all(
+        "roadmap" not in r.getMessage() and "roadmap" not in str(log_record_fields(r)) and "roadmap" not in (r.exc_text or "")
+        for r in caplog.records
+    )
