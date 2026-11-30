@@ -385,7 +385,6 @@ class _Reservation:
 # What a commit decides, kept in the database (not in repo.json) from the versioned-rows release on, and the meta key each is stored under.
 COMMIT_FIELDS = {"generation": "c_generation", "committedAt": "c_committed_at", "codeChangedAt": "c_code_changed_at",
                  "pendingCodeChange": "c_pending_code_change"}
-_e1_checked: set[str] = set()  # repositories whose database this process has already adopted or checked for an earlier writer
 
 
 class _Build:
@@ -451,13 +450,12 @@ class Repo:
                 if not create:
                     return None
                 self.dir.mkdir(parents=True, exist_ok=True)
-            if db.exists() and str(self.dir) not in _e1_checked:
-                self._open_versioned(db)
-                _e1_checked.add(str(self.dir))
+            if db.exists():
+                self._open_versioned(db)  # every call: an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
 
     def _open_versioned(self, db: ManifestDB) -> None:
-        """First open of a repository's database by this process: adopt it (a database the earlier release made), or check that no earlier release
+        """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
         wrote to it since, and re-derive what it left if one did.
 
         An earlier writer is noticed from everything its writes change: ``change_seq`` beyond ``e1_seq`` (its uploads, removals, import), a
@@ -1363,9 +1361,8 @@ class Repo:
     def snapshot_entries(self, g: int, page: int = 1000) -> Iterator[tuple[str, str, int, int]]:
         """Generation ``g`` as ``(path, sha, size, mtime_ns)``, in path order, in pages that are each a short read, so the WAL can checkpoint while a
         long sync reads. Two rows for one path stop it (``StoreError('snapshot_duplicate')``): the caller must not delete anything on that."""
-        db = self._db()
         after = ""
-        while db is not None:
+        while (db := self._db()) is not None:  # each page re-checks for an earlier writer: one that wrote since the last page moves the horizon
             with db.read() as conn:
                 # The horizon and the page are read in one transaction: a collection that lands between two autocommit statements would leave the
                 # page without rows that were live at ``g`` and not raise.
@@ -1748,7 +1745,6 @@ class Repo:
             if only_connector_id is not None and self.meta().get("connectorId") != only_connector_id:
                 logger.info("local repo: %s now belongs to another connector; its files are left", self.dir)
                 return False
-            _e1_checked.discard(str(self.dir))  # a repository made again at this path is opened (and its schema version set) afresh
             try:
                 shutil.rmtree(self.dir)
                 with contextlib.suppress(OSError, StoreError):
