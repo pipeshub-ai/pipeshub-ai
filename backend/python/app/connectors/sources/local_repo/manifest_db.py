@@ -48,7 +48,7 @@ SCHEMA_VERSION = 1
 _PREPARED: dict[str, tuple[int, int]] = {}
 _PREPARE_LOCK = threading.Lock()
 # What a database must hold for a read to go ahead without the write path (every table and index the readers and writers use).
-_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "files_sha", "files_born", "files_sha_all", "history_died",
+_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "files_sha", "files_born", "files_sha_all", "history_died",
                        "history_sha"})
 
 
