@@ -37,6 +37,7 @@ on:
             - confluence
             - jira
             - zendesk
+            - hubspot
             - servicenow
             - linear
             - github_teams
@@ -451,6 +452,8 @@ jobs:
       SHAREPOINT_TEST_CERTIFICATE_FILE: ${{ secrets.SHAREPOINT_TEST_CERTIFICATE_FILE }}
       SHAREPOINT_TEST_PRIVATE_KEY_FILE: ${{ secrets.SHAREPOINT_TEST_PRIVATE_KEY_FILE }}
       ZENDESK_TEST_SUBDOMAIN: ${{ secrets.ZENDESK_TEST_SUBDOMAIN }}
+      # HubSpot (live account, connectors/hubspot/README.md): a service key that also writes deals, to seed them.
+      HUBSPOT_TEST_SERVICE_KEY: ${{ secrets.HUBSPOT_TEST_SERVICE_KEY }}
       # ServiceNow (live instance, connectors/servicenow/README.md): an admin account, the OAuth app the
       # connector signs in with (password grant), and the passwords of the instance's test users.
       SERVICENOW_TEST_INSTANCE_URL: ${{ secrets.SERVICENOW_TEST_INSTANCE_URL }}
@@ -536,7 +539,7 @@ jobs:
       # Balanced on measured minutes across both graph legs (both legs run in
       # one job, so a shard's wall clock is the sum of the two plus ~15 min of
       # stack build and start-up, and the job times out at 300 min): shard 1
-      # ~238 min, shard 2 ~232 min, shard 3 ~230 min, shard 4 ~236 min,
+      # ~248 min, shard 2 ~232 min, shard 3 ~230 min, shard 4 ~236 min,
       # shard 5 ~238 min. Those totals count GitLab (shard 4) at ~33 min and
       # Zendesk (shard 2) at ~15 min, what they take when they work; today
       # their tests fail at setup and cost about a minute, so shards 2 and 4
@@ -560,7 +563,7 @@ jobs:
       # only.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or hubspot"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
       CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
       CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
