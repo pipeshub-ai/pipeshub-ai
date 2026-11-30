@@ -384,7 +384,11 @@ class SinkOrchestrator(Transformer):
             # back because the index holds another weight precision (``PrecisionFlip``) must leave the record
             # unfinished, so that the event is run again, and not "already indexed" and acknowledged without them.
             with stage("entities.identity"):
-                await self._sync_record_identity_entities(ctx, reads)
+                try:
+                    await self._sync_record_identity_entities(ctx, reads)
+                finally:
+                    # A read the sync did not reach (a PrecisionFlip, or an error before it) is cancelled or observed, never left running.
+                    self._cancel_identity_reads(reads)
             self.logger.debug(f"Saving reconciliation metadata for record {record_id}")
             with stage("graph.status"):
                 # A cleanup that moved the epoch after the last batch was confirmed drops these points: not marked indexed then.

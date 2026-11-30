@@ -107,3 +107,28 @@ async def test_the_identity_reads_are_cancelled_when_the_vectors_fail() -> None:
         await orch.index(TransformContext(record=_record()))
     await asyncio.sleep(0)
     assert not [t for t in asyncio.all_tasks() if "slow" in repr(t) and not t.done()]
+
+
+async def test_a_flip_in_the_entity_sync_cancels_the_prefetched_reads() -> None:
+    orch = _sink("NOT_STARTED")
+    orch.entity_vector_store = MagicMock()
+    orch._sync_record_identity_entities = AsyncMock(side_effect=PrecisionFlip("the index holds fp32"))
+    gate = asyncio.Event()  # never set
+    seen: list[asyncio.Future] = []
+
+    async def slow(*_a: object) -> None:
+        await gate.wait()
+
+    real = orch._start_identity_reads
+
+    def spy(record):  # noqa: ANN001, ANN202
+        reads = real(record)
+        seen.append(reads.people)
+        return reads
+
+    orch._start_identity_reads = spy
+    orch.graph_provider.get_record_people = AsyncMock(side_effect=slow)
+    with pytest.raises(PrecisionFlip):
+        await orch.index(TransformContext(record=_record()))
+    await asyncio.sleep(0)
+    assert seen and seen[0].cancelled()

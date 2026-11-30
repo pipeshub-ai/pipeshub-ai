@@ -54,6 +54,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
+from app.utils import error_class
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
@@ -63,6 +64,7 @@ _EXISTENCE_CACHE_TTL_SECONDS = 60
 LivenessProbe = Callable[[DeleteContext, str], Awaitable[bool]]
 
 
+_FLIGHT_GENERATION_RETRIES = 3
 _SECOND_RESET_ATTEMPTS = 3
 _SECOND_RESET_WAITS = (0.2, 1.0)
 _FENCE_FIELDS = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
@@ -89,6 +91,7 @@ class _ExistenceCache:
     def __init__(self, ttl_seconds: float = _EXISTENCE_CACHE_TTL_SECONDS) -> None:
         self._ttl = ttl_seconds
         self._entries: dict[str, _ExistenceEntry] = {}
+        self.generation = 0
 
     def is_fresh(self, name: str) -> bool:
         return self._fresh(name) is not None
@@ -115,6 +118,12 @@ class _ExistenceCache:
         )
 
     def invalidate(self, name: str) -> None:
+        self._entries.pop(name, None)
+        # A check that began before this (a flight in progress) saw the collection as it was: its answer is not for what follows.
+        self.generation += 1
+
+    def forget(self, name: str) -> None:
+        """Drop an entry without ending the generation (what a caller does with an answer it found stale)."""
         self._entries.pop(name, None)
 
     def _fresh(self, name: str) -> _ExistenceEntry | None:
@@ -149,7 +158,7 @@ class CollectionRegistry:
         self._existence = _ExistenceCache()
         # One slow-path run per collection and width at a time (see ensure_collection), and the refreshes kept running behind
         # the callers that were served from an expired entry.
-        self._flights: dict[tuple[str, int, str | None], asyncio.Future[str]] = {}
+        self._flights: dict[tuple[str, int, str | None, int], asyncio.Future[str]] = {}
         self._refreshes: set[asyncio.Task[None]] = set()
         listen = getattr(type(vector_db_service), "add_space_replaced_listener", None)
         if callable(listen):
@@ -305,17 +314,25 @@ class CollectionRegistry:
             if name in self._fence_missing:
                 await self._ensure_payload_indexes(name, only=_FENCE_FIELDS)
             return name
-        key = (name, embedding_size, ctx.embedding_model)
-        flight = self._flights.get(key)
-        if self._existence.stale_matches_dimension(name, embedding_size):
+        for _ in range(_FLIGHT_GENERATION_RETRIES):
+            generation = self._existence.generation
+            # A flight is shared only within one generation: a drop or recreate (invalidate) ends it for newcomers.
+            key = (name, embedding_size, ctx.embedding_model, generation)
+            flight = self._flights.get(key)
+            if self._existence.stale_matches_dimension(name, embedding_size):
+                if flight is None:
+                    self._start_refresh(key, ctx, embedding_size)
+                return name
             if flight is None:
-                self._start_refresh(key, ctx, embedding_size)
-            return name
-        if flight is None:
-            flight = self._start_flight(key, ctx, embedding_size)
-        return await asyncio.shield(flight)
+                flight = self._start_flight(key, ctx, embedding_size)
+            result = await asyncio.shield(flight)
+            if self._existence.generation == generation:
+                return result
+            # The collection was dropped or recreated while the check ran: what it found (and marked) is not current.
+            self._existence.forget(name)
+        return await self._ensure_collection_checked(ctx, embedding_size)
 
-    def _start_flight(self, key: tuple[str, int, str | None], ctx: RecordContext, embedding_size: int) -> "asyncio.Future[str]":
+    def _start_flight(self, key: tuple[str, int, str | None, int], ctx: RecordContext, embedding_size: int) -> "asyncio.Future[str]":
         flight = asyncio.ensure_future(self._ensure_collection_checked(ctx, embedding_size))
         self._flights[key] = flight
 
@@ -327,7 +344,7 @@ class CollectionRegistry:
         flight.add_done_callback(done)
         return flight
 
-    def _start_refresh(self, key: tuple[str, int, str | None], ctx: RecordContext, embedding_size: int) -> None:
+    def _start_refresh(self, key: tuple[str, int, str | None, int], ctx: RecordContext, embedding_size: int) -> None:
         flight = self._start_flight(key, ctx, embedding_size)
 
         async def watch() -> None:
@@ -335,8 +352,8 @@ class CollectionRegistry:
                 await flight
             except Exception as error:
                 # The collection could not be checked again: the entry is no longer trusted, and the next caller checks for itself.
-                self._existence.invalidate(key[0])
-                self._logger.warning("Refreshing the check of collection '%s' failed: %s", key[0], error)
+                self._existence.forget(key[0])
+                error_class.log_failure(self._logger, "collection.refresh.failed", error, collection=key[0])
 
         task = asyncio.ensure_future(watch())
         self._refreshes.add(task)

@@ -63,3 +63,23 @@ async def test_a_refusal_after_a_page_failed_after_sending_counts_as_sent() -> N
     with pytest.raises(ProviderUnavailableError) as raised:
         await strat._preprocess_document()
     assert provider_refusal_wait(raised.value) is None or raised.value.sent
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_truncated_answer_is_retried_into_a_refusal_counts_as_sent() -> None:
+    from app.modules.parsers.pdf.vlm_ocr_strategy import VlmOutputTruncated
+
+    calls = {"n": 0}
+    strat = _strategy(["ok"])
+    strat.MAX_RETRY_ATTEMPTS = 2
+
+    async def process_page(page, number):  # noqa: ANN202, ANN001
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise VlmOutputTruncated("cut off")  # a paid answer came back
+        raise _refusal()  # the retry is refused
+
+    strat.process_page = process_page
+    with pytest.raises(ProviderUnavailableError) as raised:
+        await strat._preprocess_document()
+    assert provider_refusal_wait(raised.value) is None

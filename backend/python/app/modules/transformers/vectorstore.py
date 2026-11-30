@@ -2457,8 +2457,16 @@ class VectorStore(Transformer):
             await require_embeddings_placement(self.config_service, self._embedding_entry)
             return self.is_multimodal_embedding
 
-        # Cleared before the read: a change that arrives while it runs sets the flag again.
+        # Cleared before the read: a change that arrives while it runs sets the flag again. Whatever follows that does not end in
+        # a usable client puts it back, so the next record tries again.
         self._embedding_settings_dirty = False
+        try:
+            return await self._refresh_embedding_settings()
+        except BaseException:
+            self._embedding_settings_dirty = True
+            raise
+
+    async def _refresh_embedding_settings(self) -> bool:
 
         # Settings never saved means the default model, like an empty list.
         try:
@@ -2473,10 +2481,7 @@ class VectorStore(Transformer):
             raise
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
-        self._embedding_entry = (
-            next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
-        )
-        self._embedding_checked_at = time.monotonic()
+        entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
 
         # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
         # the next record. Rebuilding the client is not free: it opens a fresh
@@ -2484,18 +2489,22 @@ class VectorStore(Transformer):
         # the dimension probe costs an extra embed round trip per record.
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
             # A pin saved after the client was built binds it from the next record on (MG-15).
-            await require_embeddings_placement(
-                self.config_service,
-                next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0])
-                if embedding_configs
-                else None,
-            )
+            await require_embeddings_placement(self.config_service, entry)
+            self._publish_embedding_check(entry)
             return self.is_multimodal_embedding
 
         async with self._embedding_model_lock:
             if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
-                return self.is_multimodal_embedding
-            return await self._build_embedding_model(embedding_configs, config_hash)
+                multimodal = self.is_multimodal_embedding
+            else:
+                multimodal = await self._build_embedding_model(embedding_configs, config_hash)
+        # Only a client that is ready makes the check current: a replacement that failed leaves the settings dirty (the caller).
+        self._publish_embedding_check(entry)
+        return multimodal
+
+    def _publish_embedding_check(self, entry: dict[str, Any] | None) -> None:
+        self._embedding_entry = entry
+        self._embedding_checked_at = time.monotonic()
 
     async def _build_embedding_model(
         self, embedding_configs: List[dict] | None, config_hash: str

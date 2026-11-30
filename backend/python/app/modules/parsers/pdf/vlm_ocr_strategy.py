@@ -513,11 +513,13 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         # Pages that failed after every retry were indexed empty. Only a count and the
         # last error, without its frames, are kept, so failed pages keep no images.
         unreadable_count = 0
+        # A page's failed attempt that is not a provider refusal was answered or timed out on the wire: a request went out.
+        retried_after_send = False
         last_unreadable: Exception | None = None
 
         async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
             """Process page with retry logic (3 total attempts)"""
-            nonlocal unreadable_count, last_unreadable
+            nonlocal unreadable_count, last_unreadable, retried_after_send
             async with semaphore:
                 truncated_seen = False
                 for attempt in range(self.MAX_RETRY_ATTEMPTS + 1):
@@ -533,6 +535,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     except Exception as e:
                         # A cut-off page is paid for each time it is sent and usually comes back cut again: it
                         # gets one more send (two in all), not the full retry allowance.
+                        retried_after_send = True
                         truncated_seen = truncated_seen or isinstance(e, VlmOutputTruncated)
                         retries = 1 if truncated_seen else self.MAX_RETRY_ATTEMPTS
                         if attempt < retries:
@@ -614,7 +617,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
             # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
             refusals = [o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False]
-            any_sent = bool(results) or unreadable_count > 0 or any(
+            any_sent = bool(results) or unreadable_count > 0 or retried_after_send or any(
                 isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
             )
             if any_sent:

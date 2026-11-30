@@ -9,7 +9,7 @@ graph and vector call, so a change that removes a round trip shows in the count 
   QDRANT_HOST=localhost QDRANT_PORT=26333 NEO4J_URI=bolt://localhost:27687 NEO4J_PASSWORD=ensure-it-pass \\
     python tests/perf/bench_indexing_hold.py neo4j --records 160 --concurrency 32 --blocks 30 --out /tmp/hold.json
 
-``--first`` (default) indexes new records, ``--reindex`` indexes each record a second time. ``--kv-latency-ms`` adds a delay to every
+Without ``--reindex`` it indexes new records (first index); ``--reindex`` indexes each record a second time. ``--kv-latency-ms`` adds a delay to every
 read of the configuration store (a Redis read on a loaded stack; the number of reads is reported either way). ``--embed-latency-ms``
 is the fake provider's answer time.
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
@@ -164,6 +165,10 @@ async def main() -> None:
     ap.add_argument("--expire-existence-every", type=float, default=0.0, help="seconds; expire the collection check on this period")
     ap.add_argument("--out")
     args = ap.parse_args()
+    if args.concurrency < 1:
+        ap.error("--concurrency must be at least 1")
+    if args.records < (1 if args.reindex else 2):
+        ap.error("--records must be at least 2 (the first record warms the process up), or 1 with --reindex")
 
     run = uuid.uuid4().hex[:8]
     counter: Counter = Counter()
@@ -268,40 +273,47 @@ async def main() -> None:
             for name, entry in list(registry._existence._entries.items()):
                 registry._existence._entries[name] = type(entry)(checked_at=entry.checked_at - 3600, dimension=entry.dimension)
 
-    # Warm: the first record builds the model and the collection, as the first record of a process does.
-    await one(records[0])
-    if args.reindex:
-        await asyncio.gather(*[one(r) for r in records[1:]])
-        for r in records:  # a second index of each record: the record is COMPLETED now and comes back
-            await graph.batch_update_nodes([{"id": r.id, "indexingStatus": ProgressStatus.IN_PROGRESS.value}], RECORDS)
-    holds.clear(); stage_sums.clear(); stage_counts.clear(); counter.clear(); kv_reads["n"] = 0
-    task = asyncio.ensure_future(expirer())
-    wall = time.perf_counter()
-    todo = records if args.reindex else records[1:]
-    await asyncio.gather(*[one(r) for r in todo])
-    wall = time.perf_counter() - wall
-    task.cancel()
-    n = len(todo)
-    result = {
-        "graph": args.graph, "mode": "reindex" if args.reindex else "first", "records": n, "concurrency": args.concurrency,
-        "blocks": args.blocks, "wall_s": round(wall, 3), "files_per_s": round(n / wall, 2),
-        "hold_mean_s": round(statistics.mean(holds), 3), "hold_p50_s": round(statistics.median(holds), 3),
-        "hold_max_s": round(max(holds), 3),
-        "stages_s_per_file": {k: round(sum(v) / n, 3) for k, v in sorted(stage_sums.items(), key=lambda kv: -sum(kv[1]))},
-        "stage_calls_per_file": {k: round(sum(v) / n, 2) for k, v in stage_counts.items()},
-        "calls_per_file": {k: round(v / n, 2) for k, v in sorted(counter.items())},
-        "kv_reads_per_file": round(kv_reads["n"] / n, 2),
-        "graph_calls_per_file": round(sum(v for k, v in counter.items() if k.startswith("graph.")) / n, 2),
-        "vector_calls_per_file": round(sum(v for k, v in counter.items() if k.startswith("vector.")) / n, 2),
-    }
-    print(json.dumps(result, indent=1))
-    if args.out:
-        Path(args.out).write_text(json.dumps(result, indent=1))
-    for p in patches:
-        p.stop()
-    await qdrant.delete_collection(collection)
-    await qdrant.delete_collection(f"entities_{run}")
-    await qdrant.disconnect()
+    task: asyncio.Future | None = None
+    try:
+        # Warm: the first record builds the model and the collection, as the first record of a process does.
+        await one(records[0])
+        if args.reindex:
+            await asyncio.gather(*[one(r) for r in records[1:]])
+            for r in records:  # a second index of each record: the record is COMPLETED now and comes back
+                await graph.batch_update_nodes([{"id": r.id, "indexingStatus": ProgressStatus.IN_PROGRESS.value}], RECORDS)
+        holds.clear(); stage_sums.clear(); stage_counts.clear(); counter.clear(); kv_reads["n"] = 0
+        task = asyncio.ensure_future(expirer())
+        wall = time.perf_counter()
+        todo = records if args.reindex else records[1:]
+        await asyncio.gather(*[one(r) for r in todo])
+        wall = time.perf_counter() - wall
+        task.cancel()
+        n = len(todo)
+        result = {
+            "graph": args.graph, "mode": "reindex" if args.reindex else "first", "records": n, "concurrency": args.concurrency,
+            "blocks": args.blocks, "wall_s": round(wall, 3), "files_per_s": round(n / wall, 2),
+            "hold_mean_s": round(statistics.mean(holds), 3), "hold_p50_s": round(statistics.median(holds), 3),
+            "hold_max_s": round(max(holds), 3),
+            "stages_s_per_file": {k: round(sum(v) / n, 3) for k, v in sorted(stage_sums.items(), key=lambda kv: -sum(kv[1]))},
+            "stage_calls_per_file": {k: round(sum(v) / n, 2) for k, v in stage_counts.items()},
+            "calls_per_file": {k: round(v / n, 2) for k, v in sorted(counter.items())},
+            "kv_reads_per_file": round(kv_reads["n"] / n, 2),
+            "graph_calls_per_file": round(sum(v for k, v in counter.items() if k.startswith("graph.")) / n, 2),
+            "vector_calls_per_file": round(sum(v for k, v in counter.items() if k.startswith("vector.")) / n, 2),
+        }
+        print(json.dumps(result, indent=1))
+        if args.out:
+            Path(args.out).write_text(json.dumps(result, indent=1))
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for p in patches:
+            p.stop()
+        for name in (collection, f"entities_{run}"):
+            with contextlib.suppress(Exception):
+                await qdrant.delete_collection(name)
+        await qdrant.disconnect()
 
 
 if __name__ == "__main__":
