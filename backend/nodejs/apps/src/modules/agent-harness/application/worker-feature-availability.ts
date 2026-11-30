@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { StoreClock, systemStoreClock } from '../domain/execution';
 import {
   ENGINE_FEATURE,
@@ -37,6 +38,21 @@ export interface WorkerFeatureAvailabilityOptions {
   metrics?: WorkerFeatureMetrics;
   clock?: StoreClock;
   windowMs?: number;
+}
+
+const admissionReads = new AsyncLocalStorage<{ unreadable: boolean }>();
+
+/**
+ * Runs `work` as one admission's pass over the sightings: once a read fails, the pass's later reads
+ * answer not live without asking the store. The failure is the store's, not the feature's: an admission asks for
+ * several features in turn, and with each asking an unreachable store again it waited out one server-selection
+ * timeout per feature, past its caller's deadline, instead of being refused for the store (IX-DD-2b). It is scoped
+ * to the pass, not to a time window, so the first turn after the store returns reads it again: a remembered failure
+ * would route that turn as if no worker were live.
+ */
+export function oneSightingPass<T>(work: () => Promise<T>): Promise<T> {
+  if (admissionReads.getStore() !== undefined) return work();
+  return admissionReads.run({ unreadable: false }, work);
 }
 
 /**
@@ -108,13 +124,19 @@ export class WorkerFeatureAvailability {
     }
     let live = false;
     let lastSeenAt: number | null = null;
+    const admission = admissionReads.getStore();
+    if (admission?.unreadable === true) return live;
     try {
       const sighting = await this.sightings.sighting(feature);
       lastSeenAt = sighting.seenAt;
       live =
         sighting.seenAt !== null &&
         sighting.now - sighting.seenAt <= this.windowMs;
+      // Only a read is an answer to keep: a failure cached as not live, beside a liveness read after the store
+      // returned, made the next turn read the feature as absent and withhold it (guardedFeatureState).
+      this.cached.set(feature, { at: now, live });
     } catch (error) {
+      if (admission !== undefined) admission.unreadable = true;
       this.logger.warn(
         'worker.sighting_unreadable',
         harnessLogMeta('worker.sighting_unreadable', {
@@ -123,7 +145,6 @@ export class WorkerFeatureAvailability {
         }),
       );
     }
-    this.cached.set(feature, { at: now, live });
     this.transition(feature, live, lastSeenAt);
     return live;
   }

@@ -40,7 +40,7 @@ const world = () => {
     error: sinon.spy(),
     debug: sinon.spy(),
   };
-  const memories = { propose: sinon.stub(), recallForRun: sinon.stub() };
+  const memories = { propose: sinon.stub(), recallForRun: sinon.stub(), proposedInTurn: sinon.stub().resolves([]) };
   const authority = { authorizeAttempt: sinon.stub().resolves() };
   const controller = new AgentHarnessMemoryController(
     memories as never,
