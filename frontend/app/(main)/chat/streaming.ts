@@ -2538,7 +2538,9 @@ function turnRouteCallbacks(
       }
       if (!slotIsOnRun(slotId, streamRunId)) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
-      useChatStore.getState().updateSlot(slotId, { durableRun, lastDurableRun: durableRun, routePending: false });
+      useChatStore
+        .getState()
+        .updateSlot(slotId, { durableRun, lastDurableRun: durableRun, sentRunId: durableRun.runId, routePending: false });
       if (stopped) cancelDurableRun(durableRun);
     },
     onLegacyTurn: () => {
