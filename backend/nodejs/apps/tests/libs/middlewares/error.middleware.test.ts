@@ -459,6 +459,11 @@ describe('ErrorMiddleware', () => {
       const res = createMockResponse()
       handler(new BadRequestError('x', { reason: { nested: 'object' } }), createMockRequest(), res, createMockNext())
       expect(res.json.firstCall.args[0].error).to.not.have.property('reason')
+      for (const notText of [42, true, ['a'], null]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reason: notText }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reason')
+      }
 
       const res2 = createMockResponse()
       handler(new KafkaError('broker host kafka-1:9092 refused', { reason: 'kafka-1:9092' } as any), createMockRequest(), res2, createMockNext())

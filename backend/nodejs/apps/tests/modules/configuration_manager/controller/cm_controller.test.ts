@@ -8022,7 +8022,10 @@ describe('ConfigurationManager Controller', () => {
     }
 
     for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
-      for (const [pythonStatus, expected] of [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] as const) {
+      // The statuses the AI service really answers a model check with (health.py): 400 for a refusal, 502 for a provider
+      // fault, 504 for a timeout; llm adds 422 and 503 from the service's own validation and breaker.
+      const statuses = modelType === 'llm' ? [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] : [[400, 400], [502, 502], [504, 504]]
+      for (const [pythonStatus, expected] of statuses as [number, number][]) {
         it(`passes the AI service's ${pythonStatus} reason through for ${modelType} as a ${expected}`, async () => {
           const reason = 'The gateway refused the test call because its usage limit has been reached. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"'
           stubAiService((uri) =>

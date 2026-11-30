@@ -385,3 +385,48 @@ async def test_the_budget_and_credit_messages_read_without_a_stray_article() -> 
     quota = openai.RateLimitError("x", response=httpx.Response(429, json=body, request=_REQUEST), body=body["error"])
     out = await _model_setup_failed_response("chat model", _GATEWAY_CONFIG, "m", quota)  # type: ignore[arg-type]
     assert "The OpenAI Compatible" not in json.loads(out.body)["message"]
+
+
+# --- the embedding check answers every upstream failure the way the chat check does ----------------------------------------
+
+
+def _embedding_error(kind: str) -> BaseException:
+    if kind == "timeout":
+        return openai.APITimeoutError(request=_REQUEST)
+    if kind == "connection":
+        error = openai.APIConnectionError(request=_REQUEST)
+        error.__cause__ = httpx.ConnectError("connection refused")
+        return error
+    status = {"402": 402, "422": 422, "500": 500, "429": 429}[kind]
+    cls = openai.RateLimitError if status == 429 else openai.APIStatusError
+    return cls("upstream said no", response=httpx.Response(status, request=_REQUEST), body={"error": {"message": "upstream said no"}})
+
+
+async def _embedding_check(error: BaseException) -> tuple[int, dict]:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.api.routes import health
+
+    request = SimpleNamespace(app=SimpleNamespace(container=SimpleNamespace(logger=lambda: __import__("logging").getLogger("t"))))
+    config = {"provider": "openAI", "configuration": {"model": "text-embedding-3-small", "apiKey": _KEY}}
+    with patch.object(health, "initialize_embedding_model", AsyncMock(side_effect=error)), \
+            patch.object(health, "_probe_outbound_connectivity", AsyncMock(return_value=True)), \
+            patch.object(health, "_settings_refusal", AsyncMock(return_value=None)):
+        response = await health.embedding_health_check(request, [config])  # type: ignore[arg-type]
+    return response.status_code, json.loads(response.body)
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize(("kind", "status"), [("timeout", 504), ("connection", 400), ("402", 400), ("422", 400), ("500", 502), ("429", 400)])
+async def test_the_embedding_check_gives_the_same_status_and_a_reason_as_chat(kind: str, status: int) -> None:
+    code, body = await _embedding_check(_embedding_error(kind))
+    assert code == status, (kind, code, body)
+    assert body["details"]["error_code"] and "reason" in body["details"]
+
+
+async def test_an_embedding_failure_of_our_own_is_still_a_generic_500() -> None:
+    code, body = await _embedding_check(RuntimeError("boom in our code"))
+    assert code == 500 and body["status"] == "not healthy" and "boom" not in json.dumps(body)

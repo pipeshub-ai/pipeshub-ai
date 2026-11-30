@@ -792,3 +792,71 @@ def test_a_model_failure_is_one_text_free_line_with_the_org(caplog, error, error
     fields = failure_line(caplog.records, "document_classify.failed", error_class, level, *SENTINELS)
     assert fields["org_id"] == "org-123"
     assert_text_free(caplog.records, *SENTINELS)
+
+
+# ---------------------------------------------------------------------------
+# A model call refused for budget, through the route and the client (service mode)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_classify_the_gateway_refused_for_budget_reaches_the_stage_as_a_pause() -> None:
+    """Route answers EXTRACTION_BUDGET_REFUSED, the client raises ExtractionBudgetRefusedError, and the real ClassifyStage
+    pauses the job instead of counting a retry (which dead-letters after three deliveries)."""
+    import httpx
+    from google.genai import errors as genai_errors
+
+    from app.modules.pipeline.models import StageOutcome
+    from app.modules.pipeline.stages.classify import ClassifyStage
+    from app.modules.transformers.document_extraction import _call_failed
+    from app.services.extraction.client import (
+        BUDGET_REFUSED_CODE,
+        ExtractionBudgetRefusedError,
+        ExtractionClient,
+    )
+    from tests.support import stage_worker_harness as hs
+
+    refusal = genai_errors.ClientError(402, {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}, None)
+    failure = _call_failed("Document classification", refusal)
+    failure.__cause__ = refusal
+    extraction = MagicMock()
+    extraction.classify = AsyncMock(side_effect=failure)
+    wire = TestClient(_build_app(extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+    assert wire.status_code == 424 and wire.json()["error_code"] == BUDGET_REFUSED_CODE
+
+    # An ordinary failed call keeps its own code.
+    extraction.classify = AsyncMock(side_effect=ExtractionLLMError("Document classification call failed: boom"))
+    plain = TestClient(_build_app(extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+    assert plain.json()["error_code"] == ExtractionLLMError.code
+
+    # The client maps the code back to the budget error ...
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1, config_service=MagicMock())
+    client._context_length_ceiling = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    reply = httpx.Response(424, json=wire.json())
+    from unittest.mock import patch
+
+    from app.models.blocks import BlocksContainer
+
+    with patch.object(client, "_post_for_job", new=AsyncMock(return_value=reply)):
+        with pytest.raises(ExtractionBudgetRefusedError):
+            await client.classify(BlocksContainer(blocks=[], block_groups=[]), "org-123")
+
+        # ... and the stage built on that client pauses.
+        class IO:
+            async def current_record_ids(self, job):  # noqa: ANN001, ANN202
+                return list(job.record_ids)
+
+            async def load_blocks(self, job):  # noqa: ANN001, ANN202
+                return BlocksContainer(blocks=[], block_groups=[])
+
+            async def departments(self, org):  # noqa: ANN001, ANN202
+                return []
+
+            async def classify(self, blocks, org, departments):  # noqa: ANN001, ANN202
+                return await client.classify(blocks, org, departments)
+
+        result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget"

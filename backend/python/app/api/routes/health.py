@@ -660,6 +660,12 @@ def _is_settings_failure(e: BaseException) -> bool:
     return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
 
 
+def _is_upstream_failure(e: BaseException) -> bool:
+    """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
+    unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
+    return _is_settings_failure(e) or _timed_out(e) or provider_response_status(e) is not None
+
+
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
     """The config `initialize_embedding_model` builds: the default one, else the first."""
     return next((c for c in embedding_configs if c.get("isDefault", False)), None) or (
@@ -1443,7 +1449,7 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
         logger.error(f"Embedding health check failed: {str(e)}", exc_info=True)
-        if _is_settings_failure(e):
+        if _is_upstream_failure(e):
             config = _chosen_embedding_config(embedding_configs)
             model = (config.get("configuration") or {}).get("model") or ""
             return await _model_setup_failed_response("embedding model", config, model, e)

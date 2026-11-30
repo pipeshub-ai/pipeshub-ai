@@ -216,3 +216,24 @@ def test_a_provider_out_of_credit_is_terminal_in_every_sdk_shape(shape: str) -> 
     else:
         exc = litellm.APIError(429, str(quota), "gemini", "gemini-flash")
     assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TERMINAL
+
+
+def test_the_prefix_cap_alone_keeps_a_word_bearing_megabyte_from_being_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A text that carries the policy word is parsed, but only its first 8 KB: the body at the end is never reached."""
+    from app.services.model_identity import errors
+
+    seen: list[int] = []
+    real = errors.classify_gateway_error
+    monkeypatch.setattr(errors, "classify_gateway_error", lambda status, body, *a, **k: (seen.append(len(body)), real(status, body, *a, **k))[1])
+    text = "budget " + "x" * 8_000_000 + " {'type': 'budget_exceeded'}"
+    assert classify_gateway_text(text) is None
+    assert all(length <= 8192 for length in seen)
+
+
+def test_the_policy_word_gate_alone_keeps_a_wordless_megabyte_from_being_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.model_identity import errors
+
+    calls: list[object] = []
+    monkeypatch.setattr(errors, "classify_gateway_error", lambda *a, **k: calls.append(a))
+    assert classify_gateway_text("{'rows': [" + "{'id': 1}, " * 700 + "]}") is None  # inside the cap, no policy word
+    assert calls == []

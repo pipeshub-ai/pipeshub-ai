@@ -174,3 +174,14 @@ async def test_with_the_pause_budget_an_outage_inside_the_wall_completes_too(fle
     h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
     await h.deliver(job)
     assert h.state(job).status is ProgressStatus.COMPLETED and h.state(job).attempt == parks + 1
+
+
+async def test_a_budget_park_waits_per_message_and_never_stops_the_consumer_claiming(fleet) -> None:  # noqa: ANN001
+    """The gateway may scope a budget by org or group: one refused job says nothing of the rest."""
+    for harness in (hs.WorkerHarness(), hs.BudgetHarness(fleet)):
+        job = hs.make_job()
+        harness.seed(job)
+        harness.stage.result = _store_failure()
+        with pytest.raises(StagePaused) as parked:
+            await harness.deliver(job)
+        assert parked.value.pauses_consumer is False and parked.value.counts_toward_backstop is False

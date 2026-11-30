@@ -26,6 +26,7 @@ from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.models import (
     FOREIGN_REASON,
+    MODEL_BUDGET,
     ForeignStatus,
     StageJob,
     StageOutcome,
@@ -567,7 +568,9 @@ class StageJobHandler:
             elif self._pause is not None:
                 delay += await self._pause.hold_jitter(result)
             # One WARNING per episode: a job that was already PAUSED and pauses again repeats what its first pause said.
-            raise StagePaused(
+            # A refusal for budget waits per message: the gateway may scope budgets by org or group, so one refused job says
+            # nothing of the others, and stopping the pod's claiming would hold back jobs the budget does not refuse.
+            raise (StageInBackoff if result.waited_for == MODEL_BUDGET else StagePaused)(
                 reason or f"stage {job.stage} is paused",
                 delay_s=delay,
                 log_level=logging.DEBUG if was_paused else logging.WARNING,
