@@ -530,3 +530,90 @@ async def test_a_cancelled_upload_undoes_its_graph_writes_only_after_they_land()
 
     assert order == ["written", "rolled back"]
     upload.blob.purge_document.assert_awaited_once()
+
+
+async def _cancel_twice(task: asyncio.Task[Any], started: asyncio.Event) -> None:
+    """A cancel during the write, then another while the upload waits for it (a shutdown after a disconnect)."""
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_does_not_lose_a_stored_file_from_the_purge() -> None:
+    started = asyncio.Event()
+
+    async def save(**_kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
+        started.set()
+        await asyncio.sleep(0.2)
+        return "doc-1", None
+
+    upload = _Upload()
+    upload.blob.save_binary_to_storage = AsyncMock(side_effect=save)
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock()},
+    ))
+
+    await _cancel_twice(task, started)
+
+    upload.blob.purge_document.assert_awaited_once()
+    assert "doc-1" in str(upload.blob.purge_document.await_args)
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_still_undoes_the_graph_writes_after_they_land() -> None:
+    order: list[str] = []
+    started = asyncio.Event()
+
+    async def write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        started.set()
+        await asyncio.sleep(0.2)
+        order.append("written")
+
+    async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        order.append("rolled back")
+
+    async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return _blocks()
+
+    upload = _Upload()
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **{
+            "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+            "app.api.routes.chatbot.write_attachment_graph": write,
+            "app.api.routes.chatbot._rollback_attachment_records": rollback,
+        },
+    ))
+
+    await _cancel_twice(task, started)
+
+    assert order == ["written", "rolled back"]
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_refusal_keeps_the_file_name_off_the_request_log() -> None:
+    """The answer names the file for the person who sent it; the request's log line takes no text from it."""
+    from app.utils import error_class
+
+    gate = presentations._gate()
+    for _ in range(presentations._POOL.workers):
+        await gate.acquire()
+    upload = _Upload()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await upload(
+                _request(_item("roadmap.pptx", decks.text_deck(1))),
+                **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 10.3},
+            )
+    finally:
+        for _ in range(presentations._POOL.workers):
+            gate.release()
+
+    assert exc.value.status_code == 503 and "roadmap.pptx" in exc.value.detail
+    assert error_class._hides_text(exc.value)

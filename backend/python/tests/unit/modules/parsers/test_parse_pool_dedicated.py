@@ -233,3 +233,46 @@ async def test_a_deck_past_its_memory_limit_fails_alone_on_a_fresh_worker(pool: 
     assert await parse_pool.submit_dedicated(DECKS, os.getpid) != before
     container = await parse_pool.submit_dedicated(DECKS, presentation_to_blocks, decks.text_deck(2), CAPS)
     assert container.blocks[0].data == "Slide 1: Title 1"
+
+
+def test_a_pool_whose_second_lane_cannot_start_stops_the_lanes_that_did() -> None:
+    import threading
+
+    started: list[threading.Thread] = []
+    real_start = threading.Thread.start
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("parse-pool-") and started:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+        if self.name.startswith("parse-pool-"):
+            started.append(self)
+
+    with patch.object(threading.Thread, "start", start), pytest.raises(RuntimeError):
+        parse_pool._ParsePool(2)
+
+    [first] = started
+    first.join(timeout=5)
+    assert not first.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_a_permit_is_released_when_the_pool_cannot_be_built(
+    pool: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    released: list[int] = []
+    permit = SimpleNamespace(release=lambda: released.append(1))
+
+    async def reserve(*_a: object, **_k: object) -> object:
+        return permit
+
+    def cannot_start(_workers: int) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(parse_pool, "reserve_or_adopt", reserve)
+    monkeypatch.setattr(parse_pool, "_ParsePool", cannot_start)
+
+    with pytest.raises(RuntimeError):
+        await parse_pool.submit_dedicated(DedicatedPool("never-built", workers=1), os.getpid)
+
+    assert released == [1]
