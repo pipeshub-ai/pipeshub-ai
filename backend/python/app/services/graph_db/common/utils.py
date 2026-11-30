@@ -649,6 +649,8 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # schema rejects fields it does not list, so the endpoint leaves these out.
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
+    "deferralPending",      # the stranded sweep's seeks are keyed on these two: a wait that is pending, an upload it may re-send
+    "strandRepublish",
     "incarnationId",
     "deletedAtTimestamp",
     "deleteSource",

@@ -1045,10 +1045,12 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 # already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
+# {name: (fields, sparse)}. The deferral and upload indexes are sparse: a record is in them only while it carries the flag (a null or absent attribute is
+# left out), so every other record's writes cost them nothing.
 _WAITING_SPLIT_INDEXES = {
-    "records_waiting_due": ["orgId", "connectorId", "indexingStatus", "queuedAtTimestamp", "_key"],
-    "records_waiting_deferral": ["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"],
-    "records_waiting_upload": ["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"],
+    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "queuedAtTimestamp", "_key"], False),
+    "records_waiting_deferral": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], True),
+    "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
 }
 _MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
@@ -1851,8 +1853,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
 
         # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
-        for name, fields in _WAITING_SPLIT_INDEXES.items():
-            await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name)
+        for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
+            await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not

@@ -173,9 +173,53 @@ async def test_the_split_waiting_indexes_exist_on_arango(arango_store: World) ->
     client = arango_store.provider.http_client
     session = await client._get_session()
     async with session.get(f"{client.base_url}/_db/{client.database}/_api/index", params={"collection": CollectionNames.RECORDS.value}) as resp:
-        have = {i["name"]: i["fields"] for i in (await resp.json())["indexes"]}
-    for name, fields in _WAITING_SPLIT_INDEXES.items():
-        assert have.get(name) == fields, (name, have.get(name))
+        have = {i["name"]: (i["fields"], bool(i.get("sparse"))) for i in (await resp.json())["indexes"]}
+    for name, shape in _WAITING_SPLIT_INDEXES.items():
+        assert have.get(name) == shape, (name, have.get(name))
+
+
+async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_accept_the_two_flags_when_this_release_starts(arango_store: World) -> None:
+    """The flags are in the stored record schema only from the generation that adds them (10). A database that holds generation 9, the release
+    before, is widened when a process of this release starts, because its generation is higher: a process applies its schema only while the live
+    generation is lower, so without the bump every deferral, push and restore write would be refused (the rule is closed to unknown fields)."""
+    import copy
+
+    from app.schema.arango.documents import RECORD_SCHEMA_GENERATION, record_schema
+
+    previous_generation = 9
+    assert RECORD_SCHEMA_GENERATION > previous_generation
+    store = arango_store
+    client = store.provider.http_client
+    session = await client._get_session()
+    previous = copy.deepcopy(record_schema)
+    for name in ("deferralPending", "strandRepublish"):
+        previous["rule"]["properties"].pop(name)
+    previous["rule"]["$comment"] = f"pipeshub-record-schema gen={previous_generation}"
+    props_url = f"{client.base_url}/_db/{client.database}/_api/collection/records/properties"
+
+    async def live_rule() -> dict:
+        async with session.get(props_url) as resp:
+            return (await resp.json()).get("schema", {}).get("rule", {})
+
+    c = store.connector("upgrade")
+    key = store.key("upgraded")
+    await store.seed([record_doc(key, store.org, c, "QUEUED")])
+    from app.core.org_context import for_org
+
+    try:
+        async with session.put(props_url, json={"schema": previous}) as resp:
+            assert resp.status == 200, await resp.text()
+        assert "deferralPending" not in (await live_rule())["properties"]
+        await store.provider.ensure_schema()                    # a process of this release starts
+        rule = await live_rule()
+        assert {"deferralPending", "strandRepublish"} <= set(rule["properties"]) and rule["$comment"].endswith(f"gen={RECORD_SCHEMA_GENERATION}")
+        with for_org(store.org, job="test"):
+            for patch in ({"retryNotBefore": 123, "deferralPending": True}, {"strandRepublish": True}):
+                assert await store.provider.update_node(key, "records", patch)
+            doc = await store.provider.get_document(key, "records")
+        assert doc["deferralPending"] is True and doc["strandRepublish"] is True
+    finally:
+        await store.provider.ensure_schema()
 
 
 # ---- the orphan-mapping walks are keysets -----------------------------------------------------------------------------------------

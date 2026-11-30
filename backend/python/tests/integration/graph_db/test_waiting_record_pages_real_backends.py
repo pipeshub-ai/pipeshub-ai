@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 
 import pytest
@@ -144,6 +145,32 @@ async def test_a_record_carries_the_two_flags_and_the_clear_removes_the_pending_
         assert await store.provider.update_node_fields_if_match(key, RECORDS, {"deferralPending": None}, {"deferralPending": True})
         doc = await store.provider.get_document(key, RECORDS)
         assert not doc.get("deferralPending") and doc["retryNotBefore"] == 5 and doc["strandRepublish"] is True
+
+
+async def test_every_provider_write_that_puts_a_record_in_line_sets_the_clock_the_sweep_ages_it_from(world: World) -> None:  # noqa: F811
+    """The three status writers of the provider that move records to NOT_STARTED (a Force reindex's clear, a connector's reset, the move out of
+    AUTO_INDEX_OFF) and the one to QUEUED stamp ``queuedAtTimestamp``: a waiting row without it is outside the due index of every store."""
+    c = world.connector("clock")
+    names = ["by-ids", "by-connector", "by-cas", "to-queued"]
+    keys = {n: world.key(n) for n in names}
+    await world.seed([
+        record_doc(keys["by-ids"], world.org, c, COMPLETED),
+        record_doc(keys["by-connector"], world.org, c, COMPLETED),
+        record_doc(keys["by-cas"], world.org, c, ProgressStatus.AUTO_INDEX_OFF.value),
+        record_doc(keys["to-queued"], world.org, c, ProgressStatus.AUTO_INDEX_OFF.value),
+    ])
+    before = int(time.time() * 1000) - 1
+    p = world.provider
+    with for_org(world.org, job="test"):
+        await p.update_indexing_status_for_record_ids([keys["by-ids"]], NOT_STARTED)
+        # the connector's reset takes the records not excluded; only the one record of the connector still COMPLETED is left for it to reach
+        await p.reset_indexing_status_for_connector(c, NOT_STARTED, exclude_statuses=[ProgressStatus.AUTO_INDEX_OFF.value, NOT_STARTED])
+        assert await p.compare_and_set_indexing_status([keys["by-cas"]], ProgressStatus.AUTO_INDEX_OFF.value, NOT_STARTED) == [keys["by-cas"]]
+        assert await p.compare_and_set_indexing_status([keys["to-queued"]], ProgressStatus.AUTO_INDEX_OFF.value, QUEUED) == [keys["to-queued"]]
+        for name, want in (("by-ids", NOT_STARTED), ("by-connector", NOT_STARTED), ("by-cas", NOT_STARTED), ("to-queued", QUEUED)):
+            doc = await p.get_document(keys[name], RECORDS)
+            assert doc["indexingStatus"] == want, name
+            assert isinstance(doc.get("queuedAtTimestamp"), (int, float)) and doc["queuedAtTimestamp"] >= before, (name, doc.get("queuedAtTimestamp"))
 
 
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811

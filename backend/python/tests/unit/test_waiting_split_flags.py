@@ -25,6 +25,7 @@ def test_the_deferral_flag_is_written_by_the_deferral_the_claim_and_the_clearing
         "modules/indexing/rate_limit_deferral.py",       # set with the wait (deferral_updates), cleared with it (cleared_deferral)
         "indexing_main.py",                               # the sweep's claim that re-sends the record clears it
         "schema/arango/documents.py",                     # the field's schema
+        "services/graph_db/common/utils.py",              # INTERNAL_RECORD_FIELDS: never returned by the API
         "services/graph_db/neo4j/neo4j_provider.py",      # the index's definition
         "services/graph_db/arango/arango_http_provider.py",
     }

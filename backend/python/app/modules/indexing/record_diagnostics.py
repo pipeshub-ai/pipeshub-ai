@@ -30,6 +30,7 @@ from app.config.constants.arangodb import ProgressStatus
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+QUEUED_AT = "queuedAtTimestamp"
 FIRST_QUEUED_AT = "firstQueuedAt"
 FAILED_AT = "failedAt"
 INDEXING_ATTEMPTS = "indexingAttempts"
@@ -126,7 +127,8 @@ def reference(
     s: Mapping[str, Any] = stored or {}
     if kind is WriteKind.STATUS_VAR:
         if status in _QUEUE_STATUSES:
-            kind = WriteKind.QUEUE
+            # A status written from a variable that puts the record in line also sets the clock the stranded sweep ages it from.
+            return {**reference(stored, WriteKind.QUEUE, now), QUEUED_AT: now}
         elif status == _FAILED:
             kind = WriteKind.FAILED
         else:
@@ -274,7 +276,7 @@ def aql_parts(
         return "", "{ firstQueuedAt: null }"
     if kind is WriteKind.STATUS_VAR:
         patch = (
-            f"({status} IN {_q(_QUEUE_STATUSES)} ? {queue} : ({status} == '{_FAILED}' ? {{ failedAt: {now} }} : {{}}))"
+            f"({status} IN {_q(_QUEUE_STATUSES)} ? MERGE({queue}, {{ queuedAtTimestamp: {now} }}) : ({status} == '{_FAILED}' ? {{ failedAt: {now} }} : {{}}))"
         )
         return lets, patch
     raise ValueError(f"unknown write kind {kind!r}")
@@ -347,7 +349,7 @@ def cypher_parts(
     if kind is WriteKind.STATUS_VAR:
         return with_clause, (
             f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END }} "
+            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
             f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now} }} ELSE {{}} END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
@@ -425,7 +427,7 @@ def sql_patch(
         return "jsonb_build_object('firstQueuedAt', null)"
     if kind is WriteKind.STATUS_VAR:
         return (
-            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN {queue} "
+            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN ({queue}) || jsonb_build_object('queuedAtTimestamp', ({now})::bigint) "
             f"WHEN {status} = '{_FAILED}' THEN jsonb_build_object('failedAt', {now}) ELSE '{{}}'::jsonb END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
