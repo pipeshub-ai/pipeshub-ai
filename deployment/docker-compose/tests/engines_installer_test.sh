@@ -46,6 +46,15 @@
 #   EN-35 a step that fails after the move restarts the app the way .env now says
 #   EN-36 any failure after the move recovers the app, whichever helper stops the run
 #   EN-37 a proxy restart does not stand in for a broker restart
+#   EN-38 --doctor, ready: one line per check, Claude Code its own line, exit 0, nothing changed
+#   EN-39 --doctor, not ready: each fix, installer flags only where the installer has them, exit 1
+#   EN-40 --doctor, checks that could not be read are unknown, never ok
+#   EN-41 --doctor without a running app, without an install, or when Docker does not answer: exit 2
+#   EN-42 --doctor on an app image without the readiness CLI: says to upgrade, exit 2
+#   EN-43 --doctor when the app could not be asked: its reason, never a credential, exit 2
+#   EN-44 the doctor at the end of --enable-engines never fails it
+#   EN-45 --doctor with the harness off, --doctor with another action, --help
+#   EN-46 the doctor at the end of --upgrade while engines are on
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -120,6 +129,50 @@ make_app_fs() { # args: dir [opencode image] [codex image]
   allowlist_json "${2:-}" "${3:-}" >"$1/app/python/harness_engines/allowlist.json"
   for name in ph.py AGENTS.md VERSION install.sh; do echo "$name" >"$1/app/python/harness_engines/pipeshub/$name"; done
   echo nope >"$1/app/python/harness_engines/release.py"
+  mkdir -p "$1/app/backend/dist/scripts"
+  echo "// the readiness CLI; node (the stub) plays it" >"$1/app/backend/dist/scripts/engine-readiness.js"
+}
+
+# The readiness CLI's --json answers (engine-readiness.ts: orgId, setup, engines). A field the doctor must never print
+# carries CRED_SENTINEL.
+CRED_SENTINEL="wkr-cred-7f3a9c"
+readiness_ready() {
+  cat <<EOF
+{"orgId": "o1", "credential": "$CRED_SENTINEL", "setup": {"ready": true, "readyEngines": ["opencode", "codex"], "checks": [
+ {"id": "engine_sandbox", "state": "ok"}, {"id": "engine_runs", "state": "ok"},
+ {"id": "isolation", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "claude_code", "state": "ok"}]},
+ {"id": "images", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "claude_code", "state": "action_needed"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "models", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "claude_code", "state": "ok"}]},
+ {"id": "labs", "state": "ok"}]},
+ "engines": [{"kind": "opencode", "available": true}, {"kind": "codex", "available": true},
+  {"kind": "claude_code", "available": false, "version": "2.1.7", "reason": {"code": "ENGINE_UNAVAILABLE"}}]}
+EOF
+}
+# Every check needs action; engine_sandbox's fix is a server command this installer does not take (args: that command).
+readiness_not_ready() {
+  cat <<EOF
+{"orgId": "o1", "setup": {"ready": false, "readyEngines": [], "checks": [
+ {"id": "engine_sandbox", "state": "action_needed", "fix": {"kind": "server_command", "value": "$1"}},
+ {"id": "engine_runs", "state": "action_needed", "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "isolation", "state": "action_needed", "engines": [{"kind": "opencode", "state": "action_needed"}, {"kind": "codex", "state": "action_needed"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --install-gvisor"}},
+ {"id": "images", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "action_needed"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "models", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "action_needed"}],
+  "fix": {"kind": "app_link", "value": "/workspace/ai-models"}},
+ {"id": "labs", "state": "action_needed", "fix": {"kind": "app_link", "value": "/workspace/labs"}}]}}
+EOF
+}
+readiness_unknown() {
+  cat <<'EOF'
+{"orgId": "o1", "setup": {"ready": false, "readyEngines": [], "checks": [
+ {"id": "engine_sandbox", "state": "unknown"}, {"id": "engine_runs", "state": "unknown"},
+ {"id": "isolation", "state": "unknown", "engines": [{"kind": "opencode", "state": "unknown"}]},
+ {"id": "images", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}]},
+ {"id": "models", "state": "unknown", "engines": [{"kind": "opencode", "state": "unknown"}]},
+ {"id": "labs", "state": "unknown"}]}}
+EOF
 }
 
 # The recording docker. State: images (one per line), pullable (images a registry serves), running ("service cid"),
@@ -174,6 +227,22 @@ if [[ "$1" == compose ]]; then
       awk -v s="$svc" '$1 == s {print $2}' "$STATE/running"; exit 0 ;;
     config)
       config_image "${*: -1}"; exit 0 ;;
+    exec)
+      shift; wd=""
+      while [[ "$1" == -* ]]; do
+        case "$1" in -w|--workdir) wd="$2"; shift 2 ;; *) shift ;; esac
+      done
+      svc="$1"; shift
+      # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
+      if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
+        awk -v s="$svc" '$1 == s' "$STATE/running" | grep -q . || { echo "service \"$svc\" is not running" >&2; exit 1; }
+        [[ -z "${DOCTOR_EXEC_FAILS:-}" ]] || { echo "exec failed" >&2; exit "$DOCTOR_EXEC_FAILS"; }
+        shift; pargs=()
+        for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
+        cd "${APP_IMAGE_FS}${wd}" || exit 126
+        PATH="$STATE/node-bin:$PATH" exec "$HOST_PYTHON" "${pargs[@]}"
+      fi
+      exit 0 ;;
     up)
       svcs=()
       for a in "${@:2}"; do [[ "$a" == -* ]] || svcs+=("$a"); done
@@ -316,6 +385,17 @@ echo "host-python3 $*" >>"$DOCKER_LOG"
 [ -n "${ALLOW_HOST_PYTHON:-}" ] || exit 1
 exec "$HOST_PYTHON" "$@"
 EOF
+  # The readiness CLI in the app container (never on the host: it is on PATH only inside the exec above). It prints
+  # STATE/doctor.json (DOCTOR_JSON names another), DOCTOR_ERR on stderr, and exits DOCTOR_RC.
+  mkdir -p "$STATE/node-bin"
+  cat >"$STATE/node-bin/node" <<'EOF'
+#!/bin/sh
+echo "container-node $* (in $(pwd))" >>"$DOCKER_LOG"
+[ -z "${DOCTOR_ERR:-}" ] || printf '%s\n' "$DOCTOR_ERR" >&2
+cat "${DOCTOR_JSON:-$STATE/doctor.json}" 2>/dev/null
+exit "${DOCTOR_RC:-0}"
+EOF
+  chmod +x "$STATE/node-bin/node"
   # Nothing in these tests may need root: a sudo that is called fails loudly.
   printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\nexit 1\n' >"$bin/sudo"
   printf '#!/bin/sh\necho "runsc version release-20261005.0"\n' >"$bin/runsc"
@@ -348,6 +428,7 @@ new_install() { # args: name layout
   mkdir -p "$STATE"
   : >"$DOCKER_LOG"; : >"$CURL_LOG"; : >"$BUILD_LOG"; : >"$STATE/images"
   make_stubs "$BIN"
+  readiness_ready >"$STATE/doctor.json"
   cat >"$WORK/.env" <<EOF
 COMPOSE_PROJECT_NAME=eng
 DEPLOY_TYPE=slim
@@ -400,7 +481,7 @@ run_install() { # args: installer args... ; extra environment in RUN_ENV (array)
     CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" APP_IMAGE_FS="${APP_IMAGE_FS:-}" HOST_PYTHON="$HOST_PYTHON" \
     ALLOW_HOST_PYTHON=1 ${caps[@]+"${caps[@]}"} \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
-    PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 \
+    PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 ENGINES_DOCTOR_WAIT_SECS=0 \
     ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" </dev/null 2>&1)" || RC=$?
 }
 RUN_ENV=()
@@ -1235,6 +1316,181 @@ eq "the proxy, then the broker, then the app restart" "$(ups | tr '\n' '|')" \
   "-d --no-deps docker-socket-proxy|-d --no-deps sandbox-broker|-d --no-deps pipeshub-ai|"
 contains "the broker allows the new names" "$(cat "$STATE/cenv.c-sandbox-broker")" "HARNESS_ENGINE_IMAGE_REGISTRY=$REG2"
 lacks "no credential is printed" "$OUT" "apptoken"
+
+GUIDE="https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
+doctor_lines() { printf '%s\n' "$OUT" | grep -E '^  [✓✗?–] ' | sed -E 's/  +/ /g'; }
+doctor_execs() { grep -c '^container-node ' "$DOCKER_LOG"; }
+
+echo "== EN-38 --doctor, ready =="
+new_install doctor-ready repo
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+run_install --doctor
+eq "exits 0" "$RC" "0"
+eq "one line per check, the image versions from the app image's allowlist, Claude Code on its own" "$(doctor_lines)" \
+" ✓ Sandbox broker and egress proxy ready
+ ✓ Engine runs on
+ ✓ gVisor installed
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ ✓ Model access ok
+ ✓ Labs: Agent harness on
+ – Claude Code needs your own claude binary 2.1.7 → see $GUIDE#which-engines-and-how-they-run"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+contains "the CLI runs in the app container, from /app/backend, as JSON" "$(cat "$DOCKER_LOG")" \
+  "container-node dist/scripts/engine-readiness.js --json (in $APP_IMAGE_FS/app/backend)"
+contains "through the compose files this install reads" "$(grep ' exec ' "$DOCKER_LOG")" \
+  "-f docker-compose.custom.yml -p eng --env-file $WORK/.env exec -T -w /app/backend pipeshub-ai python3 -I -c"
+eq "the host's python is not used" "$(grep -c '^host-python3' "$DOCKER_LOG")" "0"
+eq "nothing is started or restarted" "$(ups)" ""
+eq ".env is unchanged" "$(same_env)" "same"
+lacks "no credential is printed" "$OUT" "$CRED_SENTINEL"
+
+echo "== EN-39 --doctor, not ready =="
+new_install doctor-not-ready repo
+OTHER_FLAG="--add""-claude-code"
+readiness_not_ready "./install.sh $OTHER_FLAG" >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --doctor
+RUN_ENV=()
+eq "exits 1" "$RC" "1"
+eq "each failing check with its fix" "$(doctor_lines)" \
+" ✗ Sandbox broker and egress proxy no engine sandbox on this server → see $GUIDE
+ ✗ Engine runs off → ./install.sh --enable-engines
+ ✗ gVisor not installed → ./install.sh --install-gvisor
+ ✗ Engine images missing: codex → ./install.sh --enable-engines
+ ✗ Model access the configured models reach no engine for codex → open /workspace/ai-models in PipesHub
+ ✗ Labs: Agent harness off → open /workspace/labs in PipesHub"
+lacks "a command this installer does not take is never shown" "$OUT" "$OTHER_FLAG"
+contains "and the verdict" "$OUT" "Coding engines are not ready: fix the ✗ lines above, then re-run ./install.sh --doctor."
+
+echo "== EN-40 --doctor, unknown =="
+new_install doctor-unknown repo
+readiness_unknown >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --doctor
+RUN_ENV=()
+eq "exits 1" "$RC" "1"
+eq "unread checks are ?, never ok" "$(doctor_lines)" \
+" ? Sandbox broker and egress proxy the sandbox broker could not be asked
+ ? Engine runs no worker has reported yet (it may still be starting)
+ ? gVisor could not be read
+ ✓ Engine images opencode 1.0.0
+ ? Model access could not be read
+ ? Labs: Agent harness could not be read"
+
+echo "== EN-41 --doctor without a running app, an install or Docker's answer =="
+new_install doctor-down repo
+awk '$1 != "pipeshub-ai"' "$STATE/running" >"$STATE/r" && mv "$STATE/r" "$STATE/running"
+run_install --doctor
+eq "app not running: exits 2" "$RC" "2"
+contains "and says how to start it" "$OUT" "PipesHub is not running in $WORK (project eng): start it with ./install.sh, then run ./install.sh --doctor."
+eq "the readiness CLI is not run" "$(doctor_execs)" "0"
+new_install doctor-ps-fails repo
+RUN_ENV=(FAIL_PS=pipeshub-ai)
+run_install --doctor
+RUN_ENV=()
+eq "a failed docker compose ps: exits 2, not 1" "$RC" "2"
+contains "and says so" "$OUT" "Docker did not say whether PipesHub is running"
+new_install doctor-no-env repo
+rm -f "$WORK/.env"
+run_install --doctor
+eq "no .env: exits 2" "$RC" "2"
+contains "and says to install" "$OUT" "PipesHub is not installed in $WORK (no .env)"
+new_install doctor-exec-fails repo
+RUN_ENV=(DOCTOR_EXEC_FAILS=1)
+run_install --doctor
+RUN_ENV=()
+eq "an exec that fails with 1 is not read as not ready: exits 2" "$RC" "2"
+contains "and says the app did not run the check" "$OUT" "The app container did not run the readiness check"
+
+echo "== EN-42 --doctor on an app image without the readiness CLI =="
+new_install doctor-old-image repo
+rm -f "$APP_IMAGE_FS/app/backend/dist/scripts/engine-readiness.js"
+run_install --doctor
+eq "exits 2" "$RC" "2"
+contains "says to upgrade" "$OUT" "This PipesHub version has no readiness check; upgrade with ./install.sh --upgrade."
+eq "and runs nothing in node" "$(doctor_execs)" "0"
+
+echo "== EN-43 --doctor when the app could not be asked =="
+new_install doctor-unreachable repo
+: >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=3 "DOCTOR_ERR=The app's internal listener did not answer: is the app running in this container, with the agent harness on?
+Bearer $CRED_SENTINEL")
+run_install --doctor
+RUN_ENV=()
+eq "exits 2" "$RC" "2"
+contains "with the CLI's reason" "$OUT" "could not be asked whether coding engines are ready: The app's internal listener did not answer"
+lacks "and only its first line: no credential is printed" "$OUT" "$CRED_SENTINEL"
+new_install doctor-garbled repo
+echo "not json" >"$STATE/doctor.json"
+run_install --doctor
+eq "an answer that is not the CLI's JSON: exits 2" "$RC" "2"
+contains "and says so" "$OUT" "The app's readiness answer could not be read"
+
+echo "== EN-44 the doctor at the end of --enable-engines never fails it =="
+new_install doctor-after-enable repo
+readiness_not_ready "./install.sh --enable-engines" >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --enable-engines
+RUN_ENV=()
+eq "not ready: --enable-engines still exits 0" "$RC" "0"
+contains "the check runs after the summary" "$OUT" "Coding engines check"
+contains "with its lines" "$OUT" "✗ gVisor"
+contains "and the way to look again" "$OUT" "re-run ./install.sh --doctor"
+for case in "DOCTOR_RC=3" "DOCTOR_EXEC_FAILS=1" "OLD"; do
+  new_install "doctor-after-enable-$case" repo
+  [[ "$case" != OLD ]] || rm -f "$APP_IMAGE_FS/app/backend/dist/scripts/engine-readiness.js"
+  RUN_ENV=(); [[ "$case" == OLD ]] || RUN_ENV=("$case")
+  run_install --enable-engines
+  RUN_ENV=()
+  eq "$case: --enable-engines still exits 0" "$RC" "0"
+  contains "$case: and engines are on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
+done
+contains "an old image: says so, nothing fatal" "$OUT" "This PipesHub version has no readiness check"
+new_install doctor-after-enable-wait repo
+: >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=3 ENGINES_DOCTOR_WAIT_SECS=4)
+run_install --enable-engines
+RUN_ENV=()
+eq "an app that does not answer yet is asked again within the wait" "$(doctor_execs)" "2"
+eq "and the run still exits 0" "$RC" "0"
+new_install doctor-not-after-disable repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
+run_install --disable-engines
+eq "--disable-engines runs no check" "$(doctor_execs)" "0"
+
+echo "== EN-45 --doctor with the harness off, with another action, and --help =="
+new_install doctor-harness-off repo
+sed -i.bak 's/^AGENT_HARNESS_WORKER_ENABLED=true$/AGENT_HARNESS_WORKER_ENABLED=false/' "$WORK/.env" && rm -f "$WORK/.env.bak"
+run_install --doctor
+eq "harness off: exits 1" "$RC" "1"
+eq "with the way to turn both on" "$(doctor_lines)" \
+  " ✗ Agent harness off → PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade --enable-engines"
+new_install doctor-combined repo
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+run_install --doctor --upgrade
+lacks "--doctor --upgrade is refused" "$RC" "0"
+contains "with why" "$OUT" "--doctor only checks; run it on its own"
+eq "nothing changed" "$(same_env)$(ups)" "same"
+run_install --help
+contains "--help names --doctor" "$OUT" "--doctor         Check whether coding engines are ready"
+
+echo "== EN-46 the doctor at the end of --upgrade while engines are on =="
+new_install doctor-upgrade repo
+upgrade_ready
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
+readiness_not_ready "./install.sh --enable-engines" >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --upgrade --no-pull
+RUN_ENV=()
+eq "not ready: --upgrade still exits 0" "$RC" "0"
+contains "the check runs" "$OUT" "Coding engines check"
+contains "with its lines" "$OUT" "✗ Engine runs"
+contains "and the banner names the command" "$OUT" "# Check whether coding engines are ready"
+new_install doctor-upgrade-off repo
+upgrade_ready
+run_install --upgrade --no-pull
+eq "engines off: an upgrade runs no check" "$(doctor_execs)" "0"
+lacks "and names no doctor" "$OUT" "Coding engines check"
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi

@@ -51,7 +51,18 @@ admins read the fix in the setup checklist (below), everyone else that their adm
 reports no engine sandbox on the deployment (Helm today). Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
-To see every check at once, run the readiness check in the app container:
+To see every check at once on Compose, run `./install.sh --doctor` on the server. It asks the running app's readiness
+check (below) inside the app container, through the compose files the install uses, and prints one line per check
+with its fix: `✓` ok, `✗` action needed, `?` could not be read, `–` Claude Code while its image is missing (it is built
+from your own `claude` binary, see [Which engines and how they run](#which-engines-and-how-they-run)). A fix is a
+server command only where the installer has it (`./install.sh --enable-engines`, `./install.sh --install-gvisor`);
+otherwise it is an app page or this guide. It changes nothing, needs no Python on the host and never prints a
+credential, and exits 0 when engines are ready, 1 when not and 2 when the app could not be asked (not running, still
+starting, or a release without the check, which `./install.sh --upgrade` fixes). `--enable-engines`, an install and
+`--upgrade` run it at the end while engines are on; there it only informs and never fails the run. Pinned by
+`deployment/docker-compose/tests/engines_installer_test.sh` (EN-38 to EN-46).
+
+The check itself runs in the app container:
 
 ```bash
 docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/engine-readiness.js'   # --org <orgId>, --json, --cached

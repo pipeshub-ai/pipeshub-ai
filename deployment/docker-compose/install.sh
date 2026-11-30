@@ -20,6 +20,7 @@
 #   ./install.sh --rotate-signing-secrets  # replace JWT/cookie signing secrets (logs everyone out)
 #   ./install.sh --enable-engines   # turn coding engines (Codex, OpenCode) on, at install or later
 #   ./install.sh --disable-engines  # turn them off again (gVisor and engine images stay)
+#   ./install.sh --doctor           # check whether coding engines are ready, one line per check with its fix
 #   ./install.sh --stop          # stop the running stack (data preserved)
 #   ./install.sh --uninstall     # stop the stack and remove all data volumes
 #   ./install.sh --help
@@ -73,7 +74,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -101,7 +102,9 @@ success() { printf "${GREEN}  ✔${RESET} %s\n" "$*"; }
 warn()    { printf "${YELLOW}  !${RESET} %s\n" "$*"; }
 error()   { printf "${RED}  ✖${RESET} %s\n" "$*" >&2; }
 header()  { printf "\n${BOLD}${CYAN}%s${RESET}\n${DIM}" "$*"; printf '─%.0s' {1..60}; printf "${RESET}\n"; }
-die()     { error "$*"; exit 1; }
+# --doctor exits 2 when it could not check (Docker not answering, no install here), never 1, which means "not ready".
+DIE_STATUS=1
+die()     { error "$*"; exit "$DIE_STATUS"; }
 
 # ── constants ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -173,6 +176,7 @@ FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
 FLAG_DISABLE_ENGINES=false
+FLAG_DOCTOR=false
 # Coding engines: asked for in this run (the flag or the wizard's yes); host changes allowed for them (gVisor and
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
@@ -227,6 +231,11 @@ Options:
       --disable-engines
                        Turn coding engines off (HARNESS_ENGINE_RUNS=false, PIPESHUB_ENGINES=off)
                        and restart the app; gVisor and the engine images stay
+      --doctor         Check whether coding engines are ready: one line per check, with its fix.
+                       Asks the running app (its readiness check, inside the app container) and
+                       changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
+                       asked. --enable-engines, an install and --upgrade run it at the end while
+                       engines are on
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -285,6 +294,7 @@ while [[ $# -gt 0 ]]; do
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
     --disable-engines)   FLAG_DISABLE_ENGINES=true ;;
+    --doctor)            FLAG_DOCTOR=true ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -301,6 +311,14 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   if [[ -z "$CLI_VERSION" && -z "${PIPESHUB_VERSION:-}" && -f "$OFFLINE_BUNDLE" ]]; then
     CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | head -1)"
   fi
+fi
+
+if $FLAG_DOCTOR; then
+  for _f in FLAG_UPGRADE FLAG_STOP FLAG_UNINSTALL FLAG_RECONFIGURE FLAG_PRINT_ENV_ONLY FLAG_ROTATE_SIGNING_SECRETS \
+            FLAG_ENABLE_ENGINES FLAG_DISABLE_ENGINES FLAG_BUILD FLAG_INSTALL_GVISOR; do
+    [[ "${!_f}" == false ]] || die "--doctor only checks; run it on its own (./install.sh --doctor)."
+  done
+  DIE_STATUS=2
 fi
 
 if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_STOP; then
@@ -1682,6 +1700,180 @@ engines_check_broker_after_launch() {
   engines_warn_without_gvisor
 }
 
+# ── Coding engines doctor (--doctor) ──────────────────────────────────────────
+# The app's readiness CLI (engine-readiness.ts) runs in the app container and its JSON is read there by the image's own
+# python, so the host needs no python and never handles a credential: the CLI reads the worker credential itself and
+# prints none. The reply, one record a line, fields split by tabs and never empty ("-"): "line MARK LABEL TEXT FIX"
+# (MARK ok, fail, unknown or skip), "ready 0|1 ENGINES" and "reason TEXT" (the CLI's own one-line error). Its first line
+# is "pxh-doctor 1", so compose's own failure is never read as the CLI's exit code. Exit: 0 ready, 1 not ready, 3 the
+# app could not be asked, 4 no readiness CLI in this image (a release before it), 5 an answer it cannot read.
+# A fix is shown as a server command only when this installer takes it; any other points to the admin guide.
+ENGINES_DOCTOR_PY='
+import json, os, subprocess, sys
+print("pxh-doctor\t1", flush=True)
+allowlist, cli = sys.argv[1], sys.argv[2:]
+if not os.path.isfile(cli[1]):
+    sys.exit(4)
+GUIDE = "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
+COMMANDS = ("./install.sh --enable-engines", "./install.sh --install-gvisor")
+def clean(text):
+    return "".join(ch for ch in str(text) if ch.isprintable() and ch != "\t")[:300] or "-"
+try:
+    done = subprocess.run(cli + ["--json"], capture_output=True, text=True, timeout=120)
+except (OSError, subprocess.SubprocessError):
+    print("reason\tthe readiness check did not run to its end")
+    sys.exit(3)
+if done.returncode not in (0, 1):
+    said = [line.strip() for line in done.stderr.splitlines() if line.strip()]
+    if said:
+        print("reason\t" + clean(said[0]))
+    sys.exit(3 if done.returncode == 3 else 5)
+try:
+    answer = json.loads(done.stdout)
+    setup = answer["setup"]
+    checks = {check["id"]: check for check in setup["checks"]}
+    ready = setup["ready"] is True
+    ready_engines = ", ".join(clean(kind) for kind in setup["readyEngines"])
+except (ValueError, KeyError, TypeError):
+    sys.exit(5)
+versions = {}
+try:
+    with open(allowlist) as handle:
+        for entry in json.load(handle).get("engines", []):
+            versions.setdefault(entry.get("kind"), entry.get("version"))
+except (OSError, ValueError, AttributeError):
+    pass
+views = {e.get("kind"): e for e in (answer.get("engines") or []) if isinstance(e, dict)}
+def fix(check):
+    found = check.get("fix") or {}
+    kind, value = found.get("kind"), clean(found.get("value", ""))
+    if kind == "server_command":
+        return value if value in COMMANDS else "see " + GUIDE
+    if kind == "app_link" and value.startswith("/"):
+        return "open " + value + " in PipesHub"
+    if kind == "doc_link" and value.startswith("https://"):
+        return "see " + value
+    return "see " + GUIDE
+def emit(mark, label, text, how="-"):
+    print("\t".join(("line", mark, label, text, how)))
+def worst(states):
+    return "action_needed" if "action_needed" in states else "unknown" if "unknown" in states else "ok"
+WORDS = {
+    "engine_sandbox": ("Sandbox broker and egress proxy", "ready", "no engine sandbox on this server", "the sandbox broker could not be asked"),
+    "engine_runs": ("Engine runs", "on", "off", "no worker has reported yet (it may still be starting)"),
+    "isolation": ("gVisor", "installed", "not installed", "could not be read"),
+    "images": ("Engine images", "", "missing", "could not be read"),
+    "models": ("Model access", "ok", "the configured models reach no engine", "could not be read"),
+    "labs": ("Labs: Agent harness", "on", "off", "could not be read"),
+}
+images = checks.get("images") or {}
+claude = [e for e in (images.get("engines") or []) if e.get("kind") == "claude_code"]
+# Claude Code is built from a claude binary the admin supplies, never by this installer: while its image is missing it
+# has its own line, and the other lines speak for the engines the installer can set up.
+skip = ("claude_code",) if claude and claude[0].get("state") == "action_needed" else ()
+if not any(check.get("engines") for check in checks.values()):
+    emit("fail", "Engine profile", "allows no coding engine", "see " + GUIDE)
+for cid in ("engine_sandbox", "engine_runs", "isolation", "images", "models", "labs"):
+    label, ok_word, bad_word, unknown_word = WORDS[cid]
+    check = checks.get(cid)
+    if check is None:
+        emit("unknown", label, "not reported by this PipesHub version")
+        continue
+    state, listed = check.get("state"), None
+    if "engines" in check:
+        listed = [e for e in check.get("engines") or [] if e.get("kind") not in skip]
+        if not listed:
+            continue
+        state = worst([e.get("state") for e in listed])
+        failing = ", ".join(clean(e.get("kind")) for e in listed if e.get("state") == "action_needed")
+        if cid == "images":
+            ok_word = ", ".join(clean(e.get("kind")) + (" " + clean(versions[e.get("kind")]) if versions.get(e.get("kind")) else "") for e in listed)
+            bad_word += ": " + failing
+        elif any(e.get("state") == "ok" for e in listed):
+            bad_word += " for " + failing
+    if state == "ok":
+        emit("ok", label, ok_word)
+    elif state == "action_needed":
+        emit("fail", label, bad_word, fix(check))
+    else:
+        emit("unknown", label, unknown_word)
+if skip:
+    version = (views.get("claude_code") or {}).get("version") or versions.get("claude_code")
+    emit("skip", "Claude Code", "needs your own claude binary" + (" " + clean(version) if version else ""), "see " + GUIDE + "#which-engines-and-how-they-run")
+print("\t".join(("ready", "1" if ready else "0", ready_engines or "-")))
+sys.exit(0 if ready else 1)
+'
+ENGINES_DOCTOR_CLI=dist/scripts/engine-readiness.js
+
+engines_doctor_line() { # args: mark label text fix("-": none)
+  local sym color how=""
+  case "$1" in
+    ok)   sym="✓"; color="$GREEN" ;;
+    fail) sym="✗"; color="$RED" ;;
+    skip) sym="–"; color="$DIM" ;;
+    *)    sym="?"; color="$YELLOW" ;;
+  esac
+  [[ "${4:--}" == - ]] || how=" → $4"
+  printf "  %s%s%s %-32s %s%s\n" "$color" "$sym" "$RESET" "$2" "$3" "$how"
+}
+
+# One line per readiness check, with its fix. args: seconds to keep asking an app that does not answer yet (0: once).
+# Returns 0 ready, 1 not ready, 2 not asked (the app not running, too old, or not answering).
+engines_doctor() { # args: wait_secs
+  local wait="${1:-0}" started=$SECONDS out rc cid kind mark label text how ready="" ready_engines="" reason=""
+  if [[ "$(env_unquoted AGENT_HARNESS_WORKER_ENABLED true)" == false ]]; then
+    engines_doctor_line fail "Agent harness" "off" "PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade --enable-engines"
+    warn "Coding engines are not ready: they run in the agent harness, which is off on this install."
+    return 1
+  fi
+  if ! cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null)"; then
+    warn "Docker did not say whether PipesHub is running (docker compose ps failed); check Docker, then re-run ./install.sh --doctor."
+    return 2
+  fi
+  if [[ -z "$cid" ]]; then
+    warn "PipesHub is not running in ${SCRIPT_DIR} (project ${PROJECT_NAME}): start it with ./install.sh, then run ./install.sh --doctor."
+    return 2
+  fi
+  while :; do
+    rc=0
+    out="$(engines_compose exec -T -w /app/backend pipeshub-ai \
+      python3 -I -c "$ENGINES_DOCTOR_PY" "$ENGINES_IMAGE_ALLOWLIST" node "$ENGINES_DOCTOR_CLI" 2>/dev/null)" || rc=$?
+    [[ "$out" == "pxh-doctor"$'\t'"1"* ]] || rc=255
+    if (( rc == 3 || rc == 255 )) && (( SECONDS - started < wait )); then sleep 5; continue; fi
+    break
+  done
+  case "$rc" in
+    0|1) ;;
+    3)
+      while IFS=$'\t' read -r kind text; do [[ "$kind" == reason ]] && reason="$text"; done <<< "$out"
+      warn "The app could not be asked whether coding engines are ready${reason:+: ${reason}}"
+      warn "It may still be starting: re-run ./install.sh --doctor in a minute (logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 pipeshub-ai)."
+      return 2 ;;
+    4) warn "This PipesHub version has no readiness check; upgrade with ./install.sh --upgrade."; return 2 ;;
+    5) warn "The app's readiness answer could not be read; upgrade with ./install.sh --upgrade."; return 2 ;;
+    *) warn "The app container did not run the readiness check; it may still be starting (logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 pipeshub-ai)."; return 2 ;;
+  esac
+  while IFS=$'\t' read -r kind mark label text how; do
+    case "$kind" in
+      line)  engines_doctor_line "$mark" "$label" "$text" "$how" ;;
+      ready) ready="$mark"; ready_engines="$label" ;;
+    esac
+  done <<< "$out"
+  if [[ "$rc" == 0 && "$ready" == 1 ]]; then
+    success "Coding engines are ready: ${ready_engines}"
+    return 0
+  fi
+  warn "Coding engines are not ready: fix the ✗ lines above, then re-run ./install.sh --doctor."
+  return 1
+}
+
+# The doctor at the end of a run that leaves engines on: informational, so it never fails a run that otherwise
+# succeeded. In a subshell, so nothing it calls can end the run.
+engines_doctor_after_run() { # args: wait_secs
+  printf "\n  %sCoding engines check%s\n" "$BOLD" "$RESET"
+  ( engines_doctor "${1:-0}" ) || true
+}
+
 # List working directories of RUNNING containers in a Compose project that were
 # launched from a directory other than this one. Compose stamps each container
 # with com.docker.compose.project.working_dir. The same project name shares
@@ -2013,9 +2205,26 @@ if [[ "$PROJECT_NAME" != "$DEFAULT_PROJECT" && -z "${PIPESHUB_PORT:-}" ]]; then
 fi
 
 # ==============================================================================
-# 2b. EARLY-EXIT COMMANDS (--stop, --uninstall)
+# 2b. EARLY-EXIT COMMANDS (--doctor, --stop, --uninstall)
 # These run without resource checks since they operate on an existing deployment.
 # ==============================================================================
+if $FLAG_DOCTOR; then
+  header "Coding engines"
+  if [[ ! -f "$ENV_FILE" ]]; then
+    warn "PipesHub is not installed in ${SCRIPT_DIR} (no .env): install it with ./install.sh, then run ./install.sh --doctor."
+    exit 2
+  fi
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+  engines_compose_files
+  export COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
+  _doctor_rc=0
+  engines_doctor 0 || _doctor_rc=$?
+  exit "$_doctor_rc"
+fi
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -2500,6 +2709,7 @@ if $ENGINES_ONLY; then
   engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
   trap - EXIT
+  engines_doctor_after_run "${ENGINES_DOCTOR_WAIT_SECS:-60}"
   exit 0
 fi
 
@@ -5148,6 +5358,16 @@ fi
 if $ENGINES_REQUESTED || [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)" ]]; then
   printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line)"
 fi
+_ENGINES_ON=false
+if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true || "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then _ENGINES_ON=true; fi
+if $_ENGINES_ON; then
+  if $CONTAINER_HEALTHY; then
+    engines_doctor_after_run "${ENGINES_DOCTOR_WAIT_SECS:-60}"
+  else
+    printf "\n"
+    info "Check coding engines once PipesHub is healthy: ./install.sh --doctor"
+  fi
+fi
 
 printf "\n  ${BOLD}Useful commands${RESET}\n"
 printf "  ${DIM}%s${RESET}\n\n" "$(printf '─%.0s' {1..53})"
@@ -5161,6 +5381,10 @@ else
   printf "  ${DIM}# From the install directory (curl | bash does not cd your shell)${RESET}\n"
 fi
 printf "  cd %q\n\n" "$BANNER_CLI_DIR"
+if $_ENGINES_ON; then
+  printf "  %s# Check whether coding engines are ready%s\n" "$DIM" "$RESET"
+  printf "  ./install.sh --doctor\n\n"
+fi
 printf "  ${DIM}# Stop (data preserved)${RESET}\n"
 printf "  ./install.sh --stop\n\n"
 printf "  ${DIM}# Upgrade to latest images (or rebuild from source if IMAGE_SOURCE=local)${RESET}\n"
