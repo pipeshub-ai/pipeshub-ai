@@ -143,7 +143,13 @@ class LocalRepoConnector(FolderConnector):
                 return None
             fd = repo.open_object(row[0], row[1])
             with os.fdopen(fd, "rb") as f:
-                return f.read().decode("utf-8", "replace")
+                data = f.read()
+            if hashlib.sha256(data).hexdigest() != row[0]:
+                # These bytes would become the ignore rules before any check of them: not the row's bytes, so never applied. The object is taken away
+                # (the repair pass makes it again from the verified tree file) and the listing fails, so nothing is indexed or retired from a wrong view.
+                repo.report_damaged_object(row[0])
+                raise scan.WalkFailed("the stored bytes of a .gitignore are not what their row says; nothing was deleted, and the next sync reads the repository again")
+            return data.decode("utf-8", "replace")
 
         self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
         rows = repo.snapshot_entries(g)

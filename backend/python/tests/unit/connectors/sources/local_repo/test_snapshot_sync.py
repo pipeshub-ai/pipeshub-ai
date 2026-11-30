@@ -247,6 +247,21 @@ async def test_a_damaged_object_of_the_right_size_is_never_indexed_as_the_rows_b
     assert graph.records["a.py"].external_revision_id.startswith(sha("x = 1\n"))  # a repaired file's record is sent with a revision that is new
 
 
+async def test_damaged_ignore_rules_of_the_right_size_fail_the_listing_and_are_never_applied(world, monkeypatch):
+    push(world, **{".gitignore": "zz.tmp\n", "a.py": "x = 1\n", "b.py": "y = 2\n"})
+    obj = world._object(sha("zz.tmp\n"))
+    obj.unlink()
+    obj.write_text("*.py\n#\n")  # same size, other bytes: it would hide every tracked file
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    with pytest.raises(scan.WalkFailed):
+        await c.run_sync()
+    assert graph.records == {} and not graph.deleted and not obj.exists()  # nothing indexed, nothing retired, the bad object taken away
+    world.repair_objects()  # made again from the tree file after its sha is checked
+    await c.run_sync()
+    assert set(graph.records) >= {"a.py", "b.py"}
+
+
 async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch):
     push(world, **{"a.py": "x = 1\n"})
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
