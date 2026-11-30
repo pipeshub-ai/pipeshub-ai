@@ -51,7 +51,8 @@ import {
   parseAnswerMessage,
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts } from './utils/tool-display';
-import { answerErrorText, withErrorDetail } from './harness-errors';
+import { answerErrorText } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';

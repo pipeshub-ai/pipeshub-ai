@@ -34,13 +34,8 @@ import { countedApprovals } from './interactions';
 import { humanizeToolName, toolStatusLabel } from './utils/tool-display';
 import { engineName, isAcpEngine } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { i18n } from '@/lib/i18n';
-import {
-  answerErrorText,
-  memoryLimitOf,
-  providerWaitText,
-  sandboxWaitText,
-  withErrorDetail,
-} from './harness-errors';
+import { answerErrorText, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import { runFailureWords } from './run-failure-words';
 import { toRunModel } from './utils/run-model';
 import { ChatStreamError } from './stream-error';

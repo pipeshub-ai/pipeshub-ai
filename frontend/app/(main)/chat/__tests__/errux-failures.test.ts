@@ -7,8 +7,9 @@ import { ANSWER_ERROR_CODES } from '@/lib/contracts/harness/generated/ext/pipesh
 import type { SSEEvent } from '@/lib/api';
 import { createAGUIEventHandler } from '../agui-event-handler';
 import type { StreamMessageCallbacks } from '../api';
-import { answerErrorText, providerWaitText, runErrorText, toolFailureText, withErrorDetail } from '../harness-errors';
-import type { MessagePart } from '../types';
+import { answerErrorText, providerWaitText, runErrorText, toolFailureText } from '../harness-errors';
+import { loadHistoricalMessages } from '../runtime';
+import type { ConversationMessage, MessagePart } from '../types';
 
 /** EU-7, EU-8, EU-11 (ERR-UX): failures and the provider's wait in the reader's words, in every locale. */
 
@@ -70,22 +71,6 @@ describe('ERR-UX: failures in the reader\'s words', () => {
       expect(text, locale).not.toBeNull();
       expect(leaves(locale, 'chatStream.runError'), locale).toContain(text);
     });
-  });
-
-  it("the provider's reason is worded in every locale and shown as plain text", async () => {
-    await inEveryLocale((locale) => {
-      const text = withErrorDetail('Words.', 'Incorrect API key provided');
-      const [first, line] = text.split('\n\n');
-      expect(first, locale).toBe('Words.');
-      expect(line, locale).toContain('Incorrect API key provided');
-      expect(line, locale).not.toContain('chatStream.');
-    });
-    await i18n.changeLanguage('en-US');
-    // Markdown's own characters render as the provider wrote them.
-    expect(withErrorDetail('Words.', 'The model `gpt_9` does not exist <b>')).toBe(
-      'Words.\n\nThe provider said: The model \\`gpt\\_9\\` does not exist \\<b\\>',
-    );
-    for (const none of [undefined, null, '', '   ', 42]) expect(withErrorDetail('Words.', none)).toBe('Words.');
   });
 
   it('EU-8: an unknown code is not worded', () => {
@@ -153,6 +138,23 @@ describe('ERR-UX: the live stream', () => {
       citations: [],
     });
     await i18n.changeLanguage('en-US');
+  });
+
+  it("a saved error answer reads the words for its code, then the provider's reason", () => {
+    const { messages } = loadHistoricalMessages([
+      { _id: 'u1', messageType: 'user_query', content: 'hi', createdAt: '2026-11-30T12:40:00Z' },
+      {
+        _id: 'e1',
+        messageType: 'error',
+        content: 'worker text',
+        errorCode: 'auth_error',
+        errorDetail: 'Incorrect API key provided',
+        createdAt: '2026-11-30T12:41:00Z',
+      },
+    ] as ConversationMessage[]);
+    expect(messages[1]?.content).toEqual([
+      { type: 'text', text: `${answerErrorText('auth_error')}\n\nThe provider said: Incorrect API key provided` },
+    ]);
   });
 
   it("an error answer whose code the web app does not word keeps the server's words, with the reason after them", () => {
