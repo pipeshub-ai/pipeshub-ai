@@ -98,3 +98,48 @@ async def test_the_in_process_note_survives_a_failed_run_and_is_cleared_by_a_cle
     await ep._finish_stale_fallback_note("r", completed=True)
     ep.update_record_fields.assert_not_awaited()
     assert "r" not in ep.processor.fallback_noted
+
+
+# ---- review threads, round 3 -----------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_service_run_that_falls_back_again_keeps_its_fresh_note() -> None:
+    import os
+    from unittest.mock import patch
+
+    from tests.unit.events.test_orchestrator_flow import _make_event_data
+
+    client = _service_parsing_client()
+    client.parse.return_value.metadata = {"indexing_note": NOTE}
+    ep = _make_event_processor(parsing_client=client, extraction_client=MagicMock(), sink_orchestrator=_indexing_sink())
+    record = dict(await ep.graph_provider.get_document("rec-1", "records"))
+    record.update(indexingNote=NOTE, recordName="a.json", mimeType="application/json")  # left by an earlier fallback
+    ep.graph_provider.get_document = AsyncMock(side_effect=lambda *a, **k: dict(record))
+    ep.graph_provider.update_node_if_unchanged = AsyncMock(return_value=True)
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"}):
+        data = _make_event_data()
+        data["payload"].update(extension="json", mimeType="application/json", recordName="a.json", buffer=b'{"a": 1 "b"')
+        _ = [e async for e in ep.on_event(data)]
+
+    calls = [*ep.graph_provider.update_node.await_args_list, *ep.graph_provider.update_node_if_unchanged.await_args_list]
+    writes = [c.args[2] for c in calls if len(c.args) > 2 and "indexingNote" in c.args[2]]
+    assert writes, "the fresh note was never written"
+    assert [w["indexingNote"] for w in writes if w["indexingNote"] is None] == [], "a write cleared the fresh note"
+    assert NOTE in [w["indexingNote"] for w in writes]
+    assert not ep.stale_fallback_notes
+
+
+@pytest.mark.asyncio
+async def test_a_clear_is_written_only_while_the_record_is_on_the_parsed_revision() -> None:
+    ep = _make_event_processor(parsing_client=MagicMock(), extraction_client=MagicMock(), sink_orchestrator=MagicMock())
+    ep.update_record_fields = AsyncMock(return_value=True)
+    ep.graph_provider.update_node_if_unchanged = AsyncMock(return_value=False)  # revision B's fallback wrote its own note
+    doc = {"_key": "r", "indexingNote": NOTE}
+    await ep._persist_parsing_completed(doc, None, "rev-a", None)
+    assert "indexingNote" not in ep.update_record_fields.await_args.args[1]
+
+    ep.update_record_fields.reset_mock()
+    ep.graph_provider.update_node_if_unchanged = AsyncMock(return_value=True)  # still on the parsed revision
+    await ep._persist_parsing_completed(doc, None, "rev-a", None)
+    assert ep.graph_provider.update_node_if_unchanged.await_args.args[2]["indexingNote"] is None
+    ep.update_record_fields.assert_not_awaited()

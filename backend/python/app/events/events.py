@@ -728,9 +728,10 @@ class EventProcessor:
             fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
-        # The note, like the page count, belongs to the revision that was parsed: it is written only while the record
-        # is still on it, and a note that could not be placed there is not written at all.
-        if (count is not None or note is not None) and record_id and content_rev is not None:
+        # The note, written or cleared, and the page count belong to the revision that was parsed: they are written
+        # only while the record is still on it. Where that cannot be checked or does not hold, the note field is left
+        # as it is (a newer revision's own fallback may have written it).
+        if (count is not None or INDEXING_NOTE_FIELD in fields) and record_id and content_rev is not None:
             match: dict[str, Any] = {"contentRev": content_rev}
             if not store_only_active():
                 match["indexingStatus"] = ProgressStatus.IN_PROGRESS.value
@@ -742,8 +743,7 @@ class EventProcessor:
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
-            if note is not None:
-                fields.pop(INDEXING_NOTE_FIELD, None)
+            fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
     async def _dispatch_pdf_binary(
@@ -2881,8 +2881,6 @@ class EventProcessor:
                 file_content = await self._redact_code_secrets(doc, record_name, file_content)
 
             route = dispatch.route if dispatch is not None else None
-            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
-                self.stale_fallback_notes[record_id] = doc
             if dispatch is not None and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
@@ -2974,6 +2972,9 @@ class EventProcessor:
                 return
 
             # ── Legacy per-format dispatch (existing behaviour) ──────────────
+            # In process only: a service run writes its own note, with the status, in ``_persist_parsing_completed``.
+            if is_text_fallback_note(doc.get(INDEXING_NOTE_FIELD)):
+                self.stale_fallback_notes[record_id] = doc
             # The same manifest the service pipeline writes: retention is by reference on this path too.
             in_process_run = start_run(content_rev, "index")
             if in_process_run is not None:

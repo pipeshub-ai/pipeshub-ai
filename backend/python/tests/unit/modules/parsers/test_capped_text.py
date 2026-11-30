@@ -200,3 +200,14 @@ def test_random_bytes_are_not_read_as_any_page() -> None:
         size = rnd.randint(1000, 100_000)
         assert decode_whole_text(bytes(rnd.randrange(1, 256) for _ in range(size))) is None
         assert decode_whole_text(bytes(rnd.randrange(0x80, 0x100) for _ in range(size // 4))) is None
+
+
+def test_legacy_text_after_a_long_ascii_prefix_is_read_whatever_the_prefix_length() -> None:
+    """The page is judged on a sample that holds the first non-ASCII bytes, not on the first MiB of ASCII."""
+    from app.modules.parsers.text.capped_text import decode_whole_text
+
+    line = "Привет, мир! Это проверка кодировки. Ёжик в тумане; «цитата» — тире.\n"
+    body = b"# licence\n" * 120_000 + (line * 1000).encode("cp1251")
+    assert len(body) > 1_048_576 + 1000
+    text = decode_whole_text(body)
+    assert text is not None and line.strip() in text

@@ -46,7 +46,10 @@ from app.modules.parsers.json.structured_data_utils import (
     stringify_scalar_array,
 )
 from app.modules.parsers.text_decoding import decode_text
-from app.modules.transformers.block_container_validator import strip_base64_images
+from app.modules.transformers.block_container_validator import (
+    _MIN_IMAGE_PAYLOAD_CHARS,
+    strip_base64_images,
+)
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.utils.logger import create_logger
 
@@ -432,7 +435,8 @@ class JSONParser:
         serialised: ``json.dumps`` writes a line break as ``\\n``, and a payload wrapped over lines is then no longer
         recognised as one."""
         if isinstance(value, str):
-            return strip_base64_images(value) if "base64" in value or len(value) > 200 else value
+            # A string shorter than the smallest payload block validation takes for an image cannot hold one.
+            return strip_base64_images(value) if len(value) >= _MIN_IMAGE_PAYLOAD_CHARS else value
         if isinstance(value, list):
             return [JSONParser._strip_images(v) for v in value]
         if isinstance(value, dict):

@@ -428,6 +428,8 @@ def _is_single_byte_codec(codec: str) -> bool:
 # in every 8-bit page, so each reading is judged on what it reads as (see ``_legacy_score``).
 _LEGACY_CODECS = ("cp1252", "cp1250", "cp1251", "koi8-r", "iso8859-7", "cp932", "gbk", "big5", "euc-kr")
 _LEGACY_SAMPLE_BYTES = 1024 * 1024
+_LEGACY_SAMPLE_LEAD_BYTES = 4096
+_NON_ASCII_BYTE = re.compile(rb"[\x80-\xff]")
 _LEGACY_MIN_SCORE = 0.9
 _LEGACY_MAX_ODD_SHARE = 0.10
 _LEGACY_LATIN_MAX_ACCENTED = 0.5
@@ -480,28 +482,41 @@ def _legacy_score(text: str) -> float:
     return regular / len(words)
 
 
+def _decode_sample(sample: bytes, codec: str) -> str | None:
+    """*sample* strictly decoded under *codec*, allowing it to start or end inside a multi-byte character, else None."""
+    for skip in range(4):
+        decoder = codecs.getincrementaldecoder(codec)("strict")
+        try:
+            return decoder.decode(sample[skip:], final=False)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 def _legacy_text(body: bytes) -> str | None:
     """*body* read through the one legacy code page whose reading looks like text, or None when none does.
 
-    The choice is judged on the first MiB, and the whole body must then decode under it."""
-    sample = body[:_LEGACY_SAMPLE_BYTES]
-    best: tuple[float, str] | None = None
-    for codec in _LEGACY_CODECS:
+    The choice is judged on a MiB that starts just before the first non-ASCII byte, and the whole body must then decode
+    under it."""
+    # The sample starts where the first non-ASCII byte is (a little before it), not at the start of the file: an ASCII
+    # prefix of a MiB or more says nothing about the page.
+    first = _NON_ASCII_BYTE.search(body)
+    start = 0 if first is None else max(0, first.start() - _LEGACY_SAMPLE_LEAD_BYTES)
+    sample = body[start:start + _LEGACY_SAMPLE_BYTES]
+    scored: list[tuple[float, int, str]] = []
+    for order, codec in enumerate(_LEGACY_CODECS):
+        reading = _decode_sample(sample, codec)
+        if reading is not None:
+            scored.append((_legacy_score(reading), -order, codec))
+    # Best reading first (the earlier page on a tie); the whole body must decode under it.
+    for score, _, codec in sorted(scored, reverse=True):
+        if score < _LEGACY_MIN_SCORE:
+            break
         try:
-            reading = sample.decode(codec)
+            return body.decode(codec)
         except UnicodeDecodeError:
-            if len(body) <= _LEGACY_SAMPLE_BYTES:
-                continue
-            reading = sample.decode(codec, errors="ignore")  # the sample may end inside a multi-byte character
-        score = _legacy_score(reading)
-        if best is None or score > best[0]:
-            best = (score, codec)
-    if best is None or best[0] < _LEGACY_MIN_SCORE:
-        return None
-    try:
-        return body.decode(best[1])
-    except UnicodeDecodeError:
-        return None
+            continue
+    return None
 
 
 def decode_whole_text_with_codec(content: bytes) -> tuple[str, bool] | None:

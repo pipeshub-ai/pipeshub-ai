@@ -101,3 +101,15 @@ async def test_a_line_wrapped_image_inside_a_mixed_array_is_left_out_of_the_text
     )
     text = " ".join(str(b.data) for b in result.block_container.blocks)
     assert png[:60] not in text and wrapped[:70] not in text.replace("\\n", "\n")
+
+
+@pytest.mark.asyncio
+async def test_a_short_wrapped_image_without_a_data_uri_is_left_out_too() -> None:
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(56))).decode()  # 92 characters: one full line and a short one
+    wrapped = png[:76] + "\n" + png[76:]
+    assert len(wrapped) < 200 and "base64" not in wrapped
+    result = await JSONParser().parse(json.dumps({"a": [1, {"k": "v"}, wrapped]}).encode(), "tiny.json")
+    text = " ".join(str(b.data) for b in result.block_container.blocks)
+    assert png[:60] not in text
