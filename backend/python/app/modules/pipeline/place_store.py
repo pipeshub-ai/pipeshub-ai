@@ -6,8 +6,10 @@ place and how a stored value is read.
 
 from __future__ import annotations
 
-import logging
-from typing import Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
+
+if TYPE_CHECKING:
+    import logging
 
 P = TypeVar("P")
 

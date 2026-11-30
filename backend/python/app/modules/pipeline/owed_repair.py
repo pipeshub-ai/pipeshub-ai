@@ -25,12 +25,12 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import org_of
-from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.modules.pipeline.followers import (
     _IN_FLIGHT_EXTRACTION,
     _INDEXING_AHEAD,
     _parked_while_connector_off,
 )
+from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.services.graph_db.interface.graph_db_provider import (
     CLASSIFY_OWED_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
@@ -40,7 +40,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Callable, Collection, Mapping, Sequence
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
