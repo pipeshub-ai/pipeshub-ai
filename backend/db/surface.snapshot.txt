@@ -2644,6 +2644,7 @@ index kg.records_trash_app_batch on kg.records unique=false exclusion=false vali
 index kg.records_trash_batch on kg.records unique=false exclusion=false valid=true def=55f171719201e6a8ad1c9a2cc0d5ef57
 index kg.records_undecided on kg.records unique=false exclusion=false valid=true def=f92470ea3ce0b7233b15b8257f63823c
 index kg.restamp_queue_pkey on kg.restamp_queue unique=true exclusion=false valid=true def=71ae5c6cc52ed6d3af6c14276df32e01
+index kg.scope_classes_app on kg.scope_classes unique=false exclusion=false valid=true def=2c90740bb070dc3733353e7e41482417
 index kg.scope_classes_group on kg.scope_classes unique=false exclusion=false valid=true def=c55d2b4ad0585aa40b1342218cb20612
 index kg.scope_classes_hash on kg.scope_classes unique=true exclusion=false valid=true def=7613fc61e5a813b9be11fc7ac81859cf
 index kg.scope_classes_pkey on kg.scope_classes unique=true exclusion=false valid=true def=ce50fe89c83d925b7526d194acfcbd87
