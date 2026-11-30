@@ -52,9 +52,15 @@ import {
   type WorkerFeatureAvailability,
 } from './worker-feature-availability';
 
-/** What a picker and an admission say when engines have no sandbox on this deployment (Helm today, recs2). */
+/** What a picker and an admission say when the broker reports no engine sandbox here (Helm today, recs2). */
 export const ENGINE_SANDBOX_MISSING_MESSAGE =
   'Coding engines need the sandbox add-on, not installed on this deployment';
+/**
+ * What a picker and an admission say when live workers prove none runs engines (`HARNESS_ENGINE_RUNS` off, or the
+ * broker was unreachable when the worker started): the sandbox may well be installed, so the fix is the switch.
+ */
+export const ENGINE_RUNS_OFF_MESSAGE =
+  'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app';
 
 /**
  * What a picker and a refusal say when an engine's image is there but its profile is signed by no key this
@@ -63,8 +69,21 @@ export const ENGINE_SANDBOX_MISSING_MESSAGE =
 export const ENGINE_PROFILE_UNTRUSTED = 'engine_profile_untrusted';
 export const ENGINE_PROFILE_UNTRUSTED_MESSAGE =
   "This engine's profile isn't signed for this deployment";
+/** Not a setting anyone can change in the app: the server has no image for it, which its operator builds. */
 export const ENGINE_NOT_INSTALLED_MESSAGE =
-  'This coding engine is not installed on this deployment';
+  "This coding engine isn't installed on this server. It isn't a setting: whoever runs the server installs it with deployment/sandbox-images/engine-build.sh and the engine's name";
+
+/**
+ * Claude Code's image cannot be pulled: it is built from the admin's own `claude` binary at the release's version,
+ * so the message names that version (from the release profiles) and the script that builds it.
+ */
+export function engineNotInstalledMessage(engine: {
+  kind: string;
+  version: string;
+}): string {
+  if (engine.kind !== 'claude_code') return ENGINE_NOT_INSTALLED_MESSAGE;
+  return `This coding engine isn't installed on this server. Needs Claude Code ${engine.version}, built from your own claude binary — see deployment/sandbox-images/claude-code/build.sh`;
+}
 
 /** What the coding-engine pickers show (the `CodingEngineView` contract). */
 export type { CodingEngineView };
@@ -106,7 +125,7 @@ export interface CodingEngineServiceOptions {
   groupAccess?: GroupAccess;
   /**
    * The workers' sightings: when live workers prove none runs engines (`executor_engine`; no broker, or
-   * `HARNESS_ENGINE_RUNS` off), every engine is greyed `ENGINE_SANDBOX_MISSING`, as admission withholds it. Before any
+   * `HARNESS_ENGINE_RUNS` off), every engine is greyed `ENGINE_RUNS_OFF`, as admission withholds it. Before any
    * worker is seen nothing is greyed (ADR-CAP-01 D2). Absent: not consulted.
    */
   engineWorkers?: Pick<WorkerFeatureAvailability, 'live'>;
@@ -169,6 +188,9 @@ export class CodingEngineService {
         ...(refusal === null
           ? { available: true }
           : { available: false, reason: reasonOf(refusal) }),
+        ...(notInstalled(refusal, profile)
+          ? { version: profile.engine.version }
+          : {}),
       };
     });
   }
@@ -615,17 +637,19 @@ export class CodingEngineService {
   }
 
   /**
-   * Why each engine cannot run here: no engine sandbox on this deployment first (Helm today), then no image, then
-   * no sandbox runtime at its isolation floor, then model access.
+   * Why each engine cannot run here: no engine sandbox on this deployment first (Helm today), then engine runs off
+   * on every live worker, then no image, then no sandbox runtime at its isolation floor, then model access.
+   * Admission asks the same, in the same order (`PolicySteps.unavailable`).
    */
   private async refusals(
     orgId: string,
     profiles: readonly PinnedEngineProfile[],
   ): Promise<Map<string, Refusal>> {
     const kinds = profiles.map((p) => p.engine.kind);
-    const [sandboxMissing, missing, untrusted, modes, access] =
+    const [sandboxMissing, runsOff, missing, untrusted, modes, access] =
       await Promise.all([
         this.sandboxMissing(),
+        engineExecutorAbsent(this.options.engineWorkers),
         this.missingImages(),
         this.untrustedProfiles(),
         this.offeredModes(),
@@ -640,6 +664,12 @@ export class CodingEngineService {
           ENGINE_SANDBOX_MISSING_MESSAGE,
         );
       }
+      if (runsOff) {
+        return new HarnessConflictError(
+          'ENGINE_RUNS_OFF',
+          ENGINE_RUNS_OFF_MESSAGE,
+        );
+      }
       if (untrusted.has(engineRef(profile.engine))) {
         return new HarnessConflictError(
           'ENGINE_UNAVAILABLE',
@@ -650,7 +680,7 @@ export class CodingEngineService {
       if (missing.has(engineRef(profile.engine))) {
         return new HarnessConflictError(
           'ENGINE_UNAVAILABLE',
-          ENGINE_NOT_INSTALLED_MESSAGE,
+          engineNotInstalledMessage(profile.engine),
         );
       }
       if (modes !== null && !offersFloor(modes, profile.isolationMin)) {
@@ -724,15 +754,11 @@ export class CodingEngineService {
     }
   }
 
-  /**
-   * Whether engines have no sandbox here: the broker says so (Helm today), or live workers prove none runs engines
-   * (a deployment without the broker answers no health, so its silence alone proves nothing). Unknown is no.
-   */
+  /** Whether the broker says engines have no sandbox here (Helm today). A broker that cannot be asked: no. */
   private async sandboxMissing(): Promise<boolean> {
-    const reported = await (
+    return (
       this.options.availability?.sandboxMissing?.() ?? Promise.resolve(false)
     ).catch(() => false);
-    return reported || (await engineExecutorAbsent(this.options.engineWorkers));
   }
 }
 
@@ -747,6 +773,15 @@ function reasonOf(refusal: Exclude<Refusal, null>): {
     code: codeOf(refusal),
     ...(reasonCode !== undefined ? { reasonCode } : {}),
   };
+}
+
+/** The engine was refused because the server has no image for it, so the picker can say which version to build. */
+function notInstalled(refusal: Refusal, profile: PinnedEngineProfile): boolean {
+  return (
+    refusal instanceof HarnessConflictError &&
+    refusal.code === 'ENGINE_UNAVAILABLE' &&
+    refusal.message === engineNotInstalledMessage(profile.engine)
+  );
 }
 
 /** The catalogue code of a refusal, as the wire names it without its prefix. */

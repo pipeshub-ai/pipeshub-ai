@@ -48,6 +48,20 @@ async function expiresAt(key: string): Promise<Date | null> {
     expect(await a.get('session:1', { namespace: 'saml' })).to.equal('other')
   })
 
+  it('gives a taken value to one of two concurrent takers, and saves only when absent', async () => {
+    const a = new PostgresCacheService(p)
+    const b = new PostgresCacheService(p)
+    await a.set('code', { token: 't' }, { ttl: 60 })
+    const got = await Promise.all([a.take('code'), b.take('code')])
+    expect(got.filter((v) => v !== null)).to.deep.equal([{ token: 't' }])
+    const saved = await Promise.all([a.setIfAbsent('id', 1, { ttl: 60 }), b.setIfAbsent('id', 2, { ttl: 60 })])
+    expect(saved.filter(Boolean)).to.have.length(1)
+    await a.set('old', 1, { ttl: 1 })
+    await sleep(1200)
+    expect(await b.setIfAbsent('old', 2, { ttl: 60 })).to.equal(true)
+    expect(await a.get('old')).to.equal(2)
+  })
+
   it('expires a value after its ttl, an hour by default, and a write replaces an expired row', async () => {
     const c = new PostgresCacheService(p)
     await c.set('short', 1, { ttl: 1 })

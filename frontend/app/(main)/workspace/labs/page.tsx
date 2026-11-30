@@ -25,12 +25,14 @@ import {
 import { useToastStore } from '@/lib/store/toast-store';
 import { labsChanges, useLabsStore } from './store';
 import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
+import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { LabsExtras } from '@/config';
 
 // ========================================
 // Local Sub-components
@@ -95,7 +97,7 @@ function FeatureFlagRow({
           >
             {label}
           </Text>
-          {flag.requiresAgentHarness ? <BetaBadge /> : null}
+          {isBetaFlag(flag) ? <BetaBadge /> : null}
           {changed ? (
             <Badge color="amber" variant="soft" size="1" data-testid={`labs-changed-${flag.key}`}>
               {t('workspace.labs.overrides.changed')}
@@ -552,7 +554,7 @@ export default function LabsPage() {
 
         {/* ── Feature Flags Section ── */}
         {availableFlags.length > 0 && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
+          <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
             <SettingsSection
               title={t('workspace.labs.featureFlags.title', 'Feature flags')}
               description={t(
@@ -565,6 +567,9 @@ export default function LabsPage() {
             </SettingsSection>
           </Box>
         )}
+
+        {/* ── Sections an edition adds after the feature flags ── */}
+        <LabsExtras />
 
         {/* ── Vector Store Section ── */}
         {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (

@@ -49,6 +49,7 @@ from app.agents.agent_loop.error_classification import (
 )
 from app.agents.agent_loop.factory import PipesHubAgentFactory, card_already_answered
 from app.agents.agent_loop.hooks import CitationCollector
+from app.agents.agent_loop.model_call_interceptor import report_run_end
 from app.agents.agent_loop.protocol.run_usage import emit_run_usage
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
@@ -463,7 +464,7 @@ async def _stream_run(
                         result.confidence.value if result.confidence is not None else None
                     )
                 run_timer.start("finish", "finish")
-                await finalizer.run(
+                completion = await finalizer.run(
                     agent_success=result.success, agent_error=run_error_text(result),
                     agent_output=result.output, event_sink=context.event_sink,
                     streamed_answer=streamer.streamed_answer,
@@ -485,6 +486,7 @@ async def _stream_run(
                     **({"truncated_by": cut} if (cut := getattr(result, "truncated_by", None)) in CUT_SHORT_REASONS else {}),
                 )
                 run_timer.stop("finish")
+                await report_run_end(result, parked=parked, answer=str((completion or {}).get("answer") or ""))
         except asyncio.CancelledError:
             stop_reason = "client_disconnect"
             raise

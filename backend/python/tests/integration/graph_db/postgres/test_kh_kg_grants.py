@@ -285,6 +285,26 @@ async def test_a_connector_distrusted_while_another_ones_trust_is_read_takes_the
     assert reads and not any(reads) and {"L1", "A1"} <= seen(got), (reads, got)
 
 
+async def test_a_connector_distrusted_while_its_classes_are_read_admits_no_row_by_class(pg_db, monkeypatch, reads) -> None:
+    """The process comes to distrust app1 while a page reads its class verdicts, and those verdicts (a copy that differs from the walk, which is why it is distrusted) open
+    every class: the page admits nothing by class, every row is the access check's, so u1 sees L1 (its grant) and no other row of app1."""
+    from app.services.graph_db.postgres.kg import net
+    from app.services.graph_db.postgres.kg import read as kg_read
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [_perm("u1", "users", "L1")])
+    monkeypatch.setattr(net, "DISTRUSTED", {})
+    asked: list[int] = []
+
+    async def lying(_tx: Any, _org: str, classes: dict, _granted: Any, *, by_sk: bool = False) -> dict:  # noqa: ANN401
+        net.distrust(org, "app1")
+        asked.append(len(classes))
+        return dict.fromkeys(classes, (True, False))
+    monkeypatch.setattr(kg_read, "class_verdicts", lying)
+    got = await pages(p, org, "u1", apps=("app1",))
+    assert asked and (org, "app1") in net.DISTRUSTED, asked
+    assert "L1" in seen(got) and not ({"F", "k0", "k1", "L2", "L3", "L4", "L5"} & seen(got)), got
+
+
 async def test_the_grant_blocks_a_browse_reads_grow_by_a_fraction_of_a_block_per_grant(pg_db, monkeypatch) -> None:
     """The viewer holds 100, then 1,000 grants in another connector. The grant statements of a browse of app1 (the grants, and the grants read per node by the check): kg's read
     is a range of members per principal, packed many to a block; the read by id read the edge and the graph node of each grant (about 3 blocks a grant: 325 -> 3,054)."""
@@ -322,3 +342,35 @@ async def test_the_grant_blocks_a_browse_reads_grow_by_a_fraction_of_a_block_per
         by_size[n] = sum(blocks)
     assert by_size[1000] - by_size[100] < 900 // 2, by_size      # less than a block for two more grants
 
+
+
+async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg_db, monkeypatch) -> None:
+    """u1 holds 1,000 grants in app3, a connector u1 is not gated into. The kg grant read seeks each principal's grants in the gated connectors only (an index condition on
+    principal_sk and app_sk): by the primary key it read every grant of the principal and each one's heap row for its connector, by connector every grant of the connector.
+    The database holds many organisations (the other tests'): the statistics of kg_0031 keep the planner from taking a principal for a row or two there."""
+    from tests.support import plan_gate
+    real = uow.Tx.fetch
+    plans: list[Any] = []
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "pipeshub:kg.viewer_grants */" in sql:
+            plans.append(json.loads(await self._con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)))
+        return await real(self, sql, *args)
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [_perm("u1", "users", "L1")])
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app3", "name": "app3", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{**_rec(f"C{i:04d}", "app3"), "orgId": org} for i in range(1000)], "records")
+        await p.batch_create_edges([_perm("u1", "users", f"C{i:04d}") for i in range(1000)], "permission")
+    await drain_org(pg_db, org)
+    await _admin("ANALYZE kg.scope_members")
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    with ctx(org):
+        gate = await p.get_knowledge_hub_access_context_v2(user_key="u1", org_id=org)
+        page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=gate["grantee_ids"], gated_app_ids=gate["gated_app_ids"], granted_ids=None,
+                                                           user_key="u1", limit=50, flatten=False, start_id="app1", start_type="app")
+    assert [r["id"] for r in page["rows"]] == ["L1"] and plans
+    scans = plan_gate.scans(plans[0], "scope_members")
+    unkeyed = plan_gate.unkeyed(plans[0], "scope_members", r"principal_sk = .*app_sk = ")
+    assert scans and not unkeyed, unkeyed
+    assert not [s.get("Filter") for s in scans if "app_sk = ANY" in s.get("Filter", "")]      # no grant of another connector read, then dropped
