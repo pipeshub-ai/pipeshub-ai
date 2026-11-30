@@ -9,6 +9,8 @@ import {
   PendingRun,
 } from '../../../../modules/agent-harness/ports/memory-store';
 import { AgentMemoryModel, MemoryDocument } from './schema/memory.schema';
+import { AgentMemoryTombstoneModel } from './schema/memory-tombstone.schema';
+import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 
 const documentId = (orgId: string, memoryId: string): string =>
   `${orgId}:${memoryId}`;
@@ -111,7 +113,34 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return true;
   }
 
+  async bury(tombstone: MemoryTombstone): Promise<void> {
+    await AgentMemoryTombstoneModel.updateOne(
+      { _id: documentId(tombstone.orgId, tombstone.tombstoneId) },
+      { $setOnInsert: { ...tombstone } },
+      { upsert: true },
+    );
+  }
+
+  async buried(
+    orgId: string,
+    tombstoneIds: readonly string[],
+  ): Promise<Set<string>> {
+    if (tombstoneIds.length === 0) return new Set();
+    const found = await AgentMemoryTombstoneModel.find(
+      { _id: { $in: tombstoneIds.map((id) => documentId(orgId, id)) } },
+      { tombstoneId: 1 },
+    ).lean();
+    return new Set(found.map((document) => document.tombstoneId));
+  }
+
+  async unbury(orgId: string, tombstoneId: string): Promise<void> {
+    await AgentMemoryTombstoneModel.deleteOne({
+      _id: documentId(orgId, tombstoneId),
+    });
+  }
+
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
+    await AgentMemoryTombstoneModel.deleteMany({ orgId, sessionId });
     return this.eraseWithHistory(orgId, { orgId, sessionId });
   }
 
@@ -139,10 +168,12 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async eraseUser(orgId: string, userId: string): Promise<number> {
+    await AgentMemoryTombstoneModel.deleteMany({ orgId, ownerId: userId });
     return this.eraseWithHistory(orgId, { orgId, ownerId: userId });
   }
 
   async eraseOrg(orgId: string): Promise<number> {
+    await AgentMemoryTombstoneModel.deleteMany({ orgId });
     return (await AgentMemoryModel.deleteMany({ orgId })).deletedCount;
   }
 

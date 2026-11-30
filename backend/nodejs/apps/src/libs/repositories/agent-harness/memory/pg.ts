@@ -1,4 +1,5 @@
 import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryChange,
   MemoryEraser,
@@ -155,12 +156,81 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  bury(tombstone: MemoryTombstone): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      tombstone.orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_bury */ INSERT INTO harness.memory_tombstones
+            (org_id, tombstone_id, owner_id, scope, session_id, buried_at, region)
+          VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (org_id, tombstone_id) DO NOTHING`,
+          [
+            tombstone.orgId,
+            tombstone.tombstoneId,
+            tombstone.ownerId,
+            tombstone.scope,
+            tombstone.sessionId,
+            tombstone.buriedAt,
+            rowRegion(),
+          ],
+        );
+      },
+    );
+  }
+
+  buried(orgId: string, tombstoneIds: readonly string[]): Promise<Set<string>> {
+    if (tombstoneIds.length === 0) return Promise.resolve(new Set());
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        const { rows } = await k.query<{ tombstone_id: string }>(
+          `/* pipeshub:harness.memory_tombstones_buried */ SELECT tombstone_id FROM harness.memory_tombstones
+            WHERE org_id = $1 AND tombstone_id = ANY($2::text[])`,
+          [orgId, [...tombstoneIds]],
+        );
+        return new Set(rows.map((row) => row.tombstone_id));
+      },
+    );
+  }
+
+  unbury(orgId: string, tombstoneId: string): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_unbury */ DELETE FROM harness.memory_tombstones
+            WHERE org_id = $1 AND tombstone_id = $2`,
+          [orgId, tombstoneId],
+        );
+      },
+    );
+  }
+
   eraseSession(orgId: string, sessionId: string): Promise<number> {
-    return this.eraseWithHistory(orgId, 'session_id = $2', sessionId);
+    return this.eraseWithHistory(
+      orgId,
+      'session_id = $2',
+      sessionId,
+      'session_id = $2',
+    );
   }
 
   eraseUser(orgId: string, userId: string): Promise<number> {
-    return this.eraseWithHistory(orgId, 'owner_id = $2', userId);
+    return this.eraseWithHistory(
+      orgId,
+      'owner_id = $2',
+      userId,
+      'owner_id = $2',
+    );
   }
 
   pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
@@ -182,6 +252,10 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       REASON,
       { write: true },
       async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_erase_org */ DELETE FROM harness.memory_tombstones WHERE org_id = $1`,
+          [orgId],
+        );
         const { rowCount } = await k.query(
           `/* pipeshub:harness.memories_erase_org */ DELETE FROM harness.memories WHERE org_id = $1`,
           [orgId],
@@ -208,10 +282,12 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  /** `tombstones`: the same predicate over `harness.memory_tombstones`, erased in the same unit (ADR-MEM-03 D4). */
   private eraseWithHistory(
     orgId: string,
     predicate: string,
     value: string,
+    tombstones: string,
   ): Promise<number> {
     return orgOrJobsUnit(
       undefined,
@@ -219,6 +295,11 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       REASON,
       { write: true },
       async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_erase */ DELETE FROM harness.memory_tombstones
+            WHERE org_id = $1 AND ${tombstones}`,
+          [orgId, value],
+        );
         const gone = await this.erase(k, orgId, predicate, value);
         if (gone.length === 0) return 0;
         return gone.length + (await this.eraseSuperseded(k, orgId, gone));

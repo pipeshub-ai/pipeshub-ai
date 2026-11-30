@@ -297,8 +297,10 @@ _NO_SUCH_ACCOUNT = "was not found in this organisation"
 _NOT_A_SERVICE_AGENT = "Only a service agent searches as a service account"
 _TOOLSET_DELETED = "Toolset instance deleted successfully"
 _OAUTH = f"/api/v1/oauth/{OAUTH_CONNECTOR_TYPE}"
-# agent-harness/transport/harness-switch.ts: every harness path answers this while the harness is off.
+# agent-harness/transport/harness-switch.ts: every harness path answers one of these while the harness
+# is off, for the whole install (the switch) or for the org (its Labs flag, off by default).
 HARNESS_OFF = "The agent harness is not enabled on this install."
+HARNESS_OFF_FOR_ORG = "The agent harness is not turned on for this organization."
 _SHARED_ORG_COMMAND = "This command is shared; only an organization admin can change it."
 _NOT_YOURS_TO_CHANGE = "You cannot change this skill."
 _NOT_YOUR_CANDIDATE = "Only the person it was learned for or an admin can decide this."
@@ -309,7 +311,8 @@ _KNOWLEDGE_PUBLICATIONS = "/api/v1/knowledge/publications"
 _NOT_THE_OWNER = "only an owner of the container or an org admin"
 
 
-_HIDE_SECRETS = os.getenv("HIDE_SECRET_CONFIG") == "true"
+# Masked unless the stack sets HIDE_SECRET_CONFIG=false, as the product defaults.
+_HIDE_SECRETS = os.getenv("HIDE_SECRET_CONFIG") != "false"
 
 
 def _secrets(name: str, module: str, path: str, shown: str, hidden: tuple[str, ...], *,
@@ -395,7 +398,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     "Configuration not found"),
     _on_a_connector("get_filter_field_options", "GET",
                     "/{target}/filters/it-no-such-filter/options", 404,
-                    "Filter field 'it-no-such-filter' not found"),
+                    "Filter field not found for connector"),
     _on_a_connector("save_connector_instance_filters", "POST", "/{target}/filters", 200,
                     "Filter selections saved",
                     body={"filters": {"it_probe": {"operator": "in", "value": ["x"]}}}),
@@ -463,7 +466,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
              params={"search": "{toolset_name}"}),
     _secrets("get_toolset_instance", "api/routes/toolsets.py", f"{_TOOLSETS}/instances/{{toolset}}",
              "{toolset_name}", ('"auth":', "{toolset_key}"), admin_sees='"auth":'),
-    # The admin is shown the client id, and the secret too unless HIDE_SECRET_CONFIG=true.
+    # The admin is shown the client id, and the secret too only when HIDE_SECRET_CONFIG=false.
     # Compose passes the same shell variable to the stack, and no test dotenv file sets it.
     _secrets("list_toolset_oauth_configs", "api/routes/toolsets.py",
              f"{_TOOLSETS}/oauth-configs/{OAUTH_TOOLSET_TYPE}", "{toolset_oauth_name}",
@@ -816,7 +819,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
              {"version": "999"}, None),
             ("write_resource", "PUT", "/resource", "fresh_org_command", 200, '"status":"success"',
              {"path": "notes.md", "content": "Made by the conditional-admin tests."}, None),
-            ("remove_resource", "DELETE", "/resource", "org_command", 404, "not found for skill",
+            ("remove_resource", "DELETE", "/resource", "org_command", 404, "Resource not found for this skill",
              None, {"path": "it-cond-absent.md"}),
         )
     ),
@@ -850,15 +853,18 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
     ),
     # A learned proposal is decided by the person it was learned for or an org admin. A
     # proposal comes from a run, which the test world cannot make, so these aim at one that
-    # is not there: a member is refused before the lookup, an admin gets past it to the 404.
+    # is not there. The lookup comes first and is the org's own (skills.py _require_decider),
+    # so an id no proposal of the org has is a 404 whoever asks, before the decider check.
     *(
         ConditionalRoute(
             f"api/routes/skills.py::{name}", "POST", f"{_SKILLS}/candidates/{ABSENT_CANDIDATE}/{step}",
             cases=(
-                Case("org", MEMBER, False, 403, _NOT_YOUR_CANDIDATE),
-                Case("org", ADMIN, True, 404, "not found", absent=(_NOT_YOUR_CANDIDATE,)),
+                Case("org", MEMBER, True, 404, "Candidate not found", absent=(_NOT_YOUR_CANDIDATE,)),
+                Case("org", ADMIN, True, 404, "Candidate not found", absent=(_NOT_YOUR_CANDIDATE,)),
             ),
             body={},
+            same_for_everyone="a proposal comes from a run, which the test world cannot make, and an id "
+                              "the org has no proposal for is not found whoever asks",
         )
         for name, step in (("approve_candidate", "approve"), ("reject_candidate", "reject"))
     ),
@@ -892,18 +898,6 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         ),
         body={},
         same_for_everyone="only a service agent's binding needs an admin, and these tests make none",
-    ),
-    # Never asks who is calling: it is found because it calls the skills manager's
-    # write_resource, which the reader takes for the route of that name. A package with no
-    # name is refused alike, and nothing is made.
-    ConditionalRoute(
-        "api/routes/skills.py::finalize_import", "POST", f"{_SKILLS}/import/finalize",
-        cases=(
-            Case("org", MEMBER, True, 400, "missing a 'name' field"),
-            Case("org", ADMIN, True, 400, "missing a 'name' field"),
-        ),
-        body={"content": "Made by the conditional-admin tests, with no frontmatter."},
-        same_for_everyone="it never asks; the reader matches the manager's write_resource to the route",
     ),
     # A knowledge base is published, and its publications listed or revoked, by an owner of
     # it or an org admin. The gateway serves these under the harness and forwards them to

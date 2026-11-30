@@ -31,6 +31,8 @@ import type { UserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import * as auditService from '../../../../src/libs/services/audit';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
+import { setActivityRepository } from '../../../../src/libs/repositories/activity';
+import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { principalErasers } from '../support/principal-erasers';
@@ -1020,6 +1022,76 @@ describe('UserController', () => {
       expect(returnedUser.email).to.be.undefined;
 
       process.env.HIDE_EMAIL = originalEnv;
+    });
+  });
+
+  describe('deactivateUser / reactivateUser: the permission graph learns of it', () => {
+    const memberId = '507f1f77bcf86cd799439099';
+    const member = (isDisabled: boolean) => ({
+      _id: memberId,
+      orgId: '507f1f77bcf86cd799439012',
+      email: 'dee@acme.test',
+      fullName: 'Dee Member',
+      firstName: 'Dee',
+      lastName: 'Member',
+      role: 'member',
+      isDisabled,
+    });
+    const published = () =>
+      mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0]);
+
+    beforeEach(() => {
+      setActivityRepository({ record: sinon.stub().resolves() } as unknown as ActivityRepository);
+      sinon.stub(Users, 'updateOne').resolves({ modifiedCount: 1 } as any);
+      req.params.id = memberId;
+    });
+    afterEach(() => setActivityRepository());
+
+    it('a deactivated person is sent to the graph as disabled, with their profile', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(res.status.calledWith(200)).to.be.true;
+      expect(published()).to.have.length(1);
+      expect(published()[0].eventType).to.equal('userUpdated');
+      expect(published()[0].payload).to.deep.equal({
+        orgId: '507f1f77bcf86cd799439012',
+        userId: memberId,
+        fullName: 'Dee Member',
+        firstName: 'Dee',
+        lastName: 'Member',
+        email: 'dee@acme.test',
+        isDisabled: true,
+      });
+    });
+
+    it('a retry of a deactivation sends it again, so a lost event is not final', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(published().map((e: { payload: { isDisabled?: boolean } }) => e.payload.isDisabled)).to.deep.equal([true]);
+    });
+
+    it('a deactivation the graph was not told of answers 503 to retry', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+      mockEventService.publishEvent.rejects(new Error('broker down'));
+
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
+    });
+
+    it('a reactivated person is sent to the graph as enabled', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(true) as any);
+
+      await controller.reactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(published()).to.have.length(1);
+      expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
   });
 
@@ -2026,6 +2098,104 @@ describe('UserController', () => {
       expect(written[0].activityType).to.equal(userActivitiesType.ROLE_CHANGED);
       expect(emitForceLogout.calledWith(targetId, 'role_changed')).to.be.true;
       expect(emitForceLogout.calledWith(otherUserId, 'role_changed')).to.be.true;
+    });
+
+    // A token is refused admin at the route; taking it away shows only here, once the
+    // target's current role is known.
+    const tokenRoleCase = (
+      targetRole: 'admin' | 'member',
+      sentRole: string,
+    ) => {
+      const targetId = '507f1f77bcf86cd799439013';
+      req.params.id = targetId;
+      req.body = { role: sentRole, fullName: 'Kept Name' };
+      req.user.isOAuth = true;
+      const mockUser = {
+        _id: targetId,
+        orgId: new mongoose.Types.ObjectId(req.user.orgId),
+        fullName: 'Admin Two',
+        email: 'admin2@test.com',
+        role: targetRole,
+        save: sinon.stub().resolves(),
+        toObject() {
+          const { ...rest } = this as any;
+          delete rest.save;
+          delete rest.toObject;
+          return { ...rest };
+        },
+      };
+      const findOneStub = sinon.stub(Users, 'findOne');
+      findOneStub.onFirstCall().returns({
+        select: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves({ role: 'admin' }),
+      } as any);
+      findOneStub.resolves(mockUser as any);
+      return mockUser;
+    };
+
+    it('refuses a token that takes admin away from someone, and saves nothing', async () => {
+      const mockUser = tokenRoleCase('admin', 'member');
+      mockConfig.rsAvailable = 'true';
+      // Everything a demotion needs, so without the refusal it would go through.
+      const withTransaction = sinon
+        .stub()
+        .callsFake(async (fn: () => Promise<void>) => {
+          await fn();
+        });
+      sinon.stub(mongoose, 'startSession').resolves({
+        withTransaction,
+        endSession: sinon.stub().resolves(),
+      } as any);
+      sinon.stub(Org, 'updateOne').resolves({} as any);
+      sinon.stub(Users, 'countDocuments').returns({
+        session: sinon.stub().callsFake(() => Promise.resolve(2)),
+      } as any);
+      stubUserMemberships([{ _id: mockUser._id, orgId: mockUser.orgId }]);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      sinon
+        .stub(NotificationContainer, 'getNotificationService')
+        .returns({ emitForceLogout: sinon.stub().returns(true) } as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error.statusCode).to.equal(403);
+      expect(error.message).to.contain('requires an interactive user session');
+      expect(mockUser.role).to.equal('admin');
+      expect(mockUser.save.called).to.be.false;
+      expect(withTransaction.called).to.be.false;
+      expect(res.json.called).to.be.false;
+    });
+
+    it("still lets a token send someone's current role along with a profile change", async () => {
+      const readUser = tokenRoleCase('member', 'member');
+      // An admin promotes the target between the controller's read and its write.
+      const promoted = { ...readUser, role: 'admin', save: sinon.stub().resolves() };
+      (Users.findOne as sinon.SinonStub).onThirdCall().resolves(promoted as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.called, next.firstCall?.args[0]?.message).to.be.false;
+      expect(res.json.calledOnce).to.be.true;
+      expect(promoted.save.calledOnce).to.be.true;
+      expect(promoted.fullName).to.equal('Kept Name');
+      expect(promoted.role).to.equal('admin');
+    });
+
+    it('refuses a token that sends member for an admin whose stored role is unset', async () => {
+      const mockUser = tokenRoleCase('member', 'member');
+      delete (mockUser as any).role;
+      // The legacy row reads as member; the fresh admin check says otherwise.
+      (Users.findOne as sinon.SinonStub).onThirdCall().returns({
+        select: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves({ role: 'admin' }),
+      } as any);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.firstCall?.args[0]?.statusCode).to.equal(403);
+      expect(mockUser.save.called).to.be.false;
     });
 
     it('should reject duplicate email when updating email', async () => {

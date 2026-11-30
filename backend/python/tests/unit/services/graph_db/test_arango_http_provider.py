@@ -22,6 +22,7 @@ Tests cover:
 - get_records_by_record_ids: success, empty, exception
 """
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1385,6 +1386,40 @@ class TestEnsureSchema:
         with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock) as seeded:
             assert await connected_provider.ensure_schema() is False
         seeded.assert_awaited_once()      # the rest of the schema is still ensured
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("collection", ["agentSkills", "agentSkillVersions"])
+    async def test_a_skills_schema_not_applied_fails_the_ensure(self, connected_provider, collection) -> None:
+        """An older skills schema refuses the fields a newer one adds; the caller retries, nothing else re-applies it."""
+        connected_provider.http_client.apps_guard = None
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
+        connected_provider.http_client.has_graph = AsyncMock(return_value=True)
+        connected_provider.http_client.update_collection_schema = AsyncMock(side_effect=lambda name, schema: name != collection)
+        with patch.object(connected_provider, "_ensure_departments_seed", new_callable=AsyncMock):
+            assert await connected_provider.ensure_schema() is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("collection", ["agentSkills", "agentSkillVersions"])
+    async def test_a_skills_schema_goes_through_its_generation_guard(self, connected_provider, collection) -> None:
+        """An older build writes its skills schema unconditionally; this build applies its own only over a lower live
+        generation, and its poll puts it back after such a write, as for the records and apps schemas."""
+        from app.schema.arango.documents import (
+            AGENT_SKILLS_SCHEMA_GENERATION,
+            agent_skills_schema,
+        )
+        from app.services.graph_db.arango.record_schema_guard import (
+            generation_of_schema,
+        )
+
+        assert generation_of_schema(agent_skills_schema) == AGENT_SKILLS_SCHEMA_GENERATION >= 1
+        guard = MagicMock(ensure_wide=AsyncMock(return_value=True), is_wide=AsyncMock(return_value=True))
+        connected_provider._skill_schema_guards = {collection: guard}
+        connected_provider.http_client.update_collection_schema = AsyncMock(return_value=True)
+        assert await connected_provider._apply_schema(collection, {"rule": {}}) is True
+        guard.ensure_wide.assert_awaited_once_with("startup")
+        connected_provider.http_client.update_collection_schema.assert_not_awaited()
+        connected_provider.start_record_schema_poll(5.0)
+        guard.start.assert_called_once_with(5.0)
 
     @pytest.mark.asyncio
     async def test_an_apps_collection_not_created_fails_the_ensure(self, connected_provider) -> None:
@@ -5063,7 +5098,10 @@ class TestEnsureIndexes:
         }
         # A file's path lives here, not on its blocks, so this backs every
         # path-prefix query the code tools make.
-        assert code_files == {("orgId", "filePath")}
+        assert code_files == {
+            ("orgId", "filePath"),
+            ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -14811,19 +14849,17 @@ class TestHardDeleteAgent:
             ["agentKnowledge/k1", "agentKnowledge/k2"],
             # deleted_knowledge from step 2
             [{"_key": "k1"}],
-            # toolset_ids from step 3
+            # the agent's toolset links, removed
             ["agentToolsets/ts1"],
-            # tool_ids from step 4
+            # re-check: no agent links ts1 any more
+            ["agentToolsets/ts1"],
+            # ts1's tool links, removed
             ["agentTools/t1", "agentTools/t2"],
-            # deleted_tools from step 5
+            # t1, held by no other toolset (t2 is)
             [{"_key": "t1"}],
-            # deleted_toolset_edges from step 6
-            [{"_key": "e1"}],
-            # deleted_toolsets from step 7
+            # ts1
             [{"_key": "ts1"}],
-            # mcp_server_ids (no MCP servers attached)
-            [],
-            # deleted_mcp_server_edges (none)
+            # agent -> MCP server edges removed (none attached)
             [],
             # deleted_permissions from step 8
             [{"_key": "p1"}, {"_key": "p2"}],
@@ -14844,10 +14880,8 @@ class TestHardDeleteAgent:
         """Test hard delete with no knowledge and no toolsets."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [],    # no knowledge_ids
-            [],    # no toolset_ids
-            [],    # no toolset edges deleted
-            [],    # no mcp_server_ids
-            [],    # no deleted_mcp_server_edges
+            [],    # no agent -> toolset edges
+            [],    # no agent -> MCP server edges (none removed, no server re-checked)
             [],    # no permissions
             [{"_key": "a1"}],  # agent deleted
         ])
@@ -14865,10 +14899,8 @@ class TestHardDeleteAgent:
         connected_provider.execute_query = AsyncMock(side_effect=[
             ["agentKnowledge/k1"],   # knowledge_ids
             [],                       # no deleted_knowledge (still referenced)
-            [],                       # no toolsets
-            [],                       # no toolset edges
-            [],                       # no mcp_server_ids
-            [],                       # no deleted_mcp_server_edges
+            [],                       # no agent -> toolset edges
+            [],                       # no agent -> MCP server edges (none removed, no server re-checked)
             [],                       # no permissions
             [{"_key": "a1"}],         # agent deleted
         ])
@@ -14879,16 +14911,15 @@ class TestHardDeleteAgent:
 
     @pytest.mark.asyncio
     async def test_toolsets_with_no_tool_orphans(self, connected_provider):
-        """Test with toolsets that have tools still referenced by others."""
+        """An orphaned toolset whose tool another toolset still holds: the toolset goes, the tool stays."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [],                      # no knowledge
-            ["agentToolsets/ts1"],    # toolset_ids
-            ["agentTools/t1"],       # tool_ids
-            [],                      # no deleted_tools (still referenced)
-            [{"_key": "e1"}],        # toolset edges deleted
-            [],                      # no deleted_toolsets (still referenced)
-            [],                      # no mcp_server_ids
-            [],                      # no deleted_mcp_server_edges
+            ["agentToolsets/ts1"],   # the agent's toolset links, removed
+            ["agentToolsets/ts1"],   # re-check: no agent links ts1 any more
+            ["agentTools/t1"],       # ts1's tool links, removed
+            [],                      # t1 still held by another toolset
+            [{"_key": "ts1"}],       # ts1
+            [],                      # no agent -> MCP server edges (none removed, no server re-checked)
             [],                      # no permissions
             [{"_key": "a1"}],        # agent deleted
         ])
@@ -14896,8 +14927,141 @@ class TestHardDeleteAgent:
         result = await connected_provider.hard_delete_agent("a1")
         assert result["agents_deleted"] == 1
         assert result["tools_deleted"] == 0
-        assert result["toolsets_deleted"] == 0
+        assert result["toolsets_deleted"] == 1
         assert result["mcp_servers_deleted"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_toolset_another_agent_links_keeps_its_tools(self, connected_provider) -> None:
+        """The agent's link goes; a toolset another agent still links keeps its tool links and tools."""
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                      # no knowledge
+            ["agentToolsets/ts1"],   # the agent's toolset links, removed
+            [],                      # re-check: another agent still links ts1
+            [],                      # no agent -> MCP server edges
+            [],                      # no permissions
+            [{"_key": "a1"}],        # agent deleted
+        ])
+
+        result = await connected_provider.hard_delete_agent("a1")
+
+        queries = [c.args[0] for c in connected_provider.execute_query.await_args_list]
+        assert not any("REMOVE edge IN toolsetHasTool" in q for q in queries)
+        assert (result["toolsets_deleted"], result["tools_deleted"], result["edges_deleted"]) == (0, 0, 1)
+
+    @pytest.mark.asyncio
+    async def test_a_server_is_rechecked_after_the_agents_own_links_are_gone(self, connected_provider) -> None:
+        """The agent's server links go first; every server they named is then re-checked, so a server another agent let go of
+        concurrently (its link already removed) goes with this delete, tools and all."""
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                                  # no knowledge
+            [],                                  # no agent -> toolset edges
+            ["agentMcpServers/s1"],              # the agent's server links, removed
+            ["agentMcpServers/s1"],              # re-check: no agent is attached to s1 any more
+            ["agentTools/t1"],                   # s1's tool links, removed
+            [{"_key": "t1"}],                    # t1, held by no other server
+            [{"_key": "s1"}],                    # s1
+            [],                                  # no permissions
+            [{"_key": "a1"}],                    # agent deleted
+        ])
+        connected_provider.http_client.begin_transaction = AsyncMock(return_value="tx1")
+
+        result = await connected_provider.hard_delete_agent("a1")
+
+        queries = [c.args[0] for c in connected_provider.execute_query.await_args_list]
+        assert "REMOVE edge IN agentHasMcpServer" in queries[2] and "RETURN OLD._to" in queries[2]
+        assert connected_provider.execute_query.await_args_list[3].kwargs["bind_vars"] == {"server_ids": ["agentMcpServers/s1"]}
+        assert (result["mcp_servers_deleted"], result["tools_deleted"], result["edges_deleted"], result["agents_deleted"]) == (1, 1, 2, 1)
+
+    @pytest.mark.asyncio
+    async def test_a_conflict_runs_the_mcp_cleanup_again_in_a_fresh_transaction(self, connected_provider) -> None:
+        """The MCP cleanup runs in a stream transaction of its own that holds the agent-to-server links exclusively; a
+        write-write conflict with another writer aborts it, and it is run again from the start."""
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+        conflict = ArangoQueryError("Query failed", 409, '{"code":409,"error":true,"errorMessage":"write-write conflict","errorNum":1200}')
+        connected_provider.http_client.begin_transaction = AsyncMock(side_effect=["tx1", "tx2"])
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                                  # no knowledge
+            [],                                  # tx1: no agent -> toolset edges
+            ["agentMcpServers/s1"],              # tx1: the agent's server links, removed
+            ["agentMcpServers/s1"],              # tx1: s1 is orphaned
+            conflict,                            # tx1: another writer holds s1's tool links
+            [],                                  # tx2 (tx1 rolled back): no agent -> toolset edges
+            ["agentMcpServers/s1"],              # tx2: the links, removed again
+            ["agentMcpServers/s1"],              # tx2: s1 is orphaned
+            ["agentTools/t1"],                   # tx2: s1's tool links
+            [{"_key": "t1"}],                    # tx2: t1, held by no other server
+            [{"_key": "s1"}],                    # tx2: s1
+            [],                                  # no permissions
+            [{"_key": "a1"}],                    # agent deleted
+        ])
+
+        with patch("app.services.graph_db.arango.arango_http_provider.asyncio.sleep", new=AsyncMock()):
+            result = await connected_provider.hard_delete_agent("a1")
+
+        assert (result["agents_deleted"], result["mcp_servers_deleted"], result["tools_deleted"]) == (1, 1, 1)
+        connected_provider.http_client.abort_transaction.assert_awaited_once_with("tx1")
+        connected_provider.http_client.commit_transaction.assert_awaited_once_with("tx2")
+        begin = connected_provider.http_client.begin_transaction.await_args
+        assert begin.kwargs["exclusive"] == [CollectionNames.AGENT_HAS_TOOLSET.value, CollectionNames.AGENT_HAS_MCP_SERVER.value]
+        assert [c.kwargs["transaction"] for c in connected_provider.execute_query.await_args_list[1:11]] == ["tx1"] * 4 + ["tx2"] * 6
+
+    @pytest.mark.asyncio
+    async def test_a_lock_timeout_taking_the_mcp_transaction_is_run_again(self, connected_provider) -> None:
+        """Another delete holds the agent-to-server links: taking them times out, and the cleanup is tried again. Nothing is
+        aborted for the attempt that never got a transaction."""
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+        timeout = ArangoQueryError("Begin transaction failed", 409, '{"code":409,"error":true,"errorMessage":"timeout waiting to lock","errorNum":18}')
+        connected_provider.http_client.begin_transaction = AsyncMock(side_effect=[timeout, "tx2"])
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                                  # no knowledge
+            [],                                  # tx2: the agent has no toolset links
+            [],                                  # tx2: the agent has no server links
+            [],                                  # no permissions
+            [{"_key": "a1"}],                    # agent deleted
+        ])
+
+        with patch("app.services.graph_db.arango.arango_http_provider.asyncio.sleep", new=AsyncMock()):
+            result = await connected_provider.hard_delete_agent("a1")
+
+        assert result["agents_deleted"] == 1
+        assert connected_provider.http_client.begin_transaction.await_count == 2
+        connected_provider.http_client.abort_transaction.assert_not_awaited()
+        connected_provider.http_client.commit_transaction.assert_awaited_once_with("tx2")
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_mcp_cleanup_aborts_its_transaction(self, connected_provider) -> None:
+        """A cancellation is not an Exception: the transaction holding the links exclusively is still aborted, and the
+        cancellation goes on to the caller."""
+        connected_provider.http_client.begin_transaction = AsyncMock(return_value="tx1")
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                                  # no knowledge
+            asyncio.CancelledError(),            # cancelled inside the cleanup
+        ])
+
+        with pytest.raises(asyncio.CancelledError):
+            await connected_provider.hard_delete_agent("a1")
+
+        connected_provider.http_client.abort_transaction.assert_awaited_once_with("tx1")
+        connected_provider.http_client.commit_transaction.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_mcp_cleanup_keeps_the_agents_links_for_a_retry(self, connected_provider) -> None:
+        """A cleanup that fails after the agent's links were removed is rolled back with them: a later delete finds them again."""
+        connected_provider.http_client.begin_transaction = AsyncMock(return_value="tx1")
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [],                                  # no knowledge
+            [],                                  # no agent -> toolset edges
+            ["agentMcpServers/s1"],              # the agent's server links, removed in tx1
+            RuntimeError("server gone"),         # the cleanup fails
+        ])
+
+        result = await connected_provider.hard_delete_agent("a1")
+
+        assert result["agents_deleted"] == 0     # the delete failed and said so; nothing of it was committed
+        connected_provider.http_client.abort_transaction.assert_awaited_once_with("tx1")
+        connected_provider.http_client.commit_transaction.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_exception_returns_zeros(self, connected_provider):
@@ -14915,10 +15079,8 @@ class TestHardDeleteAgent:
         """Test that permissions edges are counted."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [],                      # no knowledge
-            [],                      # no toolsets
-            [{"_key": "te1"}],       # toolset edges deleted
-            [],                      # no mcp_server_ids
-            [],                      # no deleted_mcp_server_edges
+            [],                      # no agent -> toolset edges
+            [],                      # no agent -> MCP server edges (none removed, no server re-checked)
             [{"_key": "p1"}, {"_key": "p2"}, {"_key": "p3"}],  # 3 permissions deleted
             [{"_key": "a1"}],        # agent deleted
         ])
@@ -19203,24 +19365,26 @@ class TestArangoPersonMigrationAndReaper:
 
     @pytest.mark.asyncio
     async def test_reaper_counts_only_the_people_it_stranded(self, connected_provider):
-        self._script(
+        calls = self._script(
             connected_provider,
-            [                                        # stale flagged edges
-                {"edge": "e1", "principal": "person/p1"},
-                {"edge": "e2", "principal": "person/p2"},
-                {"edge": "e3", "principal": "users/u9"},   # a user, never swept
+            [                                        # the stale flagged edges, removed by the statement that finds them
+                {"principal": "person/p1"},
+                {"principal": "person/p2"},
+                {"principal": "users/u9"},           # a user, never swept
             ],
-            [],                                      # delete the membership edges
+            [],                                      # the first pass's marks
             [1, 1],                                  # two people removed
         )
         assert await connected_provider.reap_stale_external_app_relations("c1") == 2
+        # one decision: the grant is checked by the statement that removes the edge
+        assert "FILTER NOT" in calls[0][0] and "REMOVE uar IN userAppRelation" in calls[0][0]
 
     @pytest.mark.asyncio
     async def test_reaper_sweeps_people_but_never_users(self, connected_provider):
         """A User node stripped of external membership is still a platform account."""
         calls = self._script(
             connected_provider,
-            [{"edge": "e3", "principal": "users/u9"}],
+            [{"principal": "users/u9"}],
             [],
         )
         assert await connected_provider.reap_stale_external_app_relations("c1") == 0
@@ -19228,9 +19392,9 @@ class TestArangoPersonMigrationAndReaper:
 
     @pytest.mark.asyncio
     async def test_reaper_no_ops_when_nothing_is_stale(self, connected_provider):
-        calls = self._script(connected_provider, [])
+        calls = self._script(connected_provider, [], [])
         assert await connected_provider.reap_stale_external_app_relations("c1") == 0
-        assert len(calls) == 1, "must not issue a delete when there is nothing to delete"
+        assert len(calls) == 2, "the sweep and the marks; no look for people when no edge was removed"
 
     @pytest.mark.asyncio
     async def test_reaper_swallows_failure(self, connected_provider):
@@ -19239,6 +19403,26 @@ class TestArangoPersonMigrationAndReaper:
             side_effect=RuntimeError("db down")
         )
         assert await connected_provider.reap_stale_external_app_relations("c1") == 0
+
+    @pytest.mark.asyncio
+    async def test_reaper_raises_a_conflict_so_its_caller_runs_it_again(self, connected_provider) -> None:
+        """A write-write conflict (1200) removed nothing and aborted the caller's stream transaction: reported as 0 (success) the caller would commit it."""
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=ArangoQueryError("Query failed", 409, '{"errorNum": 1200}'))
+        with pytest.raises(ArangoQueryError):
+            await connected_provider.reap_stale_external_app_relations("c1", transaction="t1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error_num", [1200, 18, 29], ids=["conflict", "lock_timeout", "deadlock"])
+    async def test_reaper_raises_every_lost_race_so_its_caller_runs_it_again(self, connected_provider, error_num) -> None:
+        """A lock not granted in time (18) or a deadlock the server broke (29) aborts the operation as a write-write conflict (1200) does: each is
+        a transient error the caller's retry runs again, never 0 reaped."""
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+        error = ArangoQueryError("Query failed", 409, f'{{"errorNum": {error_num}}}')
+        assert connected_provider.is_transient_error(error) and connected_provider.is_write_conflict(error)
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=error)
+        with pytest.raises(ArangoQueryError):
+            await connected_provider.reap_stale_external_app_relations("c1", transaction="t1")
 
     @pytest.mark.asyncio
     async def test_reaper_only_touches_flagged_edges(self, connected_provider):

@@ -138,7 +138,7 @@ from app.agents.agent_loop.hooks import (
 )
 from app.agents.agent_loop.hooks.attachment_resolver import default_message_budget
 from app.agents.agent_loop.hooks.context_reduction import report_context_reduction
-from app.agents.agent_loop.hooks.flow_guard import register_legacy_flow_guard
+from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
 )
@@ -151,6 +151,7 @@ from app.agents.agent_loop.lazy_tools_wiring import (
     lazy_tools_enabled,
     lazy_tools_scope,
     make_lazy_tools_decider,
+    make_lazy_tools_planner,
     register_lazy_tool_meta_tools,
     register_tool_preloading,
 )
@@ -166,6 +167,10 @@ from app.agents.agent_loop.loops.plan_execute import (
     register_planning_tools,
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+from app.agents.agent_loop.model_call_interceptor import (
+    model_fingerprint,
+    with_model_call_interceptor,
+)
 from app.agents.agent_loop.openapi_tool_loader import OpenAPIToolProvider
 from app.agents.agent_loop.output_cap_transport import (
     max_turn_output_chars,
@@ -184,6 +189,7 @@ from app.agents.agent_loop.sandbox_bridge import (
     register_coding_sandbox_tools,
     sandbox_network_enabled,
 )
+from app.agents.agent_loop.schedule_tool import register_schedule_tool
 from app.agents.agent_loop.skills_wiring import (
     DOMAIN_SHARED_SKILL_TOOL_NAMES,
     build_skill_manager,
@@ -242,6 +248,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
+    from app.agent_loop_lib.hooks.middleware.pipeline import Middleware
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
@@ -533,13 +541,16 @@ class PipesHubAgentFactory:
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
         transport_registry = TransportRegistry()
+        # Outside usage reporting: a call an interceptor answers reaches no provider, and is reported to the usage sink
+        # as its own row (the interceptor's label, the usage its response carries). With none installed
+        # `with_model_call_interceptor` returns the factory it is given.
         transport_registry.register(
             "langchain",
-            with_usage_reporting(traced_transport_factory(
+            with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -581,11 +592,11 @@ class PipesHubAgentFactory:
 
         transport_registry.register(
             DIRECT_TRANSPORT,
-            with_usage_reporting(traced_transport_factory(
+            with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -704,17 +715,17 @@ class PipesHubAgentFactory:
         _mark("f:sandbox+skills")
         artifact_store = build_artifact_store(context)
         harness_on = await is_agent_harness_on(context.config_service)
+        # Today's loop cannot hold a call for approval: the flow guard refuses there (UX3). Where the agent harness is
+        # off for the org the loop runs as a release without the harness, which had no flow guard (ADR-OPS-08).
+        legacy_flow_guard = (await build_legacy_flow_guard(context))[0] if harness_on else None
         hooks = self._build_hooks(
             context, sandbox_manager, allow_network=network_enabled,
             artifact_store=artifact_store, tool_registry=tool_registry,
             transport_registry=transport_registry, model_name=model_name,
-            harness_on=harness_on,
+            harness_on=harness_on, legacy_flow_guard=legacy_flow_guard,
         )
-        # Today's loop cannot hold a call for approval: the flow guard refuses there (UX3). Where the agent harness is
-        # off for the org the loop runs as a release without the harness, which had no flow guard (ADR-OPS-08).
-        if harness_on:
-            _ = await register_legacy_flow_guard(hooks, context)
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
+        _ = await register_schedule_tool(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
         if skill_manager is not None:
             register_skill_preloading(hooks, skill_manager)
@@ -1012,7 +1023,7 @@ class PipesHubAgentFactory:
         # scope for this pass). No-op (returns `tool_names` unchanged,
         # `tool_disclosure="eager"`) whenever the flag is off, this scope
         # wasn't selected, or `tool_names` doesn't exceed the threshold.
-        top_level_lazy_tools = make_lazy_tools_decider(
+        top_level_lazy_tools = make_lazy_tools_planner(
             apply=(
                 lazy_tools_enabled()
                 and mode.loop_kind != "orchestrator"
@@ -1022,7 +1033,7 @@ class PipesHubAgentFactory:
             context=context,
             uncounted_names=_SWITCHED_TOOL_NAMES,
         )
-        tool_names, tool_disclosure = top_level_lazy_tools(tool_registry, tool_names)
+        tool_names, tool_disclosure, on_demand_pins = top_level_lazy_tools(tool_registry, tool_names)
         # `list_toolsets`/`fetch_tools` were appended unconditionally above
         # (before this decision existed) so they'd be available to append
         # again — a no-op — if disclosure went lazy. If it didn't, they have
@@ -1047,7 +1058,8 @@ class PipesHubAgentFactory:
         # `fetch_tools` round trip — same reasoning `ControlPlane.start()`
         # already applies for skills (see `control_plane.py`'s "skills"
         # auto-pin), generalized here to every declared-essential toolset.
-        pinned_toolsets = essential_toolset_names if tool_disclosure == "lazy" else []
+        # A grant lazy only for an on-demand toolset (ADR-SCH-03 D8) keeps every other group it holds listed.
+        pinned_toolsets = [*essential_toolset_names, *on_demand_pins] if tool_disclosure == "lazy" else []
         if tool_disclosure == "lazy":
             grouped = sorted(g.name for g in tool_registry.children_of(CONNECTORS_PARENT))
         else:
@@ -1156,6 +1168,7 @@ class PipesHubAgentFactory:
         repeated_reads: RepeatedReadGuard | None = None,
         reduce_history: bool = True,
         harness_on: bool = True,
+        legacy_flow_guard: Middleware[ToolCallContext] | None = None,
     ) -> HookRegistry:
         """Phase 5's hooks, wired onto a fresh `HookRegistry` (never a
         shared/global one — see that phase's hook docstrings for why
@@ -1167,7 +1180,9 @@ class PipesHubAgentFactory:
         `reduce_history=False` leaves out the shapers that cut history (L2-L8): a durable
         run reduces it only through its journaled ladder (`app/harness/assembly/hooks.py`).
         `harness_on=False` (the org's harness off, ADR-OPS-08) streams what a release without the harness streamed:
-        no context-compacted row and the provider wait as the plain ``status`` frame."""
+        no context-compacted row and the provider wait as the plain ``status`` frame.
+        `legacy_flow_guard`: today's loop's flow guard (``build_legacy_flow_guard``), registered just before the
+        approval gate."""
         hooks = HookRegistry()
 
         # --- POST_TOOL_USE: artifact registration (Phase 1 of two-phase compaction) ---
@@ -1269,6 +1284,8 @@ class PipesHubAgentFactory:
                 allow_network=allow_network, artifact_store=artifact_store,
             )
 
+        if legacy_flow_guard is not None:
+            hooks.on(HookEvent.PRE_TOOL_USE).use(legacy_flow_guard)
         # Per-tool approvals. Last, so no later middleware can still deny a call it leaves
         # waiting for a person (the card would show for a call that was refused anyway).
         hooks.on(HookEvent.PRE_TOOL_USE).use(approval_gate(context))

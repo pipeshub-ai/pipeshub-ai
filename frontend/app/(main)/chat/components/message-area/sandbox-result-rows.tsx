@@ -22,6 +22,8 @@ import {
   pickEngine,
 } from '../../sandbox-commands';
 import { useEngineReason } from '@/app/(main)/workspace/ai-accounts/components/coding-engine-select';
+import { EngineSetupNote } from '@/app/(main)/workspace/ai-accounts/components/engine-setup-note';
+import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { startUndo } from '../../builtin-actions';
 import { useChatStore } from '../../store';
@@ -546,7 +548,8 @@ type EngineResult = Extract<BuiltinResult, { kind: 'engine' }>;
 export function EngineBody({ result, row, rowKey }: { result: EngineResult; row: BuiltinRow; rowKey: string }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const reasonOf = useEngineReason();
+  const isAdmin = useUserStore(selectIsAdmin) === true;
+  const reasonOf = useEngineReason(result.setupPending === true && !isAdmin);
   const name = useId();
   const nameOf = (kind: string) => (kind === ENGINE_NONE ? t('slashCommands.result.engine.noEngine') : engineName(kind));
   const choices: Array<{ value: string | null; label: string; available: boolean; reason: string | null }> = [
@@ -595,6 +598,7 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
           </label>
         ))}
       </Flex>
+      {result.setupPending ? <EngineSetupNote admin={isAdmin} /> : null}
       <Text size="1" color={result.unknown ? undefined : 'gray'} aria-live="polite">
         {result.unknown
           ? t('slashCommands.result.engine.unknown', { name: result.unknown })

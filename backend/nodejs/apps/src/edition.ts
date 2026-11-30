@@ -32,6 +32,13 @@ export const EDITION_PLATFORM_FEATURE_FLAGS: readonly import('./modules/configur
 export const EDITION_WORKER_STAGES: readonly string[] = [];
 
 /**
+ * Sign-in history entries this edition writes besides the built-in ones: activity types and login modes that both
+ * document stores accept (`USER_ACTIVITY_TYPES`, `USER_LOGIN_MODES` in libs/utils/userActivities.utils.ts).
+ */
+export const EDITION_ACTIVITY_TYPES: readonly string[] = [];
+export const EDITION_LOGIN_MODES: readonly string[] = [];
+
+/**
  * Logging provider override, or `null` for the default text logging. Typed
  * `unknown` so this file stays import-free; `getProvider` in
  * `libs/services/structured-logging` checks the shape.
@@ -41,10 +48,41 @@ export function structuredLoggingProvider(): unknown {
 }
 
 /**
+ * Whether the PostgreSQL key-value store binds the ambient org (`app.org_id`) while it reads or writes `key` (for a
+ * listing, the prefix it lists). This build's keys belong to the whole install, so it binds none.
+ */
+export function kvKeyBindsOrg(_key: string): boolean {
+  return false;
+}
+
+/**
+ * Runs once per request after `AuthMiddleware.authenticate` accepts its token and before the request runs (before its org
+ * is bound): an error to answer the request with, or null to let it go on. Typed `unknown` so this file stays
+ * import-free; the middleware passes the request and its logger. This build refuses none.
+ * Requests on scoped tokens (`AuthMiddleware.scopedTokenValidator`) are outside it on purpose: they carry the services' own
+ * traffic (storage, user lookup, fetch-config), which a build's request admission must not slow, or indexing could stall.
+ */
+export function admitRequest(
+  _req: unknown,
+  _logger: unknown,
+): Promise<Error | null> {
+  return Promise.resolve(null);
+}
+
+/**
  * Keys inside an AI model's `configuration`, besides the built-in public ones,
  * that hold settings rather than secrets, so reads return them as stored.
  */
 export const EXTRA_AI_PUBLIC_CONFIG_KEYS: readonly string[] = [];
+
+/**
+ * Schema branches of the edition's own migration locations (`EXTRA_MIGRATION_LOCATIONS` in backend/python/app/edition.py)
+ * that this process reads under `DOC_STORE=postgres`, with the epoch its code needs: it waits for them at start-up as it
+ * waits for the shipped branches (`schemaRequirements`, libs/repositories/doc-store.ts).
+ */
+export const EDITION_SCHEMA_REQUIREMENTS: Readonly<
+  Record<string, { requires: number; code: number }>
+> = {};
 
 /**
  * Collections this edition stores besides this build's, for a move of the document store to PostgreSQL
@@ -54,7 +92,8 @@ export const EXTRA_AI_PUBLIC_CONFIG_KEYS: readonly string[] = [];
  * `carriers` map what would otherwise stay held: each is a docstore-migrate `Carrier` (scripts/docstore-migrate/carry/types.ts)
  * that copies, follows, verifies, rolls back and resets its collections and fields, so a held collection or field it carries
  * (this build's or the edition's) is no longer held. Typed `unknown` so this file stays import-free; the migrator checks each
- * one's shape, and what it may carry, when it loads.
+ * one's shape, and what it may carry, when it loads. `replaced` names collections this build maps whose documents the edition stores in
+ * another shape: the generic copy leaves them alone, and they are held until one of the edition's carriers carries them.
  */
 export interface EditionDocstoreCoverage {
   held: ReadonlyArray<{
@@ -73,6 +112,9 @@ export interface EditionDocstoreCoverage {
     reason: string;
   }>;
   carriers: readonly unknown[];
+  replaced: ReadonlyArray<{ collection: string; reason: string }>;
+  /** Tables of the document-store schemas only this edition creates that hold no collection's data (none to move), with why. */
+  unmappedTables: Readonly<Record<string, string>>;
 }
 
 export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
@@ -80,6 +122,8 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
   ignored: [],
   heldFields: [],
   carriers: [],
+  replaced: [],
+  unmappedTables: {},
 };
 
 /**
@@ -90,4 +134,19 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
  */
 export function checkStartup(): void {
   return;
+}
+
+/**
+ * How the key-value store turns a string value into the string it keeps, and back, given the value's key
+ * (`KeyValueStoreService`): `encode` on every write of a string, `decode` on every read and watch of one; any other value is
+ * kept and compared as given. `decode(encode(v))` must be `v`, and one stored string must always decode to the same string
+ * (a compare-and-set compares decoded strings). OSS: none, every value is kept as given.
+ */
+export interface KvValueCodec {
+  encode(key: string, value: string): string;
+  decode(key: string, stored: string): string;
+}
+
+export function kvValueCodec(): KvValueCodec | null {
+  return null;
 }

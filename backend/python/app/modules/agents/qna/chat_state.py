@@ -91,6 +91,11 @@ class ChatState(TypedDict):
     # Who owns the artifacts this run makes. The caller, when a service-account
     # agent (running as user_id, its creator) is chatted with by a signed-in user.
     artifact_owner_user_id: str
+    # Whose grants knowledge reads (search, record reads, browsing) are checked under: a service-account agent's
+    # bound account, else its creator; otherwise user_id. Read it with ``knowledge_user_id_of``.
+    knowledge_user_id: str
+    # The agent record says it is a service-account agent: its actions use the agent's own connections.
+    service_agent: bool
     user_email: str
     send_user_info: bool
     conversation_id: str | None
@@ -249,6 +254,11 @@ class ChatState(TypedDict):
     is_assistant_chat: bool
     chat_streaming: bool
     tool_approval: dict[str, Any] | None
+    # A turn a schedule fired (`app.schedules.firing.scheduled_turn`): its asks wait for the person (ADR-SCH-02 D4).
+    schedule_firing: dict[str, Any] | None
+    # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
+    # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
+    node_authorization: str | None
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -643,6 +653,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "org_id": user_info.get("orgId", ""),
         "user_id": user_info.get("userId", ""),
         "artifact_owner_user_id": chat_query.get("artifact_owner_user_id") or user_info.get("userId", ""),
+        "knowledge_user_id": chat_query.get("knowledgeUserId") or user_info.get("userId", ""),
+        "service_agent": bool(chat_query.get("service_agent")),
         "user_email": user_info.get("userEmail", ""),
         "send_user_info": user_info.get("sendUserInfo", True),
         "conversation_id": chat_query.get("conversationId"),
@@ -792,4 +804,6 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_assistant_chat": bool(chat_query.get("isAssistantChat", False)),
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
+        "schedule_firing": chat_query.get("scheduleFiring"),
+        "node_authorization": chat_query.get("nodeAuthorization"),
     }

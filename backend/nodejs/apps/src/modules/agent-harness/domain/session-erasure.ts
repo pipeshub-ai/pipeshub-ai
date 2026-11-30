@@ -339,7 +339,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     store: 'agentSchedules',
     kind: 'mongo',
     coverage: {
-      kept: "a user's schedules are principal data (PRINCIPAL_DATA_STORES): deleted with the user or the org (CLEANUP-G2), disabled with their template dropped when their agent is deleted (AGENT_DATA_STORES); no session data",
+      kept: "a user's schedules are principal data (PRINCIPAL_DATA_STORES): deleted with the user or the org (CLEANUP-G2), disabled with their template dropped when their agent is deleted (AGENT_DATA_STORES); a deleted chat-made schedule's tombstone (ids and its origin only) goes with the user or the org; no session data",
     },
   },
   {
@@ -429,6 +429,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
+  {
+    store: 'agentMemoryTombstones',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
   { store: 'liveBus', kind: 'redis', coverage: { step: 'live_bus' } },
   // The worker's per-run spend (Python `RedisSpendCounter`, `harness:spend:`).
   {

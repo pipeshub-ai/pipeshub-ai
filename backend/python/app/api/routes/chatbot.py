@@ -44,6 +44,10 @@ from app.api.middlewares.auth import (
     require_scopes,
     require_service_token,
 )
+from app.api.middlewares.identified_caller import (
+    require_identified_caller,
+    require_live_person,
+)
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -81,6 +85,7 @@ from app.modules.transformers.transformer import (
     IMAGE_DESCRIPTION_BUDGET_S,
     TransformContext,
 )
+from app.schedules.firing import scheduled_turn
 from app.services.artifact_registry.access import is_direct_share, reader_edge
 from app.services.artifact_registry.copies import (
     COPY_LIMIT,
@@ -146,7 +151,7 @@ from app.utils.llm import (
     build_chat_model,
 )
 from app.utils.streaming import create_sse_event
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -186,7 +191,7 @@ class ChatQuery(BaseModel):
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
     mode: str | None = "json"  # "json" for full metadata, "simple" for answer only
-    timezone: str | None = None  # IANA timezone id from the client (e.g., "America/New_York")
+    timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
     # Author-set instructions from the Project this conversation is linked
@@ -2118,6 +2123,8 @@ async def _stream_chat_via_agent_loop(
         "runId": query_info.runId,
         "is_service_account": bool(user.get("isServiceAccount")),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
+        "scheduleFiring": scheduled_turn(request.headers),
+        "nodeAuthorization": request.headers.get("authorization"),
     }
     user_info = {
         "userId": user_id,
@@ -2173,6 +2180,7 @@ async def resolved_turn_or_401(
 async def _parse_chat_query(
     request: Request,
     cancellation_registry: RunCancellationRegistry,
+    graph_provider: IGraphDBProvider,
     *,
     streaming: bool,
 ) -> tuple["ChatQuery", ResolvedTurn | None]:
@@ -2190,6 +2198,8 @@ async def _parse_chat_query(
         raise HTTPException(status_code=409, detail=f"runId '{query_info.runId}' is already active")
 
     _chat_user = getattr(request.state, "user", {}) or {}
+    # The auth layer may still accept a session for a short while after the account is switched off.
+    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId")))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
     record_event("chat_session_started", {
@@ -2204,7 +2214,10 @@ async def _parse_chat_query(
     return query_info, resolved
 
 
-@router.post("/chat", dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT))])
+@router.post(
+    "/chat",
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(require_identified_caller)],
+)
 @inject
 async def askAI(
     request: Request,
@@ -2219,7 +2232,7 @@ async def askAI(
     Called by Node's `POST /api/v1/conversations/create` and
     `POST /api/v1/conversations/:id/messages`.
     """
-    query_info, resolved = await _parse_chat_query(request, cancellation_registry, streaming=False)
+    query_info, resolved = await _parse_chat_query(request, cancellation_registry, graph_provider, streaming=False)
     await assert_identity_allowed(
         _chat_principal(request),
         Workload.CHAT,
@@ -2239,7 +2252,10 @@ async def askAI(
     return outcome.to_response()
 
 
-@router.post("/chat/stream", dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT))])
+@router.post(
+    "/chat/stream",
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT)), Depends(require_identified_caller)],
+)
 @inject
 async def askAIStream(
     request: Request,
@@ -2254,7 +2270,7 @@ async def askAIStream(
     agent loop (`app.agents.chat_modes.run_chat_stream`) — see that package
     for the mode → tool/prefetch behavior.
     """
-    query_info, resolved = await _parse_chat_query(request, cancellation_registry, streaming=True)
+    query_info, resolved = await _parse_chat_query(request, cancellation_registry, graph_provider, streaming=True)
     await assert_identity_allowed(
         _chat_principal(request),
         Workload.CHAT,
