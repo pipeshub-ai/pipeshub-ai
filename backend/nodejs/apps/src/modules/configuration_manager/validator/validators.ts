@@ -10,6 +10,8 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { canSearch } from '../types/web-search.types';
+import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
+import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -136,13 +138,27 @@ export const storageValidationSchema = z.object({
 });
 
 export const smtpConfigSchema = z.object({
-  body: z.object({
-    host: z.string().min(1, { message: 'SMTP host is required' }),
-    port: z.number().min(1, { message: 'SMTP port is required' }),
-    username: z.string().optional(),
-    password: z.string().optional(),
-    fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
-  }),
+  body: z
+    .object({
+      host: z.string().trim().min(1, { message: 'SMTP host is required' }),
+      port: z.number().min(1, { message: 'SMTP port is required' }),
+      username: z.string().optional(),
+      password: z.string().optional(),
+      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+    })
+    .transform((body, ctx) => {
+      // The settings form sends the placeholder back for an unchanged host;
+      // the handler restores the stored one.
+      if (body.host === CONFIG_SECRET_PLACEHOLDER) {
+        return body;
+      }
+      const result = normalizeSmtpHost(body.host, body.port);
+      if ('error' in result) {
+        ctx.addIssue({ code: 'custom', path: ['host'], message: result.error });
+        return z.NEVER;
+      }
+      return { ...body, host: result.host };
+    }),
 });
 
 export const smtpEnabledSchema = z.object({

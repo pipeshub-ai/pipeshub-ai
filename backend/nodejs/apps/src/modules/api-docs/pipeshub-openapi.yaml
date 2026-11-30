@@ -22206,7 +22206,13 @@ components:
           type: string
           minLength: 1
           pattern: '\S'
-          description: SMTP server hostname or IP address
+          description: |
+            SMTP server hostname or IP address. On a write, surrounding spaces, a URL scheme
+            (`http://`, `https://`, `smtp://`, `smtps://`, `submission://`), a path, query or
+            fragment, and a `:port` equal to `port` are removed, and the hostname is lowercased;
+            the cleaned value is what is stored. A value that is still not a hostname or IP
+            address, that contains a username, or whose `:port` differs from `port` is
+            refused with `400` on `body.host`.
           example: smtp.gmail.com
         port:
           type: number

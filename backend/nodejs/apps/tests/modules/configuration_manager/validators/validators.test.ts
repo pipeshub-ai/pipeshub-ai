@@ -1,6 +1,7 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
 import {
   baseStorageSchema,
   s3ConfigSchema,
@@ -169,6 +170,59 @@ describe('CM Validators', () => {
         body: { port: 587, fromEmail: 'x@y.com' },
       })
       expect(result.success).to.be.false
+    })
+
+    it('saves a host typed as a URL as its hostname', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: ' https://Smtp.Gmail.com/ ', port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body).to.deep.equal({
+        host: 'smtp.gmail.com', port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p',
+      })
+    })
+
+    it('drops a port in the host that matches the port field', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'smtps://smtp.gmail.com:465', port: 465, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body.host).to.equal('smtp.gmail.com')
+    })
+
+    it('refuses a port in the host that differs from the port field, on the host field', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'smtp.gmail.com:465', port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      const issue = result.error!.issues[0]!
+      expect(issue.path).to.deep.equal(['body', 'host'])
+      expect(issue.message).to.include('port 465').and.include('587')
+    })
+
+    it('refuses a host that is not a hostname or IP address', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'http://smtp gmail.com/', port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      expect(result.error!.issues[0]!.path).to.deep.equal(['body', 'host'])
+      expect(result.error!.issues[0]!.message).to.include('hostname or IP address')
+    })
+
+    it('passes the masked placeholder for an unchanged host through for the handler to restore', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: CONFIG_SECRET_PLACEHOLDER, port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body.host).to.equal(CONFIG_SECRET_PLACEHOLDER)
+    })
+
+    it('reports only the field type errors when a field is the wrong type', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'https://smtp.gmail.com:25/', port: '587', fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      expect(result.error!.issues.map((i) => i.path.join('.'))).to.deep.equal(['body.port'])
     })
   })
 
