@@ -21,7 +21,11 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorPoint,
 )
-from tests.support.embedding_config import config_service
+from tests.support.embedding_config import (
+    config_service,
+    embedding_config,
+    switch_embedding_model,
+)
 from tests.support.entity_vector_db import (
     FakeEmbeddingModel,
     FakeEntityVectorDB,
@@ -240,3 +244,29 @@ async def test_a_store_that_never_drops_leaves_the_space_alone() -> None:
     store = EntityVectorStore(logger=logging.getLogger("org-space-test"), config_service=config_service(), vector_db_service=db)
     await store.recreate_stale_collection(ORG_A)
     assert len(db.entity_points) == 4
+
+
+async def test_a_process_on_a_stale_cached_model_never_drops_entity_points_of_the_newer_one() -> None:
+    """Another process saved a newer model and its entity points already re-pinned the space; this process missed the change
+    notification and still holds the old model in its cache. It must not read those fresh points as stale and drop them."""
+    db = _PinnedSpaceDB("openai:old:6", 6)
+    store = EntityVectorStore(
+        logger=logging.getLogger("org-space-test"), config_service=config_service(embedding_config("openai", "old")),
+        vector_db_service=db, recreate_on_dimension_mismatch=True,
+    )
+    with embedding_models({"old": FakeEmbeddingModel(1.0, 4)}):
+        assert await store.embedding_fingerprint(recreate=True) == "openai:old:4"      # this process: the old model, cached
+    await switch_embedding_model(store.config_service, embedding_config("openai", "newer"), notify=False)
+    db.points.clear()
+    db.space = ("openai:newer:6", 6)
+    for i in range(2):
+        db.points[f"new{i}"] = VectorPoint(id=f"new{i}", dense_vector=[1.0] * 6, payload={"metadata": {
+            "orgId": ORG_A, "entityId": f"new{i}", "entityType": "topic", "embeddingModel": "openai:newer:6"}})
+
+    await store.recreate_stale_collection(ORG_A)
+
+    assert set(db.entity_points) == {"new0", "new1"} and db.space == ("openai:newer:6", 6)
+    with embedding_models({"newer": FakeEmbeddingModel(1.0, 6)}):
+        await store.recreate_stale_collection(ORG_A)                    # the next call reads the newer model: the space takes it
+        assert await store.embedding_fingerprint() == "openai:newer:6"
+    assert set(db.entity_points) == {"new0", "new1"}

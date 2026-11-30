@@ -715,6 +715,12 @@ class EntityVectorStore:
                 return
             if await vdb.org_holds_points(except_collection=name):
                 return
+            # The model is judged from this process's config cache: after a missed change notification, the points of
+            # the model saved since would look stale. Read the stored config, as ``_drop_and_create_under_lock`` does.
+            if await self._stored_config_hash() != self._config_hash:
+                self._config_read_at = None
+                self.logger.info("Entity points of org %s kept: the embedding model config changed; it is re-read on the next call", org_id)
+                return
             self.logger.warning(
                 "Dropping the entity points of org %s: they tie its embedding space to another model than %s; "
                 "the rebuild embeds them again", org_id, fingerprint,
