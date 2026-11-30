@@ -166,6 +166,7 @@ from app.services.graph_db.common.full_sync_unlink import (
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
+    cypher_app_org,
     cypher_group_or_role_of_org,
     cypher_principal_of_org,
     request_org,
@@ -19701,7 +19702,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             }}
             OR EXISTS {{
                 MATCH ({principal_var})-[:PERMISSION {{type: 'USER'}}]->(via)-[:PERMISSION]->(granted)
-                WHERE {cypher_principal_of_org('via', app_var + '.orgId')}
+                WHERE {cypher_principal_of_org('via', cypher_app_org(app_var))}
                   AND (granted:Record OR granted:RecordGroup)
                   AND granted.connectorId = {app_var}.id
                   AND coalesce(granted.isDeleted, false) = false
@@ -19849,7 +19850,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             query = f"""
             MATCH (app:{app_label} {{id: $connector_id}})
-            WHERE app.orgId IS NOT NULL      // without an org it cannot take the org's lock a writer of a team's membership holds: nothing is removed
+            WHERE coalesce(app.orgId, '') <> ''      // without an org it cannot take the org's lock a writer of a team's membership holds: nothing is removed
             MATCH (principal)-[uar:{app_rel}]->(app)
             WHERE uar.isExternalUser = true
             // The edges' write lock first (a property set and removed: nothing kept): a writer of a membership writes its flag, so it has committed

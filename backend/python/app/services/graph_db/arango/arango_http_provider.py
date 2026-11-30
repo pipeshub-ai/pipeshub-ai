@@ -209,7 +209,12 @@ from app.services.graph_db.common.full_sync_unlink import (
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
-from app.services.graph_db.common.org_scope import request_org
+from app.services.graph_db.common.org_scope import (
+    aql_app_org,
+    aql_group_or_role_of_org,
+    aql_principal_of_org,
+    request_org,
+)
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -10010,8 +10015,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         OR STARTS_WITH(perm._to, "{team}/")
                     FILTER DOCUMENT(perm._to) != null
                     LET kh_pdoc = DOCUMENT(perm._to)
-                    LET kh_app_org = FIRST(FOR kh_ao IN apps FILTER kh_ao._key == {app_key_expr} RETURN kh_ao.orgId)
-                    FILTER ((IS_SAME_COLLECTION("teams", kh_pdoc) AND (kh_app_org != null AND kh_pdoc.orgId == kh_app_org)) OR ((IS_SAME_COLLECTION("groups", kh_pdoc) OR IS_SAME_COLLECTION("roles", kh_pdoc)) AND (kh_app_org != null AND (kh_pdoc.orgId == kh_app_org OR (NOT_NULL(kh_pdoc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_pdoc.connectorId RETURN kh_pa.orgId) == kh_app_org)))))
+                    LET kh_app = FIRST(FOR kh_ao IN apps FILTER kh_ao._key == {app_key_expr} RETURN kh_ao)
+                    LET kh_app_org = kh_app == null ? null : {aql_app_org("kh_app")}
+                    FILTER {aql_principal_of_org("kh_pdoc", "kh_app_org")}
                     FOR perm2 IN {perm}
                         FILTER perm2._from == perm._to
                         FILTER STARTS_WITH(perm2._to, "{rec}/") OR STARTS_WITH(perm2._to, "{rg}/")
@@ -10227,10 +10233,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f"""
                 // an app with no org (one a backfill left unset) cannot take the org's lock a writer of a team's membership holds: nothing is
                 // removed for it until its org is known
-                LET app_org = DOCUMENT(@app_id).orgId
+                LET app_org = NOT_NULL(DOCUMENT(@app_id).orgId, "")
                 LET removed = (
                     FOR uar IN {CollectionNames.USER_APP_RELATION.value}
-                        FILTER app_org != null
+                        FILTER app_org != ""
                         FILTER uar._to == @app_id AND uar.isExternalUser == true
                         // the second pass (common.grant_locks): marked by an earlier one at least a horizon ago, still marked, still kept by nothing
                         FILTER uar.reapMarkedAt != null AND uar.reapMarkedAt <= @cutoff
@@ -20931,7 +20937,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
                 LET kh_principal = DOCUMENT(p._to)
                 FILTER kh_principal != null
-                FILTER ((IS_SAME_COLLECTION("teams", kh_principal) AND ({org} != null AND kh_principal.orgId == {org})) OR ((IS_SAME_COLLECTION("groups", kh_principal) OR IS_SAME_COLLECTION("roles", kh_principal)) AND ({org} != null AND (kh_principal.orgId == {org} OR (NOT_NULL(kh_principal.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_principal.connectorId RETURN kh_pa.orgId) == {org})))))
+                FILTER {aql_principal_of_org("kh_principal", org)}
                 RETURN DISTINCT p._to
         )
         LET kh_via_org = (
@@ -21051,7 +21057,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         // A group, role or team counts only while it exists, as the user's own do (_kh_gate_aql).
                         FILTER DOCUMENT(p._to) != null
                         LET kh_bdoc = DOCUMENT(p._to)
-                        FILTER ((IS_SAME_COLLECTION("teams", kh_bdoc) AND (u.orgId != null AND kh_bdoc.orgId == u.orgId)) OR ((IS_SAME_COLLECTION("groups", kh_bdoc) OR IS_SAME_COLLECTION("roles", kh_bdoc)) AND (u.orgId != null AND (kh_bdoc.orgId == u.orgId OR (NOT_NULL(kh_bdoc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_bdoc.connectorId RETURN kh_pa.orgId) == u.orgId)))))
+                        FILTER {aql_principal_of_org("kh_bdoc", "u.orgId")}
                         RETURN p._to
                 ))
                 FOR g IN src_grantees
@@ -25221,7 +25227,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET groupAccessPermissionEdge = (
                 FOR group, belongsEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                 FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
-                FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
+                FILTER {aql_group_or_role_of_org("group", "@orgId")}
                 FOR record, permEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                 FILTER record._key == @recordId
                 {app_record_filter}
@@ -25235,7 +25241,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // Hop 1: User -> Group
                 FOR group, userToGroupEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                 FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
-                FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
+                FILTER {aql_group_or_role_of_org("group", "@orgId")}
 
                 // Hop 2: Group -> RecordGroup
                 FOR recordGroup, groupToRecordGroupEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
@@ -25256,7 +25262,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // Hop 1: User -> Group (permission)
                 FOR group, userToGroupEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
-                    FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
+                    FILTER {aql_group_or_role_of_org("group", "@orgId")}
 
                 // Hop 2: Group -> Parent RecordGroup (permission)
                 FOR parentRecordGroup, groupToRgEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
@@ -27144,7 +27150,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FOR group IN 1..1 ANY principal_id {CollectionNames.BELONGS_TO.value}
                     // The user's organization is reached here too; orgGrants handles it, with the type check.
                     FILTER !IS_SAME_COLLECTION("{CollectionNames.ORGS.value}", group)
-                    FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
+                    FILTER {aql_group_or_role_of_org("group", "@orgId")}
                     FOR granted IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                         {granted_here}
                         RETURN granted._id
@@ -27156,7 +27162,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER IS_SAME_COLLECTION("{CollectionNames.GROUPS.value}", group)
                         OR IS_SAME_COLLECTION("{CollectionNames.ROLES.value}", group)
                         OR IS_SAME_COLLECTION("{CollectionNames.TEAMS.value}", group)
-                    FILTER ((IS_SAME_COLLECTION("teams", group) AND (@orgId != null AND group.orgId == @orgId)) OR ((IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)) AND (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))))
+                    FILTER {aql_principal_of_org("group", "@orgId")}
                     FOR granted IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                         {granted_here}
                         RETURN granted._id

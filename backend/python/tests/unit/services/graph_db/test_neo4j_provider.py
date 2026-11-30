@@ -3410,7 +3410,8 @@ class TestVirtualAccessAndRecordLookup:
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
         # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
-        assert "(g:Teams AND g.orgId = $orgId)" in query
+        from app.services.graph_db.common.org_scope import cypher_team_of_org
+        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
