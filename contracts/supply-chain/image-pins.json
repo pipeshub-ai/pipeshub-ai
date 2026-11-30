@@ -164,7 +164,7 @@
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
     },
     {
-      "ref": "qdrant/qdrant:v1.15.5",
+      "ref": "qdrant/qdrant:v1.20.2",
       "category": "user-run-service",
       "files": [
         "deployment/docker-compose/docker-compose.prod-legacy.yml",

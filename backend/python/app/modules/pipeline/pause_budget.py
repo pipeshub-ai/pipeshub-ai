@@ -77,7 +77,7 @@ def _positive_int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class PauseState:
-    """The persisted counters of one job's pauses (``messaging:pause:{vrid:rev:stage}``)."""
+    """The persisted state of one job's pauses (``messaging:pause:{vrid:rev:stage}``): its counters and its last note."""
 
     since_ms: int
     charged: int = 0
@@ -87,6 +87,30 @@ class PauseState:
     ledger_at_since: int = 0
     # The key whose hold ledger this wall excludes (``<pk>:<cls>``), learned from the first pause that names one.
     scope: str = ""
+    # What the last pause waited for when it was not the model provider (``PauseNote``); empty means the model, which is
+    # also what a budget written before this field existed reads as.
+    waited_for: str = ""
+    # The output the last pause already had, and the fingerprint it is valid for (``PauseNote``).
+    kept_fingerprint: str = ""
+    kept_output: str = ""
+
+    def kept_for(self, fingerprint: str) -> str | None:
+        """The output the last pause kept, when it is still valid for a run with ``fingerprint``."""
+        return self.kept_output if self.kept_output and self.kept_fingerprint == fingerprint else None
+
+
+@dataclass(frozen=True)
+class PauseNote:
+    """What one PAUSED outcome knew beyond its counts, kept with the budget so the next wake still knows it.
+
+    A job refused at the wall is refused before it runs, so the reason it fails with can only name the dependency
+    if the pause before it stored that. And a stage whose expensive step already succeeded (a model call) before a
+    later one paused (a store lookup) keeps that step's output, so the next wake resumes from it instead of paying
+    for it again."""
+
+    waited_for: str = ""
+    kept_fingerprint: str = ""
+    kept_output: str = ""
 
 
 class Verdict(str, Enum):
@@ -147,12 +171,15 @@ def decide(
     limits: PauseLimits = PauseLimits(),
     capped_distinct: int | None = None,
     provider: str | None = None,
+    waited_for: str | None = None,
 ) -> PauseDecision:
     """What to do about a job whose budget, after its latest outcome, is ``state``. ``capped_distinct`` is the number of
     distinct jobs capped on the key within the hold window (this job included) once the caller has registered this one;
     while it is None a job at the charged cap gets ``CAPPED`` so the caller can ask."""
     if wall_seconds_used(state, now_ms, ledger_now) >= limits.wall_seconds:
-        return PauseDecision(Verdict.FAIL_WALL, state, fail_reason(Verdict.FAIL_WALL, state, limits, provider))
+        return PauseDecision(
+            Verdict.FAIL_WALL, state, fail_reason(Verdict.FAIL_WALL, state, limits, provider, waited_for=waited_for)
+        )
     if state.sends >= limits.absolute_sends:
         return PauseDecision(Verdict.FAIL_ABSOLUTE, state, fail_reason(Verdict.FAIL_ABSOLUTE, state, limits, provider))
     if state.charged >= limits.charged_sends:
@@ -179,6 +206,7 @@ def pause_verdict(
     scope_ledger_now: int = 0,
     requests: int | None = None,
     charged: int | None = None,
+    waited_for: str | None = None,
 ) -> PauseDecision:
     """The state after one PAUSED outcome, and what to do about it: ``outcome_counts`` added to ``prior`` (the rule the
     pause store applies atomically), then ``decide``."""
@@ -190,12 +218,20 @@ def pause_verdict(
     state = replace(
         state, sends=state.sends + counts.sends, trials=state.trials + counts.trials, charged=state.charged + counts.charged
     )
-    return decide(state, now_ms=now_ms, ledger_now=ledger_now, limits=limits, capped_distinct=capped_distinct, provider=provider)
+    return decide(
+        state, now_ms=now_ms, ledger_now=ledger_now, limits=limits, capped_distinct=capped_distinct, provider=provider,
+        waited_for=waited_for,
+    )
 
 
-def fail_reason(verdict: Verdict, state: PauseState, limits: PauseLimits, provider: str | None = None) -> str:
-    """The reason a revision ends FAILED by budget, as the record shows it."""
+def fail_reason(
+    verdict: Verdict, state: PauseState, limits: PauseLimits, provider: str | None = None, *, waited_for: str | None = None
+) -> str:
+    """The reason a revision ends FAILED by budget, as the record shows it. ``waited_for`` names a dependency other
+    than the model (only the wall limit applies to one: its pauses send nothing)."""
     what = f" ({provider})" if provider else ""
+    if verdict is Verdict.FAIL_WALL and waited_for:
+        return f"The {waited_for} was unavailable for {limits.wall_seconds / 3600:g} h. Use Reindex failed to try again."
     if verdict is Verdict.FAIL_WALL:
         return f"The model provider{what} was unavailable for {limits.wall_seconds / 3600:g} h. Use Reindex failed to try again."
     if verdict is Verdict.FAIL_ABSOLUTE:
