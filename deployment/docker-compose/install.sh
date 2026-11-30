@@ -4041,6 +4041,8 @@ qdrant_url_segment() { # args: JSON-escaped name
           (( lo >= 0xDC00 && lo <= 0xDFFF )) || return 1
           cp=$(( 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00) ))
           (( i += 6 ))
+        elif (( cp >= 0xDC00 && cp <= 0xDFFF )); then
+          return 1  # a low surrogate with no high one before it: not a character, and UTF-8 cannot encode it
         fi
         out+="$(qdrant_utf8_percent "$cp")"
         ;;
