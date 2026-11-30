@@ -2,10 +2,12 @@
 // that refuses `ACL SETUSER` from Node (R38IDENT-FU-12). Run it where the backend runs, with its environment:
 //   node dist/scripts/component-acl.js             one `ACL SETUSER` line per component, the password as its SHA-256
 //   node dist/scripts/component-acl.js --password  also each user's name and password, for a console that asks for them
+// While a key is rotated (its `_PREVIOUS` variable set), it also names the old key's user: the one to delete afterwards.
 // Node retries the publish every five minutes; once the users exist the components log in on their own.
 import { componentAclCommand } from '../modules/agent-harness/adapters/redis/redis-component-logins';
 import {
   componentKey,
+  componentPreviousKey,
   componentRedisLogin,
 } from '../modules/agent-harness/domain/component-keys';
 import {
@@ -27,6 +29,7 @@ export function componentAclLines(env: Env, withPassword: boolean): string[] {
     SANDBOX_PLANE_COMPONENTS,
   ) as SandboxPlaneComponent[]) {
     const key = componentKey(component, env);
+    const previous = componentPreviousKey(component, env);
     if (key === null) continue;
     const command = componentAclCommand(
       component,
@@ -38,6 +41,11 @@ export function componentAclLines(env: Env, withPassword: boolean): string[] {
     if (withPassword) {
       const { username, password } = componentRedisLogin(component, key);
       lines.push(`#   user ${username}`, `#   password ${password}`);
+    }
+    if (previous !== null) {
+      lines.push(
+        `#   previous user ${componentRedisLogin(component, previous).username}`,
+      );
     }
   }
   return lines;
