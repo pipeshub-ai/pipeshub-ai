@@ -1507,11 +1507,11 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
             {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
-            {{- if hasKey .Values.config "mcpAllowPrivateNetworkUrls" }}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
             - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
               value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
             {{- end }}
-            {{- if hasKey .Values.config "apiToolsetsAllowPrivateNetworkUrls" }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
             - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
               value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
             {{- end }}
