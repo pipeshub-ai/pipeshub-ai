@@ -479,6 +479,7 @@ class RecordsMixin(PgBase):
             raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
         if kind != "deferral" and not connector_id:
             raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        current_org_id()                    # no org is an error here, as in every read of this module
         n = max(1, int(limit))
         clock, after_id = after if after is not None else (0, "")
         rows: list[Any] = []
