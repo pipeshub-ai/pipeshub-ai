@@ -207,9 +207,8 @@ class _IndexEnsureRun:
     """One payload-index ensure in flight: the observation generation it started under, and the memory tier its
     remaining creates carry (a caller that joins may supply it)."""
 
-    def __init__(self, generation: int, memory: MemoryTier | None, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, generation: int, memory: MemoryTier | None) -> None:
         self.generation = generation
-        self.loop = loop
         self.memory = memory
         self.task: asyncio.Task[None]
 
@@ -578,13 +577,15 @@ class CollectionRegistry:
         key = (name, loop)
         run = self._index_ensures.get(key)
         if run is None or run.generation != generation:
-            run = _IndexEnsureRun(generation=generation, memory=memory, loop=loop)
+            run = _IndexEnsureRun(generation=generation, memory=memory)
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
             run.task = spawn_detached(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[key] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
         elif run.memory is None:
-            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it.
+            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it. An index
+            # the run already created keeps the store's default placement; it is not sent again, since re-sending an
+            # index with other params rebuilds it.
             run.memory = memory
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
