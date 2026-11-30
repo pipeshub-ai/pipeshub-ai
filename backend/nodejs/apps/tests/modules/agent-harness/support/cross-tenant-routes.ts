@@ -365,6 +365,13 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`POST ${INTERNAL}/runs/:runId/memories`]: attempt(fenced),
   // ADR-MEM-03 D3: `recall_memories`, the run-bound token's run only.
   [`GET ${INTERNAL}/runs/:runId/memories/search`]: { ...attempt(), query: 'q=qa26' },
+  // ADR-MEM-04: `forget_memory`'s check before its card, and the forget its person's approval makes.
+  [`GET ${INTERNAL}/runs/:runId/memories/:memoryId/forgettable`]: attempt(),
+  [`POST ${INTERNAL}/runs/:runId/memories/:memoryId/forget`]: attempt(() => ({
+    ...fenced(),
+    interactionId: 'qa26-interaction',
+    callArgsDigest: `sha256:${'a'.repeat(64)}`,
+  })),
   [`POST ${INTERNAL}/runs/:runId/schedules`]: attempt(() => ({
     ...fenced(),
     interactionId: 'ix.approve.kqa26',
@@ -464,6 +471,7 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   // MEMSW: the caller's own memory switch; the path names no one else's.
   [`GET ${MEMORIES_PREFIX}/preference`]: { guard: 'caller' },
   [`PUT ${MEMORIES_PREFIX}/preference`]: { guard: 'caller', body: () => ({ remember: false }) },
+  [`GET ${MEMORIES_PREFIX}/:memoryId`]: { guard: 'owner' },
   [`PATCH ${MEMORIES_PREFIX}/:memoryId`]: { guard: 'owner', body: () => ({ content: 'qa26 overwritten memory' }) },
   [`DELETE ${MEMORIES_PREFIX}/:memoryId`]: { guard: 'owner' },
   [`POST ${MEMORIES_PREFIX}/:memoryId/review`]: { guard: 'owner', body: () => ({ decision: 'accepted' }) },

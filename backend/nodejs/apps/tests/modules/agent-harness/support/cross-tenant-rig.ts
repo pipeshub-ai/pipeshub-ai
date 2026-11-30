@@ -567,7 +567,9 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     reviewedBy: null,
     reviewedAt: null,
   });
-  await memories.propose(memory(`mem-user-${tag}`, 'user', `Remembers ${t.privateText}`));
+  // Not a hex neighbour of the other tenant's id: the IDOR sweep guesses `…a` → `…b`, and the memory routes read the
+  // caller's own memories, so that guess would be B's own memory, rightly found.
+  await memories.propose(memory(`mem-user-${tag}-own`, 'user', `Remembers ${t.privateText}`));
   await memories.propose(memory(`mem-agent-${tag}`, 'agent', `Agent remembers ${t.privateText}`));
   // AUDITUI: a download on the org's chain, so the download-audit routes have the org's records to keep.
   await new ChainWorkspaceDownloadAudit(new MongoAuditChainStore(), inMongoTransaction).record({
@@ -599,7 +601,7 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     revision: '1',
     reservationKey: reservation.status === 200 ? `res-${tag}` : `res-${tag}-unreserved`,
     scheduleId: String(json(schedule).schedule.id),
-    memoryId: `mem-user-${tag}`,
+    memoryId: `mem-user-${tag}-own`,
     agentMemoryId: `mem-agent-${tag}`,
     publicationId: `pub-${tag}`,
     unknownRunId: agentRunId,
