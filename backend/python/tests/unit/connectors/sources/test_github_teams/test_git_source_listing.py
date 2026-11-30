@@ -374,13 +374,14 @@ def test_git_and_api_listings_agree_on_a_percent_name_so_alternating_modes_neith
     for mode in ("git", "api"):
         index = RepoIndex(tmp_path / f"{mode}.sqlite")
         if mode == "git":
-            list(index_listing(entries_for([path]), index, lambda p: True, ListingCounts()))
+            list(index_listing(iter([git_cli.TreeEntry(b"100644", b"blob", b"1" * 40, path)]), index, lambda p: True, ListingCounts()))
         else:
             index.add_kept(api_kept_entries([(path.decode(), "1" * 40, "100644")], lambda p: True))
         index.add_stored(stored)
         index.mark_complete()
         assert [r.path for r in index.prune_set()] == [], f"{mode}: the record was pruned"
-        assert Decision.PERSIST_NOW not in [d for d, _ in index.classify(lambda k, s: True)], f"{mode}: a duplicate was created"
+        decided = {e.path: d for d, e in index.classify(lambda k, s: s is None) if d is not Decision.PRUNE}
+        assert decided == {path: Decision.SKIP_UNCHANGED}, f"{mode}: the unchanged record was not skipped: {decided}"
         index.close()
     gone = RepoIndex(tmp_path / "gone.sqlite")
     gone.add_stored(stored)

@@ -367,3 +367,43 @@ def test_the_rss_model_is_fitted_and_never_prices_below_its_fallback_on_bad_data
     assert fit_rss_model(samples[:3], fallback) is fallback
     assert fit_rss_model([(1, 1, 5)] * 6, fallback).expected(1, 1) >= 0
     assert rss_anon_of(os.getpid()) > 0 and rss_anon_of(_dead_pid()) == 0
+
+
+def test_an_index_whose_removal_is_busy_keeps_its_owner_file_and_an_orphan_owner_file_is_swept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review thread: if unlinking the index returns EBUSY the owner file stays (it is the only record of who owned it, so the next
+    pass still judges it); an owner file whose index is gone is removed once old enough."""
+    import errno
+    import json
+    import os
+    from pathlib import Path
+
+    from app.connectors.core.base.content_cache import sweeper as module
+    from app.connectors.core.base.content_cache.owner import index_owner_file
+    from app.connectors.core.base.content_cache.sweeper import SweepReport
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    busy = scratch / "index.busy.sqlite"
+    busy.write_bytes(b"")
+    index_owner_file(busy).write_text(json.dumps({}))
+    sweeper = Sweeper(tmp_path / "cache", scratch=scratch)
+    report = SweepReport()
+    monkeypatch.setattr(module, "read_owner", lambda _p: None)  # no owner record: judged by age
+    old = 10**9
+    os.utime(busy, (old, old))
+    real_unlink = Path.unlink
+
+    def busy_unlink(self: Path, *a: object, **k: object) -> None:
+        if self == busy:
+            raise OSError(errno.EBUSY, "busy")
+        real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", busy_unlink)
+    sweeper._sweep_indexes(scratch, 10**10, report)
+    assert busy.exists() and index_owner_file(busy).exists(), "the owner file went while its index stayed"
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    orphan = scratch / "index.orphan.sqlite"
+    index_owner_file(orphan).write_text("{}")
+    os.utime(index_owner_file(orphan), (old, old))
+    sweeper._sweep_indexes(scratch, 10**10, SweepReport())
+    assert not index_owner_file(orphan).exists() and not busy.exists()

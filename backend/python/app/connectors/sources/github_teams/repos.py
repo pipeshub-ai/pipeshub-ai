@@ -57,6 +57,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
+from app.connectors.core.base.content_cache.types import storable_path
 from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     raise_for_stream_fetch,
@@ -109,6 +110,11 @@ from .timestamps import TimestampBackfill
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
     from app.sources.external.github.github_async import GhObject
+
+
+def _storable(path: str) -> bool:
+    """Whether a path the API gave has a stored form (``types.storable_path``): the one rule of git mode and the REST full walk."""
+    return storable_path(path.encode("utf-8", "surrogatepass")) is not None
 
 
 def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int | None]]:
@@ -302,15 +308,15 @@ class ReposSync:
         deletes.update({p: "" for p in modifies if is_sensitive_path(p)})
         kept_renames: list[tuple[str, str, str]] = []
         for old_path, new_path, sha in renames:
-            if not self._keeps_file(new_path):
-                deletes[old_path] = ""
+            if not _storable(new_path) or not self._keeps_file(new_path):
+                deletes[old_path] = ""  # a name with no stored form (the API degraded it) is never created, here as on a full walk
             elif not self._keeps_file(old_path):
                 deletes[old_path] = ""
                 adds = {**adds, new_path: sha}
             else:
                 kept_renames.append((old_path, new_path, sha))
-        adds = {p: sha for p, sha in adds.items() if self._keeps_file(p)}
-        modifies = {p: sha for p, sha in modifies.items() if self._keeps_file(p)}
+        adds = {p: sha for p, sha in adds.items() if _storable(p) and self._keeps_file(p)}
+        modifies = {p: sha for p, sha in modifies.items() if _storable(p) and self._keeps_file(p)}
         return deletes, adds, modifies, kept_renames
 
     def _checkpoint_key(self, repo_id: int) -> str:

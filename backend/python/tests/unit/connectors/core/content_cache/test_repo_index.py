@@ -41,7 +41,7 @@ def test_file_modes_and_journal(tmp_path: Path) -> None:
     ix = RepoIndex(tmp_path / "s" / "i.sqlite")
     assert stat.S_IMODE((tmp_path / "s").stat().st_mode) == 0o700
     assert stat.S_IMODE((tmp_path / "s" / "i.sqlite").stat().st_mode) == 0o600
-    assert ix.db.execute("PRAGMA journal_mode").fetchone()[0] == "off"
+    assert ix.db.execute("PRAGMA journal_mode").fetchone()[0] == "memory"
     assert ix.db.execute("PRAGMA synchronous").fetchone()[0] == 0
     ix.close()
 
@@ -118,7 +118,7 @@ def test_prune_set_pages_over_batch_boundary(index: RepoIndex) -> None:
     index.add_kept([KeptEntry(b"%06d" % i, A, 0o100644) for i in range(0, 12000, 2)])
     index.mark_complete()
     gone = [r.path for r in index.prune_set()]
-    assert len(gone) == 6000 and gone[0] == b"000001" and gone == sorted(gone)
+    assert gone == [b"%06d" % i for i in range(1, 12000, 2)], "an omitted path or a kept one returned as a prune candidate"
 
 
 def test_close_then_use_raises_and_remove_deletes(tmp_path: Path) -> None:

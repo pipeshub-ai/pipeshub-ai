@@ -168,7 +168,7 @@ class Sweeper:
         if any(self._in_use(d, report) for d in [repo, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
             return False
         self._rmtree(repo, report)
-        return True
+        return not repo.exists()  # busy (EBUSY): the rest of its cleanup still runs, the next sweep retries the removal
 
     def _sweep_staging(self, staging: Path, now: float, report: SweepReport) -> None:
         for entry in _children(staging):
@@ -198,6 +198,11 @@ class Sweeper:
 
     def _sweep_indexes(self, scratch: Path, now: float, report: SweepReport) -> None:
         for entry in _children(scratch):
+            if entry.name.startswith("index.") and entry.name.endswith(".sqlite.owner.json"):
+                # an owner file whose index is gone (its removal failed once, or construction died between the two): retried here
+                if not entry.with_name(entry.name.removesuffix(".owner.json")).exists() and _older(entry, now, UNOWNED_GRACE_S):
+                    self._unlink(entry, report, count=False)
+                continue
             if not (entry.name.startswith("index.") and entry.name.endswith(".sqlite")):
                 continue
             owner = read_owner(index_owner_file(entry))
@@ -211,7 +216,8 @@ class Sweeper:
                 dead = False  # scratch is local; a foreign owner's file here is not ours to judge
             if dead:
                 self._unlink(entry, report)
-                self._unlink(index_owner_file(entry), report, count=False)
+                if not entry.exists():  # the owner file is the only record of who owned it: kept until the index is gone
+                    self._unlink(index_owner_file(entry), report, count=False)
 
     async def _sweep_tombstones(
         self, now: float, live_app_status: Callable[[str, str], Awaitable[str | None]], report: SweepReport

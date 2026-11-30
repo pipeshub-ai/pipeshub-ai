@@ -53,15 +53,22 @@ class RepoIndex:
             raise PermissionError("index directory must not be readable by others")
         # O_EXCL: a name already there is never reused (a crashed run's index is an orphan, not input).
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        # Who owns this scratch file: the sweeper removes an index only when this owner is gone.
-        owner_mod.write_owner(owner_mod.index_owner_file(path), owner_mod.new_owner())
-        db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        db: sqlite3.Connection | None = None
         try:
-            db.execute("PRAGMA journal_mode=OFF")
+            # Who owns this scratch file: the sweeper removes an index only when this owner is gone.
+            owner_mod.write_owner(owner_mod.index_owner_file(path), owner_mod.new_owner())
+            db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+            db.execute("PRAGMA journal_mode=MEMORY")  # a rollback still works (OFF leaves it undefined); nothing is journalled to disk
             db.execute("PRAGMA synchronous=OFF")
             db.executescript(_SCHEMA)
         except BaseException:
-            db.close()
+            # a failed construction leaves nothing behind (a live owner would keep the sweeper from reclaiming it)
+            if db is not None:
+                db.close()
+            with contextlib.suppress(OSError):
+                path.unlink()
+            with contextlib.suppress(OSError):
+                owner_mod.index_owner_file(path).unlink()
             raise
         self._db = db
 

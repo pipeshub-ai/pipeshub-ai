@@ -798,3 +798,120 @@ async def test_the_cache_sweeps_on_an_incremental_sync_and_ages_out_a_repository
     os.utime(again, (long_ago, long_ago))
     await g.maybe_sweep()
     assert again.exists(), "a second sweep ran inside the throttle"
+
+
+# --- review threads (PR #6901) ------------------------------------------------------------------------------------------
+
+
+async def test_a_cache_cap_that_is_not_a_byte_count_closes_git_mode_instead_of_raising(rig: SyncRig) -> None:
+    """A value like ``²`` is ``isdigit()`` but not an int: it must route to the REST fallback, not raise at construction."""
+    from app.connectors.sources.github_teams.git_sync import MAX_BYTES_ENV, GitSync
+
+    repos, _ = rig.repos()
+    for raw, mode in (("²", "api"), ("10G", "api"), ("", None), ("1048576", None)):
+        sync = GitSync(repos, environ={MAX_BYTES_ENV: raw, "PIPESHUB_CONNECTOR_CACHE_DIR": str(rig.tmp / "c")}, scratch_root=rig.tmp / "s")
+        assert (sync.mode == "api") == (mode == "api") and (sync.cap_bytes == 1048576) == (raw == "1048576"), raw
+
+
+async def test_saved_measurements_are_marked_loaded_only_after_the_load_succeeds(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.github_teams import git_sync as module
+
+    repos, _ = rig.repos()
+    g = repos.git
+    g.c.config_service = object()
+
+    async def cancelled(*_a: object, **_k: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(module.learned, "load", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await g._ensure_learned()
+    assert g._learned_for is None, "a cancelled load was marked as done: the next sync would save bootstrap over the history"
+
+
+async def test_a_stop_raised_during_the_status_read_stops_the_gate(rig: SyncRig) -> None:
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(1)
+    run, watchdog = g._start(key)
+    try:
+        async def check() -> None:
+            g.registry.request_stop(key.org_id, key.connector_id)  # the stop lands while the status read is awaited
+
+        watchdog.check = check  # type: ignore[method-assign]
+        with pytest.raises(git_sync.FetchStopped):
+            await g._gate(run, watchdog)
+    finally:
+        g._finish(run)
+
+
+async def test_a_cancelled_stall_retry_spends_its_kill_rate(rig: SyncRig) -> None:
+    repos, _ = rig.repos()
+    g = repos.git
+    g._retry_bps["listing"] = 1234.0
+    outcomes: list[object] = [git_sync._Stalled()]
+
+    async def once(repo: object) -> object:
+        if outcomes:
+            return outcomes.pop(0)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await g._with_retries(once, rig.source.repo())
+    assert "listing" not in g._retry_bps, "a retry that was cancelled left its kill rate for the next repository"
+
+
+async def test_a_pricing_failure_in_delta_content_is_the_rest_fallback(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repos, _ = rig.repos()
+    g = repos.git
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("pricing")
+
+    monkeypatch.setattr(g, "_price", boom)
+    assert await g.delta_content(rig.source.repo(), {"a.py": "a" * 40}, rig.source.head()) is None
+
+
+def test_a_failed_index_construction_leaves_no_file_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    from app.connectors.core.base.content_cache import owner as owner_mod
+    from app.connectors.core.base.content_cache import repo_index as module
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(module.sqlite3, "connect", broken)
+    path = tmp_path / "scratch" / "index.x.sqlite"
+    with pytest.raises(sqlite3.OperationalError):
+        module.RepoIndex(path)
+    assert not path.exists() and not owner_mod.index_owner_file(path).exists()
+
+
+def test_the_default_scratch_directory_is_a_private_child_of_the_temp_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scratch directory that is the shared temp directory itself (mode 1777) is refused by the index: the default is private."""
+    import os
+    import tempfile
+
+    from app.connectors.core.base.content_cache.repo_index import RepoIndex
+    from app.connectors.sources.github_teams.git_sync import GitSync
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    tmp_path.chmod(0o1777)
+    sync = GitSync.__new__(GitSync)
+    sync.__init__(SimpleNamespace(c=SimpleNamespace()), environ={}, cache_root=tmp_path / "cache")  # type: ignore[misc]
+    assert sync.scratch != tmp_path and sync.scratch.parent == tmp_path
+    RepoIndex(sync.scratch / f"index.{os.getpid()}.sqlite").close()
+
+
+async def test_a_rest_incremental_delta_never_creates_a_name_with_no_stored_form(rig: SyncRig) -> None:
+    """The Trees fallback of an untrusted Compare can return a name the API degraded (U+FFFD): it is left out of the delta, as a
+    git listing and the REST full walk leave it out, so switching modes cannot create it and prune it later."""
+    repos, _ = rig.repos()
+    r = repos
+    deletes, adds, modifies, renames = r._drop_excluded_changes(
+        {}, {"ok.py": "a" * 40, "bad�.py": "b" * 40}, {"m�.py": "c" * 40, "m.py": "d" * 40},
+        [("old.py", "new�.py", "e" * 40), ("o2.py", "n2.py", "f" * 40)],
+    )
+    assert set(adds) == {"ok.py"} and set(modifies) == {"m.py"}
+    assert renames == [("o2.py", "n2.py", "f" * 40)] and "old.py" in deletes

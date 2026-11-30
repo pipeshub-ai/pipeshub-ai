@@ -233,12 +233,17 @@ class GitSync:
         if self.mode not in {"auto", "git", "api"}:
             self.mode = "auto"
         self.cache_root = cache_root or default_cache_root()
-        self.scratch = scratch_root or Path(env.get(SCRATCH_ENV) or tempfile.gettempdir())
+        # Without a configured scratch directory the indexes go in a private (0700) child of the temp directory: the temp directory
+        # itself is shared (mode 1777), and ``RepoIndex`` refuses a directory other users can reach.
+        self.scratch = scratch_root or Path(env.get(SCRATCH_ENV) or (Path(tempfile.gettempdir()) / f"pipeshub-git-scratch-{os.getuid()}"))
         self.git_bin = git_bin or "git"
         self.ca_file = ca_file
         self._remote_for = remote_for
         raw_cap = env.get(MAX_BYTES_ENV, "").strip()
-        self.cap_bytes = int(raw_cap) if raw_cap.isdigit() else None
+        try:
+            self.cap_bytes = int(raw_cap) if raw_cap.isascii() and raw_cap.isdigit() else None  # "²" is not a byte count
+        except ValueError:
+            self.cap_bytes = None
         if raw_cap and self.cap_bytes is None:
             # An operator's cap that cannot be read ("10G") is not silently dropped: git mode stays off until it is fixed.
             logger.error("github.git_mode.closed reason=bad_%s", MAX_BYTES_ENV.lower())
@@ -343,9 +348,9 @@ class GitSync:
         account = self._account_key()
         if self._learned_for == account:
             return
-        self._learned_for = account
         kv = getattr(self.c, "config_service", None)
         if kv is None:
+            self._learned_for = account
             return
         rates, rss = await learned.load(kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap)
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
@@ -353,6 +358,7 @@ class GitSync:
             for value in values:
                 rates.observe(kind, value)
         self.rates, self.rss = rates, rss
+        self._learned_for = account  # only after the load: a load that was cancelled leaves the next sync to do it
 
     async def _save_learned(self) -> None:
         kv = getattr(self.c, "config_service", None)
@@ -595,7 +601,7 @@ class GitSync:
 
     @staticmethod
     async def _gate(run: _Run, watchdog: lifecycle.Watchdog) -> None:
-        reason = run.reason() or await watchdog.check()
+        reason = run.reason() or await watchdog.check() or run.reason()  # a stop raised during the status read counts
         if reason is not None:
             raise FetchStopped(reason)
 
@@ -685,9 +691,11 @@ class GitSync:
         is run again under the name GitHub now gives the repository. Anything else ends it."""
         stalls = renames = 0
         while True:
-            outcome = await run(repo)
-            if stalls:
-                self._end_retry("listing")  # this was the stall retry: however it ended, its kill rate is spent
+            try:
+                outcome = await run(repo)
+            finally:
+                if stalls:
+                    self._end_retry("listing")  # this was the stall retry: however it ended (even cancelled), its kill rate is spent
             if isinstance(outcome, _Stalled) and stalls < 1:
                 stalls += 1
                 continue
@@ -915,6 +923,7 @@ class GitSync:
 
         started = time.monotonic()
         oversize_bytes = 0
+        call_blobs: set[str] = set()
         deferred_any = False
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
@@ -938,9 +947,10 @@ class GitSync:
                     index.set_sizes(step.sizes.items())
                 if step.kind is StepKind.OVERSIZE:
                     oversize_bytes += sum(step.sizes.values())
+                call_blobs.update(step.shas)
                 records = []
                 for held in index.held_paths(list(step.shas)):
-                    size = step.sizes.get(held.sha)
+                    size = step.sizes.get(held.sha, held.size_est)  # a REST fallback keeps the size the walk measured
                     records.append(
                         r._build_code_file_record(
                             repo, held.path.decode("utf-8"), held.sha, code_on, tests_on, size=size, commit_sha=head_sha
@@ -951,8 +961,8 @@ class GitSync:
                 self.stats.persisted += len(records)
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
-        if self.stats.persisted:
-            self.rates.observe("oversize_per_blob_bytes", oversize_bytes / self.stats.persisted)
+        if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
+            self.rates.observe("oversize_per_blob_bytes", oversize_bytes / len(call_blobs))
         if complete:
             self._deferrals.pop(key, None)
         elif deferred_any:
@@ -1185,7 +1195,11 @@ class GitSync:
         if not path_to_sha or not await self.enabled():
             return None
         key = self.key_of(repo.id)
-        decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same D2, from the same observations
+        try:
+            decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same D2, from the same observations
+        except Exception as exc:  # fail closed: REST reads the changed files at index time
+            logger.warning("github.git_sync.delta_price_failed error_class=%s", type(exc).__name__)
+            return None
         if decision.source.value == "api":
             return None
         run, watchdog = self._start(key)
