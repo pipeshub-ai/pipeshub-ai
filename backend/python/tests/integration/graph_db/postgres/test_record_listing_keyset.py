@@ -72,6 +72,19 @@ async def test_a_record_that_leaves_the_filter_during_the_walk_does_not_make_it_
     assert seen == queued
 
 
+async def test_a_type_edge_whose_target_is_gone_takes_no_slot_of_a_page(world) -> None:
+    """A record whose isOfType edge points at a node that no longer exists is not a typed record. It must not count toward the page's limit: a
+    page that comes back short makes the walkers that stop on a short page end early."""
+    p, mine = world
+    ghosts = [f"a{i:05d}" for i in range(5)]       # ids that sort before every record of the world
+    await p.batch_upsert_nodes([raw(p.org, k, connectorId="c1", indexingStatus="QUEUED") for k in ghosts], "records")
+    await p.batch_create_edges(
+        [{"from_id": k, "from_collection": "records", "to_id": f"gone-{k}", "to_collection": "files"} for k in ghosts], "isOfType")
+    first = await p.get_records_by_status(p.org, "c1", None, limit=PAGE)
+    assert len(first) == PAGE and not set(ghosts) & {r.id for r in first}
+    assert await _walk(p, None) == sorted(mine)
+
+
 async def test_an_offset_is_refused(world) -> None:
     p, _ = world
     with pytest.raises(ValueError, match="after_key"):

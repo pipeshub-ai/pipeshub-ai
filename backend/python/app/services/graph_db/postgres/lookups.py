@@ -298,7 +298,8 @@ class LookupsMixin(PgBase):
                     AND ($6::boolean IS NULL OR coalesce((n.doc->>'isPlaceholder')::boolean, false) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[]))
                     AND ($8::text IS NULL OR n.id > $8)
-                    AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = 'isOfType' AND e.from_id = n.id)
+                    AND EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
+                    WHERE e.org_id = n.org_id AND e.coll = 'isOfType' AND e.from_id = n.id)
                   ORDER BY n.id LIMIT $9::int) r
                 JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
                   WHERE e.org_id = r.org_id AND e.coll = 'isOfType' AND e.from_id = r.id LIMIT 1) ty ON true

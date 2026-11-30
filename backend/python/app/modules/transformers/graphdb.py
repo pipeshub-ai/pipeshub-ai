@@ -911,6 +911,12 @@ class GraphDBTransformer(Transformer):
             self.logger.debug(
                 "🎯 Upserting extraction status (COMPLETED) for document"
             )
+            # The block is all-or-nothing in a real transaction, and the status goes first so that the hub locks are held
+            # for the commit only. Where each statement commits on its own (``NEO4J_EXPLICIT_TRANSACTIONS`` false) the status
+            # must not commit before the edges it describes: a failed hub edge then leaves the record eligible for another run.
+            commits_alone = getattr(tx_store, "explicit", True) is False
+            if commits_alone:
+                await write_hub_edges()
             success = await tx_store.batch_update_nodes(
                 [status_doc], CollectionNames.RECORDS.value
             )
@@ -919,7 +925,8 @@ class GraphDBTransformer(Transformer):
                     "⚠️ Failed to update extraction status for record %s - record may not exist",
                     record_id,
                 )
-            await write_hub_edges()
+            if not commits_alone:
+                await write_hub_edges()
             return touched_entities
 
         except Exception as e:

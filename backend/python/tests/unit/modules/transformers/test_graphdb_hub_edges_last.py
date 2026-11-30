@@ -22,8 +22,9 @@ from .test_graphdb_entity_resolution import _metadata, _transformer, _tx_store
 HUBS = [C.BELONGS_TO_DEPARTMENT.value, C.BELONGS_TO_CATEGORY.value, C.BELONGS_TO_LANGUAGE.value, C.BELONGS_TO_TOPIC.value]
 
 
-async def _run(write_status: bool) -> list:
+async def _run(write_status: bool, *, explicit: bool = True) -> list:
     store = _tx_store()
+    store.explicit = explicit
     order: list[tuple[str, str]] = []
 
     def trace(name, arg_index=1) -> None:
@@ -62,3 +63,11 @@ async def test_the_status_write_comes_before_the_hub_edges() -> None:
     status = next(i for i, (name, _) in enumerate(order) if name == "batch_update_nodes")
     first_hub = next(i for i, (name, coll) in enumerate(order) if name == "batch_create_edges" and coll in HUBS)
     assert status < first_hub, order
+
+
+async def test_where_each_statement_commits_alone_the_status_is_written_after_the_edges_it_describes() -> None:
+    """NEO4J_EXPLICIT_TRANSACTIONS false: a failed hub edge after the status write would leave the record COMPLETED with partial edges."""
+    order = await _run(True, explicit=False)
+    status = next(i for i, (name, _) in enumerate(order) if name == "batch_update_nodes")
+    last_hub = max(i for i, (name, coll) in enumerate(order) if name == "batch_create_edges" and coll in HUBS)
+    assert last_hub < status, order
