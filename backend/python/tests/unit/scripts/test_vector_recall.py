@@ -129,7 +129,15 @@ def test_a_run_with_no_comparison_fails_but_still_reports(monkeypatch, capsys) -
     assert '"collection": "c"' in out.out and "no exact/approximate comparison succeeded" in out.err
 
 
-async def test_every_request_body_is_held_to_the_limit() -> None:
+_BIG_FILTER = {"must": [{"key": "k", "match": {"value": "x" * 200}}]}
+
+
+@pytest.mark.parametrize("call", [
+    lambda reader: reader.count(_BIG_FILTER),
+    lambda reader: reader.sample(3, None, _BIG_FILTER),
+    lambda reader: reader.search(b"{" + b" " * 200 + b"}"),
+], ids=["count", "sample", "search"])
+async def test_every_request_body_is_held_to_the_limit(call) -> None:
     """count() and sample() too: a large --filter would otherwise be sent before any query is checked."""
     sent: list[bytes] = []
 
@@ -139,7 +147,6 @@ async def test_every_request_body_is_held_to_the_limit() -> None:
             raise AssertionError("an over-limit body was sent")
 
     reader = vr.QdrantReader(Client(), "c", concurrency=1, sleep_s=0, max_body_bytes=64)
-    big = {"must": [{"key": "k", "match": {"value": "x" * 200}}]}
     with pytest.raises(ValueError, match="over the 64-byte limit"):
-        await reader.count(big)
+        await call(reader)
     assert sent == []

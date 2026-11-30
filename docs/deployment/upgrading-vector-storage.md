@@ -13,8 +13,10 @@ opt out. The design and measurements are in [vector-storage-autotune.md](./vecto
 - **Existing collections are not rebuilt by the upgrade.** They keep their layout. The layout autotuner changes them
   only if the memory report says Qdrant is short of memory, one step at a time:
   1. write-path payload indexes to cold (in place, seconds);
-  2. if still short, after at least 6 h: TurboQuant 2-bit, which rebuilds every segment in the background.
+  2. if still short at the next check: TurboQuant 2-bit, which rebuilds every segment in the background.
      Search keeps working throughout. On staging (9.7 M points, 74 segments, pd-balanced disk) it took about 4–5 h.
+  Rebuilds run one at a time, and a new one starts at least 6 h after the last one started
+  (`VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S`, at least 600 s); the in-place first step does not wait for it.
   A healthy deployment sees no change at all.
 
 ## Before you upgrade
@@ -40,8 +42,8 @@ opt out. The design and measurements are in [vector-storage-autotune.md](./vecto
 | Log event | Meaning |
 |---|---|
 | `vector_db.memory_insufficient` | The search-critical data does not fit Qdrant's memory; the autotuner will act |
-| `vector_storage.autotune.decision` | The step it chose (or why it waited), with before and after figures |
-| `vector_storage.autotune.exhausted` | Every step is done and memory is still short: add memory or nodes |
+| `vector_storage.autotune.decision` | The step it chose (or why it waited) in `reason`, with the memory needed and available |
+| `vector_storage.autotune.decision` with `reason=exhausted` (WARNING) | Every step is done and memory is still short: add memory or nodes |
 
 While a rebuild runs, `GET /collections/records/optimizations?with=queued` on Qdrant lists the remaining segments
 under the "config mismatch" optimizer.

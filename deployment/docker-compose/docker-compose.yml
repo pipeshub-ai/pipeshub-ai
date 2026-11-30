@@ -588,8 +588,9 @@ services:
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
       # Vector points per record: A (default), B (one per text block), C (B plus
       # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
-      # default 32, sentence points a block; a block over 50,000 characters is windowed as
-      # under A, outside the budget). See docs/indexing-service.md.
+      # default 32, sentence points a block; a block over 50,000 characters or longer than
+      # the embedding model's input is windowed as under A, outside the budget).
+      # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
       - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
       # Vector storage layout, traffic and self-correction; empty means the built-in default
