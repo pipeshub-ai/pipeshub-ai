@@ -217,6 +217,9 @@ _BARE_KEY_RE = re.compile(
     r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
     r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{31,}\b"
 )
+# A rejected key's answer is where a provider quotes the key, in whatever shape it has (letters only, too): there
+# every run of 20+ letters, digits, `-` or `_` goes. Its words are short; a model name it names goes with them.
+_AUTH_KEY_RE = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9_-]{19,}\b")
 _MAX_PROVIDER_MESSAGE_LEN = 240
 # Provider account metadata that has no business in front of an end user:
 # OpenAI-style organization/project ids ("in organization org-abc123 on
@@ -364,9 +367,14 @@ def error_detail(error_msg: str | None) -> str | None:
     """
     if not error_msg:
         return None
-    if classify_error(error_msg)[0] not in _DETAIL_CODES:
+    code = classify_error(error_msg)[0]
+    if code not in _DETAIL_CODES:
         return None
-    return _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE), mask=_BARE_KEY_RE)
+    return _extract_provider_message(
+        error_msg,
+        payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE),
+        mask=_AUTH_KEY_RE if code == "auth_error" else _BARE_KEY_RE,
+    )
 
 
 def _status_phrase(status_code: int) -> str | None:
