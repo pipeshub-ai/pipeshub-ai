@@ -822,7 +822,13 @@ export class MemoryService {
       if (updated !== null) counts[decided] += 1;
       if (updated?.status === 'accepted') accepted.push(updated);
     }
-    const kept = await this.unburiedSince(run.orgId, accepted, tombstoneIds, now, counts);
+    const kept = await this.unburiedSince(
+      run.orgId,
+      accepted,
+      tombstoneIds,
+      now,
+      counts,
+    );
     for (const correction of kept) await this.supersede(correction, now);
     const event =
       label === null ? 'memory.settled_unlabelled' : 'memory.settled';
