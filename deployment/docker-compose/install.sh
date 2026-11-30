@@ -4083,11 +4083,13 @@ qdrant_probe_counts() {
 QDRANT_ROCKSDB_STATE="$(cat <<'ROCKSDB'
 rocksdb_state() {
   [ -d "$storage/collections" ] || { echo none; return 0; }
-  sst="$(find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+  # With $scan_timeout set, each scan runs under timeout, which ends its whole process group (the nested finds too), so
+  # a hung scan fails ("could not inspect") instead of holding the caller for ever. Unset, the scans run as they are.
+  sst="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
   [ -z "$sst" ] || { echo data; return 0; }
   # Each MANIFEST's directory is scanned with its path passed whole (a collection name may hold a newline). With -exec
   # ... {} + find's own status fails when any scan it runs fails, so a failed scan is "could not inspect", never "none".
-  logs="$(find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+  logs="$(${scan_timeout:+timeout "$scan_timeout"} find "$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
     for manifest do find "${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
   if [ -z "$logs" ]; then echo none; else echo data; fi
 }
