@@ -476,6 +476,37 @@ async def test_without_explicit_transactions_the_mention_copy_still_checks_and_w
     assert moved and await provider.get_named_entities_for_record(target) == []
 
 
+async def test_without_explicit_transactions_the_mention_copy_rechecks_before_it_writes_the_value_rows(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``NEO4J_CREATE_TRANSACTIONS`` off: the edges are written (the source held the revision then) and the source moves on before the
+    value rows are written. The revisions are read once more before them, so the copy raises and the target gets no value row of the
+    source's newer content."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, backend = graph
+    if backend != "neo4j":
+        return  # ArangoDB has no such setting: see the tests around it
+    source, target = await _fenced_pair(provider, org_id, _org(org_id, "Acme"), _quarter(org_id))
+    graph_of_values = provider._named_entity_graph()
+    assert await graph_of_values._execute(graph_ops.RECORD_VALUES_CYPHER, {"recordId": source}), "the source has value rows to copy"
+    monkeypatch.setattr(provider, "opens_explicit_transaction", lambda *_a, **_k: False)
+    real = graph_ops.NamedEntityGraph._execute
+    moved: list[int] = []
+
+    async def hooked(self: Any, statement: str, binds: dict, transaction: str | None = None) -> Any:  # noqa: ANN401
+        rows = await real(self, statement, binds, transaction)
+        if statement == graph_ops.COPY_FENCED_CYPHER and not moved:
+            moved.append(1)  # the edges are written; now the source is indexed again
+            assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
+        return rows
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", hooked)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    monkeypatch.undo()
+    assert moved
+    assert await graph_of_values._execute(graph_ops.RECORD_VALUES_CYPHER, {"recordId": target}) == [], "no value row was written"
+
+
 async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
     """After the value rows the source moves: the mention edges and the value rows this copy created go, an earlier value row of the
     target stays, and a mention the target's own next revision rewrote since is not the copy's to take back."""
