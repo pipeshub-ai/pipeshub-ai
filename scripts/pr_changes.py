@@ -73,6 +73,8 @@ PYTHON_APP = (
     f"{PYTHON}/.coveragerc",
     # Generated from app/config/file_types.py: the Python parity test is what catches a hand edit.
     "backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts",
+    # The token shapes Node mints: the Python principal-kind tests read them.
+    "backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -216,10 +218,10 @@ INTEGRATION_HELPERS = (
 MATRIX_PYTHON = (
     f"{PYTHON}/app/**",
     f"{INTEGRATION}/**",
-    f"{COMPOSE}/docker-compose.integration.messaging.yml",
-    f"{COMPOSE}/docker-compose.integration.vector-db.yml",
-    f"{COMPOSE}/docker-compose.integration.graph-db.yml",
-    f"{COMPOSE}/docker-compose.integration.kv.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.messaging.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.vector-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.graph-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.kv.yml",
     ".github/workflows/backend-matrix.yml",
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
@@ -250,7 +252,7 @@ CHECKS["redis_cluster"] = (
     NODE_APP
     + PYTHON_APP
     + (
-        f"{COMPOSE}/docker-compose.integration.redis-cluster.yml",
+        f"{COMPOSE}/integration/docker-compose.integration.redis-cluster.yml",
         ".github/workflows/unit-test.yml",
     )
 )

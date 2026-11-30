@@ -101,6 +101,8 @@ export type BuiltinResult =
       refused?: string;
       unknown?: string;
       makeDefault?: 'busy' | 'saved' | 'failed';
+      /** ENGINE-SETUP: the server says engines are not set up yet; the picker says who finishes it. */
+      setupPending?: boolean;
     }
   /**
    * `/sandbox` (SLASH3): what runs the chat's code. `executor` is the last run's; `kept` steps through "End now":
