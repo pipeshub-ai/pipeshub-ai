@@ -23,7 +23,6 @@ from app.modules.transformers.document_extraction import _call_failed
 from app.services.extraction.client import ExtractionBudgetRefusedError
 from app.services.messaging.error_classifier import is_budget_refusal
 from tests.support import stage_worker_harness as hs
-from tests.unit.modules.pipeline.conftest import fleet  # noqa: F401 - fixture
 
 BODY = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
 
@@ -42,16 +41,16 @@ async def test_the_real_classify_stage_parks_when_its_own_model_call_is_refused_
     wrapped.__cause__ = refusal
 
     class IO:
-        async def current_record_ids(self, job):  # noqa: ANN001, ANN202
+        async def current_record_ids(self, job):
             return list(job.record_ids)
 
-        async def load_blocks(self, job):  # noqa: ANN001, ANN202
+        async def load_blocks(self, job):
             return object()
 
-        async def departments(self, org):  # noqa: ANN001, ANN202
+        async def departments(self, org):
             return []
 
-        async def classify(self, *args):  # noqa: ANN002, ANN202
+        async def classify(self, *args):
             raise wrapped
 
     result = await RealClassifyStage.run(object.__new__(RealClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
@@ -64,23 +63,23 @@ async def test_the_extraction_services_budget_answer_parks_the_job_too() -> None
     from app.modules.pipeline.stages.classify import ClassifyStage
 
     class IO:
-        async def current_record_ids(self, job):  # noqa: ANN001, ANN202
+        async def current_record_ids(self, job):
             return list(job.record_ids)
 
-        async def load_blocks(self, job):  # noqa: ANN001, ANN202
+        async def load_blocks(self, job):
             return object()
 
-        async def departments(self, org):  # noqa: ANN001, ANN202
+        async def departments(self, org):
             return []
 
-        async def classify(self, *args):  # noqa: ANN002, ANN202
+        async def classify(self, *args):
             raise ExtractionBudgetRefusedError(message="Document classification call failed: the budget is spent")
 
     result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
     assert result.outcome is StageOutcome.PAUSED
 
 
-async def test_a_refused_store_write_parks_without_an_error_count_or_a_warning_per_return(fleet, caplog) -> None:  # noqa: ANN001
+async def test_a_refused_store_write_parks_without_an_error_count_or_a_warning_per_return(fleet, caplog) -> None:
     h, job = hs.BudgetHarness(fleet), hs.make_job()
     h.seed(job)
     h.stage.result = _store_failure()
@@ -103,7 +102,7 @@ async def test_a_refused_store_write_parks_without_an_error_count_or_a_warning_p
     assert h.state(job).status is ProgressStatus.COMPLETED
 
 
-async def test_the_wait_ends_at_the_pause_wall_and_says_it_was_the_model_budget(fleet) -> None:  # noqa: ANN001
+async def test_the_wait_ends_at_the_pause_wall_and_says_it_was_the_model_budget(fleet) -> None:
     h, job = hs.BudgetHarness(fleet), hs.make_job()
     h.seed(job)
     h.stage.result = _store_failure()
@@ -124,7 +123,7 @@ async def test_the_wait_ends_at_the_pause_wall_and_says_it_was_the_model_budget(
     assert h.state(job).status is ProgressStatus.FAILED
 
 
-async def test_an_error_that_only_quotes_a_budget_body_is_not_parked(fleet) -> None:  # noqa: ANN001
+async def test_an_error_that_only_quotes_a_budget_body_is_not_parked(fleet) -> None:
     quoting = ValueError("could not parse row {'type': 'budget_exceeded', 'message': 'from the CSV'}")
     assert not is_budget_refusal(quoting)
     h, job = hs.BudgetHarness(fleet), hs.make_job()
@@ -163,7 +162,7 @@ async def test_nothing_caps_on_the_stage_attempt_so_a_30_hour_outage_still_ends_
     assert counters["paused"] == parks and counters["error"] == 0 and counters["failed"] == 0
 
 
-async def test_with_the_pause_budget_an_outage_inside_the_wall_completes_too(fleet) -> None:  # noqa: ANN001
+async def test_with_the_pause_budget_an_outage_inside_the_wall_completes_too(fleet) -> None:
     h, job = hs.BudgetHarness(fleet), hs.make_job()
     h.seed(job)
     h.stage.result = _store_failure()
@@ -176,7 +175,7 @@ async def test_with_the_pause_budget_an_outage_inside_the_wall_completes_too(fle
     assert h.state(job).status is ProgressStatus.COMPLETED and h.state(job).attempt == parks + 1
 
 
-async def test_a_budget_park_waits_per_message_and_never_stops_the_consumer_claiming(fleet) -> None:  # noqa: ANN001
+async def test_a_budget_park_waits_per_message_and_never_stops_the_consumer_claiming(fleet) -> None:
     """The gateway may scope a budget by org or group: one refused job says nothing of the rest."""
     for harness in (hs.WorkerHarness(), hs.BudgetHarness(fleet)):
         job = hs.make_job()

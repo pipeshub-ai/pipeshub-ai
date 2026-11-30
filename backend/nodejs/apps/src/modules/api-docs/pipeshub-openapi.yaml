@@ -6241,6 +6241,13 @@ components:
                 names its quota: `active_runs_user`, `active_runs_org`, `admission_rate_user` or
                 `admission_rate_org`). Present only for such a refusal; `code` still names the HTTP class.
               example: mcp_manifest_stale
+            reason:
+              type: string
+              maxLength: 300
+              description: |
+                The reason another service gave in words (for a failed AI-model check, the provider's or gateway's own
+                message), already masked where it was made. Present only for a refusal that carries one; capped at 300
+                characters.
             metadata:
               type: object
               description: Additional context (only present in development environments)

@@ -237,3 +237,40 @@ def test_the_policy_word_gate_alone_keeps_a_wordless_megabyte_from_being_parsed(
     monkeypatch.setattr(errors, "classify_gateway_error", lambda *a, **k: calls.append(a))
     assert classify_gateway_text("{'rows': [" + "{'id': 1}, " * 700 + "]}") is None  # inside the cap, no policy word
     assert calls == []
+
+
+def test_a_record_failed_at_the_budget_wall_stays_failed_and_is_not_retried() -> None:
+    """The wall error wraps the refusal it ended on; it must not read as the transient refusal again."""
+    from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
+
+    wall = ProviderRateLimitedTooLongError("The model budget stayed spent for over 24 hours", doc_id="r")
+    wall.__cause__ = _openai_402()
+    assert MessageErrorClassifier.classify_by_exception(wall) == MessageErrorType.TERMINAL
+
+
+def test_a_provider_permission_error_that_carries_a_budget_body_logs_as_rate_limited() -> None:
+    body = {"error": {"type": "budget_exceeded", "message": "Budget has been exceeded!"}}
+    response = httpx.Response(403, json=body, request=httpx.Request("POST", "http://gateway/v1/chat/completions"))
+    refused = openai.PermissionDeniedError("Error code: 403", response=response, body=body["error"])
+    assert error_class.classify_error(refused) == "rate_limited"
+    plain = openai.PermissionDeniedError(
+        "Error code: 403", response=httpx.Response(403, request=response.request), body={"message": "bad key"}
+    )
+    assert error_class.classify_error(plain) == "misconfigured"
+
+
+def test_a_bug_raised_while_a_budget_refusal_propagates_is_still_internal() -> None:
+    try:
+        try:
+            raise _openai_402()
+        except openai.APIStatusError:
+            raise TypeError("our bug") from None
+    except TypeError as bug:
+        assert error_class.classify_error(bug) == "internal"
+    try:
+        try:
+            raise _openai_402()
+        except openai.APIStatusError as refusal:
+            raise TypeError("our bug") from refusal
+    except TypeError as bug:
+        assert error_class.classify_error(bug) == "internal"

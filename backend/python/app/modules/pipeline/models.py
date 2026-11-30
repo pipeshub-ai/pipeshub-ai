@@ -294,7 +294,7 @@ class StageResult(BaseModel):
     latency_s: float | None = Field(default=None, ge=0)
 
     @classmethod
-    def paused_for_budget(cls, reason: str | None = None) -> "StageResult":
+    def paused_for_budget(cls, reason: str | None = None, *, output: str | None = None) -> "StageResult":
         """The model gateway refused a call for budget: the job waits, as for any dependency that is down (backing off, no
         attempt spent, ended by the pause wall with a reason that names the budget). A refused request sent no
         paid work, so it is not a send."""
@@ -303,6 +303,7 @@ class StageResult(BaseModel):
             reason=reason or f"Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget",
             sent=False,
             waited_for=MODEL_BUDGET,
+            output=output,
         )
 
     @classmethod

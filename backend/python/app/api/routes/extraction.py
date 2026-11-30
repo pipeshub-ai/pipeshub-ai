@@ -38,9 +38,9 @@ from app.modules.transformers.document_extraction import (
     ExtractionLLMError,
     extraction_error_class,
 )
+from app.services.extraction.client import BUDGET_REFUSED_CODE
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import JobTrace, llm_job
-from app.services.extraction.client import BUDGET_REFUSED_CODE
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload

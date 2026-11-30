@@ -177,6 +177,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
@@ -184,10 +188,6 @@ def _classify_link(link: BaseException) -> str | None:
         or isinstance(link, _types("anthropic", "AuthenticationError", "PermissionDeniedError"))
     ):
         return "misconfigured"
-    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
-    # an upstream fault, whatever status this SDK reports it with.
-    if is_budget_refusal(link):
-        return "rate_limited"
     status = extract_status_code(link)  # type: ignore[arg-type]
     error_code = getattr(link, "error_code", None)
     if isinstance(error_code, str) and error_code:

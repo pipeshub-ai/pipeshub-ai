@@ -169,7 +169,9 @@ def _is_provider_error(exc: BaseException) -> bool:
     )
 
 
-def policy_error_from_exception(exc: BaseException, *, provider_errors_only: bool = False) -> GatewayPolicyError | None:
+def policy_error_from_exception(
+    exc: BaseException, *, provider_errors_only: bool = False, this_link_only: bool = False
+) -> GatewayPolicyError | None:
     """``classify_gateway_error`` for an SDK exception, whatever shape it has.
 
     OpenAI-style exceptions carry ``status_code``, ``body`` and ``response``;
@@ -178,8 +180,9 @@ def policy_error_from_exception(exc: BaseException, *, provider_errors_only: boo
 
     ``provider_errors_only`` reads the provider's own error objects and nothing else: an exception raised by our code
     or a parser may quote a document, and a document is not a refusal. A wrapper is skipped, its cause is read.
+    ``this_link_only`` reads ``exc`` alone, not its causes.
     """
-    for current in _chain(exc):
+    for current in ((exc,) if this_link_only else _chain(exc)):
         if isinstance(current, GatewayPolicyError):
             return current
         if provider_errors_only and not _is_provider_error(current):

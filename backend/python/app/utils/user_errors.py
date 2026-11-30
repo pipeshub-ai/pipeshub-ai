@@ -34,8 +34,8 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
-from app.services.parsing.interface import ParseErrorCode
 from app.services.messaging.error_classifier import is_budget_refusal
+from app.services.parsing.interface import ParseErrorCode
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 

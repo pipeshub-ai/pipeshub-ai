@@ -846,16 +846,16 @@ async def test_a_classify_the_gateway_refused_for_budget_reaches_the_stage_as_a_
 
         # ... and the stage built on that client pauses.
         class IO:
-            async def current_record_ids(self, job):  # noqa: ANN001, ANN202
+            async def current_record_ids(self, job):
                 return list(job.record_ids)
 
-            async def load_blocks(self, job):  # noqa: ANN001, ANN202
+            async def load_blocks(self, job):
                 return BlocksContainer(blocks=[], block_groups=[])
 
-            async def departments(self, org):  # noqa: ANN001, ANN202
+            async def departments(self, org):
                 return []
 
-            async def classify(self, blocks, org, departments):  # noqa: ANN001, ANN202
+            async def classify(self, blocks, org, departments):
                 return await client.classify(blocks, org, departments)
 
         result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]

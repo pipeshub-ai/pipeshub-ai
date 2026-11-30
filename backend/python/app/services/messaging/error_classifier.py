@@ -26,6 +26,7 @@ from app.exceptions.indexing_exceptions import (
     ExtractionError,
     IndexingError,
     ProcessingError,
+    ProviderRateLimitedTooLongError,
     RecordDeletedError,
 )
 from app.exceptions.non_retryable import NonRetryableError
@@ -221,19 +222,24 @@ def is_expected_outcome(exc: BaseException | None) -> bool:
     return is_source_refusal(exc) or is_record_deleted(exc) or bool(getattr(exc, "expected_outcome", False))
 
 
-def is_budget_refusal(exc: BaseException) -> bool:
+def is_budget_refusal(exc: BaseException, *, this_link_only: bool = False) -> bool:
     """Whether the model gateway refused a call in ``exc``'s chain for budget (HTTP 402, or another status by gateway
     version).
 
     Only the provider's own error object is read (``policy_error_from_exception``), or an error of ours that says so
-    (``budget_refusal``: the extraction service's answer to a refused call). An exception that merely quotes such a body
+    (``budget_refusal``: the extraction service's answer to a refused call). ``this_link_only`` reads ``exc`` alone, not its
+    causes. An exception that merely quotes such a body
     (a parse error echoing a document, a failure reason built from an earlier one) is not a refusal.
     """
-    from app.services.model_identity.errors import GatewayPolicyKind, policy_error_from_exception
+    from app.services.model_identity.errors import (
+        GatewayPolicyKind,
+        policy_error_from_exception,
+    )
 
-    if any(getattr(link, "budget_refusal", False) is True for link in _iter_exception_chain(exc)):  # type: ignore[arg-type]
+    links = (exc,) if this_link_only else _iter_exception_chain(exc)  # type: ignore[arg-type]
+    if any(getattr(link, "budget_refusal", False) is True for link in links):
         return True
-    hit = policy_error_from_exception(exc, provider_errors_only=True)
+    hit = policy_error_from_exception(exc, provider_errors_only=True, this_link_only=this_link_only)
     return hit is not None and hit.kind is GatewayPolicyKind.BUDGET
 
 
@@ -359,7 +365,8 @@ class MessageErrorClassifier:
         # 0a4. The model gateway refused for budget (HTTP 402, or another status by version). The budget resets or is
         # raised, so the job waits and is retried with back-off; it is not the document's fault, and wrapping it in a
         # store or extraction error must not change that.
-        if is_budget_refusal(exc):
+        # The wall that ended the waiting wraps the refusal it ended on: that record is failed, not waited for again.
+        if is_budget_refusal(exc) and not any(isinstance(link, ProviderRateLimitedTooLongError) for link in chain):
             return MessageErrorType.TRANSIENT
 
         # 0b. Scan full chain for aiohttp transport errors before HTTP status rules.

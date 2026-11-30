@@ -34,7 +34,11 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.services.model_identity.errors import GatewayPolicyKind, classify_for_user, policy_error_from_exception
+from app.services.model_identity.errors import (
+    GatewayPolicyKind,
+    classify_for_user,
+    policy_error_from_exception,
+)
 from app.utils.log_redaction import URL_PATTERN, redact_secrets_in_text
 
 if TYPE_CHECKING:

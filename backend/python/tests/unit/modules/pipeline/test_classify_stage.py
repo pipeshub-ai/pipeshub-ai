@@ -337,3 +337,22 @@ async def test_a_content_filter_refusal_says_so_in_the_reason() -> None:
     io.outcome = ExtractionContentFilteredError()
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.FAILED and "content filter" in (result.reason or "")
+
+
+class _BudgetRefusedOnSave(_IO):
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        import httpx
+        import openai
+
+        body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+        response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/chat/completions"))
+        raise openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
+
+
+@pytest.mark.asyncio
+async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classification() -> None:
+    """Entity resolution can call the model during the save; the classification already paid for must not be bought again."""
+    io = _BudgetRefusedOnSave()
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])

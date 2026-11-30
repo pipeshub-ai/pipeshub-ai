@@ -4,6 +4,7 @@ import json
 
 import httpx
 import openai
+import pytest
 from fastapi import HTTPException
 
 from app.api.routes.health import (
@@ -290,7 +291,9 @@ async def test_insufficient_quota_through_an_openai_compatible_endpoint_is_a_4xx
 # --- the reason reaches the dialog on every failure branch, with an honest status ---------------------------------------
 
 
-def _status_error(cls: type[openai.APIStatusError], status: int, message: str, *, host: str = "api.openai.com"):
+def _status_error(
+    cls: type[openai.APIStatusError], status: int, message: str, *, host: str = "api.openai.com"
+) -> openai.APIStatusError:
     request = httpx.Request("POST", f"https://{host}/v1/chat/completions")
     return cls(message, response=httpx.Response(status, request=request), body={"error": {"message": message}})
 
@@ -417,10 +420,7 @@ async def _embedding_check(error: BaseException) -> tuple[int, dict]:
     return response.status_code, json.loads(response.body)
 
 
-import pytest as _pytest
-
-
-@_pytest.mark.parametrize(("kind", "status"), [("timeout", 504), ("connection", 400), ("402", 400), ("422", 400), ("500", 502), ("429", 400)])
+@pytest.mark.parametrize(("kind", "status"), [("timeout", 504), ("connection", 400), ("402", 400), ("422", 400), ("500", 502), ("429", 400)])
 async def test_the_embedding_check_gives_the_same_status_and_a_reason_as_chat(kind: str, status: int) -> None:
     code, body = await _embedding_check(_embedding_error(kind))
     assert code == status, (kind, code, body)

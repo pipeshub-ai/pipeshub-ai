@@ -228,6 +228,12 @@ class ClassifyStage:
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
+        except Exception as exc:
+            if not is_budget_refusal(exc):
+                raise
+            # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the
+            # classification already paid for so the next wake only saves it.
+            return StageResult.paused_for_budget(output=classified)
         return StageResult(
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
