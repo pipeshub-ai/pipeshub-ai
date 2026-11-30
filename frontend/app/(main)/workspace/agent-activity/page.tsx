@@ -54,7 +54,7 @@ function UserCell({ userId }: { userId: string }) {
     <Flex direction="column" style={{ minWidth: 0 }}>
       <Text size="2">{user?.name || user?.email || userId}</Text>
       {user?.name && user.email && (
-        <Text size="1" style={{ color: 'var(--slate-10)', wordBreak: 'break-all' }}>
+        <Text size="1" style={{ color: 'var(--slate-11)', wordBreak: 'break-all' }}>
           {user.email}
         </Text>
       )}
@@ -261,7 +261,7 @@ export default function AgentActivityPage() {
                         </Badge>
                       </Flex>
                       {call.userAgent && (
-                        <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+                        <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
                           {call.userAgent}
                         </Text>
                       )}
@@ -272,7 +272,7 @@ export default function AgentActivityPage() {
                       {call.method} {call.route}
                     </Text>
                     {call.mcpTool && (
-                      <Text size="1" style={{ color: 'var(--slate-10)', ...MONO }}>
+                      <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
                         {call.mcpTool}
                       </Text>
                     )}
@@ -287,12 +287,12 @@ export default function AgentActivityPage() {
                       </Text>
                     )}
                     {call.count > 1 && (
-                      <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
                         {t('workspace.agentActivity.rolledUp', { calls: call.count })}
                       </Text>
                     )}
                   </Flex>
-                  <Text size="1" style={{ color: 'var(--slate-10)', flex: 1, textAlign: 'right' }}>
+                  <Text size="1" style={{ color: 'var(--slate-11)', flex: 1, textAlign: 'right' }}>
                     {formatWhen(call.createdAt, i18n.language)}
                   </Text>
                 </Flex>
