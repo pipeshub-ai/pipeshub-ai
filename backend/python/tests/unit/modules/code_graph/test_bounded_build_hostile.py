@@ -131,7 +131,8 @@ async def test_near_the_ceiling_small_files_are_not_split_into_steps(tmp_path, m
     steps: list = []
     real = partitioned_build.giant_steps
     monkeypatch.setattr(partitioned_build, "giant_steps", lambda *a: steps.append(1) or real(*a))
-    monkeypatch.setattr(partitioned_build, "process_rss", lambda: 10**12)        # at (far past) the ceiling
+    calls = iter([0])
+    monkeypatch.setattr(partitioned_build, "process_rss", lambda: next(calls, 10**12))   # the base, then far past the ceiling
     budget = BuildBudget(source=_Headroom(512 * MIB), share=0.5, floor_bytes=64 * MIB)
     budget.admit(1)
     budget.unit_fraction, budget.hard_ceiling = 0.12, True

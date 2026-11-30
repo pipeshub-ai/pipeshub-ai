@@ -177,8 +177,6 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
     held: list[int] = []
 
     async def bounded(**_):  # noqa: ANN003
-        import gc
-        gc.collect()
         held.append(tracemalloc.get_traced_memory()[0])
         return EdgeBuildResult()
 
@@ -228,5 +226,5 @@ async def test_the_guard_trips_while_the_facts_load_not_after_the_resolution(tmp
     finally:
         tracemalloc.stop()
     assert seen == ["bounded"]
-    assert any("facts" in m and "bounded" in m for m in messages), messages
+    assert any("while facts;" in m or "project to" in m for m in messages), messages      # per file, not at the batch's end
     assert not any("resolved" in m for m in messages), messages
