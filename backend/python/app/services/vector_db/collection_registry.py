@@ -440,7 +440,12 @@ class CollectionRegistry:
     async def drain_refreshes(self) -> None:
         """Wait for the refreshes running behind callers (shutdown, tests)."""
         while self._refreshes:
-            await asyncio.gather(*list(self._refreshes), return_exceptions=True)
+            pending = list(self._refreshes)
+            await asyncio.gather(*pending, return_exceptions=True)
+            # Gathering tasks that are already done completes without yielding, so their done-callbacks (which remove them from
+            # the set) have not run: drop them here and give the loop a turn, or this would spin on them for ever.
+            self._refreshes.difference_update(task for task in pending if task.done())
+            await asyncio.sleep(0)
 
     async def _ensure_collection_checked(self, ctx: RecordContext, embedding_size: int) -> str:
         name = self.resolve_write_collection(ctx)

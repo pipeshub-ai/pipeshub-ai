@@ -70,3 +70,19 @@ async def test_callers_of_two_organisations_do_not_share_a_flight() -> None:
     gate.set()
     await asyncio.gather(first, second, third)
     assert vdb.get_collection_info.await_count == 2  # one per organisation; the two callers of org-a shared theirs
+
+
+@pytest.mark.asyncio
+async def test_drain_refreshes_returns_when_the_refresh_tasks_are_already_done() -> None:
+    vdb = AsyncMock()
+    vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=True, dense_dimension=8))
+    registry = CollectionRegistry(
+        vector_db_service=vdb, strategy=SingleCollectionStrategy(),
+        collection_config_factory=lambda size: CollectionConfig(embedding_size=size),
+        manifest_store=CollectionManifestStore(_make_config_service(), MagicMock()), logger=MagicMock(),
+    )
+    done = asyncio.ensure_future(asyncio.sleep(0))
+    await done
+    registry._refreshes.add(done)  # finished, and its done-callback has not removed it from the set
+    await asyncio.wait_for(registry.drain_refreshes(), timeout=5)
+    assert not registry._refreshes
