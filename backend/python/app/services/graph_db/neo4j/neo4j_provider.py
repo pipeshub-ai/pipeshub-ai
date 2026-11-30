@@ -5218,6 +5218,37 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f"Could not look up record {external_id}: {e}"
             ) from e
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, Record]:
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        wanted = list(dict.fromkeys(external_ids))
+        if not wanted:
+            return {}
+        query = f"""
+        UNWIND $external_ids AS external_id
+        MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
+        WHERE {cypher_record_visibility("r", visibility)}
+        WITH external_id, head(collect(r)) AS r
+        RETURN external_id, r
+        """
+        try:
+            results = await self.client.execute_query(
+                query, parameters={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            )
+            return {
+                row["external_id"]: Record.from_arango_base_record(
+                    self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value),
+                )
+                for row in results or []
+            }
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}: {e}") from e
+
     async def find_slack_burst_record_by_ts(
         self,
         connector_id: str,

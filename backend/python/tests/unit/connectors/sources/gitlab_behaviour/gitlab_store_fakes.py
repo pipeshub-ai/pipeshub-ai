@@ -72,6 +72,10 @@ class FakeRecordsDb:
         stored = self.records.get(external_record_id)
         return None if stored is None else Record.model_validate(stored.model_dump(include=set(Record.model_fields)))
 
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        found = {ext: await self.get_record_by_external_id(connector_id, ext) for ext in dict.fromkeys(external_record_ids)}
+        return {ext: record for ext, record in found.items() if record is not None}
+
     async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str, **_: object) -> list[Record]:
         # Live children only, as the graph stores return them by default.
         return [r for r in self.records.values()

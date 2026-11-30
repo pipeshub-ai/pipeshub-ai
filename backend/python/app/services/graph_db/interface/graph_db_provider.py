@@ -2468,6 +2468,28 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, 'Record']:
+        """``get_record_by_external_id`` for many external ids of one connector:
+        ``{external id: Record}`` for those that exist. A backend that can read
+        them in one query overrides this; the default reads them one by one.
+
+        Raises:
+            GraphQueryError: A lookup could not be read. A missing key means
+                there is no such record, never that the lookup failed.
+        """
+        found: dict[str, Record] = {}
+        for external_id in dict.fromkeys(external_ids):
+            record = await self.get_record_by_external_id(connector_id, external_id, transaction, visibility)
+            if record is not None:
+                found[external_id] = record
+        return found
+
     @abstractmethod
     async def get_records_by_external_ids(
         self,

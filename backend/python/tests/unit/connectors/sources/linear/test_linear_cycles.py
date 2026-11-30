@@ -78,6 +78,9 @@ def _stored_processor(connector) -> dict[str, Record]:
     processor.on_new_records = AsyncMock(side_effect=new_records)
     processor.on_record_content_update = AsyncMock(side_effect=content_update)
     processor.get_record_by_external_id = AsyncMock(side_effect=by_external_id)
+    processor.get_records_by_external_ids = AsyncMock(
+        side_effect=lambda _c, ids: {ext: stored[ext] for ext in ids if ext in stored},
+    )
     processor.on_record_deleted = AsyncMock(side_effect=deleted)
     processor.note_kept_records = MagicMock()
     return stored

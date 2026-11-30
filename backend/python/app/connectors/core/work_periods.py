@@ -161,8 +161,10 @@ async def save_work_periods(
     by_id: dict[str, WorkPeriod] = {}
     for period in periods:
         by_id.setdefault(period.external_id, period)
+    # One read for the container's periods: on an unchanged sync that is all the work there is.
+    stored = await processor.get_records_by_external_ids(connector_id, list(by_id))
     for period in by_id.values():
-        existing = await processor.get_record_by_external_id(connector_id, period.external_id)
+        existing = stored.get(period.external_id)
         if existing is not None and existing.external_revision_id == period.fingerprint() \
                 and existing.external_record_group_id == group_external_id:
             processor.note_kept_records(connector_id, [existing.id])

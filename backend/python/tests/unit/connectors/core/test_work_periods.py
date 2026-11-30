@@ -27,6 +27,9 @@ def _processor(stored: dict[str, Record] | None = None) -> MagicMock:
     processor = MagicMock()
     processor.org_id = "org-1"
     processor.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: stored.get(ext))
+    processor.get_records_by_external_ids = AsyncMock(
+        side_effect=lambda _c, ids: {ext: stored[ext] for ext in ids if ext in stored},
+    )
     processor.on_new_records = AsyncMock()
     processor.on_record_content_update = AsyncMock()
     processor.note_kept_records = MagicMock()
@@ -213,3 +216,13 @@ async def test_a_failed_listing_keeps_the_remembered_periods_for_a_full_sync(ful
         processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"])
     else:
         processor.note_kept_records.assert_not_called()
+
+
+async def test_a_sync_reads_the_stored_periods_of_a_container_in_one_read() -> None:
+    periods = [_release(external_id=f"jira-version-{i}", name=f"2.{i}") for i in range(40)]
+    processor = _processor({p.external_id: _stored(p) for p in periods[:30]})
+    stats = await _save(processor, *periods)
+    assert processor.get_records_by_external_ids.await_count == 1
+    assert processor.get_records_by_external_ids.await_args.args[1] == [p.external_id for p in periods]
+    processor.get_record_by_external_id.assert_not_awaited()
+    assert (stats.unchanged, stats.new) == (30, 10)

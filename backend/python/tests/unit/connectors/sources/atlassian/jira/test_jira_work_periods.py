@@ -94,6 +94,9 @@ class Store:
         self.kept: list[str] = []
         self.full_sync = False
         self.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: self.records.get(ext))
+        self.get_records_by_external_ids = AsyncMock(
+            side_effect=lambda _c, ids: {ext: self.records[ext] for ext in ids if ext in self.records},
+        )
         self.get_typed_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: self.records.get(ext))
         self.on_new_records = AsyncMock(side_effect=self._new)
         self.on_record_content_update = AsyncMock(side_effect=self._update)
