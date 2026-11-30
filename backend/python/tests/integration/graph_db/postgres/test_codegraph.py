@@ -78,6 +78,7 @@ CALLS = [
     ("get_neighbors_by_relationship_types", ("b1", "blocks", ["CALLS"], "outbound")),
     ("get_neighbors_for_nodes_by_relationship_types", (["b1"], "blocks", ["CALLS"], "outbound")), ("get_edges_by_target_keys", (["blocks/b2"], "nodeRelations")),
     ("delete_edges_by_source_keys", (["blocks/b1"], "nodeRelations")), ("delete_edges_touching_nodes", (["b1"], "blocks", "nodeRelations")),
+    ("max_edge_generation", ("recordLinks", {"recordGroupId": "g1"})),
     ("get_edge_rollup_by_file_prefix", ("o", "src/", ["CALLS"], "outbound", "c")), ("get_file_paths_for_records", ("o", ["r1"])),
     ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
     ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),
