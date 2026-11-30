@@ -60,4 +60,4 @@ async def test_the_executor_runs_a_hidden_tool_called_by_name() -> None:
 
     executor = ToolExecutor(_registry())
     result = await executor.call_tool(ToolCall(id="c1", name="box__old", input={}))
-    assert "old" in str(result)
+    assert not result.is_error and result.content == "old"

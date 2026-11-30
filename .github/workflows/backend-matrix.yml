@@ -176,6 +176,7 @@ on:
       - 'backend/python/tests/unit/attempt_start.py'
       - 'backend/python/tests/unit/agents/adapter/conftest.py'
       - 'backend/python/tests/unit/agents/adapter/support/scripted_transport.py'
+      - 'backend/python/tests/unit/agents/actions/knowledge_graph/policy_fakes.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/bodies.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'

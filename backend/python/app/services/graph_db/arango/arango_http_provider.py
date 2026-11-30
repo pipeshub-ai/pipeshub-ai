@@ -372,7 +372,7 @@ from app.utils.user_messages import action_failed, folder_in_trash
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
-    from app.modules.retrieval.record_query.pushdown import Pushdown
+    from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
@@ -23793,33 +23793,65 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     )
         return results
 
-    _RECORD_QUERY_HYDRATION = f"""
+    @staticmethod
+    def _record_query_linked(loop: str, where: str, item: str, decides: str | None) -> str:
+        """``loop`` filtered by ``where``: the edges ``decides`` names whole, every other one up to the cap."""
+        capped = f"({loop} FILTER {where}{f' AND NOT ({decides})' if decides else ''} LIMIT @linked_per_row RETURN {item})"
+        if decides is None:
+            return capped
+        return f"APPEND(({loop} FILTER {where} AND ({decides}) RETURN {item}), {capped})"
+
+    def _record_query_hydration(self, facts: PushedFacts, bind_vars: dict[str, Any]) -> str:
+        """The AQL that reads row ``r``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        people_decide = []
+        if facts.get("people"):
+            bind_vars["fact_people"] = list(facts["people"])
+            people_decide.append("p._key IN @fact_people")
+        if facts.get("person_edges"):
+            bind_vars["fact_person_edges"] = list(facts["person_edges"])
+            people_decide.append("pr.edgeType IN @fact_person_edges")
+        if facts.get("all_organizations"):
+            orgs_decide: str | None = "true"
+        elif facts.get("organizations"):
+            bind_vars["fact_orgs"] = list(facts["organizations"])
+            orgs_decide = "o._key IN @fact_orgs"
+        else:
+            orgs_decide = None
+        links_decide = None
+        if facts.get("links"):
+            bind_vars["fact_links"] = list(facts["links"])
+            links_decide = "lo._key IN @fact_links"
+        people = self._record_query_linked(
+            f"FOR p, pr IN 1..1 ANY r {relations}",
+            f"""(IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p)
+                                OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
+                                AND p.orgId == @org_id AND pr.edgeType IN @person_edges""",
+            "{role: pr.edgeType, id: p._key, name: p.fullName, email: p.email}",
+            " OR ".join(people_decide) or None,
+        )
+        organizations = self._record_query_linked(
+            f"FOR o, orl IN 1..1 OUTBOUND r {relations}",
+            f"""IS_SAME_COLLECTION("{CollectionNames.ORGS.value}", o)
+                                AND o.isExternal == true AND o.parentOrgId == @org_id
+                                AND orl.edgeType IN @org_edges""",
+            "{id: o._key, name: o.name}",
+            orgs_decide,
+        )
+        links = self._record_query_linked(
+            f"FOR lo, lk IN 1..1 ANY r {CollectionNames.RECORD_LINKS.value}",
+            f'IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", lo) AND lo.orgId == @org_id',
+            "{id: lo._key, relation: lk.relationshipType}",
+            links_decide,
+        )
+        return f"""
                     LET t = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.TICKETS.value}", v) LIMIT 1 RETURN v)
                     LET d = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.DEALS.value}", v) LIMIT 1 RETURN v)
-                    LET people = (
-                        FOR p, pr IN 1..1 ANY r {CollectionNames.ENTITY_RELATIONS.value}
-                            FILTER (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p)
-                                OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
-                                AND p.orgId == @org_id AND pr.edgeType IN @person_edges
-                            LIMIT @linked_per_row
-                            RETURN {{role: pr.edgeType, id: p._key, name: p.fullName, email: p.email}}
-                    )
-                    LET organizations = (
-                        FOR o, orl IN 1..1 OUTBOUND r {CollectionNames.ENTITY_RELATIONS.value}
-                            FILTER IS_SAME_COLLECTION("{CollectionNames.ORGS.value}", o)
-                                AND o.isExternal == true AND o.parentOrgId == @org_id
-                                AND orl.edgeType IN @org_edges
-                            LIMIT @linked_per_row
-                            RETURN {{id: o._key, name: o.name}}
-                    )
-                    LET links = (
-                        FOR lo, lk IN 1..1 ANY r {CollectionNames.RECORD_LINKS.value}
-                            FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", lo) AND lo.orgId == @org_id
-                            LIMIT @linked_per_row
-                            RETURN {{id: lo._key, relation: lk.relationshipType}}
-                    )
+                    LET people = {people}
+                    LET organizations = {organizations}
+                    LET links = {links}
                     RETURN {{
                         "_key": r._key, "recordName": r.recordName, "recordType": r.recordType,
                         "connectorName": r.connectorName, "connectorId": r.connectorId,
@@ -23933,31 +23965,38 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 where.append(f"rec.{prop} IN @{key}")
         for key, prop in (("created", "sourceCreatedAtTimestamp"), ("updated", "sourceLastModifiedTimestamp")):
             start, end = ([*pushed.get(key, []), None, None])[:2]
+            # A record without the date stays a candidate: the evaluator counts it unknown, never a miss.
             if start is not None:
                 bind_vars[f"{key}_start"] = int(start)
-                where.append(f"rec.{prop} >= @{key}_start")
+                where.append(f"(rec.{prop} == null OR rec.{prop} >= @{key}_start)")
             if end is not None:
                 bind_vars[f"{key}_end"] = int(end)
-                # AQL orders null below every number.
-                where.append(f"rec.{prop} != null AND rec.{prop} <= @{key}_end")
+                where.append(f"(rec.{prop} == null OR rec.{prop} <= @{key}_end)")
         prelude = ""
         if "containers" in pushed:
-            bind_vars["containers"] = list(pushed["containers"])
             groups = CollectionNames.RECORD_GROUPS.value
             hierarchy = '["PARENT_CHILD", "ATTACHMENT"]'
-            # A record names only its own group; one in a nested group is found
-            # by walking down from the named ones as a selection is walked.
-            prelude = f"""
-            LET container_groups = UNION_DISTINCT(@containers, (
+            expanded = []
+            for i, clause in enumerate(pushed["containers"]):
+                bind_vars[f"containers_{i}"] = list(clause)
+                # A record names only its own group; one in a nested group is found by walking down from the named
+                # ones as a selection is walked. Path uniqueness: under global uniqueness a group first reached over
+                # a pruned edge would never be reached again over the hierarchy.
+                prelude += f"""
+            LET container_groups_{i} = UNION_DISTINCT(@containers_{i}, (
                 FOR sg IN {groups}
-                    FILTER sg._key IN @containers AND sg.orgId == @org_id AND sg.isDeleted != true
+                    FILTER sg._key IN @containers_{i} AND sg.orgId == @org_id AND sg.isDeleted != true
                     FOR g, ge, gp IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND sg {CollectionNames.NODE_RELATIONS.value}
                         PRUNE ge != null AND (ge.relationshipType NOT IN {hierarchy} OR g.isDeleted == true)
-                        OPTIONS {{bfs: true, uniqueVertices: "global", vertexCollections: ["{groups}"]}}
+                        OPTIONS {{uniqueVertices: "path", vertexCollections: ["{groups}"]}}
                         FILTER gp.edges[*].relationshipType ALL IN {hierarchy}
                         FILTER gp.vertices[*].isDeleted NONE == true
-                        RETURN g._key
+                        RETURN DISTINCT g._key
             ))"""
+                expanded.append(f"container_groups_{i}")
+            # Each container condition holds on its own: the record is under one named group of every one.
+            prelude += f"""
+            LET container_groups = {expanded[0] if len(expanded) == 1 else f"INTERSECTION({', '.join(expanded)})"}"""
             where.append("rec.recordGroupId IN container_groups")
         relations, records = CollectionNames.ENTITY_RELATIONS.value, CollectionNames.RECORDS.value
         for i, person in enumerate(pushed.get("people", [])):
@@ -24126,15 +24165,21 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if notes:
             await self.http_client.execute_aql(self._ADD_ROLE_CARRIERS, {"notes": notes})
 
+    # An app of ``@org_id``: its stamped org, or for one written before apps carried one, the org's edge to it.
+    _APP_OF_ORG = (
+        f'(a.orgId == @org_id OR (a.orgId == null AND LENGTH(FOR oa IN {CollectionNames.ORG_APP_RELATION.value} '
+        f'FILTER oa._to == a._id AND oa._from == CONCAT("{CollectionNames.ORGS.value}/", @org_id) LIMIT 1 RETURN 1) > 0))'
+    )
+
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
         if not app_ids:
             return {}
         rows = await self.http_client.execute_aql(
-            """
-            FOR a IN @@apps FILTER a._key IN @app_ids
-                RETURN {id: a._key, complete: a.roleCarriersComplete == true, carriers: a.roleCarriers || []}
+            f"""
+            FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                RETURN {{id: a._key, complete: a.roleCarriersComplete == true, carriers: a.roleCarriers || []}}
             """,
-            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids)},
+            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
         )
         return {r["id"]: frozenset(r["carriers"]) if r["complete"] else None for r in rows or []}
 
@@ -24142,8 +24187,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """See :meth:`IGraphDBProvider.backfill_role_carriers`."""
         apps = CollectionNames.APPS.value
         rows = await self.http_client.execute_aql(
-            "FOR a IN @@apps FILTER a._key == @app_id RETURN {after: a.roleCarriersAfter, done: a.roleCarriersComplete == true}",
-            {"@apps": apps, "app_id": app_id},
+            f"FOR a IN @@apps FILTER a._key == @app_id AND {self._APP_OF_ORG} "
+            "RETURN {after: a.roleCarriersAfter, done: a.roleCarriersComplete == true}",
+            {"@apps": apps, "app_id": app_id, "org_id": org_id},
         )
         if not rows or rows[0]["done"]:
             return True
@@ -24167,7 +24213,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             )
             LET done = LENGTH(page) < @limit
             LET a = DOCUMENT(@@apps, @app_id)
-            FILTER a != null
+            FILTER a != null AND {self._APP_OF_ORG}
             UPDATE a WITH {{
                 roleCarriers: UNION_DISTINCT(a.roleCarriers || [], carriers),
                 roleCarriersAfter: done ? null : LAST(page)._key,
@@ -24203,13 +24249,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if condition is not None:
                 entity_vars[f"ent_{i}"], entity_vars[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"({condition}) ? {{type: @ent_{i}_type, id: @ent_{i}}} : null")
+        hydration = self._record_query_hydration(pushdown.get("facts") or {}, entity_vars)
         rows = await self.execute_query(
             f"""
             FOR rid IN @record_ids
                 LET r = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", rid))
                 FILTER r != null AND r.orgId == @org_id AND r.isDeleted != true
                 LET rec = r
-                LET entities = [{", ".join(named)}][* FILTER CURRENT != null]{self._RECORD_QUERY_HYDRATION}
+                LET entities = [{", ".join(named)}][* FILTER CURRENT != null]{hydration}
             """,
             bind_vars={
                 **entity_vars,

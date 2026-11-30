@@ -122,7 +122,7 @@ class RecordingGraph:
         self.edges: dict[str, list[dict]] = {}
         self.deleted: list[tuple] = []
 
-    async def get_all_orgs(self, is_external: bool | None = None) -> list[dict]:
+    async def get_all_orgs(self, is_external: bool | None = None, *, raise_on_error: bool = False) -> list[dict]:
         return list(self.orgs.values())
 
     async def batch_upsert_orgs(self, orgs: list[dict]) -> None:

@@ -240,8 +240,9 @@ records:
       - 15 Apr: reproduced with a test connection; filed FLOW-312 for engineering.
       - 15 Apr: workaround sent — rename the source field without the dot, or map it
         through a calculated field.
-      - 28 Apr: FLOW-312 fix merged. Asked the customer to re-run a full sync and
-        confirm the 14 fields now populate. Waiting on their confirmation.
+      - 28 Apr: FLOW-312 fix merged; it deploys on 29 Apr at 08:30 UTC. Asked the
+        customer to re-run a full sync once it is live and confirm the 14 fields now
+        populate. Waiting on their confirmation.
 
   - id: sn-4497
     container: zendesk-support
@@ -1502,7 +1503,7 @@ records:
 
       | Issue | Workaround | Status |
       |---|---|---|
-      | Custom fields with a dot in the name arrive empty (FLOW-312) | Rename the source field without the dot, or map it through a calculated field | Fix merged 28 Apr; confirm with the customer after a full re-sync |
+      | Custom fields with a dot in the name arrive empty (FLOW-312) | Rename the source field without the dot, or map it through a calculated field | Fix merged 28 Apr, deploying 29 Apr; confirm with the customer after a full re-sync |
       | Sync lag under heavy load (April) | None needed; queued records are kept | Fixed 10 Apr; lag alert in place |
       | Webhook retries duplicated records (February) | — | Fixed 20 Feb |
       | Field mapping UI times out above 400 fields | Map in two passes | Open, low priority |
@@ -1791,7 +1792,7 @@ records:
       **Customer:** Northwind Traders (Enterprise) · **Status:** Solved · **Priority:** P4
 
       A Northwind analyst clicked the export download link on Monday morning for an
-      export that finished on Friday; the link had expired. Links are valid for 72
+      export that finished on Friday; the link had expired. Links are valid for 24
       hours.
 
       Explained the expiry and showed them how to re-run the export or forward the
@@ -2745,7 +2746,7 @@ records:
   - id: mail-globex-0428-3
     container: gmail-chioma
     type: MAIL
-    title: "Custom fields with dots — fix deployed, please re-run a full sync"
+    title: "Custom fields with dots — fix ships 29 April, then please re-run a full sync"
     from: chioma
     to: [victor]
     cc: [hannah]
@@ -2754,7 +2755,8 @@ records:
     body: |
       Hi Victor,
 
-      The fix for custom fields with dots in their names is live. Could your admin
+      The fix for custom fields with dots in their names is merged and goes to
+      production tomorrow, 29 April, at 08:30 UTC. After that, could your admin
       run a full re-sync on both Flow connections and check that the 14 affected
       fields (region.code, cost.centre and the rest) now have values? Once you
       confirm, I'll close #4496. You can drop the calculated-field workaround
@@ -2787,9 +2789,9 @@ records:
     created: 2026-04-28T17:30:00Z
     mentions_orgs: [globex]
     body: |
-      FLOW-312 (dots in custom field names) is merged and deployed. Asked Globex to
-      re-sync and confirm; #4496 stays open until they do. Known-issues page
-      updated.
+      FLOW-312 (dots in custom field names) is merged; it deploys tomorrow at 08:30
+      UTC. Asked Globex to re-sync after that and confirm; #4496 stays open until
+      they do. Known-issues page updated.
 
   - id: mail-support-0414
     container: gmail-lucas

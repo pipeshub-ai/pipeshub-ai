@@ -79,6 +79,11 @@ def people_in(rec: Mapping, field: str) -> list[str]:
     return list(value) if field in _LIST_FIELDS else [value]
 
 
+def holds_many(field: str) -> bool:
+    """Whether the person field *field* holds a list of ids rather than one."""
+    return field in _LIST_FIELDS
+
+
 def _first(*candidates: list[str]) -> list[str]:
     return next((c[:1] for c in candidates if c), [])
 

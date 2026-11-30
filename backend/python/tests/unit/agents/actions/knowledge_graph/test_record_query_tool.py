@@ -131,6 +131,19 @@ async def test_a_complete_scan_labels_every_aggregate_and_group_exact(engine: As
     assert len(figures) == 3 and all("exact" in line and "approximate" not in line for line in figures)
 
 
+@pytest.mark.parametrize(("value", "missing", "lines"), [
+    (100.0, 1, ["sum of amount: 100 (exact)", "Not in the sum: 1 matching records do not carry amount."]),
+    (None, 2, ["Not in the sum: 2 matching records do not carry amount."]),
+    (100.0, 0, ["sum of amount: 100 (exact)"]),
+])
+async def test_a_sum_says_which_matching_records_it_left_out(
+    engine: AsyncMock, value: float | None, missing: int, lines: list[str],
+) -> None:
+    engine.return_value = RecordQueryResult(total=2, value=value, value_missing=missing)
+    _, text = await op.execute_find_records(_state(), aggregate={"op": "sum", "field": "amount"}, limit=0)
+    assert [line for line in text.splitlines() if line.startswith(("sum of", "Not in the sum"))] == lines
+
+
 async def test_sort_reaches_the_engine_and_the_rows_say_their_order(engine: AsyncMock) -> None:
     engine.return_value = RecordQueryResult(total=1, rows=[{"title": "Deal", "record_id": "r1"}])
     ok, text = await op.execute_find_records(_state(), sort="amount desc")

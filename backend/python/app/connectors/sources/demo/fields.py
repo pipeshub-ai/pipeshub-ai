@@ -20,7 +20,7 @@ from app.connectors.utils.value_mapper import map_priority, map_status
 _HEADER_FIELD = re.compile(
     r"\*\*(Status|Priority|Product|Stage|Resolved|Close date):\*\*\s*([^·\n(.—]+)",
 )
-# Deals write "**Amount (ARR):** $54,000"; the hand-written sample writes it unbolded.
+# Deals write "**Amount (ARR):** $54,000" and the sample "**Amount:** $96,000": the bold closes after the colon.
 _AMOUNT = re.compile(r"Amount(?: \(ARR\))?:(?:\*\*)?\s*\$([\d,]+)")
 
 

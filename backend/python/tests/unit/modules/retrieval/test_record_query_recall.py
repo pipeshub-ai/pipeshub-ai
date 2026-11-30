@@ -351,3 +351,18 @@ class TestTheRoleCarrierBackfill:
         await role_carriers.known_role_carriers(graph, "org", ["gm"])
         await _worker_done()
         assert [c[0] for c in graph.calls] == ["gm", "gm", "gm"]
+
+    async def test_a_copy_queued_while_the_failing_page_ran_waits_out_the_retry_delay(self) -> None:
+        from app.modules.retrieval.record_query import role_carriers
+
+        class _QueuedDuringPage(_PagedGraph):
+            async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool:
+                # Another query meets the connector while this page runs.
+                await role_carriers.known_role_carriers(self, org_id, [app_id])
+                return await super().backfill_role_carriers(org_id, app_id, limit=limit)
+
+        graph = _QueuedDuringPage({"gm": 2}, fail={"gm"})
+        await role_carriers.known_role_carriers(graph, "org", ["gm"])
+        await _worker_done()
+        assert [c[0] for c in graph.calls] == ["gm"]
+        assert ("org", "gm") not in role_carriers._backfills.queue  # pyright: ignore[reportPrivateUsage]

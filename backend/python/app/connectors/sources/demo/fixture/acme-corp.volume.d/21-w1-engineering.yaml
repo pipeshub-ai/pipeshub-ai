@@ -3,7 +3,8 @@
 # S1 Project Keel (Kubernetes migration), S2 Payments (dunning, VAT rule, Leo's first
 # weeks), S3 Platform reliability (incidents, on-call), S4 SEC-7 (restricted:
 # security-incident), S5 Acme Flow engineering. Threads and records only; the cast,
-# organisations, groups and containers are in 10-cast.yaml.
+# organisations, groups and containers are in 11-cast.yaml (the volume cast), with the
+# shared ones in acme-corp.yaml and acme-corp.d/10-cast.yaml.
 #
 # A few mails in gmail-raj set `group: support-readers` (sent to the support team) or
 # `group: security-incident` (the SEC-7 briefing): a mail's readers are its recipients,
@@ -2552,7 +2553,7 @@ records:
 
       ## Response
       - 11:45 log deleted, workflow disabled
-      - 13:40 token rotated and old token revoked (under 2 hours from discovery)
+      - 13:40 token rotated and old token revoked (2 hours 8 minutes after discovery)
       - 13:00–15:00 registry audit: no pushes or pulls from unknown addresses (SEC-10)
 
       ## Follow-ups
@@ -2678,7 +2679,7 @@ records:
       ## Summary for exec staff
       On 12 April a CI deploy token for platform-infra was printed in a public build
       log from a forked pull request. The token could push to the staging registry
-      only. It was rotated within 2 hours of discovery (13:40 UTC). There was no
+      only. It was rotated 2 hours 8 minutes after discovery (13:40 UTC). There was no
       production access and no customer data was exposed. No customer notification
       is required.
 
@@ -2732,7 +2733,7 @@ records:
 
       The written report on SEC-7 is in the Security incidents folder. In short: a
       deploy token that could push to the staging registry leaked in a public build
-      log for under four hours and was rotated within 2 hours of us finding it. No
+      log for under four hours and was rotated just over 2 hours after we found it. No
       production access, no customer data, nothing to notify. Two follow-ups remain,
       one already done.
 
