@@ -11811,23 +11811,24 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """Give the record groups these code records name, and those groups' parents, the ``repoKey`` their name derives where it is missing or differs
         (a group written or renamed by an older build), as the backfill derives it."""
         groups_c, records_c = CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value
-        groups = await self.http_client.execute_aql("""
+        # One statement for the groups and their parents (a repo is found by its parent's key, and a child can be keyed under an unkeyed parent, so the
+        # parents are read whatever the child holds); the parent read is by the connector and external group id.
+        found = await self.http_client.execute_aql("""
         FOR k IN @keys
             LET r = DOCUMENT(@@records, k)
             FILTER r != null AND r.recordType == "CODE_FILE" AND r.recordGroupId != null
             LET g = DOCUMENT(@@groups, r.recordGroupId)
             FILTER g != null AND g.groupName != null
-            RETURN DISTINCT { key: g._key, name: g.groupName, repoKey: g.repoKey, conn: g.connectorId, parent: g.parentExternalGroupId }
+            COLLECT gk = g._key, name = g.groupName, key = g.repoKey, conn = g.connectorId, parent = g.parentExternalGroupId
+            LET parents = (conn != null AND parent != null ? (
+                FOR p IN @@groups FILTER p.connectorId == conn AND p.externalGroupId == parent AND p.groupName != null
+                    RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }) : [])
+            RETURN { key: gk, name: name, repoKey: key, parents: parents }
         """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []
-        if not groups:
-            return
-        named = {g["key"]: (g["name"], g.get("repoKey")) for g in groups}
-        # The parent is read whatever the child holds: a repo is found by its parent's key, and a child can be keyed under an unkeyed parent.
-        for conn, parent in {(g["conn"], g["parent"]) for g in groups if g.get("conn") and g.get("parent")}:
-            for p in await self.http_client.execute_aql("""
-            FOR p IN @@groups FILTER p.connectorId == @conn AND p.externalGroupId == @parent AND p.groupName != null
-                RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }
-            """, {"@groups": groups_c, "conn": conn, "parent": parent}, txn_id=transaction) or []:
+        named: dict[str, tuple[str, str | None]] = {}
+        for g in found:
+            named[g["key"]] = (g["name"], g.get("repoKey"))
+            for p in g["parents"]:
                 named[p["key"]] = (p["name"], p.get("repoKey"))
         rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, (n, current) in named.items() if current != repo_key(n)]
         if not rows:

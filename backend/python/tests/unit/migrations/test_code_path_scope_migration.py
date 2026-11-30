@@ -6,6 +6,7 @@ every real org, and a second start reads none. External organisations (accounts 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -195,16 +196,44 @@ async def test_a_skipped_org_is_marked_when_a_later_pass_settles(monkeypatch: py
     assert migration.settled_key() in store.points and migration.marker_key("org1") in store.points and migration.marker_key("org9") in store.points
 
 
-def test_every_provider_method_that_upserts_a_record_is_a_driven_stamp_path() -> None:
-    """A method added to the provider interface that writes records must be in the stamp test's list (or say why not), so a new record write path
+def test_every_provider_method_that_writes_a_record_is_a_driven_stamp_path_or_says_why_not() -> None:
+    """A method of the provider interface that writes Record nodes must be in the stamp test's list or have a reason, so a new record write path
     without the repoKey stamp fails here before it can lose a repo's name lookup."""
     import re
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from tests.integration.graph_db.code_path_scope_support import (
         RECORD_WRITE_PATHS,
+        RECORD_WRITER_NAME,
         RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP,
     )
-    writers = {name for name in dir(IGraphDBProvider) if re.fullmatch(r"(batch_)?upsert_records?(_under_parent|_[a-z_]*record_write)?", name)}
+    writers = {name for name in dir(IGraphDBProvider) if re.fullmatch(RECORD_WRITER_NAME, name)}
     assert writers <= set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP), sorted(writers)
-    assert set(RECORD_WRITE_PATHS) <= set(dir(IGraphDBProvider))
+    assert set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP) <= set(dir(IGraphDBProvider))
+
+
+_GENERIC_WRITERS = {
+    "ensure_nodes", "create_node_if_absent", "update_node_if_match", "update_node_if_unchanged", "update_node_fields_if", "update_node_fields_if_match",
+    "update_nodes_fields_if_match", "compare_and_set_record_fields",
+}
+
+
+def test_no_caller_writes_a_records_group_through_a_generic_writer() -> None:
+    """The generic writers are exempt from the stamp because nobody hands them a record's group (or has them create a record): pinned over app/."""
+    import ast
+
+    from tests.support.app_tree import may_contain_name
+    from tests.support.app_tree import sources as app_sources
+    offenders = []
+    for path, source in app_sources(Path(__file__).resolve().parents[3] / "app"):
+        if not may_contain_name(source, *_GENERIC_WRITERS) or "/services/graph_db/" in path.as_posix():
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in _GENERIC_WRITERS:
+                args = [*node.args, *(k.value for k in node.keywords)]
+                literals = {c.value for arg in args for c in ast.walk(arg) if isinstance(c, ast.Constant)}
+                names = {n.attr for arg in args for n in ast.walk(arg) if isinstance(n, ast.Attribute)} | {n.id for arg in args for n in ast.walk(arg) if isinstance(n, ast.Name)}
+                creates_records = getattr(node.func, "attr", "") in {"ensure_nodes", "create_node_if_absent"} and ("records" in literals or {"RECORDS", "_RECORDS"} & names)
+                if "recordGroupId" in literals or creates_records:
+                    offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, offenders

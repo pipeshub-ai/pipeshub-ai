@@ -334,8 +334,35 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
 # provider without the stamp is a path the test below does not drive: add it here (and to the provider's stamp) or say why it writes no code record.
 RECORD_WRITE_PATHS = ("batch_upsert_nodes", "batch_update_nodes", "update_node", "batch_upsert_records")
 RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP = {
-    "upsert_record_under_parent": "Neo4j only; a knowledge-base move, stamped through the same helper (tested on Neo4j)",
+    "upsert_record_under_parent": "Neo4j only; a knowledge-base move, stamped through the same helper",
+    # Generic writers that take a collection or a field map: no production caller hands them a code record's group
+    # (``tests/unit/migrations/test_code_path_scope_migration.py::test_no_caller_writes_a_records_group_through_a_generic_writer``).
+    "ensure_nodes": "generic; no caller names the records collection",
+    "create_node_if_absent": "generic; no caller names the records collection",
+    "update_node_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
+    "update_node_if_unchanged": "generic conditional write; no caller sets recordGroupId or connectorId",
+    "update_node_fields_if": "generic conditional write; no caller sets recordGroupId or connectorId",
+    "update_node_fields_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
+    "update_nodes_fields_if_match": "generic conditional write; no caller sets recordGroupId or connectorId",
+    "set_record_properties": "writes p_<name> property fields only",
+    # Fixed field sets that never include recordGroupId or connectorId.
+    "claim_push_record": "push-claim fields only",
+    "retag_push_record": "push-claim fields only",
+    "write_attempt_start": "attempt and status fields only",
+    "compare_and_set_indexing_status": "status fields only",
+    "compare_and_set_record_fields": "revision-guarded fields; no caller sets recordGroupId or connectorId",
+    "reset_indexing_status_for_connector": "status fields only",
+    "records_accept_indexed_copy": "indexed-copy flags only",
+    "update_queued_duplicates_status": "status fields only",
+    "restore_records": "clears the trash flags; the group is not changed",
+    "link_record_to_group": "an edge between a record and a group; the record's recordGroupId is not written",
 }
+# A method of the provider interface that writes Record nodes matches this; each must be a driven stamp path or have a reason above.
+RECORD_WRITER_NAME = (
+    r"(batch_)?upsert_records?(_under_parent)?|batch_update_nodes|batch_upsert_nodes|update_node(_if_match|_if_unchanged|_fields_if(_match)?)?|update_nodes_fields_if_match"
+    r"|ensure_nodes|create_node_if_absent|restore_records|set_record_properties|claim_push_record|retag_push_record|write_attempt_start|link_record_to_group"
+    r"|compare_and_set_(indexing_status|record_fields)|reset_indexing_status_for_connector|records_accept_indexed_copy|update_queued_duplicates_status"
+)
 
 
 async def new_build_write_stamps_the_repo_key_of_an_old_build_group(
