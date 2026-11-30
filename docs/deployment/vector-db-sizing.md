@@ -183,6 +183,30 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
 (1 while short), each labelled with the `store`.
 
+## Write-ahead log
+
+Every Qdrant collection keeps a write-ahead log (WAL) on disk, split into
+segments of a fixed size. Once a collection has taken a few segments of writes,
+Qdrant keeps the segments it is writing and the last closed one, so the WAL
+stays at about 1.25 times the segment size for as long as the collection
+exists. A collection that has taken few writes uses little: the segment files
+are sparse until written.
+
+| Segment size | WAL on disk after 600 MB of writes |
+| --- | --- |
+| 256 MB | 321 MB |
+| 32 MB | 38 MB |
+
+PipesHub creates collections with 32 MB segments (Qdrant's own default).
+`QDRANT_WAL_CAPACITY_MB` on the PipesHub services changes
+it (1-1024; anything else falls back to 32 with a warning).
+
+Qdrant fixes a collection's WAL size when it creates the collection and has no
+API to change it (an update that sets it succeeds but
+changes nothing). Collections created before this setting keep their old size
+(256 MB segments on earlier installs) until they are created
+again, for example by a new embedding model or a rebuild of the vector store.
+
 ## Disk and io_uring
 
 Memory decides speed while the working set fits. A query that rescores reads the

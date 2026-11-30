@@ -52,6 +52,7 @@ from qdrant_client.http.models import (  # type: ignore
     TurboQuantQuantizationConfig,
     VectorParams,
     VectorParamsDiff,
+    WalConfigDiff,
 )
 from qdrant_client.http.models import (
     FieldCondition as QdrantFieldCondition,
@@ -129,6 +130,13 @@ _CONTAINER_AWARE_RAM_SIZE = (1, 20, 0)
 # Applies to collections created after it is set; an existing graph keeps the value it was built with.
 QDRANT_HNSW_EF_CONSTRUCT_ENV = "QDRANT_HNSW_EF_CONSTRUCT"
 DEFAULT_HNSW_EF_CONSTRUCT = 256
+# Once a collection has taken a few segments of writes, Qdrant keeps the open segments and the last
+# closed one on disk, about 1.25x this size for good: 321 MB at 256 MB against 38 MB at 32 MB. Qdrant
+# fixes it at creation (an update leaves it unchanged), and passing it here keeps it off whatever the
+# server's own WAL setting is.
+QDRANT_WAL_CAPACITY_MB_ENV = "QDRANT_WAL_CAPACITY_MB"
+DEFAULT_WAL_CAPACITY_MB = 32
+MAX_WAL_CAPACITY_MB = 1024
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 
@@ -1025,6 +1033,9 @@ class QdrantService(IVectorDBService):
             sparse_vectors_config=sparse_vectors_config,
             optimizers_config=optimizers_config,
             hnsw_config=hnsw_config,
+            wal_config=WalConfigDiff(
+                wal_capacity_mb=int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
+            ),
         )
         if quantization_config is not None:
             create_kwargs["quantization_config"] = quantization_config
