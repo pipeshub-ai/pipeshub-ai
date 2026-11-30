@@ -377,3 +377,48 @@ def test_a_key_written_after_the_filter_was_built_is_found(scratch) -> None:
     dict.clear(d)
     dict.clear(m)
     assert d["late"] == "yes" and m["late"] == ["yes"] and m["m1"] == ["a", "b"]
+
+
+def test_a_write_to_a_pinned_key_is_a_write(scratch) -> None:
+    """QA-G43-32: the write replaces the pin; it is not lost when the unit's pins are dropped."""
+    scratch.cache_bytes = 100_000
+    t = scratch.dict()
+    t["k"] = "v0"
+    t.pin("k", "pinned")
+    t["k"] = "v1"
+    assert t["k"] == "v1"
+    t.unpin_all()
+    assert t["k"] == "v1"
+    t.flush()
+    dict.clear(t)
+    assert t["k"] == "v1", "and it reached the cold table"
+    u = scratch.dict()
+    u.pin("n", "p")
+    u["n"] = "w"
+    u.unpin_all()
+    assert u["n"] == "w" and len(u) == 1
+
+
+def test_a_delete_of_a_pinned_key_stays_deleted(scratch) -> None:
+    t = scratch.dict()
+    t["k"] = "v0"
+    t.pin("k", "pinned")
+    del t["k"]
+    t.unpin_all()
+    assert t["k"] is None
+
+
+def test_a_key_written_after_it_was_pinned_is_evicted_like_any_other(scratch) -> None:
+    scratch.cache_bytes = 3_000
+    t = scratch.dict()
+    t["k"] = "v" * 50
+    t.pin("k", "p")
+    for i in range(200):
+        t[f"f{i}"] = "x" * 50          # evictions walk the order and meet the pinned key's slot
+    t.unpin_all()
+    t["k"] = "w" * 50
+    for i in range(2000):
+        t[f"g{i}"] = "y" * 50
+    assert not dict.__contains__(t, "k"), "the entry written after the unpin stays hot for ever"
+    assert t["k"] == "w" * 50
+    assert t._used >= 0

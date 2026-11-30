@@ -471,6 +471,7 @@ class SpillDict(dict):
         self._sz: dict[Any, int] = {}        # charged size of the entries written since they were last evicted
         self._bloom: _Bloom | None = None    # built once the scan is done (``ScratchStore.freeze``)
         self.bloom_skips = 0     # cold reads the filter answered
+        self.tracked = True      # False for a table the build writes to while units run on purpose (its own bookkeeping)
         self._order: deque[Any] = deque()    # keys in the order they entered the hot tier (a key may be listed more than once)
 
     def disk_bytes(self) -> int:
@@ -588,6 +589,9 @@ class SpillDict(dict):
     def unpin_all(self) -> None:
         for key in self._pinned:
             dict.pop(self, key, None)
+            size = self._sz.pop(key, None)      # a write made before the pin charged this key; the entry is gone now
+            if size:
+                self._used -= size
         self._pinned.clear()
 
     # -- mapping
@@ -615,11 +619,16 @@ class SpillDict(dict):
             raise ValueError("a table cannot hold None: it is how an absent key is answered")
         if self._s.frozen:
             self.late_sets += 1
-        if self._s.units:
+        if self._s.units and self.tracked:
             self.unit_writes += 1
         size = self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0)
         if self._bloom is not None:
             self._bloom.add(_enc(key))
+        if self._pinned and key in self._pinned:
+            # A write to a pinned key is a write: it replaces the pin (which was never in the cold table) and the entry is an
+            # ordinary one from here on, written out and evicted like any other.
+            del self._pinned[key]
+            self._used -= self._sz.pop(key, 0)
         old = self._sz.get(key)
         if old is None:
             old = 0
@@ -633,7 +642,8 @@ class SpillDict(dict):
 
     def __delitem__(self, key: Any) -> None:  # noqa: ANN401
         self._dirty.pop(key, None)
-        self._sz.pop(key, None)
+        self._pinned.pop(key, None)
+        self._used -= self._sz.pop(key, 0)
         with self._s.lock:
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (_enc(key),))
         dict.pop(self, key, None)
