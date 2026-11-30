@@ -93,7 +93,7 @@ async def test_a_page_of_records_is_one_update_per_collection_and_one_refresh_at
 
     calls = db.set_payload.call_args_list
     assert len(calls) == 4                                              # two orgs x two collections, not three records x two collections
-    assert all(c.args[1] == {UNIT_KIND_FIELD: "symbol"} and c.kwargs == {"refresh": False} for c in calls)
+    assert all(c.args[1] == {UNIT_KIND_FIELD: "symbol"} and c.kwargs == {"refresh": True} for c in calls)
     assert sorted((c.args[0], tuple(_vrids_of(c))) for c in calls) == [
         ("c1", ("vr-a", "vr-b")), ("c1", ("vr-c",)), ("c2", ("vr-a", "vr-b")), ("c2", ("vr-c",))]
     assert [c.args[0] for c in db.make_searchable.call_args_list] == ["c1", "c2"]
@@ -146,7 +146,7 @@ async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_t
         await _run(graph, db, config, ["col"])
 
     assert sorted(v for c in db.set_payload.call_args_list for v in _vrids_of(c)) == ["va", "vb", "vd", "ve"]      # the rest was marked
-    assert store[POSITION_KEY] == {"org": "o", "after": "b", "collections": ["col"]}                                                      # but the position stayed before it
+    assert store[POSITION_KEY] == {"org": "o", "after": "e", "collections": ["col"], "held": [["o", "c"]]}                              # the walk went past it; it is kept apart
     assert MARKER_KEY not in store
 
 
@@ -207,7 +207,7 @@ def test_the_points_marked_are_the_ones_that_are_not_the_summary_a_class_header_
     flt = symbol_points_of("o", ["vr1", "vr2"])
     assert [(c.key, c.value, c.values) for c in flt.must] == [("metadata.orgId", "o", None), ("metadata.virtualRecordId", None, ["vr1", "vr2"])]
     assert [(c.key, c.value) for c in flt.must_not] == [(UNIT_KIND_FIELD, None), ("metadata.blockType", None)]
-    assert flt.must_not[0].values == ["class", "residue"]
+    assert flt.must_not[0].values == ["class", "residue", "symbol"]
 
 
 async def test_pages_are_walked_to_the_end_and_the_position_is_kept_after_each(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -217,7 +217,7 @@ async def test_pages_are_walked_to_the_end_and_the_position_is_kept_after_each(m
 
     assert await _run(graph, db, config, ["c"]) == 5
     assert len(db.set_payload.call_args_list) == 3                       # 2 + 2 + 1 records
-    assert store[POSITION_KEY] == {"org": "o", "after": "r4", "collections": ["c"]}
+    assert store[POSITION_KEY] == {"org": "o", "after": "r4", "collections": ["c"], "held": []}
 
 
 async def test_a_run_that_is_interrupted_goes_on_from_its_position_not_from_the_first_org(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,7 +234,7 @@ async def test_a_run_that_is_interrupted_goes_on_from_its_position_not_from_the_
     db.set_payload = AsyncMock(side_effect=failing_third_update)
     with pytest.raises(RuntimeError, match="store down"):
         await _run(graph, db, config, ["c"])
-    assert store[POSITION_KEY] == {"org": "o1", "after": "a2", "collections": ["c"]}          # o1 done; o2's first page was in flight
+    assert store[POSITION_KEY] == {"org": "o1", "after": "a2", "collections": ["c"], "held": []}          # o1 done; o2's first page was in flight
 
     seen.clear()
     db.set_payload = AsyncMock()
@@ -506,3 +506,68 @@ async def test_a_saved_position_that_cannot_be_read_is_logged_and_the_pass_start
         assert await _run(graph, db, config, ["c"]) == 2
     assert {o for o, _, _ in graph.pages} == {"o1", "o2"}, "it starts again from the first org"
     assert any("position" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+
+
+async def test_a_page_whose_update_left_a_point_unmarked_is_not_passed_and_no_marker_follows() -> None:
+    """An update that skipped a point another write touched meanwhile (OpenSearch answers ``version_conflicts`` and goes on) reports success; the
+    points the same filter still matches afterwards are what tell."""
+    graph = _graph({"o": [_rec("a", "va"), _rec("b", "vb")]})
+    db, (config, store) = _vector_db(), _config()
+    db.count_points = AsyncMock(return_value=1)
+
+    with pytest.raises(RuntimeError, match="1 symbol point.*were not marked"):
+        await _run(graph, db, config, ["col"])
+
+    assert POSITION_KEY not in store and MARKER_KEY not in store, "the position stays before the page"
+
+
+async def test_a_store_that_cannot_count_is_not_checked() -> None:
+    graph = _graph({"o": [_rec("a", "va")]})
+    db, (config, _) = _vector_db(), _config()
+    db.count_points = AsyncMock(side_effect=NotImplementedError)
+
+    assert await _run(graph, db, config, ["col"]) == 1
+
+
+async def test_a_held_record_is_tried_again_on_its_own_and_the_walk_is_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
+    records = [_rec("a", "va"), _rec("b", "vb"), _rec("c", "vc"), _rec("d", "vd"), _rec("e", "ve")]
+    untyped: dict[str, dict | None] = {"c": None}
+    graph = _graph({"o": records}, untyped=untyped)
+    db, (config, store) = _vector_db(), _config()
+    with pytest.raises(RuntimeError, match="could not read 1 record"):
+        await _run(graph, db, config, ["col"])
+    walked = len(graph.pages)
+    db.set_payload.reset_mock()
+    untyped["c"] = _base_doc("c", "vc")          # the record can be read now
+
+    await _run(graph, db, config, ["col"])
+
+    assert [v for c in db.set_payload.call_args_list for v in _vrids_of(c)] == ["vc"], "only the held record is marked again"
+    assert len(graph.pages) == walked + 1, "the pass reads the page after the saved position (the end) and nothing earlier"
+    assert store[POSITION_KEY]["held"] == []
+
+
+def test_a_code_file_the_record_handlers_gate_accepts_by_its_extension_is_read_as_code_by_the_back_fill() -> None:
+    """The gate hands the reader a route for a code file whose labels name none (``cljs`` with any mime): the writer reads it as source, so
+    its symbol points exist and must be marked. Every extension the gate routes this way is checked, under each mime a connector sends."""
+    from types import SimpleNamespace
+
+    from app.config import file_types
+    from app.modules.indexing.symbol_unit_kind_backfill import reads_as_code
+
+    routed: list[tuple[str, str | None]] = []
+    missed: list[tuple[str, str | None]] = []
+    for extension in sorted(file_types.REPO_CODE_EXTENSIONS):
+        for mime in (None, "text/plain", "application/octet-stream", "unknown"):
+            name = f"a.{extension}"
+            decision = file_types.gate_decision(
+                mime=mime, extension=None, record_name=name, is_code_file=True, code_file_extension=extension,
+            )
+            if not decision.supported or decision.refusal or decision.route is None:
+                continue
+            routed.append((extension, mime))
+            if not reads_as_code(SimpleNamespace(record_type="CODE_FILE", mime_type=mime, record_name=name, file_path=None)):
+                missed.append((extension, mime))
+    assert routed, "the gate routes some code files by their extension"
+    assert not missed, f"read as source by the writer, not by the back-fill: {missed[:5]}"

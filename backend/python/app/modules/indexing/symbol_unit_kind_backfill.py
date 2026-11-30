@@ -32,6 +32,8 @@ import contextlib
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app.config import file_types
+from app.config.constants.arangodb import RecordTypes
 from app.core.org_context import for_org, system
 from app.models.blocks import BlockType, GroupSubType
 from app.modules.indexing.vector_membership_backfill import (
@@ -45,6 +47,7 @@ from app.services.vector_db.const.const import (
     BLOCK_TYPE_FIELD,
     UNIT_KIND_FIELD,
 )
+from app.services.vector_db.errors import PartialResult
 from app.services.vector_db.models import FieldCondition, FilterExpression
 from app.services.vector_db.symbol_unit_kind import (
     POSITION_KEY,
@@ -62,6 +65,9 @@ LEADER_KEY = "symbol_unit_kind_backfill:leader"
 # type (a ``.py`` from a drive, a folder or a knowledge base upload is a FILE and gets symbol points as a CODE_FILE does).
 CANDIDATE_RECORD_TYPES = ["CODE_FILE", "FILE"]
 _PAGE = 200
+# The records kept apart as unreadable are saved with the position, up to this many; past it the walk stops advancing instead.
+_MAX_HELD = 1000
+_MAX_RETRY_WAIT_SECONDS = 3600.0
 # The ``blockType`` of every point that is not a code symbol: the writer gives a symbol point none, and the summary, text, table, image and
 # SQL points one. A point with any of these is not marked.
 NON_CODE_BLOCK_TYPES: tuple[str, ...] = tuple(sorted(
@@ -79,22 +85,34 @@ def reads_as_code(record: Any, extension: str | None = None) -> bool:  # noqa: A
         return value if isinstance(value, str) and value else None
 
     path = text(getattr(record, "file_path", None))      # a code file record's; a file record's event carries none
-    _, _, reads = EventProcessor._read_plan(
-        text(getattr(record, "record_type", None)), text(getattr(record, "mime_type", None)) or "",
-        extension or text(getattr(record, "extension", None)), path, text(getattr(record, "record_name", None)) or "", None,
-    )
+    record_type = text(getattr(record, "record_type", None))
+    mime = text(getattr(record, "mime_type", None)) or ""
+    name = text(getattr(record, "record_name", None)) or ""
+    labelled = extension or text(getattr(record, "extension", None))
+    gate_route = None
+    if record_type == RecordTypes.CODE_FILE.value and "." in name:
+        # The record handler's gate accepts a code file by its name's extension alone and may hand the reader a route when its labels name
+        # none; the writer reads the file as that route says, so the back-fill asks the gate the same question.
+        decision = file_types.gate_decision(
+            mime=mime or None, extension=labelled, record_name=name, is_code_file=True,
+            code_file_extension=name.rsplit(".", 1)[-1].lower(), file_path=path,
+        )
+        if decision.supported and decision.refusal is None:
+            gate_route = decision.route
+    _, _, reads = EventProcessor._read_plan(record_type, mime, labelled, path, name, gate_route)
     return bool(reads)
 
 
 def symbol_points_of(org_id: str, virtual_record_ids: list[str]) -> FilterExpression:
-    """The points of these code records that are symbols: not their summary, class headers or residue (so the ones without a ``unitKind``)."""
+    """The points of these code records that are symbols and not marked yet: not their summary, class headers or residue, and not a point that
+    already carries ``unitKind: symbol`` (so the ones without a ``unitKind``). Marked points are left out so a page done again writes nothing."""
     return FilterExpression(
         must=[FieldCondition("metadata.orgId", org_id), FieldCondition("metadata.virtualRecordId", values=list(virtual_record_ids))],
-        must_not=[FieldCondition(UNIT_KIND_FIELD, values=["class", RESIDUE_UNIT_KIND]), FieldCondition(BLOCK_TYPE_FIELD, values=list(NON_CODE_BLOCK_TYPES))],
+        must_not=[FieldCondition(UNIT_KIND_FIELD, values=["class", RESIDUE_UNIT_KIND, SYMBOL_UNIT_KIND]), FieldCondition(BLOCK_TYPE_FIELD, values=list(NON_CODE_BLOCK_TYPES))],
     )
 
 
-async def _position(config_service: Any, collections: list[str], logger: Logger) -> dict[str, str]:  # noqa: ANN401
+async def _position(config_service: Any, collections: list[str], logger: Logger) -> dict[str, Any]:  # noqa: ANN401
     """The saved position, only if it was made for these very collections: a collection that joined later has not seen the earlier pages."""
     try:
         saved = await config_service.get_config(POSITION_KEY, None, use_cache=False, raise_on_error=True)
@@ -103,7 +121,11 @@ async def _position(config_service: Any, collections: list[str], logger: Logger)
         return {}
     if not isinstance(saved, dict) or saved.get("collections") != sorted(collections):
         return {}
-    return {k: v for k, v in saved.items() if k in ("org", "after") and isinstance(v, str)}
+    out: dict[str, Any] = {k: v for k, v in saved.items() if k in ("org", "after") and isinstance(v, str)}
+    held = saved.get("held")
+    if isinstance(held, list):
+        out["held"] = [(str(o), str(r)) for o, r in (h for h in held if isinstance(h, (list, tuple)) and len(h) == 2)]
+    return out
 
 
 class LeaseLostError(RuntimeError):
@@ -143,6 +165,23 @@ async def _has_points(vector_db: Any, collections: list[str], org_id: str, virtu
     return False
 
 
+async def _verify_marked(vector_db: Any, collection: str, flt: FilterExpression, logger: Logger) -> None:  # noqa: ANN401
+    """The points the update matched are all marked: none is left that the same filter (which leaves out marked points) still matches.
+
+    An update that skips a point another write touched meanwhile (OpenSearch's ``conflicts=proceed``) reports success; counting what is left
+    does not depend on the store's answer to the update. A store that cannot count is not checked."""
+    try:
+        remaining = await vector_db.count_points(collection, flt)
+    except (NotImplementedError, PartialResult):
+        logger.warning("The symbol unit kind back-fill could not check a page in %s: the store cannot count its points", collection)
+        return
+    if isinstance(remaining, int) and remaining > 0:
+        raise RuntimeError(
+            f"{remaining} symbol point(s) in {collection} were not marked by the update (a write touched them meanwhile); "
+            "the position stays before this page and the next pass does it again"
+        )
+
+
 async def backfill_symbol_unit_kind(
     *, vector_db: Any, collections: list[str], graph_provider: IGraphDBProvider, config_service: Any, logger: Logger,  # noqa: ANN401
     lease: Any = None,  # noqa: ANN401
@@ -160,8 +199,48 @@ async def backfill_symbol_unit_kind(
     saved = await _position(config_service, collections, logger)
     done = 0
     extensions: dict[str, str | None] = {}
-    skipped: list[str] = []
-    holds_position = False      # once a record was left out, the saved position stops where it was, so the next pass looks at it again
+    held: list[tuple[str, str]] = list(saved.get("held", []))      # records the graph could not read, kept apart so the walk goes on past them
+
+    async def mark_page(org_id: str, ids: list[str]) -> list[str]:
+        """Mark the symbol points of the code records among ``ids``; returns the ids that could not be decided."""
+        nonlocal done
+        records = await graph_provider.get_typed_records_batch(ids, raise_on_error=True)
+        page_skipped: list[str] = []
+        for record_id in ids:
+            if record_id not in records:      # the graph cannot build it typed (no type document): read the base record instead
+                base = await _base_record(graph_provider, record_id)
+                if base is None:
+                    page_skipped.append(record_id)
+                    continue
+                record, extensions[record_id], decided = base
+                if not decided:
+                    # Undecidable. A record with no points cannot leak a symbol point (a never indexed or failed one): it holds nothing
+                    # back. One with points is held, and the operator is told which.
+                    if await _has_points(vector_db, collections, org_id, getattr(record, "virtual_record_id", None)):
+                        page_skipped.append(record_id)
+                    continue
+                records[record_id] = record
+        vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r, extensions.get(r.id))})
+        if vrids:
+            flt = symbol_points_of(org_id, vrids)
+            for collection in collections:
+                await vector_db.set_payload(collection, {UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}, flt, refresh=True)
+                await _verify_marked(vector_db, collection, flt, logger)
+            done += len(vrids)
+        return page_skipped
+
+    async def save_position(org_id: str, after: str) -> None:
+        if not await config_service.set_config(
+            POSITION_KEY, {"org": org_id, "after": after, "collections": sorted(collections), "held": [list(h) for h in held[:_MAX_HELD]]},
+        ):
+            raise RuntimeError("the position of the symbol unit kind back-fill could not be saved")
+
+    # The records an earlier pass could not read are tried again first, on their own: the walk below has gone past them.
+    for org_id, record_id in list(held):
+        with for_org(org_id, job="symbol_unit_kind_backfill"):
+            if not await mark_page(org_id, [record_id]):
+                held.remove((org_id, record_id))
+    reached = (saved.get("org", ""), saved.get("after", ""))
     for org_id in (o for o in orgs if o >= saved.get("org", "")):
         with for_org(org_id, job="symbol_unit_kind_backfill"):
             after: str | None = saved.get("after") if org_id == saved.get("org") else None
@@ -169,35 +248,17 @@ async def backfill_symbol_unit_kind(
                 ids = await graph_provider.page_record_ids_by_type(org_id, CANDIDATE_RECORD_TYPES, after_key=after, limit=_PAGE)
                 if not ids:
                     break
-                records = await graph_provider.get_typed_records_batch(ids, raise_on_error=True)
-                page_skipped = []
-                for record_id in ids:
-                    if record_id not in records:      # the graph cannot build it typed (no type document): read the base record instead
-                        base = await _base_record(graph_provider, record_id)
-                        if base is None:
-                            page_skipped.append(record_id)
-                            continue
-                        record, extensions[record_id], decided = base
-                        if not decided:
-                            # Undecidable. A record with no points cannot leak a symbol point (a never indexed or failed one): it holds nothing
-                            # back. One with points is held, and the operator is told which.
-                            if await _has_points(vector_db, collections, org_id, getattr(record, "virtual_record_id", None)):
-                                page_skipped.append(record_id)
-                            continue
-                        records[record_id] = record
-                skipped += page_skipped
-                vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r, extensions.get(r.id))})
-                if vrids:
-                    flt = symbol_points_of(org_id, vrids)
-                    for collection in collections:
-                        await vector_db.set_payload(collection, {UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}, flt, refresh=False)
-                    done += len(vrids)
+                for record_id in await mark_page(org_id, ids):
+                    if (org_id, record_id) not in held:
+                        held.append((org_id, record_id))
                 after = ids[-1]
-                holds_position = holds_position or bool(page_skipped)
-                if not holds_position and not await config_service.set_config(POSITION_KEY, {"org": org_id, "after": after, "collections": sorted(collections)}):
-                    raise RuntimeError("the position of the symbol unit kind back-fill could not be saved")
+                reached = (org_id, after)
+                await save_position(*reached)
                 if lease is not None and not await lease.refresh():
                     raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
+    skipped = [record_id for _, record_id in held]
+    if held or saved.get("held"):
+        await save_position(*reached)      # the held records outlive this pass (or were just cleared); the walk itself is done
     for collection in collections:
         await vector_db.make_searchable(collection)      # one refresh, for the stores that do not show a write at once
     logger.info("symbol unit kind back-fill marked the code records of %d virtual record(s)", done)
@@ -218,6 +279,7 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
     if grace:
         await asyncio.sleep(grace)
     interval = max(1.0, messaging_env.vector_membership_backfill_interval_seconds)
+    failed_passes = 0      # consecutive passes that failed: the wait between passes doubles, up to an hour, so a stuck record is not hammered
     lock: VectorMembershipBackfillLeaderLock | None = None
     try:
         while not await is_backfilled(config_service):
@@ -239,6 +301,7 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
                         raise RuntimeError("the vector collections changed during the symbol unit kind back-fill; the marker is not set")
                     await mark_backfilled(config_service)
                     return
+                failed_passes = 0
             except asyncio.CancelledError:
                 raise
             except LeaseLostError:
@@ -247,13 +310,14 @@ async def run_symbol_unit_kind_backfill_loop(app_container: Any, graph_provider:
                     await lock.close()
                     lock = None
             except Exception:
+                failed_passes += 1
                 logger.exception("Symbol unit kind back-fill failed; the next pass resumes from the saved position")
                 if lock is not None:
                     with contextlib.suppress(Exception):
                         await lock.release()      # not only closed: a lease kept to its TTL would make the next pass wait up to ten minutes
                     await lock.close()
                     lock = None
-            await asyncio.sleep(interval)
+            await asyncio.sleep(min(interval * 2 ** min(failed_passes, 12), _MAX_RETRY_WAIT_SECONDS) if failed_passes else interval)
     finally:
         if lock is not None:
             with contextlib.suppress(Exception):
