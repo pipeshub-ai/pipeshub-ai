@@ -1,6 +1,6 @@
 """the duplicate-copy enrichment: a copy of a twin indexed before the stage runtime existed (no stage state recorded for its revision)
-must still end with a final extraction status and no owed marker (slice D3 'No recorded state (legacy)' row,
-gate 'Enrichment reaches every copy ... extraction final on every copy').
+must still end with a final extraction status and no owed marker (the 'content the stage runtime never recorded' rule of docs/indexing-service.md;
+extraction final on every copy).
 
 Real Neo4j / ArangoDB, the real attach (`_check_duplicate_by_md5`) and promotion (`QueuedCopies.release`), the real
 `FollowerSweep` over the real `GraphStageStateStore`, the real `Coordinator.has_seen_revision` semantics (no state

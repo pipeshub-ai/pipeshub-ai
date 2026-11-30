@@ -75,8 +75,7 @@ class PipelineRuntime:
     # Concurrent jobs per stage consumer. Classification is bounded by the LLM, so it
     # shares the existing indexing LLM cap rather than a knob of its own.
     stage_limits: Mapping[str, int]
-    # The ``pipeline-followers`` consumer's handler (not a registered stage), its publisher (the fast
-    # path of the promotion and the attach) and the copy sweep of the recovery pass.
+    # The ``pipeline-followers`` consumer's handler (not a registered stage), its publisher and the copy sweep of the recovery pass.
     followers: FollowerJobHandler
     follower_publisher: FollowerPublisher
     follower_sweep: FollowerSweep

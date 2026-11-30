@@ -6,16 +6,17 @@ as its COMPLETED status. This module settles those markers from the revision's s
 stage's own per-record writers and with no resolver or model call, so a copy gets exactly what the
 revision's output holds, even when the twin it was copied from is gone.
 
-* ``FollowerEnrichment.settle`` writes one copy's outcome and removes its marker (the table in the
-  design, D3).
+* ``FollowerEnrichment.settle`` writes one copy's outcome and removes its marker (the rules are in
+  ``docs/indexing-service.md``, section 4.19).
 * ``FollowerJobHandler`` consumes the ``pipeline-followers`` topic: one page of up to
   ``FOLLOWER_PAGE`` marked copies of ``(vrid, rev, stage)`` per delivery, with a continuation.
 * ``FollowerSweep`` is the backstop for copies a follower missed: each copy is visited at most once at
   its single due time.
 * ``FollowerPublisher`` publishes the jobs. Stage-terminal jobs, their continuations and the sweep's
   republishes are *row* jobs: they read and advance ``followers_after_key`` on the stage-state row, fenced
-  on the run's attempt and on the key they read. Fast-path jobs (the promotion's and the attach's) never
-  touch the row.
+  on the run's attempt and on the key they read. A fast-path job (``publish_fast``: ``row=False``) never
+  touches the row; nothing publishes one yet, so a promoted or attached copy is settled by the stage's terminal
+  follower, the attach's inline settle or the sweep.
 
 A follower never acks past a copy it could not settle without making that copy durable first: the copy's
 due time is set to now + ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) before the page's
@@ -26,7 +27,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -213,8 +214,16 @@ class FollowerPublisher:
         )
 
 
+@dataclass
+class LegacyGroup:
+    """The siblings of one virtual record as one pass read them, with what was asked of the store about them since."""
+
+    documents: dict[str, Mapping[str, Any]]
+    holds_edges: dict[str, bool] = field(default_factory=dict)
+
+
 class FollowerEnrichment:
-    """Settles one copy from the state of its content revision (D3)."""
+    """Settles one copy from the state of its content revision."""
 
     def __init__(
         self,
@@ -284,10 +293,22 @@ class FollowerEnrichment:
             return await self._orphan(copy_id, rev)
         return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.COMPLETED, None))
 
-    async def settle_legacy(self, row: Mapping[str, Any], stage: str) -> SettleResult:
+    async def read_legacy_group(self, vrid: str) -> LegacyGroup:
+        """The records of one virtual record, read once (the keys, then each document), for every copy of the group a pass settles: a group of
+        N copies costs N + 1 reads, not N per copy. The snapshot is the pass's view: a copy that settles meanwhile still reads as owing in it,
+        which only makes it a source later, never wrongly."""
+        documents: dict[str, Mapping[str, Any]] = {}
+        if vrid:
+            for key in sorted(await self._graph.get_records_by_virtual_record_id(vrid, raise_on_error=True) or []):
+                document = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True) if key else None
+                if document is not None:
+                    documents[key] = document
+        return LegacyGroup(documents)
+
+    async def settle_legacy(self, row: Mapping[str, Any], stage: str, group: LegacyGroup | None = None) -> SettleResult:
         """Settle a copy of a revision the stage runtime never recorded (content indexed before it existed, or a twin
         with no ``contentRev``). Nothing can be redriven for such a revision, so the copy takes its sibling twin's
-        outcome, as the duplicate reconcile did (design D3, last row): the twin's edges, its extraction status, the
+        outcome, as the duplicate reconcile did: the twin's edges, its extraction status, the
         marker removed. With no live, final twin to copy from there is nothing to wait for either, so the copy ends
         SKIPPED (classify) with the reason recorded; it never stays owed. Raises when a write fails; the caller
         defers the copy (``settle_or_defer``)."""
@@ -299,7 +320,7 @@ class FollowerEnrichment:
         if row.get("indexingStatus") != ProgressStatus.COMPLETED.value:
             return await self._orphan(copy_id, rev)
         if self._record_leases is None:
-            return await self._settle_legacy_held(row, stage, copy_id, rev)
+            return await self._settle_legacy_held(row, stage, copy_id, rev, group)
 
         async def still_current() -> bool:
             current = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value, raise_on_error=True)
@@ -316,12 +337,14 @@ class FollowerEnrichment:
             async with self._record_leases.hold(
                 copy_id, owner=f"legacy:{stage}", wait_s=_LEGACY_LEASE_WAIT_S, still_current=still_current
             ):
-                return await self._settle_legacy_held(row, stage, copy_id, rev)
+                return await self._settle_legacy_held(row, stage, copy_id, rev, group)
         except RevisionSuperseded:
             return SettleResult.SKIPPED_NOOP
 
-    async def _settle_legacy_held(self, row: Mapping[str, Any], stage: str, copy_id: str, rev: str) -> SettleResult:
-        twin, pending, final = await self._legacy_twin(row, copy_id, rev)
+    async def _settle_legacy_held(
+        self, row: Mapping[str, Any], stage: str, copy_id: str, rev: str, group: LegacyGroup | None
+    ) -> SettleResult:
+        twin, pending, final = await self._legacy_twin(row, copy_id, rev, group)
         if twin is None and pending is not None:
             # A live sibling of this revision that has not finished: indexed with its enrichment to come (between its indexed write
             # and the hand-off to the stages, classifying, or waiting for first use), or being indexed again. The revision is not
@@ -367,7 +390,7 @@ class FollowerEnrichment:
         return await self._finish(copy_id, rev, stage, fields)
 
     async def _legacy_twin(
-        self, row: Mapping[str, Any], copy_id: str, rev: str
+        self, row: Mapping[str, Any], copy_id: str, rev: str, group: LegacyGroup | None = None
     ) -> tuple[Mapping[str, Any] | None, Mapping[str, Any] | None, Mapping[str, Any] | None]:
         """``(source, pending, final)`` among the live siblings of the copy's virtual record, of the same org and the same content.
 
@@ -383,14 +406,13 @@ class FollowerEnrichment:
         vrid = str(row.get("virtualRecordId") or "")
         if not vrid:
             return None, None, None
-        keys = await self._graph.get_records_by_virtual_record_id(vrid, raise_on_error=True) or []
+        group = group or await self.read_legacy_group(vrid)
         pending: Mapping[str, Any] | None = None
         final: Mapping[str, Any] | None = None
-        for key in sorted(k for k in keys if k and k != copy_id):
-            document = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
+        for key in sorted(k for k in group.documents if k != copy_id):
+            document = group.documents[key]
             if (
-                document is None
-                or org_of(document) != org_of(row)
+                org_of(document) != org_of(row)
                 or str(document.get("contentRev") or "") not in (rev, "")
             ):
                 continue
@@ -411,7 +433,7 @@ class FollowerEnrichment:
                 # duplicate promoted by a release up to 1.3.0 was never stamped but holds the edges the reconciler copied onto it; a copy
                 # attached while the schema could not take the markers holds none (and the owed-copy repair has yet to reach it). So an
                 # unstamped sibling is a source only if it holds an enrichment edge of its own, taxonomy or mention.
-                if document.get("lastExtractionTimestamp") is None and not await self._holds_an_enrichment_edge(key):
+                if document.get("lastExtractionTimestamp") is None and not await self._holds_an_enrichment_edge(key, group):
                     continue
                 return document, None, None
             if status in _IN_FLIGHT_EXTRACTION or (
@@ -423,9 +445,11 @@ class FollowerEnrichment:
                 final = document
         return None, pending, (final if pending is None else None)
 
-    async def _holds_an_enrichment_edge(self, record_id: str) -> bool:
-        links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
-        return bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
+    async def _holds_an_enrichment_edge(self, record_id: str, group: LegacyGroup) -> bool:
+        if record_id not in group.holds_edges:
+            links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
+            group.holds_edges[record_id] = bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
+        return group.holds_edges[record_id]
 
     def _job_for(self, state: StageState, copy_id: str) -> StageJob:
         return state.to_job().model_copy(update={"record_ids": (copy_id,)})
@@ -516,7 +540,7 @@ class FollowerEnrichment:
         fence_due: bool = False,
     ) -> SettleResult:
         # Keeping the marker only removes the due time: that removal is fenced on the due value this settle read,
-        # so it cannot erase one a follower wrote since (design review, model M40). Removing the marker is final.
+        # so it cannot erase one a follower wrote since (a follower that wrote a due time since is not overwritten). Removing the marker is final.
         if await self._graph.settle_owed_copy(
             copy_id, rev, stage, fields, keep_marker=keep_marker,
             expected_due_ms=expected_due_ms, fence_due=fence_due
@@ -533,14 +557,14 @@ class FollowerEnrichment:
         return SettleResult.ORPHAN
 
     async def settle_or_defer(
-        self, row: Mapping[str, Any], stage: str, revision: RevisionState, *, legacy: bool = False
+        self, row: Mapping[str, Any], stage: str, revision: RevisionState, *, legacy: bool = False, group: LegacyGroup | None = None
     ) -> SettleResult:
         """``settle``, with the deferral rule: a copy that cannot be settled is given a due time of now +
         ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) and the caller continues. Only a failed due-time
         write raises, which fails the delivery."""
         try:
             if legacy:
-                return await self.settle_legacy(row, stage)
+                return await self.settle_legacy(row, stage, group)
             return await self.settle(row, stage, revision)
         except PrecisionFlip:
             raise
@@ -659,8 +683,9 @@ class FollowerJobHandler:
         rows = fetched[: self._page]
         if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
             # Never recorded by the stage runtime: nothing to redrive, the copies take their twin's outcome.
+            group = await self._enrichment.read_legacy_group(job.virtual_record_id) if rows else None
             for row in rows:
-                _ = await self._enrichment.settle_or_defer(row, job.stage, revision, legacy=True)
+                _ = await self._enrichment.settle_or_defer(row, job.stage, revision, legacy=True, group=group)
             if more and not job.row:
                 await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
             return
@@ -781,8 +806,9 @@ class FollowerSweep:
         if state is None and not await self._redriver.has_seen_revision(vrid, rev):
             # Never recorded by the stage runtime (legacy content, or a twin with no revision): each copy takes its
             # twin's outcome. A copy that cannot be settled now is deferred by ``settle_or_defer``.
+            group = await self._enrichment.read_legacy_group(vrid)
             for row in members:
-                _ = await self._enrichment.settle_or_defer(row, stage, revision, legacy=True)
+                _ = await self._enrichment.settle_or_defer(row, stage, revision, legacy=True, group=group)
             return
         attempted = covered = False
         for row in members:

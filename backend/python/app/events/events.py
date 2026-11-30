@@ -2204,7 +2204,7 @@ class EventProcessor:
             is_named_entity_extraction_enabled,
         )
 
-        return await is_named_entity_extraction_enabled(self.config_service)
+        return await is_named_entity_extraction_enabled(self.config_service, raise_on_error=True)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
         """Settle what the copy owes right after its COMPLETED write. Best effort: the markers and their

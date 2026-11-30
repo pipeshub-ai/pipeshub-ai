@@ -1162,6 +1162,10 @@ A copy of indexed content is searchable once its twin's indexing has ended, what
 
 **Status: fixed** by the per-tier dispatch budget and the tier fairness level described in 5.8. Sections 5.2–5.7 describe the code as it was, kept because the mechanism is the reason the dispatch layer is shaped the way it now is. Regression test: `backend/python/tests/unit/services/messaging/test_tier_dispatch_regression.py` (both brokers), with the unit-level guards in `test_fair_scheduling_limits.py::TestDispatchIsBoundedPerTier` and `test_consumer_concurrency.py::TestDispatchBudget`.
 
+**Upgrading an ArangoDB deployment.** On the first sweep after an upgrade, a duplicate copy that has a COMPLETED status but no stamped classification and no markers is marked as owing, and until the sweep settles it from its twin (the next pass of the recovery job, bounded to a tenth of the pass) it shows as not yet classified. Nothing is lost: the copy takes the twin's edges and extraction status when it settles.
+
+**Settle cost.** For content the stage runtime never recorded, a sweep pass reads a duplicate group's records once (one read per record, plus the keys) and settles every copy of the group from that read, so a group of N copies costs N + 1 reads per stage, not N per copy.
+
 ### 5.1 Symptom
 
 A Jira or Confluence sync indexes hundreds of records quickly, then after roughly 15–20 minutes (or 500–1000 records) drops to two or three records at a time. CPU and memory are idle. Restarting the service restores speed for a while, then it collapses again.

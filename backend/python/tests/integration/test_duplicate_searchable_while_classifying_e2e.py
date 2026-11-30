@@ -261,7 +261,7 @@ def _processor(w: _World) -> EventProcessor:
 
 @pytest.fixture(autouse=True)
 def named_entities_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def enabled(_config_service: object) -> bool:
+    async def enabled(_config_service: object, **_kwargs: object) -> bool:
         return True
 
     monkeypatch.setattr("app.services.featureflag.platform_settings.is_named_entity_extraction_enabled", enabled)

@@ -3280,7 +3280,7 @@ class IGraphDBProvider(ABC):
         (with ``keep_marker``, remove only the due time). False when the fence fails (a no-op).
         With ``fence_due`` the whole CAS also requires the stored due time to equal ``expected_due_ms``, where
         None means "must be absent": a settle that read the copy earlier (with or without a due time) must not
-        erase a due time a follower wrote since (design review, model M40). Without ``fence_due`` the due time is
+        erase a due time a follower wrote since (a follower that wrote a due time since is not overwritten). Without ``fence_due`` the due time is
         not compared (``expected_due_ms`` is then ignored).
         Removing the marker (a real settle) is final and needs no due-time fence.
         Raises on infrastructure errors."""

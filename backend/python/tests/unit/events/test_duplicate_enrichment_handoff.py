@@ -143,7 +143,7 @@ class RecordsStore:
 
 @pytest.fixture(autouse=True)
 def named_entities_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def enabled(_config_service: object) -> bool:
+    async def enabled(_config_service: object, **_kwargs: object) -> bool:
         return True
 
     monkeypatch.setattr("app.services.featureflag.platform_settings.is_named_entity_extraction_enabled", enabled)
@@ -562,3 +562,4 @@ class TestWhatManyCopiesCost:
         assert finds <= 2 * n, f"sibling-walk steps {finds} > 2n"
         completed_writes = [w for key, w in store.writes if w.get("indexingStatus") == COMPLETED]
         assert len(completed_writes) <= n, "one status-and-markers write per copy"
+

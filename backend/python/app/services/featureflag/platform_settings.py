@@ -67,6 +67,7 @@ async def read_platform_feature_flag(
     *,
     use_cache: bool = False,
     fail_closed: bool = False,
+    raise_on_error: bool = False,
 ) -> bool:
     """Return a platform feature flag's boolean value from encrypted settings.
 
@@ -82,10 +83,13 @@ async def read_platform_feature_flag(
     asks ``get_config`` to raise and returns ``False`` when the saved value
     cannot be read. Without it, a read failure also returns the flag's release default
     (``PLATFORM_FLAG_DEFAULTS``).
+
+    ``raise_on_error=True`` is for a caller that must not act on a guess: a settings read that fails raises instead of answering the
+    default or False (a missing flag still answers the default).
     """
     default = platform_flag_default(flag_name)
     try:
-        if fail_closed:
+        if fail_closed or raise_on_error:
             settings = await config_service.get_config(
                 PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache, raise_on_error=True,
             )
@@ -102,6 +106,8 @@ async def read_platform_feature_flag(
             return default
         return bool(normalized[str(flag_name).upper()])
     except Exception as e:
+        if raise_on_error:
+            raise
         fallback = False if fail_closed else default
         logger.error(
             "Failed to read %s for feature flag %s; using %s: %s",
@@ -136,6 +142,7 @@ async def _platform_flag(
     flag: str,
     *,
     fail_closed: bool = False,
+    raise_on_error: bool = False,
 ) -> bool:
     """Shared resolution path for org-level platform feature flags.
 
@@ -154,7 +161,7 @@ async def _platform_flag(
     if pinned is not None:
         return pinned
     if config_service is not None:
-        return await read_platform_feature_flag(flag, config_service, fail_closed=fail_closed)
+        return await read_platform_feature_flag(flag, config_service, fail_closed=fail_closed, raise_on_error=raise_on_error)
 
     try:
         from app.services.featureflag.featureflag import FeatureFlagService
@@ -207,13 +214,17 @@ async def is_skills_enabled(config_service: Optional["ConfigurationService"] = N
     return await _platform_flag(config_service, CONFIG.ENABLE_SKILLS)
 
 
-async def is_named_entity_extraction_enabled(config_service: ConfigurationService | None = None) -> bool:
+async def is_named_entity_extraction_enabled(
+    config_service: ConfigurationService | None = None, *, raise_on_error: bool = False
+) -> bool:
     """Gate for typed named-entity extraction and the tools that read it: on when
     the deployment sets ``HIGH_ACCURACY_MODE`` or the Labs flag is on. The flag is
-    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read."""
+    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read.
+    ``raise_on_error``: a settings read that fails raises (a duplicate copy is written with or without the entity marker by this answer,
+    and a copy written without it is never given mentions)."""
     if high_accuracy_mode():
         return True
-    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION)
+    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, raise_on_error=raise_on_error)
 
 
 async def is_artifact_write_enabled(config_service: ConfigurationService | None = None) -> bool:

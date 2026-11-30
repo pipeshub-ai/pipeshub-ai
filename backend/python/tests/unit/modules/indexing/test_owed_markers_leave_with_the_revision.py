@@ -1,4 +1,4 @@
-"""A copy that leaves its revision or vrid drops its owed-enrichment markers in the same write (the duplicate-copy enrichment D9, TC-13f).
+"""A copy that leaves its revision or vrid drops its owed-enrichment markers in the same write (docs/indexing-service.md, section 4.19).
 
 The inventory is generated from the source: every dict literal in ``app/`` that names ``virtualRecordId`` (the
 ``contentRev`` writers are inventoried by ``test_record_diagnostics.py``) must be classified, so a new writer fails

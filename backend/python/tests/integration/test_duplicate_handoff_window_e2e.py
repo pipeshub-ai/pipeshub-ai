@@ -10,7 +10,7 @@ The e2e world's "attached" twins are seeded in exactly that state. The probe wir
 with the real ``_check_duplicate_by_md5``, then lets the twin's hand-off and stages finish (embed recorded, classify and
 entities COMPLETED with outputs, the terminal follower jobs delivered, three sweep passes).
 
-Expected (slice D3): every copy ends with the twin's classification (COMPLETED, the twin's output written to it).
+Expected: every copy ends with the twin's classification (COMPLETED, the twin's output written to it).
 Variant ``sweep``: no inline settle; the sweep visits the copy at its due time while the hand-off is still lost (indexer
 crashed), then the hand-off happens.
 

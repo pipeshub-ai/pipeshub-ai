@@ -3,7 +3,7 @@
 """Model of the design revision 1: copy-side 'owed' markers per enrichment stage, settled from the
 (vrid, rev) stage state, not from the twin. Exhaustive (explicit interleavings) and random modes.
 
-This is a second model, kept apart from the the design review's (the duplicate-copy enrichment-review-r1-probes/). It adds what that
+This is a second model, kept apart from the first one beside it. It adds what that
 one leaves out: the entities stage, the promotion writer, twin delete / reindex while it is still
 classifying, a STALE classify that must be redriven for the copies, and the at-least-once
 rules of the real handlers.
