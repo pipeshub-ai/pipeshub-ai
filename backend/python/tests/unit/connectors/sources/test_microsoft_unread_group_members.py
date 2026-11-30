@@ -518,3 +518,28 @@ async def test_a_write_that_fails_after_a_good_read_keeps_the_count_and_the_owed
     await world.sync()
     assert _written(world.proc, "g1")[-1] == ["ann@x.com"], "the next sync reads it again and writes the members"
     assert world.c.user_sync_point.data[GROUP_CHECK_KEY]["streaks"] == "{}"
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_a_failed_write_of_re_read_closed_groups_still_syncs_the_site_groups() -> None:
+    """The write of the re-read closed groups raised out of ``_sync_user_groups``, so the site groups and every
+    site's items were skipped that run, and on every run while the write kept failing. Now it is reported to the
+    run's health (the run is recorded as incomplete) and the count stays, so the next sync reads them again."""
+    import json
+
+    w = SharePoint()
+    w.answer = _odata(403)
+    for _ in range(N):
+        await w.sync()
+    w.answer = [{"id": "u-ann", "email": "ann@x.com", "name": "Ann"}]
+    w.proc.on_new_user_groups.side_effect = RuntimeError("graph memory limit")
+    w.c._sync_azure_ad_groups = AsyncMock()
+    w.c._sync_site_groups = AsyncMock()
+    await w.c._group_grace.load()
+    try:
+        await w.c._sync_user_groups([])
+    finally:
+        await w.c._group_grace.finish()
+    w.c._sync_site_groups.assert_awaited_once_with([])
+    assert not w.c._health.complete and "re-read closed Entra groups" in w.c._health.summary()
+    assert json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["streaks"]).get("g1", 0) >= N, "still counted"

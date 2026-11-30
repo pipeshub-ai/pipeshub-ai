@@ -3301,7 +3301,12 @@ class SharePointConnector(BaseConnector):
         except Exception as groups_error:
             self.logger.error(f"❌ Error syncing Azure AD Groups with delta: {groups_error}")
             self._health.skipped("Entra groups", groups_error)
-        await self._reread_closed_groups()
+        try:
+            await self._reread_closed_groups()
+        except Exception as reread_error:
+            # Nothing was cleared (the count is cleared after the write), so the next sync reads them again.
+            self.logger.error(f"Error writing re-read closed Entra groups: {reread_error}")
+            self._health.skipped("re-read closed Entra groups", reread_error)
         await self._sync_site_groups(sites)
 
     async def _reread_closed_groups(self) -> None:
