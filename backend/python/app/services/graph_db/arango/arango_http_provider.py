@@ -17313,7 +17313,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict | None:
         """Get knowledge base with user permissions."""
         try:
-            # In the request's org, else the org of the user node
+            # In the request's org; with none bound the answer is no role
             org = request_org()
             user_role = await self.get_user_kb_permission(kb_id, user_id, transaction=transaction, org_id=org)
             query = """

@@ -541,7 +541,7 @@ class KnowledgeBaseService:
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
-        # The request's org, else the org of the user node just resolved (a job binds none): never the org of a team or collection
+        # The request's org (a job binds none and gets no role): never the org of a team or collection
         user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org())
 
         if not user_role:

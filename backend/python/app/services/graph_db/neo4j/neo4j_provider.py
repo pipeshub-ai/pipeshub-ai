@@ -15318,7 +15318,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict | None:
         """Get knowledge base with user permissions"""
         try:
-            # First check user permissions (includes team-based access), in the request's org, else the org of the user node
+            # First check user permissions (includes team-based access), in the request's org; with none bound the answer is no role
             org = request_org()
             user_role = await self.get_user_kb_permission(kb_id, user_id, transaction, org_id=org)
 
