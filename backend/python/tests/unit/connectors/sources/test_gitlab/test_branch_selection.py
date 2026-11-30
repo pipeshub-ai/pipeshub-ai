@@ -16,6 +16,7 @@ import pytest
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.gitlab.filters import FiltersHelper
 from app.connectors.sources.gitlab.repos import ReposSync
+from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 
 from .conftest import branch_res, make_mock_connector
@@ -316,6 +317,50 @@ class TestIncrementalFoldersAndDates:
         await ReposSync(c)._fetch_code_file_timestamps_batch(_PROJECT_ID, ["src/a.py"])
 
         assert c.runtime.ds_call.await_args.kwargs["ref_name"] == "release/2.x"
+
+
+class TestExcludeMeaning:
+    """Saved Exclude entries a newer matcher reads differently owe one walk, which removes what they now exclude."""
+
+    @staticmethod
+    def _excludes(*values: str) -> FilterCollection:
+        return FilterCollection.model_validate({"filters": [{
+            "key": SyncFilterKey.EXCLUDE_PATHS.value, "type": "list", "operator": "in", "value": list(values),
+        }]})
+
+    async def test_a_checkpoint_from_before_the_new_reading_is_walked_in_full_even_at_the_same_commit(self) -> None:
+        c, repos = _routed(self._excludes("web_tests"), ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=None)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_awaited_once_with(_PROJECT_ID, "head-sha", _PROJECT_PATH, "main")
+
+    async def test_a_project_synced_under_this_reading_is_left_alone(self) -> None:
+        _c, repos = _routed(self._excludes("web_tests"), ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=EXCLUDE_MEANING_VERSION)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+
+    async def test_a_project_with_no_exclude_entries_is_not_walked_for_it(self) -> None:
+        _c, repos = _routed(None, ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=None)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_not_awaited()
+
+    async def test_the_version_is_read_back_from_the_checkpoint(self) -> None:
+        c = make_mock_connector()
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"last_commit_sha": "abc", "exclude_meaning": EXCLUDE_MEANING_VERSION})
+        assert await ReposSync(c)._get_exclude_meaning(_PROJECT_ID) == EXCLUDE_MEANING_VERSION
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"last_commit_sha": "abc"})
+        assert await ReposSync(c)._get_exclude_meaning(_PROJECT_ID) is None
 
 
 class TestCheckpoint:

@@ -86,7 +86,11 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION, PathPolicy, exclude_meaning_stale
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.github.github_async import GhObject
 
