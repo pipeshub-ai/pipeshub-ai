@@ -1049,14 +1049,17 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 # already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
-# {name: (fields, sparse)}. All three are sparse: a record is in one only while it carries its key (a null or absent attribute is left out): the waiting
-# marker (``waitingMarker``, kept by the provider while the status is QUEUED or NOT_STARTED), the pending-wait flag, the re-sendable-upload flag. Every
-# other record's writes cost them nothing.
+# {name: (fields, sparse)}. The due and deferral indexes are DENSE: on 3.12 a sparse persistent index is used only when every one of its fields is tested by equality, and
+# their seeks need a range on the clock; a dense index holds every record, which costs a little on each write (measured in the pull request). The upload index is sparse (every
+# field is an equality, the key a range). The names are new: an earlier build named the due and deferral indexes records_waiting_due / _deferral as sparse ones, which no
+# seek could use; they are dropped where they exist.
 _WAITING_SPLIT_INDEXES = {
-    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "waitingMarker", "queuedAtTimestamp", "_key"], True),
-    "records_waiting_deferral": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], True),
+    "records_due_seek": (["orgId", "connectorId", "indexingStatus", "waitingMarker", "queuedAtTimestamp", "_key"], False),
+    "records_deferral_seek": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], False),
     "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
 }
+_WAITING_SPLIT_INDEX_OF_KIND = {"due": "records_due_seek", "deferral": "records_deferral_seek", "upload": "records_waiting_upload"}
+_WAITING_SPLIT_OBSOLETE_INDEXES = ("records_waiting_due", "records_waiting_deferral")
 _MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
 # Waiting this long for the purge's exclusive locks means syncs are busy; the next tick tries again.
@@ -1860,6 +1863,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
         for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
             await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
+        for index in await self.http_client.get_indexes(CollectionNames.RECORDS.value):
+            if index.get("name") in _WAITING_SPLIT_OBSOLETE_INDEXES:
+                await self.http_client.drop_index(index["id"])
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not
@@ -3757,28 +3763,33 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
         if kind != "deferral" and not connector_id:
             raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
-        name, (fields, sparse) = {"due": "records_waiting_due", "deferral": "records_waiting_deferral", "upload": "records_waiting_upload"}[kind], _WAITING_SPLIT_INDEXES[
-            {"due": "records_waiting_due", "deferral": "records_waiting_deferral", "upload": "records_waiting_upload"}[kind]]
+        name = _WAITING_SPLIT_INDEX_OF_KIND[kind]
+        fields, sparse = _WAITING_SPLIT_INDEXES[name]
         clock, after_id = after if after is not None else (0, "")
-        # Forced by name: a hint the server cannot use is an error, not a silent change of plan. The clock tests keep the sparse index usable (a null is not in it).
-        filters = {
-            "due": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingMarker == true AND r.queuedAtTimestamp >= @clock AND r.queuedAtTimestamp <= @bound"
-                   " AND (r.queuedAtTimestamp > @clock OR r._key > @after)",
-            "deferral": "r.orgId == @org_id AND r.indexingStatus == @status AND r.deferralPending == true AND r.retryNotBefore >= @clock AND r.retryNotBefore <= @bound"
-                        " AND (r.retryNotBefore > @clock OR r._key > @after)",
-            "upload": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.strandRepublish == true AND r._key > @after",
-        }[kind]
-        sort = {"due": "r.queuedAtTimestamp, r._key", "deferral": "r.retryNotBefore, r._key", "upload": "r._key"}[kind]
         bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "status": status, "after": after_id, "limit": max(1, int(limit)), "index": name}
-        if kind != "deferral":
+        hint = "OPTIONS { indexHint: @index, forceIndexHint: true }"
+        if kind == "upload":
             bind["connector_id"] = connector_id
-        if kind != "upload":
+            query = (f"FOR r IN @@records {hint} FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.strandRepublish == true "
+                     "AND r._key > @after SORT r._key LIMIT @limit RETURN r")
+        else:
+            # The keyset cursor (clock > c OR (clock = c AND key > k)) as two branches that each are an equality prefix on the index plus one range, so each is served in the
+            # index's own order with no sort (a single OR is a filter: the index cannot start at it, and the hint is not honoured): the rows at the cursor's clock after its key,
+            # and the rows after its clock. The first branch holds the rows of the cursor's clock and the second those after it, so their concatenation is already in order: it is cut to the page.
+            clock_field = "queuedAtTimestamp" if kind == "due" else "retryNotBefore"
+            prefix = ("r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingMarker == true" if kind == "due"
+                      else "r.orgId == @org_id AND r.indexingStatus == @status AND r.deferralPending == true")
+            if kind == "due":
+                bind["connector_id"] = connector_id
             bind["clock"] = clock
             bind["bound"] = bound
-        try:
-            rows = await self.http_client.execute_aql(
-                f"FOR r IN @@records OPTIONS {{ indexHint: @index, forceIndexHint: true }} FILTER {filters} SORT {sort} LIMIT @limit RETURN r", bind,
+            query = (
+                f"LET at_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} == @clock AND r._key > @after SORT r._key LIMIT @limit RETURN r) "
+                f"LET after_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} > @clock AND r.{clock_field} <= @bound SORT r.{clock_field}, r._key LIMIT @limit RETURN r) "
+                "FOR r IN APPEND(at_clock, after_clock) LIMIT @limit RETURN r"
             )
+        try:
+            rows = await self.http_client.execute_aql(query, bind)
         except Exception as e:
             if self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(fields), sparse)):
                 raise GraphIndexNotReady(f"the index {name} is gone: the scan is skipped for this pass") from e

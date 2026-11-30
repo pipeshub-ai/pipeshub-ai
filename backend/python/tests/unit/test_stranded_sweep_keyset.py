@@ -3,7 +3,7 @@ guard that keeps the offset out of the recovery pass's jobs.
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -317,3 +317,24 @@ async def test_a_recovery_scan_skipped_for_its_index_is_counted_every_time(monke
         await module._sweep_orphaned_virtual_record_mappings(
             graph_provider=graph, pipeline=MagicMock(), logger=MagicMock(), page_size=10, org_id="org-1")
     assert seen == [("orphan_mappings",), ("orphan_mappings",)]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_deferral_flag_goes_with_the_normal_resend_of_a_record_queued_again_after_its_wait() -> None:
+    """The record carries deferralPending, but it was queued again after retryNotBefore, so the age rule sends it: the claim clears the flag, so the deferral seek stops reading it."""
+    from app.indexing_main import _republish_stranded_records
+    from tests.support.fake_record_graph import FakeRecordGraph
+
+    now = 1_800_000_000_000
+    graph = FakeRecordGraph()
+    graph.add_queued("r1", "c1", now - 5 * 3_600_000, updatedAtTimestamp=now - 5 * 3_600_000, retryNotBefore=now - 8 * 3_600_000, deferralPending=True)
+    producer = AsyncMock()
+
+    async def run_coordination(coro):  # noqa: ANN001, ANN202
+        return await coro
+
+    with patch("app.indexing_main.get_epoch_timestamp_in_ms", lambda: now), patch.dict("os.environ", {"STRANDED_RECORD_REPUBLISH_AFTER_SECONDS": "3600"}):
+        await _republish_stranded_records(graph_provider=graph, logger=MagicMock(), producer=producer, run_coordination=run_coordination, concurrency_manager=None,
+                                          page_size=10, org_id="org-1")
+    assert producer.send_event.await_count == 1
+    assert "deferralPending" not in graph.records["r1"] and graph.records["r1"]["republishCount"] == 1

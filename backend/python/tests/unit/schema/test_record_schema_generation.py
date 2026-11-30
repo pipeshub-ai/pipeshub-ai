@@ -37,6 +37,7 @@ PINNED = {
     9: "eea21e16acad8d9b84cbe912b9c2d9fb1e7919bfc4739b33685ce402f1ddef82",  # + editionFields, chat-attachment uploader fields
     10: "391b9ce6a03c123e1468000d0a59ae6656b30ac49ac67cffefc990a4444d9325",  # + deferralPending, strandRepublish
     11: "02953de361203b0e10d95777f35ad0e412c04276adc6dd0aa18ff7747eb132af",  # + waitingMarker
+    12: "02953de361203b0e10d95777f35ad0e412c04276adc6dd0aa18ff7747eb132af",  # same rule as 11: the marker is a flag, not a copy of the queue time (an earlier build of 11 held waitingSince, so its databases need the widening)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

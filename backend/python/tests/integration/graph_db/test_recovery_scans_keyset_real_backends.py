@@ -178,6 +178,57 @@ async def test_the_split_waiting_indexes_exist_on_arango(arango_store: World) ->
         assert have.get(name) == shape, (name, have.get(name))
 
 
+async def test_the_arango_split_seeks_use_their_indexes_in_order_and_read_a_page_at_any_depth(arango_store: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider's own due, deferral and upload statements, explained and run 12,000 rows deep: an IndexNode on the seek's index, no SortNode, and about
+    twice the page's entries read (a sparse index, or a cursor written as one OR, is not used and the page reads the connector and sorts it)."""
+    import time
+
+    from app.core.org_context import for_org
+
+    store = arango_store
+    p = store.provider
+    now = int(time.time() * 1000)
+    c = store.connector("depth")
+    n = 12_000
+    docs = [record_doc(store.key(f"q{i:06d}"), store.org, c, "QUEUED", queuedAtTimestamp=now - 7_200_000 + i, retryNotBefore=now - 100_000 + i, deferralPending=True,
+                       strandRepublish=True) for i in range(n)]
+    with for_org(store.org, job="t"):
+        for s in range(0, n, 4000):
+            assert await p.batch_upsert_nodes([{**d, "_key": d["id"]} for d in docs[s:s + 4000]], "records")
+    store.created += [d["id"] for d in docs]
+    captured: list[tuple[str, dict]] = []
+    orig = p.http_client.execute_aql
+
+    async def spy(query, bind=None, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if isinstance(bind, dict) and str(bind.get("index", "")).startswith(("records_due_seek", "records_deferral_seek", "records_waiting_upload")):
+            captured.append((query, dict(bind)))
+        return await orig(query, bind, *a, **k)
+
+    monkeypatch.setattr(p.http_client, "execute_aql", spy)
+    session = await p.http_client._get_session()
+    cl = p.http_client
+    for kind, conn, bound, status, index in (("due", c, float(now - 3_600_000), "QUEUED", "records_due_seek"), ("deferral", None, float(now), "QUEUED", "records_deferral_seek"),
+                                             ("upload", c, 0.0, "QUEUED", "records_waiting_upload")):
+        for depth in (0, n - 100):
+            after = None
+            if depth:
+                key = store.key(f"q{depth - 1:06d}")
+                after = (float(now - 7_200_000 + depth - 1) if kind == "due" else float(now - 100_000 + depth - 1) if kind == "deferral" else 0.0, key)
+            captured.clear()
+            with for_org(store.org, job="t"):
+                page = await p.get_waiting_split_page(store.org, kind, status, conn, bound, after, 100)
+            assert len(page) == (100 if depth == 0 else 100), (kind, depth, len(page))
+            query, bind = captured[-1]
+            async with session.post(f"{cl.base_url}/_db/{cl.database}/_api/explain", json={"query": query, "bindVars": bind}) as r:
+                nodes = (await r.json())["plan"]["nodes"]
+            async with session.post(f"{cl.base_url}/_db/{cl.database}/_api/cursor", json={"query": query, "bindVars": bind, "options": {"profile": 1}}) as r:
+                stats = (await r.json()).get("extra", {}).get("stats", {})
+            used = {i.get("name") for nd in nodes for i in nd.get("indexes", [])}
+            assert index in used, (kind, depth, used)
+            assert not [nd for nd in nodes if nd["type"] == "SortNode"], (kind, depth, [nd["type"] for nd in nodes])
+            assert stats.get("scannedIndex", 0) <= 250, (kind, depth, stats.get("scannedIndex"))
+
+
 async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_accept_the_two_flags_when_this_release_starts(arango_store: World) -> None:
     """The flags and the waiting marker are in the stored record schema only from the generations that add them (10, 11). A database that holds generation 9, the release
     before, is widened when a process of this release starts, because its generation is higher: a process applies its schema only while the live

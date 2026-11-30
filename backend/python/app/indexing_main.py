@@ -2622,13 +2622,17 @@ async def _republish_stranded_records(
                     record_key,
                     event_type,
                     payload,
+                    # A wait flag the record still carries (it was queued again after its wait, so the age rule sends it now) goes with this send: the deferral seek
+                    # reads the records that carry it, and would read this one on every pass.
                     claim={
                         "lastRepublishedAt": get_epoch_timestamp_in_ms(),
                         "republishCount": republishes + 1,
+                        **({DEFERRAL_PENDING_FIELD: None} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
                     undo={
                         "lastRepublishedAt": record.get("lastRepublishedAt"),
                         "republishCount": republishes,
+                        **({DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
                 ):
                     republished += 1
