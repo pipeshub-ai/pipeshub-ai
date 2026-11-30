@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Keeps this repository edition-neutral: a change adds no edition-only path, import or licence.
+"""Keeps edition-only code out of this repository, apart from the paid features it ships itself.
 
 Other editions build on this repository through its extension points (see CONTRIBUTING.md, "Extension
-points"); their own code lives in their own repositories. A change here therefore fails when it
+points"); their own code lives in their own repositories. The one exception is the ``ee/`` directories listed
+in ``OPEN_EE_ROOTS``: the paid features this repository ships, under the PipesHub Enterprise License (the LICENSE
+file in each, and each file's header). A change here therefore fails when it
 
 1. adds a file under an ``ee/`` directory at any depth, or an edition-only build file
    (``Dockerfile.ee``, a workflow named ``*-ee.yml``, a deployment file named ``*.ee.*``), except under one of the
