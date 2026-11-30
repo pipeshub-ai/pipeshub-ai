@@ -62,6 +62,7 @@ from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
@@ -318,6 +319,8 @@ class EntityVectorStore:
     embedding model and sparse embedder are reused across calls. The model is
     rebuilt when the embedding config changes (``_ensure_initialized``).
     """
+
+    _drops = 0  # drops this store has made (see _ensure_payload_indexes); a class default so a store built without __init__ has it
 
     def __init__(
         self,
@@ -956,14 +959,15 @@ class EntityVectorStore:
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
         this store starts a new key, so nobody joins the run of a collection that is gone."""
         key = (name, self._drops)
-        running = self._index_ensures.get(key)
+        ensures = self.__dict__.setdefault("_index_ensures", {})  # a store built without __init__ (a test double) has none yet
+        running = ensures.get(key)
         if running is None:
-            running = asyncio.ensure_future(self._create_missing_payload_indexes(name))
-            self._index_ensures[key] = running
+            running = spawn_in_request(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            ensures[key] = running
 
             def forget(done: "asyncio.Future[None]") -> None:
-                if self._index_ensures.get(key) is done:
-                    del self._index_ensures[key]
+                if ensures.get(key) is done:
+                    del ensures[key]
                 if not done.cancelled():
                     done.exception()
 

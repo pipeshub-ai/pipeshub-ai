@@ -70,3 +70,37 @@ async def test_a_caller_after_this_store_dropped_the_collection_starts_its_own_r
     await store._ensure_payload_indexes("entities")
     await old
     assert store._state["present"] == set(every)
+
+
+async def test_a_store_built_without_init_still_ensures_its_indexes() -> None:
+    """Test doubles are made with ``object.__new__``; the ensure must not depend on state only ``__init__`` sets."""
+    store = _store(frozenset())
+    del store.__dict__["_index_ensures"]
+    store.__dict__.pop("_drops", None)
+    await store._ensure_payload_indexes("entities")
+    assert store.vector_db_service.create_index.await_count == FIELDS
+
+
+async def test_a_caller_after_a_drop_does_not_adopt_a_read_taken_before_it() -> None:
+    """The run's schema read answered for the dropped collection ('all present'); the new one has none."""
+    every = await _all_fields()
+    store = _store(every)
+    reading, gate = asyncio.Event(), asyncio.Event()
+    real = store.vector_db_service.existing_payload_indexes.side_effect
+
+    async def read(name: str, fields: dict) -> frozenset[str]:
+        reading.set()
+        await gate.wait()
+        return frozenset(every)
+
+    store.vector_db_service.existing_payload_indexes.side_effect = read
+    old = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await reading.wait()
+    store._drops += 1  # what _drop_collection does
+    store._state["present"].clear()
+    store.vector_db_service.existing_payload_indexes.side_effect = real
+    new = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await asyncio.sleep(0.05)
+    gate.set()
+    await asyncio.gather(old, new)
+    assert store._state["present"] == set(every)
