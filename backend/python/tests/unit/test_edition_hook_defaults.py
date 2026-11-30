@@ -44,7 +44,10 @@ def test_configure_app_and_extra_toolsets_do_nothing() -> None:
 
 @pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
 def test_the_skill_store_is_the_graph_store_with_the_options_passed_through() -> None:
-    from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
+    from app.agents.agent_loop.skills.graph_store import (
+        GraphSkillStore,
+        SkillVisibility,
+    )
 
     graph, visibility = MagicMock(), SkillVisibility.everyone()
     store = edition_services.skill_store(graph, "org-1", "user-1", visibility=visibility, allow_builtin_writes=True)
