@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
@@ -263,6 +264,9 @@ _RELAY_SOCK_CONNECT_S = 10.0
 # The whole connection phase (name resolution, a pooled connection, the socket): with no total, nothing else bounds it.
 _RELAY_CONNECT_S = 30.0
 _RELAY_SOCK_READ_S = 60.0
+# The answers read whole (an error body, the legacy JSON shape): each chunk resets the read stall, so they get an
+# overall limit, the 300 s the session's total used to give them. The streamed body has none: the client paces it.
+_RELAY_BUFFERED_READ_S = 300.0
 
 
 async def relay_stored_file(
@@ -293,7 +297,8 @@ async def relay_stored_file(
             headers=inject_request_headers({"Authorization": f"Bearer {token}", "Content-Type": "application/json"}),
         )
         if response.status != HttpStatusCode.SUCCESS.value:
-            error_text = await response.text()
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                error_text = await response.text()
             raise ApiCallError(
                 f"API call to {route} failed with status {response.status}: {error_text}",
                 status_code=response.status,
@@ -305,7 +310,8 @@ async def relay_stored_file(
             raise ResponseTooLargeError(max_bytes)
         if "application/json" in response.headers.get("Content-Type", "").lower():
             # The legacy shape is read whole, so a capped type is held to its cap here too (a chunked answer has no length).
-            raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
             try:
                 parsed = json.loads(raw)
             except ValueError:

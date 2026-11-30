@@ -1,6 +1,7 @@
 """The connector-stream download (path B) writes a large body to the spool as it arrives, as the signed-URL one does."""
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -300,5 +301,36 @@ async def test_the_relay_bounds_its_connection_phase_but_not_the_body(monkeypatc
     monkeypatch.setattr(api_call.aiohttp, "ClientSession", Session)
     with pytest.raises(Stop):
         await api_call.relay_stored_file("http://storage/f", "t", media_type="application/octet-stream")
-    assert seen and seen[0].total is None and seen[0].connect is not None and seen[0].sock_read is not None
+    # Exact values: aiohttp reads 0 (and None) as "no limit", so a truthiness check would pass an unbounded wait.
+    assert seen and seen[0].total is None
+    assert (seen[0].connect, seen[0].sock_connect, seen[0].sock_read) == (
+        api_call._RELAY_CONNECT_S, api_call._RELAY_SOCK_CONNECT_S, api_call._RELAY_SOCK_READ_S,
+    )
+    assert min(seen[0].connect, seen[0].sock_connect, seen[0].sock_read) > 0
+
+
+@pytest.mark.parametrize("status", [500, 200])
+async def test_a_buffered_answer_that_drips_is_cut_at_its_overall_limit(serve, monkeypatch, status) -> None:  # noqa: F811
+    """An error body (non-2xx) and the legacy JSON answer are read whole; a chunk now and then resets the read stall,
+    so only an overall limit ends them. Kills: reading them with no overall limit."""
+    from app.utils import api_call
+
+    monkeypatch.setattr(api_call, "_RELAY_BUFFERED_READ_S", 0.3)
+
+    async def drip(req: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(status=status, headers={"Content-Type": "application/json"})
+        await resp.prepare(req)
+        for _ in range(100):
+            await resp.write(b" ")
+            await asyncio.sleep(0.05)
+        await resp.write_eof()
+        return resp
+
+    serve.add("/f", drip)
+    base = await serve.up()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(TimeoutError):
+        await api_call.relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    assert loop.time() - started < 3.0   # cut near the limit, not after the 5 s drip
 
