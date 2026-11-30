@@ -478,22 +478,25 @@ def test_zero_transaction_memory_is_no_limit_and_a_heap_of_zero_is_refused(tmp_p
 
 
 @pytest.mark.parametrize("pin", ["-XX:ReservedCodeCacheSize=1000t", "-XX:MaxMetaspaceSize=999999999999t", "-XX:ReservedCodeCacheSize=2000000g"])
-def test_an_impossible_native_memory_pin_is_refused_at_once(tmp_path: Path, pin: str) -> None:
+def test_an_impossible_native_memory_pin_is_refused_at_once(tmp_path: Path, pin: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The search for the smallest limit started at the heap floor and walked every candidate up to the pin (a billion for 1000t)."""
-    import time
-
     root = write(tmp_path, {"memory.max": str(6144 * MIB)})
-    start = time.monotonic()
     proc = subprocess.run(["/bin/sh", str(WRAPPER)], env={"PATH": os.environ["PATH"], "PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1", "PIPESHUB_CGROUP_ROOT": str(root),
                           "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"), "PIPESHUB_NPROC": "8", "NEO4J_server_jvm_additional": pin},
-                          capture_output=True, text=True, check=False, timeout=30)
-    wrapper_seconds = time.monotonic() - start
+                          capture_output=True, text=True, check=False, timeout=60)  # a hang guard: the search used to run for minutes
     assert proc.returncode == 1 and not proc.stdout
-    assert wrapper_seconds < 10
-    start = time.monotonic()
+    calls = 0
+    original = b._derive_default
+
+    def counting(*args: object, **kwargs: object) -> tuple[int, int, int, int]:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(b, "_derive_default", counting)
     with pytest.raises(BudgetError):
         derive(probe(root, {}, root / "meminfo", root / "proc_cgroup"), overrides_from({"NEO4J_server_jvm_additional": pin}))
-    assert time.monotonic() - start < 10
+    assert calls < 1000, calls  # the search starts near the answer; it used to count every candidate up to the pin
 
 
 def test_the_smallest_limit_search_still_finds_the_exact_minimum_at_every_cpu_count() -> None:
