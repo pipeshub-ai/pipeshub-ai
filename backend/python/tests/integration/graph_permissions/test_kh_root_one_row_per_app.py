@@ -166,7 +166,7 @@ class _Arango(_Store):
             await self._aql("INSERT @doc IN @@c", {"doc": doc, "@c": EDGE_TARGETS[e["type"]]})
 
     async def drop(self) -> None:
-        for edges in ("permission", "userAppRelation", "authenticatedAs"):
+        for edges in sorted(set(EDGE_TARGETS.values())):     # every collection a world writes (belongsTo, orgAppRelation... too), as DETACH DELETE
             await self._aql(
                 f"FOR e IN @@c FILTER CONTAINS(e._from, '/{PREFIX}') OR CONTAINS(e._to, '/{PREFIX}') REMOVE e IN @@c",
                 {"@c": edges},

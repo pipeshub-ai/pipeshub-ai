@@ -117,6 +117,7 @@ jobs:
             tests/integration/graph_permissions/test_team_app_ids_unstamped_org_scope.py
             tests/integration/graph_permissions/test_user_app_ids_org_scope.py
             tests/integration/graph_permissions/test_empty_org_kb_ids.py
+            tests/integration/graph_permissions/test_world_drop_leaves_nothing.py
             -m integration
           )
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/isolation.collected" "${sel[@]}"
