@@ -1,7 +1,15 @@
+import logging
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone, tzinfo
 from functools import lru_cache
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import AfterValidator
+
+from app.utils.logging_fields import log_event
+
+logger = logging.getLogger(__name__)
 
 MAX_TIMESTAMP_LENGTH = 13
 
@@ -9,7 +17,7 @@ MAX_TIMESTAMP_LENGTH = 13
 # rendered deep inside tools (search, knowledge graph, fetch) can show each
 # date in the zone the answer is written in, weekday included, without the
 # zone being threaded through every call site. Set once at the top of each
-# run's producer task (``stream_bridge`` and ``chat_modes.bridge``); tasks
+# run's producer task (``stream_bridge._stream_run``, both chat routes); tasks
 # started from it inherit the value. Unset means UTC.
 _llm_time_zone: ContextVar[str | None] = ContextVar("llm_time_zone", default=None)
 
@@ -27,6 +35,49 @@ _LLM_TIME_CONTEXT_SUBLINE = (
     "In replies to the user, use **Time zone** (when shown) for calendar dates and "
     "timezone-aware times (am/pm). For tools, keep each API's datetime format as required."
 )
+
+
+# The longest IANA id is well under 40 characters.
+MAX_TIME_ZONE_CHARS = 64
+
+
+def resolve_zone(name: object) -> ZoneInfo | None:
+    """The ``ZoneInfo`` for an IANA name, or ``None`` for anything that is not one.
+
+    The single place a client- or tool-supplied name becomes a zone: it never
+    raises (a path, a directory, a null byte, an oversized or non-string value
+    all give ``None``).
+    """
+    if not isinstance(name, str) or not name or len(name) > MAX_TIME_ZONE_CHARS or "\x00" in name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError, TypeError):
+        return None
+
+
+def normalize_user_time_zone(value: object) -> str | None:
+    """Validate a client-supplied IANA time zone once, at the request boundary.
+
+    Unset (``None``/blank) stays ``None``. A valid name is returned stripped. A string
+    that is not a zone (a path, an unknown name, too long) is treated as not given
+    (``None``), so no prompt claims a zone the person did not have; it is logged by type
+    only. Anything that is not a string is returned as is, so the model rejects it (422).
+    """
+    if value is None or not isinstance(value, str):
+        return value  # type: ignore[return-value]
+    name = value.strip()
+    if not name:
+        return None
+    if resolve_zone(name) is not None:
+        return name
+    log_event(logger, "time_zone.invalid", level=logging.WARNING, value_type="str")
+    return None
+
+
+# Annotate a request model's time zone field with this to validate it on input. It runs after the
+# type check, so a value pydantic coerces to a string (bytes) is checked as that string.
+UserTimeZone = Annotated[str | None, AfterValidator(normalize_user_time_zone)]
 
 
 def _utc_reference_now_iso() -> str:
@@ -59,17 +110,13 @@ def format_user_timezone_prompt_line(
 ) -> str:
     """Single markdown line for LLM prompts: IANA id, abbreviation, UTC offset.
 
-    Unknown or invalid IANA names return a line with the raw value only (no offset).
-    Whitespace-only names yield an empty string.
+    Unknown or invalid IANA names, and blank ones, yield an empty string (the raw
+    value is never shown, and no zone is claimed).
     """
-    name = (time_zone_name or "").strip()
-    if not name:
+    name = time_zone_name.strip() if isinstance(time_zone_name, str) else ""
+    tz = resolve_zone(name)
+    if tz is None:
         return ""
-
-    try:
-        tz = ZoneInfo(name)
-    except (ZoneInfoNotFoundError, OSError):
-        return f"**Time zone**: {name}"
 
     if moment is None:
         now = datetime.now(tz)
@@ -120,10 +167,7 @@ def reset_llm_time_zone(token: Token[str | None]) -> None:
 def _zone(name: str | None) -> tzinfo:
     if not name:
         return timezone.utc
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, OSError, ValueError):
-        return timezone.utc
+    return resolve_zone(name) or timezone.utc
 
 
 def _llm_zone() -> tzinfo:

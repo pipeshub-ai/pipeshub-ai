@@ -101,8 +101,8 @@ POOL_STATES = ("braked", "full", "open")
 # The services the governor hears about. A name outside the set is counted under ``other``: a
 # service name is chosen by the code that reports it, and must never become a label by itself.
 DOWNSTREAM_NAMES = frozenset(
-    {"neo4j", "arango", "postgres", "redis", "qdrant", "opensearch", "kafka", "llm_gateway", "embedding",
-     "docling", "parsing", "extraction", "mongo"}
+    {"neo4j", "arango", "postgres", "redis", "qdrant", "opensearch", "pgvector", "kafka", "llm_gateway",
+     "embedding", "docling", "parsing", "extraction", "mongo"}
 )
 
 # What a client reports as its name is the client's own spelling. These map the spellings the code

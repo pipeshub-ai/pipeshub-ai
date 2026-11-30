@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple, cast
 
@@ -14,6 +15,8 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.sources.localKB.push.contract import parse_revision_id
+from app.events.emptied_record import drop_previous_vectors_of_emptied_record
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     DocumentProcessingError,
@@ -40,7 +43,10 @@ from app.models.entities import Record
 from app.models.record_convert import (
     convert_record_dict_to_record,  # re-exported for existing importers
 )
-from app.modules.artifacts.reader import LegacyRecordArtifactReader
+from app.modules.artifacts.reader import (
+    LegacyRecordArtifactReader,
+    record_artifact_reader,
+)
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.block_projection import (
     BlockProjectionContext,
@@ -63,10 +69,12 @@ from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
+from app.modules.parsers.loop_offload import HTML_CLEAN_THRESHOLD_BYTES, html_pass
 from app.modules.parsers.markdown.image_references import extract_and_replace_images
 from app.modules.parsers.markdown.markdown_parser import MarkdownParser
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.modules.parsers.pdf.page_ocr import ocr_textless_pages
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
@@ -77,6 +85,14 @@ from app.modules.parsers.push_origin import (
 )
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.fingerprint import content_revision
+from app.modules.record_metadata.projection import (
+    DOWNLOADED_REV,
+    NOT_PROVIDED,
+    PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
+)
+from app.modules.record_metadata.push_properties import push_properties
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.transformer import TransformContext
 from app.services.docling.client import DoclingClient
@@ -87,14 +103,24 @@ from app.services.messaging.config import (
     PipelineEvent,
     PipelineEventData,
 )
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.parsing.interface import (
     ParseError,
+    ParseErrorCode,
     UnreadableFileError,
     damaged_file_reason,
+)
+from app.services.parsing.text_fallback import (
+    indexed_as_text_note,
+    is_content_rejection,
+    note_parse,
+    read_text,
+    record_text_fallback,
 )
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
+from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
 from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
 from app.utils.cpu_offload import offload_if_large
@@ -119,6 +145,26 @@ SCANNED_PDF_NO_OCR_MESSAGE = SCANNED_DOCUMENT_NEEDS_OCR
 MSG_PARSE_TIMEOUT_SECONDS = 60
 
 
+def _downloaded_revision(blocks_data: object) -> str | None:
+    """``contentRev`` of the downloaded bytes, as the run computes it; None when the input is not the bytes.
+
+    Only bytes are the downloaded document: the run hashes bytes for ``contentRev`` (a text it was handed is
+    stripped before it gets here), so a hash of anything else would not be comparable. Never raises.
+    """
+    if isinstance(blocks_data, (bytes, bytearray)):
+        return content_revision(bytes(blocks_data))
+    return None
+
+
+def _dumps_payload(payload: object) -> bytes:
+    return json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+
+
+async def _html_pass(html_parser: object, method: str, html: str) -> str:
+    """See ``loop_offload.html_pass``; the threshold is read here so it can be tuned per module."""
+    return await html_pass(html_parser, method, html, threshold_bytes=HTML_CLEAN_THRESHOLD_BYTES)
+
+
 class Processor:
     def __init__(
         self,
@@ -136,6 +182,8 @@ class Processor:
         self.indexing_pipeline = indexing_pipeline
         self.graph_provider = graph_provider
         self.parsers = parsers
+        # Records this run wrote a plain-text note for (read by the event processor when the run ends).
+        self.fallback_noted: set[str] = set()
         self.config_service = config_service
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
@@ -172,10 +220,26 @@ class Processor:
         record,
         event_type: Optional[str] = None,
         prev_virtual_record_id: Optional[str] = None,
+        provided_properties: object = NOT_PROVIDED,
+        downloaded_rev: str | None = None,
+        pushed_revision_id: str | None = None,
     ) -> TransformContext:
-        """Create TransformContext with per-invocation reconciliation context."""
+        """Create TransformContext with per-invocation reconciliation context.
+
+        ``provided_properties`` is what the pushed content said about the record's values
+        (``push_properties``); ``NOT_PROVIDED`` puts nothing in the settings. ``downloaded_rev`` is the
+        ``contentRev`` of the bytes the run parsed: the sink stores the run's content under it, not under
+        whatever revision the record names when the sink reads it.
+        """
         # The parse-now run, if any, rides in the settings (see parse_now_marker).
-        extra = {"settings": settings} if (settings := run_settings()) else {}
+        settings = run_settings()
+        if provided_properties is not NOT_PROVIDED:
+            settings[PROVIDED_PROPERTIES] = provided_properties
+        if downloaded_rev is not None:
+            settings[DOWNLOADED_REV] = downloaded_rev
+        if isinstance(pushed_revision_id, str) and pushed_revision_id:
+            settings[PUSHED_REVISION_ID] = pushed_revision_id
+        extra = {"settings": settings} if settings else {}
         return TransformContext(
             record=record,
             event_type=event_type,
@@ -216,6 +280,16 @@ class Processor:
             )
             return None
         return container, semantic
+
+    async def load_stored_blocks(self, virtual_record_id: str, org_id: str) -> BlocksContainer | None:
+        """The blocks stored for ``virtual_record_id``, whatever revision wrote them; ``None`` when nothing is stored.
+
+        For the row texts an update keeps (``table_row_memory``), which a stored record of any revision can give. Raises on a
+        read that fails; the caller treats that as no rows.
+        """
+        blob = await record_artifact_reader(self.sink_orchestrator.blob_storage).read_record(virtual_record_id, org_id)
+        containers = blob.get("block_containers") if isinstance(blob, dict) else None
+        return BlocksContainer.model_validate(containers) if isinstance(containers, dict) else None
 
     async def resume_from_checkpoint(
         self,
@@ -378,6 +452,8 @@ class Processor:
 
             # Phase 1: Parse PDF layout (no LLM calls)
             parsed_data = await processor.parse_document(record_name, pdf_binary)
+            # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
+            await ocr_textless_pages(pdf_binary, parsed_data, self.config_service, self.logger)
             pdf_binary = None
 
             # Signal parsing complete
@@ -407,7 +483,8 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using PdfPlumber+OpenCV processor")
             return
-        except IndexingError:
+        # A parse that waited out its slot is queue time, handed back by the consumer only as itself.
+        except (IndexingError, RequeueWithoutAttempt):
             raise
         except Exception as e:
             raise DocumentProcessingError(
@@ -826,6 +903,11 @@ class Processor:
             f"Starting Blocks Container processing for record: {recordId}"
         )
 
+        # The revision of the bytes this run downloaded, taken before they are decoded: the pushed values are
+        # accepted only while the record still names this revision (see ``_pushed_properties``).
+        downloaded_rev = _downloaded_revision(blocks_data)
+        downloaded_raw = blocks_data
+
         # Deserialize blocks_data to BlocksContainer
         if isinstance(blocks_data, bytes):
             blocks_data = blocks_data.decode('utf-8')
@@ -865,13 +947,29 @@ class Processor:
         # Enhance TABLE BlockGroups with LLM summaries and row descriptions
         await enhance_tables_with_llm(block_containers, self.config_service, self.logger)
 
+        # Read from the row above, before it becomes a Record: it is the row's revision the bytes are held to.
+        provided_properties = (
+            await self._pushed_properties(blocks_dict, record, downloaded_rev, downloaded_raw)
+            if content_is_push_origin(blocks_dict)
+            else NOT_PROVIDED
+        )
+        # The push the values were accepted under: the sink projects them only while the record still names it.
+        accepted_revision_id = record.get("externalRevisionId") if provided_properties is not NOT_PROVIDED else None
+
         # Convert to Record entity and attach blocks
         record = self._convert_record(record)
         record.block_containers = block_containers
         record.virtual_record_id = virtual_record_id
 
         # Apply indexing pipeline
-        ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+        ctx = self._create_transform_context(
+            record,
+            event_type,
+            prev_virtual_record_id,
+            provided_properties=provided_properties,
+            downloaded_rev=downloaded_rev if content_is_push_origin(blocks_dict) else None,
+            pushed_revision_id=accepted_revision_id,
+        )
         pipeline = self._pipeline()
         await pipeline.apply(ctx)
 
@@ -879,6 +977,31 @@ class Processor:
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
         self.logger.debug("Blocks Container processing completed successfully")
+
+    async def _pushed_properties(
+        self, blocks_dict: Mapping[str, Any], record_doc: Mapping[str, Any], downloaded_rev: str | None, downloaded_raw: object,
+    ) -> object:
+        """The values a push stored with these blocks, if this run may use them.
+
+        They are accepted only when the revision of the bytes this run downloaded is the revision the record
+        names now (``externalRevisionId``). A run that downloaded revision 1 and reads a record already at
+        revision 2 would otherwise stamp revision-1 values as the newest. Anything that cannot be compared
+        gives ``NOT_PROVIDED``: nothing is projected and no ``properties.json`` is written.
+
+        Converting a large member is CPU work on the loop every record of this worker shares, so it runs in a
+        thread above the size of the downloaded document (``offload_if_large``).
+        """
+        if downloaded_rev is None:
+            pushed_properties_refused("unbound_input")
+            return NOT_PROVIDED
+        named = parse_revision_id(record_doc.get("externalRevisionId"))
+        if named is None:
+            pushed_properties_refused("unbound")
+            return NOT_PROVIDED
+        if named[2] != downloaded_rev:
+            pushed_properties_refused("superseded")
+            return NOT_PROVIDED
+        return await offload_if_large(push_properties, blocks_dict, sized_arg=downloaded_raw)
 
     def _separate_block_groups_by_index(
         self, block_groups: List[BlockGroup]
@@ -1032,7 +1155,7 @@ class Processor:
         _, html_parser = self._group_parsers(allow_remote_fetch=allow_remote_fetch)
         if not html_parser:
             raise ValueError("HTML parser is not configured")
-        html_content = html_parser.clean_html(html_data)
+        html_content = await _html_pass(html_parser, "clean_html", html_data)
 
         caption_map: Dict[str, str] = {}
         modified_html, images = await offload_if_large(
@@ -1412,7 +1535,9 @@ class Processor:
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
@@ -1535,7 +1660,9 @@ class Processor:
 
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
 
                 return
 
@@ -1584,8 +1711,16 @@ class Processor:
             ) from e
 
     async def _mark_record(
-        self, record_id, indexing_status: ProgressStatus, reason: str | None = None
+        self, record_id, indexing_status: ProgressStatus, reason: str | None = None,
+        extra_fields: Mapping[str, Any] | None = None,
+        *, event_type: str | None = None, prev_virtual_record_id: str | None = None,
     ) -> None:
+        """Write the record's final status. ``extra_fields`` are merged into the same single write (and win over the
+        derived fields), so a caller can land further fields together with the status.
+
+        For EMPTY, pass the event's type and the VRID it kept for a diff: an update that empties
+        a record reconciled in place still has its old vectors under that VRID, and they go first.
+        """
         record = await self.graph_provider.get_document(
                         record_id, CollectionNames.RECORDS.value
                     )
@@ -1616,6 +1751,8 @@ class Processor:
         # reads as a crashed parse and stale recovery republishes it for ever.
         if record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value:
             status_update["parsingStatus"] = indexing_status.value
+        if extra_fields:
+            status_update.update(extra_fields)
 
         swap = keep_old_copy.current_swap(record_id) if indexing_status == ProgressStatus.EMPTY else None
         if swap is not None and getattr(self.sink_orchestrator, "swap", None) is not None:
@@ -1623,6 +1760,15 @@ class Processor:
             # the grace, as the flag-off order deletes it at the start. Without this the record stays on the old copy for good.
             success = await self.sink_orchestrator.swap.commit_document(record, swap, shape_status_write(status_update))
         else:
+            if indexing_status == ProgressStatus.EMPTY and prev_virtual_record_id and not store_only_active():
+                await drop_previous_vectors_of_emptied_record(
+                    graph_provider=self.graph_provider,
+                    pipeline=self.indexing_pipeline,
+                    orchestrator=self.sink_orchestrator,
+                    doc=record,
+                    virtual_record_id=prev_virtual_record_id,
+                    event_type=event_type,
+                )
             success = await self.graph_provider.update_node(
                 record_id,
                 CollectionNames.RECORDS.value,
@@ -1659,7 +1805,9 @@ class Processor:
 
             if not html_content:
                 try:
-                    await self._mark_record(recordId, ProgressStatus.EMPTY)
+                    await self._mark_record(
+                        recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                    )
                     self.logger.debug("HTML processing completed - empty content.")
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1673,42 +1821,59 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
-            # Use the unified HTML parser interface
-            self.logger.debug("Processing HTML content")
-            html_content = await asyncio.to_thread(fit_inline_images, html_content)
-            html_parser = self.parsers[ExtensionTypes.HTML.value]
-            html_content = html_parser.clean_html(html_content)
-            html_content = html_parser.replace_relative_image_urls(html_content)
+            note_parse("html")
+            try:
+                # Use the unified HTML parser interface
+                self.logger.debug("Processing HTML content")
+                html_content = await asyncio.to_thread(fit_inline_images, html_content)
+                html_parser = self.parsers[ExtensionTypes.HTML.value]
+                html_content = await _html_pass(html_parser, "clean_html", html_content)
+                html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
 
-            # Extract image URLs and convert to base64 (mirrors the Markdown flow)
-            caption_map: Dict[str, str] = {}
-            modified_html, images = await offload_if_large(
-                html_parser.extract_and_replace_images, html_content
-            )
-
-            if images:
-                image_parser = self.parsers[ExtensionTypes.PNG.value]
-                urls_to_convert = [image["url"] for image in images]
-                base64_urls = await image_parser.urls_to_base64(
-                    urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                # Extract image URLs and convert to base64 (mirrors the Markdown flow)
+                caption_map: Dict[str, str] = {}
+                modified_html, images = await offload_if_large(
+                    html_parser.extract_and_replace_images, html_content
                 )
 
-                for i, image in enumerate(images):
-                    if base64_urls[i]:
-                        caption_map[image["new_alt_text"]] = base64_urls[i]
+                if images:
+                    image_parser = self.parsers[ExtensionTypes.PNG.value]
+                    urls_to_convert = [image["url"] for image in images]
+                    base64_urls = await image_parser.urls_to_base64(
+                        urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                    )
 
-                self.logger.debug(
-                    f"Extracted {len(images)} images from HTML, "
-                    f"converted {len([u for u in base64_urls if u])} to base64"
+                    for i, image in enumerate(images):
+                        if base64_urls[i]:
+                            caption_map[image["new_alt_text"]] = base64_urls[i]
+
+                    self.logger.debug(
+                        f"Extracted {len(images)} images from HTML, "
+                        f"converted {len([u for u in base64_urls if u])} to base64"
+                    )
+
+                block_containers = await html_parser.parse_to_blocks(
+                    modified_html,
+                    caption_map=caption_map if caption_map else None,
+                    name=recordName,
                 )
-
-            block_containers = await html_parser.parse_to_blocks(
-                modified_html,
-                caption_map=caption_map if caption_map else None,
-                name=recordName,
-            )
-            # Otherwise held through the whole sink, with every image in the page.
-            del html_content, modified_html, images, caption_map
+                # Otherwise held through the whole sink, with every image in the page.
+                del html_content, modified_html, images, caption_map
+            except Exception as parse_error:
+                # ``is_content_rejection`` keeps every IndexingError out except a plain DocumentProcessingError (a
+                # reader such as Docling refusing the content).
+                if not is_content_rejection(parse_error):
+                    raise
+                # A page the HTML reader cannot take is still text worth searching.
+                raw = bytes(html_binary) if isinstance(html_binary, (bytes, bytearray)) else str(html_binary).encode("utf-8")
+                text = await read_text(raw, recordName)
+                if not text:
+                    raise
+                async for event in self._read_as_text(
+                    recordName, recordId, text, virtual_record_id, "html", event_type, prev_virtual_record_id, parse_error,
+                ):
+                    yield event
+                return
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1747,11 +1912,23 @@ class Processor:
     ) -> AsyncGenerator[PipelineEvent, None]:
         """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        # A damaged file raises UnreadableFileError, which comes back from the worker intact.
-        html = await asyncio.to_thread(
-            parse_pool.run_blocking, msg_to_html, content,
-            label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
-        )
+        note_parse("msg")
+        try:
+            # A damaged file raises UnreadableFileError, which comes back from the worker intact.
+            html = await asyncio.to_thread(
+                parse_pool.run_blocking, msg_to_html, content,
+                label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
+            )
+        except UnreadableFileError as unreadable:
+            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName)
+            if text is None:
+                raise
+            async for event in self._read_as_text(
+                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+            ):
+                yield event
+            return
         content = msg_binary = None
         async for event in self.process_html_document(
             recordName, recordId, version, source, orgId, html, virtual_record_id, event_type,
@@ -1785,7 +1962,9 @@ class Processor:
             text = text_binary.decode("utf-8") if isinstance(text_binary, (bytes, bytearray)) else str(text_binary)
             text_binary = None
             if not text.strip():
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
@@ -1892,7 +2071,9 @@ class Processor:
 
             if markdown is None or markdown == "":
                 try:
-                    await self._mark_record(recordId, ProgressStatus.EMPTY)
+                    await self._mark_record(
+                        recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                    )
                     self.logger.debug("HTML processing completed successfully using markdown conversion.")
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2236,7 +2417,9 @@ class Processor:
 
             if not block_containers.blocks and not block_containers.block_groups:
                 await self._drop_code_blocks(recordId)
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
@@ -2450,7 +2633,9 @@ class Processor:
 
             if not block_containers.block_groups and not block_containers.blocks:
                 self.logger.debug(f"No content to index for {record_type}: {recordId}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
             
@@ -2485,6 +2670,25 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
+    async def _read_as_text(
+        self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,
+        event_type: Optional[str], prev_virtual_record_id: Optional[str], rejection: BaseException,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
+        record_text_fallback(extension, extension, rejection)
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        async for event in self.process_plain_text_document(
+            recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE:
+                try:
+                    await self.graph_provider.update_node(
+                        recordId, CollectionNames.RECORDS.value, {"indexingNote": indexed_as_text_note(extension)},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note that %s was indexed as text: %s", recordId, type(exc).__name__)
+            yield event
+
     async def process_structured_document(
         self,
         recordName: str,
@@ -2508,17 +2712,36 @@ class Processor:
                 return
 
             if isinstance(file_content, (dict, list)):
-                file_content = json.dumps(file_content, default=str, ensure_ascii=False).encode("utf-8")
+                # A dict or list has no cheap size, so ``offload_if_large`` always hops for it.
+                file_content = await offload_if_large(_dumps_payload, file_content)
             elif isinstance(file_content, str):
                 file_content = file_content.encode("utf-8")
 
-            result = await parser.parse(file_content, recordName)
-            block_containers = result.block_container
+            note_parse(extension)
+            try:
+                result = await parser.parse(file_content, recordName)
+            except ParseError as e:
+                # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
+                if e.code == ParseErrorCode.EMPTY_CONTENT:
+                    result = None
+                elif is_content_rejection(e) and (text := await read_text(bytes(file_content), recordName)) is not None:
+                    # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
+                    async for event in self._read_as_text(
+                        recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, e,
+                    ):
+                        yield event
+                    return
+                else:
+                    raise
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            if not block_containers.block_groups and not block_containers.blocks:
+            block_containers = result.block_container if result is not None else None
+            # A top-level {} or [] parses to one group with no blocks: nothing to index either.
+            if block_containers is None or not block_containers.blocks:
                 self.logger.debug(f"No content to index for {extension}: {recordId}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
 

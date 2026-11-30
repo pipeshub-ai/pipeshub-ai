@@ -16,7 +16,13 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, RecordRelations
+from app.config.constants.arangodb import (
+    CollectionNames,
+    ProgressStatus,
+    RecordRelations,
+    RecordTypes,
+)
+from app.models.entities import repo_key
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.utils.error_class import log_failure
@@ -40,6 +46,7 @@ __all__ = [
     "SymbolRef",
     "attach_file_paths",
     "get_record_roles",
+    "indexing_behind",
     "nodes_in_org",
     "repo_names",
     "resolve_symbol",
@@ -227,6 +234,7 @@ async def resolve_symbol(
             graph_provider, org_id, ids, connector_id,
             file_path=file_path, repo=repo, access=access, ambiguous_ok=True,
         ),
+        connector_id=connector_id, repo=repo,
     )
     if not record_ids:
         return None
@@ -256,9 +264,64 @@ async def resolve_symbol(
     return block
 
 
+# The orgs whose code files carry their scope (the backfill's marker): once set it stays, so it is read once a process.
+_SCOPED_ORGS: set[str] = set()
+
+
+async def _path_scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bool:
+    from app.migrations.code_path_scope_migration import scope_ready
+    if org_id not in _SCOPED_ORGS and await scope_ready(graph_provider, org_id):
+        _SCOPED_ORGS.add(org_id)
+    return org_id in _SCOPED_ORGS
+
+
+async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str, connector_id: str) -> list[str]:
+    """Every record group ``_repo_matches`` can accept for ``repo``, and maybe more: the group ``repo`` names by id, the groups whose ``repoKey`` is the
+    wanted name's (a name matches only if the keys do), and their child groups (named after their parent). The caller still applies ``_repo_matches``."""
+    key = repo_key(repo.casefold().strip("/"))
+    found = {repo}
+    tops = await graph_provider.get_nodes_by_filters(
+        collection=_RECORD_GROUPS, filters={"orgId": org_id, "repoKey": key},
+        return_fields=["_key", "connectorId", "externalGroupId"], raise_on_error=True,
+    ) or []
+    for top in map(_unwrap, tops):
+        if top.get("connectorId") not in (None, "", connector_id):       # another connector's repo holds none of this connector's files
+            continue
+        found.add(top.get("_key") or top.get("id"))
+        if top.get("connectorId") and top.get("externalGroupId"):
+            for child in await graph_provider.get_nodes_by_filters(
+                collection=_RECORD_GROUPS,
+                filters={"orgId": org_id, "connectorId": top["connectorId"], "parentExternalGroupId": top["externalGroupId"]},
+                return_fields=["_key"], raise_on_error=True,
+            ) or []:
+                found.add(_unwrap(child).get("_key") or _unwrap(child).get("id"))
+    return sorted(g for g in found if g)
+
+
+async def _code_files_at(
+    graph_provider: IGraphDBProvider, org_id: str, path: str, connector_id: str | None, groups: list[str] | None,
+) -> list[dict[str, Any]]:
+    """The code files at ``path``: of the organisation, or, once the scope is filled, of the connector (and the record groups), by their index."""
+    fields = ["_key", "commitSha"]
+    if connector_id is None:
+        return await graph_provider.get_nodes_by_filters(
+            collection=_CODE_FILES, filters={"orgId": org_id, "filePath": path}, return_fields=fields, raise_on_error=True,
+        ) or []
+    scope = {"orgId": org_id, "filePath": path, "connectorId": connector_id}
+    if groups is None:
+        return await graph_provider.get_nodes_by_filters(collection=_CODE_FILES, filters=scope, return_fields=fields, raise_on_error=True) or []
+    rows: list[dict[str, Any]] = []
+    for group in groups:
+        rows += await graph_provider.get_nodes_by_filters(
+            collection=_CODE_FILES, filters={**scope, "recordGroupId": group}, return_fields=fields, raise_on_error=True,
+        ) or []
+    return rows
+
+
 async def _records_for_path(
     graph_provider: IGraphDBProvider, org_id: str, file_path: str,
     choose: "Callable[[list[str]], Awaitable[list[str]]] | None" = None,
+    *, connector_id: str | None = None, repo: str | None = None,
 ) -> tuple[list[str], str]:
     """Record ids for a repo-relative path, and the indexed path they were found under.
 
@@ -276,13 +339,11 @@ async def _records_for_path(
     """
     parts = [p for p in file_path.split("/") if p and p != "."]
     candidates = [file_path] + ["/".join(parts[i:]) for i in range(len(parts) - 1)]
+    # ``choose`` keeps only the connector's records (and the repo's): read only those code files, once every one carries its scope.
+    scoped = choose is not None and connector_id is not None and await _path_scope_ready(graph_provider, org_id)
+    groups = await _repo_groups(graph_provider, org_id, repo, connector_id) if scoped and repo else None
     for candidate in dict.fromkeys(candidates):
-        rows = await graph_provider.get_nodes_by_filters(
-            collection=_CODE_FILES,
-            filters={"orgId": org_id, "filePath": candidate},
-            return_fields=["_key", "commitSha"],
-            raise_on_error=True,
-        )
+        rows = await _code_files_at(graph_provider, org_id, candidate, connector_id if scoped else None, groups)
         keys = [key for row in rows or [] if (key := row.get("_key") or row.get("id"))]
         if keys and choose is not None:
             keys = await choose(keys)
@@ -689,7 +750,6 @@ async def _readable_neighbour_rows(
                 direction=direction, limit=page, after=after, raise_on_error=True,
             ) or [])
         except Exception as exc:
-            logger.exception("Neighbour walk failed")
             raise _WalkFailed("Failed to walk the code graph") from exc
         first = scanned
         scanned += len(raw)
@@ -725,8 +785,7 @@ async def _readable_neighbour_rows(
             return counted + [t for _, t in tests], False, True
         # A provider that ignores `after` would repeat a page for ever (equality only: the store's collation is not ours).
         if not (nxt := raw[-1].get("cursor")) or nxt == after:
-            logger.error("Neighbour query did not advance its cursor")
-            raise _WalkFailed("Failed to walk the code graph")
+            raise _WalkFailed("Neighbour query did not advance its cursor")
         after = nxt
         # Rows the caller cannot read don't fill the page, so each further read is larger: a hub of hidden
         # rows costs a few reads, not one per page. Where the pages break changes nothing returned, and no
@@ -760,7 +819,7 @@ async def _degrees(
             page=_DEGREE_PAGE, budget=_DEGREE_ROW_LIMIT,
         )
     except _WalkFailed as exc:
-        logger.warning("Degree lookup failed: %s", exc.__cause__ or exc)
+        log_failure(logger, "code_graph.degrees.failed", exc, include_error_text=False)
         return {}, False
     counts: Counter = Counter(r["anchorKey"] for r in rows if r.get("anchorKey"))
     # Capped only when the scan budget ran out: hidden edges below it change nothing.
@@ -783,7 +842,7 @@ async def path_for_record(
             org_id=org_id, record_ids=[record_id]
         )
     except Exception as exc:
-        logger.warning("Path lookup failed for record %s: %s", record_id, exc)
+        log_failure(logger, "code_graph.path_lookup.failed", exc, record_id=record_id, include_error_text=False)
         return None
     info = (file_info or {}).get(record_id)
     return info.file_path if info else None
@@ -877,3 +936,26 @@ async def _record_in_connector(
         if rows:
             return record_id
     return None
+
+
+# Statuses whose record's text is meant for the index but may not be in it: on its way, or failed (its blob can be
+# stored without its chunks). Terminal ones that store no text to search (AUTO_INDEX_OFF on test and oversize
+# files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
+NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
+                                        ProgressStatus.PAUSED, ProgressStatus.FAILED))
+
+
+async def indexing_behind(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
+) -> bool:
+    """Whether a code record in scope (the connector, or ``repo``'s groups) is not indexed yet: one indexed
+    existence query. Its text is in no unit, so a miss proves nothing; any doubt is a yes."""
+    try:
+        return await graph_provider.has_nodes_by_filters(
+            collection=_RECORDS,
+            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value},
+            in_filters={"indexingStatus": NOT_INDEXED, **({"recordGroupId": sorted(groups)} if groups else {})},
+        )
+    except Exception:
+        logger.warning("the indexing status check failed", exc_info=True)
+        return True

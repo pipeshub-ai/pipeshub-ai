@@ -28,20 +28,28 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
     note_sync_started,
 )
-from app.connectors.core.base.data_store.graph_data_store import ensure_written
+from app.connectors.core.base.data_store.graph_data_store import (
+    ensure_written,
+    is_retryable,
+    is_timeout,
+)
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.run_context import (
+    GraphTimeoutBudget,
     SyncRunStats,
     bind_run_stats,
+    bind_timeout_budget,
     reset_run_stats,
     reset_run_sync_id,
+    reset_timeout_budget,
     set_run_sync_id,
 )
 from app.connectors.core.sync.sync_coordinator import SyncCoordinator, SyncLease, _now_ms
 from app.core.org_context import for_org, spawn_detached
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.rate_budget import RatePriority, budget_scope
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils import error_class
 from app.utils.logging_fields import bind_log_fields, log_event, reset_log_fields
@@ -56,6 +64,28 @@ if TYPE_CHECKING:
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
 _cleanup_tasks: set[asyncio.Task] = set()
+
+# The stopReason of a run whose graph write timed out, or kept colliding with other writers, past its retries.
+_GRAPH_BUSY = "graph_busy"
+
+
+def _failed_run_summary(connector: "BaseConnector", error: BaseException) -> dict[str, object] | None:
+    """The summary a failed run stores: the connector's own, with ``stopReason`` naming a graph store too
+    busy to take the run's writes when that is why it failed. Never the error's text: a driver's message
+    can quote the query's keys and values."""
+    summary = getattr(connector, "last_sync_summary", None)
+    if isinstance(error, SyncStartNotRecorded):
+        # The run never started: its own reason stands, whatever made the start write fail.
+        return summary
+    processor = getattr(connector, "data_entities_processor", None)
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, Exception) and (is_timeout(processor, cause) or is_retryable(processor, cause)):
+            return {**(summary if isinstance(summary, dict) else {}), "stopReason": _GRAPH_BUSY}
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return summary
 
 
 class SyncStartNotRecorded(RuntimeError):
@@ -247,10 +277,10 @@ async def _finalize(
 
     ``full_sync_cut_short``: a full sync that stopped before it finished — a
     restart, a stop, a crash in ``run_sync`` — or whose removal of what it did
-    not see failed. Its prep already deleted the connector's sync points, and the
-    links of whatever it did not see are only removed once a full sync runs to
-    the end. The flag that asks for one goes in the same write as IDLE: the
-    connector is never seen IDLE without it.
+    not see failed or was skipped because its prep could not reset the sync
+    points. The links of whatever it did not see are only removed once a full
+    sync runs to the end. The flag that asks for one goes in the same write as
+    IDLE: the connector is never seen IDLE without it.
 
     ``full_sync_still_requested``: the run was cut short by this service
     shutting down, not by a person stopping it or by the sync failing. The
@@ -806,6 +836,7 @@ async def run_sync_task(
     coordinator: SyncCoordinator | None = None,
     close_connector: bool = False,
     resync_spec: object | None = None,
+    sync_points_reset: bool = True,
 ) -> None:
     start = time.monotonic()
     stopped = False
@@ -823,6 +854,7 @@ async def run_sync_task(
     run_sync_token = set_run_sync_id(run_sync_id)
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
+    timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
     # On every line of the run: the connector's, the processor's and the finalizer task's (it copies the context).
     fields_token = bind_log_fields(run_id=run_sync_id, connector_id=connector_id)
     sync_type = "full" if full_sync else "incremental"
@@ -889,10 +921,12 @@ async def run_sync_task(
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")
         incomplete: IncompleteSyncError | None = None
         try:
-            if lease is None:
-                await _run_sync_alone(connector, connector_id)
-            else:
-                await _run_until_aborted(connector, lease)
+            # Sync spends the vendor budget its org's agents share, behind their interactive calls (G-31).
+            with budget_scope(getattr(connector, "rate_budget", None), RatePriority.SYNC):
+                if lease is None:
+                    await _run_sync_alone(connector, connector_id)
+                else:
+                    await _run_until_aborted(connector, lease)
         except IncompleteSyncError as exc:
             # It ran to the end and kept what it could not read as stored, so the removal below is still safe;
             # the run fails after it.
@@ -903,9 +937,14 @@ async def run_sync_task(
         if seen is not None and not (
             lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set())
         ):
-            unlink_failed = not await _unlink_what_full_sync_missed(
-                connector, connector_id, graph_provider, logger, seen
-            )
+            if sync_points_reset:
+                unlink_failed = not await _unlink_what_full_sync_missed(
+                    connector, connector_id, graph_provider, logger, seen
+                )
+            else:
+                logger.warning(
+                    "Full sync could not reset the connector's sync points; nothing it did not see is unlinked, and a full sync is owed"
+                )
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:
@@ -929,6 +968,7 @@ async def run_sync_task(
         reset_run_sync_id(run_sync_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
+        reset_timeout_budget(timeout_budget_token)
         # A stop that arrives through the lease ends _run_until_aborted without
         # raising, so it has to be read here or it would log as a clean finish.
         if lease is not None and lease.stop_requested.is_set():
@@ -941,7 +981,9 @@ async def run_sync_task(
         # raising, so `finished` alone would call that run complete.
         # A failed unlink owes one too: what the sync did not see is
         # still linked, revoked access included.
-        full_sync_cut_short = full_sync and (not finished or stopped or unlink_failed or lease_lost)
+        full_sync_cut_short = full_sync and (
+            not finished or stopped or unlink_failed or lease_lost or not sync_points_reset
+        )
         stop_cause = _stop_cause(lease, coordinator, lost=lease_lost) if outcome is SyncRunOutcome.STOPPED else None
         end_fields: dict[str, Any] = {
             "sync_type": sync_type,
@@ -990,7 +1032,10 @@ async def run_sync_task(
                     getattr(connector, "data_entities_processor", None), "org_id", None
                 ),
                 outcome=outcome,
-                summary=getattr(connector, "last_sync_summary", None),
+                summary=(
+                    _failed_run_summary(connector, error) if error is not None
+                    else getattr(connector, "last_sync_summary", None)
+                ),
                 action_items=getattr(connector, "last_action_items", None),
                 full_sync_cut_short=full_sync_cut_short,
                 # Cut short by the shutdown itself. A stop someone asked for

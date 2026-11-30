@@ -360,7 +360,8 @@ def _run_pytest(tmp_path: Path, test_source: str) -> subprocess.CompletedProcess
         [sys.executable, "-m", "pytest", "-p", "tests.support.sys_modules_guard", "-p", "no:cacheprovider",
          "-p", "no:randomly", "-q", "-rfE", str(tmp_path / "test_wired.py")],
         capture_output=True, text=True, cwd=tmp_path, timeout=25, check=False,
-        env={**os.environ, "PYTHONPATH": str(_PYTHON_ROOT)},
+        # PYTEST_ADDOPTS is the outer run's (``-n 3`` from a gate, ``--timeout`` ...): the inner run is a single plain pytest.
+        env={**{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}, "PYTHONPATH": str(_PYTHON_ROOT)},
     )
 
 
@@ -444,3 +445,16 @@ def test_stubs_that_are_put_back_pass(tmp_path: Path) -> None:
 
     assert run.returncode == 0, run.stdout[-3000:]
     assert "2 passed" in run.stdout
+
+
+def test_the_outer_runs_pytest_addopts_do_not_reach_the_inner_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gate that runs the suite with ``PYTEST_ADDOPTS=-n 2`` must not turn the inner run into an xdist run ("bringing up nodes...")."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-n 2")
+    run = _run_pytest(tmp_path, """
+        def test_plain():
+            pass
+    """)
+
+    assert run.returncode == 0, run.stdout[-3000:]
+    assert "bringing up nodes" not in run.stdout
+    assert "1 passed" in run.stdout

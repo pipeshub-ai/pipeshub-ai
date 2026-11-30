@@ -83,7 +83,6 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.models import (
-    CollectionConfig,
     FilterExpression,
     ScrollWindowExceededError,
     SearchResult,
@@ -104,15 +103,13 @@ from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
 )
+from app.services.vector_db.storage_layout import new_collection_config
 from app.telemetry.modules import entity_index_metrics
-from app.utils.aimodels import (
-    INDEXING_SDK_RETRIES,
-    embedding_config_hash,
-    get_default_embedding_model,
-    get_embedding_model,
-)
+from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
+from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import log_failure
+from app.utils.llm import build_embeddings, require_embeddings_placement
 from app.utils.query_instruction import instruct_query
 
 if TYPE_CHECKING:
@@ -345,6 +342,8 @@ class EntityVectorStore:
 
         self._capabilities = vector_db_service.get_capabilities()
         self._dense_embeddings = None
+        # The embedding entry the client was built from (``None``: the built-in server), checked again on each use.
+        self._embedding_entry: dict[str, Any] | None = None
         self._sparse_embedder: SparseEmbedder | None = None
         self._sparse_lock: asyncio.Lock | None = None
         self._initialized = False
@@ -398,6 +397,8 @@ class EntityVectorStore:
         entities (``_recreate_mismatched``)."""
         read = await self._read_embedding_config()
         if self._is_current(read):
+            # A pin saved after the client was built binds it from the next call on (MG-15).
+            await require_embeddings_placement(self.config_service, self._embedding_entry)
             return
         async with self._init_lock:
             # Read again: a re-initialisation that held the lock meanwhile may
@@ -684,21 +685,59 @@ class EntityVectorStore:
         (see ``_ensure_initialized``). Raises instead of dropping without
         ``recreate_on_dimension_mismatch``. Does nothing when the collection
         is missing, or for the shared collection, which
-        ``embedding_fingerprint`` handles."""
+        ``embedding_fingerprint`` handles. A provider with one embedding space
+        per org frees the org's space instead (``_free_stale_org_space``)."""
+        if getattr(self._capabilities, "spaces_per_org", False) is True:
+            await self._free_stale_org_space(org_id)
+            return
         if self._collection_name_for(org_id) == self.collection_name:
             return
         await self._ensure_initialized(recreate=True)
         await self._ensure_collection(self._collection_name_for(org_id), create=False, recreate=True)
 
+    async def _free_stale_org_space(self, org_id: str) -> None:
+        """Drop *org_id*'s entity points when they alone tie its embedding
+        space to another model.
+
+        Such a space takes one model, and a write of another replaces it only
+        while the org holds no point, so entity points embedded at the org's
+        creation (with the built-in model) would refuse every write and search
+        of the model an admin picks afterwards. They are a projection of the
+        graph that the rebuild writes again, and its next write re-pins the
+        space. Points of any other collection keep the space as it is: the
+        embedding-change guard refuses a change while they exist."""
+        if not self.recreate_on_dimension_mismatch:
+            return
+        await self._ensure_initialized(recreate=True)
+        vdb, name, fingerprint = self.vector_db_service, self._collection_name_for(org_id), self._fingerprint()
+        with org_context.for_org(org_id, job="entity_store"):
+            if not await vdb.org_holds_points() or await vdb.org_space_accepts(fingerprint, self._embedding_size, fingerprint):
+                return
+            if await vdb.org_holds_points(except_collection=name):
+                return
+            # The model is judged from this process's config cache: after a missed change notification, the points of
+            # the model saved since would look stale. Read the stored config, as ``_drop_and_create_under_lock`` does.
+            if await self._stored_config_hash() != self._config_hash:
+                self._config_read_at = None
+                self.logger.info("Entity points of org %s kept: the embedding model config changed; it is re-read on the next call", org_id)
+                return
+            self.logger.warning(
+                "Dropping the entity points of org %s: they tie its embedding space to another model than %s; "
+                "the rebuild embeds them again", org_id, fingerprint,
+            )
+            await vdb.delete_points(name, await vdb.filter_collection(must={"metadata.orgId": org_id}))
+
     async def _init_embeddings(self, embedding_configs: list[dict[str, Any]] | None = None) -> None:
         if not embedding_configs:
-            self._dense_embeddings = get_default_embedding_model()
+            self._dense_embeddings = await build_embeddings(self.config_service, None)
+            self._embedding_entry = None
             self._model_id = f"default:{DEFAULT_EMBEDDING_MODEL}"
         else:
             config = next(
                 (c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]
             )
             self._dense_embeddings = await self._build_dense_embeddings(config)
+            self._embedding_entry = config
             # get_embedding_model uses the first of a comma-separated list.
             models = str((config.get("configuration") or {}).get("model") or "")
             model = next((m.strip() for m in models.split(",") if m.strip()), "")
@@ -716,7 +755,7 @@ class EntityVectorStore:
                     self._sparse_embedder = embedder
 
     async def _build_dense_embeddings(self, config: dict[str, Any]) -> Any:  # noqa: ANN401
-        return get_embedding_model(config["provider"], config, sdk_retries=INDEXING_SDK_RETRIES)
+        return await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
 
     async def _embedding_dimension(self) -> int:
         embeddings = self._dense_embeddings
@@ -890,9 +929,8 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(
                 collection_name=name,
-                config=CollectionConfig(
-                    embedding_size=self._embedding_size,
-                    enable_sparse=self._capabilities.supports_sparse_vectors,
+                config=new_collection_config(
+                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
                 ),
             )
         except Exception:
@@ -949,7 +987,7 @@ class EntityVectorStore:
         if info.dense_dimension and info.dense_dimension != self._embedding_size:
             return f"dimension {info.dense_dimension}, model now produces {self._embedding_size}"
         stored = await self._model_of_a_stored_point(name)
-        if stored is not None and stored != self._fingerprint():
+        if stored is not None and not same_embedding_model(stored, self._fingerprint()):
             return f"its points were embedded by {stored}, the model is now {self._fingerprint()}"
         return None
 
@@ -1017,9 +1055,9 @@ class EntityVectorStore:
     async def embedding_fingerprint(self, *, recreate: bool = False) -> str:
         """``provider:model:dimension`` of the model writing this collection.
 
-        Initialises the store (``recreate``: see ``_ensure_initialized``). A
-        different fingerprint means stored vectors were embedded by another
-        model and must be rewritten."""
+        Initialises the store (``recreate``: see ``_ensure_initialized``).
+        Stored vectors must be rewritten when it names another model, not when
+        only the provider serving it changed (``same_embedding_model``)."""
         await self._ensure_initialized(recreate=recreate)
         return self._fingerprint()
 
@@ -1591,7 +1629,7 @@ class EntityVectorStore:
             return False
         metadata.pop(POINT_EPOCH, None)
         return (
-            metadata.pop(EMBEDDING_MODEL_FIELD, None) == fingerprint
+            same_embedding_model(metadata.pop(EMBEDDING_MODEL_FIELD, None), fingerprint)
             and metadata == entity.to_vector_payload()
         )
 

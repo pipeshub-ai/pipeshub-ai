@@ -4,12 +4,16 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
+from app.exceptions.indexing_exceptions import EntityLookupStoreUnavailableError
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.pipeline.models import Priority, StageJob, StageOutcome
 from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
 from app.modules.pipeline.stage import Deadline
 from app.modules.pipeline.stages.classify import ClassifyStage
-from app.modules.transformers.document_extraction import ExtractionLLMError
+from app.modules.transformers.document_extraction import (
+    ExtractionContentFilteredError,
+    ExtractionLLMError,
+)
 from app.services.base_client import (
     ServiceBackpressureError,
     ServiceCallError,
@@ -44,6 +48,7 @@ class _IO:
         self.has_metadata = True
         self.restored: list[SemanticMetadata] = []
         self.fence: Callable[[], Awaitable[bool]] | None = None
+        self.classified = 0
 
     @property
     def policy(self) -> PipelinePolicy:
@@ -69,6 +74,7 @@ class _IO:
         return self.blocks
 
     async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+        self.classified += 1
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         return self.outcome
@@ -154,6 +160,7 @@ async def test_an_unreadable_stored_record_is_retried() -> None:
         (LLMNotConfiguredError("No LLM is configured"), StageOutcome.SKIPPED),
         (ServiceUnavailableError("breaker open"), StageOutcome.PAUSED),
         (ExtractionLLMError("no output"), StageOutcome.RETRY),
+        (ExtractionContentFilteredError(), StageOutcome.FAILED),
         (ExtractionClientError(message="500"), StageOutcome.RETRY),
         (ServiceCallError("422 invalid", status_code=422), StageOutcome.FAILED),
         (LLMUnavailableError("provider refused the connection"), StageOutcome.PAUSED),
@@ -239,6 +246,62 @@ async def test_a_resolution_lookup_outage_is_retried() -> None:
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
 
 
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_whose_store_is_down_waits_without_spending_an_attempt() -> None:
+    io = _IO()
+    io.save_error = EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED
+    assert result.sent is False  # the model call answered: nothing for the pause budget to count
+    assert io.saved == []
+    assert result.waited_for == "vector or graph database"
+
+
+class _ResolvesThenFails(_IO):
+    """A save that resolves names in place, as the real one does, before its lookup fails."""
+
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        metadata.categories = ["Resolved"]
+        raise EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+
+
+@pytest.mark.asyncio
+async def test_a_store_pause_keeps_the_classification_as_the_model_gave_it() -> None:
+    result = await ClassifyStage().run(_job(), _ResolvesThenFails())
+    assert result.outcome is StageOutcome.PAUSED
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+@pytest.mark.asyncio
+async def test_resuming_a_paused_classification_saves_it_without_calling_the_model() -> None:
+    io, kept = _IO(), SemanticMetadata(summary="kept", categories=["Legal"])
+    result = await ClassifyStage().resume_paused(_job(), io, kept.model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.COMPLETED
+    assert io.classified == 0 and io.saved == [(["rec-1"], kept)]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_that_pauses_again_keeps_the_same_classification() -> None:
+    io, kept = _IO(), SemanticMetadata(summary="kept", categories=["Legal"])
+    io.save_error = EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+    result = await ClassifyStage().resume_paused(_job(), io, kept.model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.PAUSED
+    assert SemanticMetadata.model_validate_json(result.output) == kept and io.classified == 0
+
+
+@pytest.mark.asyncio
+async def test_a_kept_classification_that_does_not_parse_is_not_used() -> None:
+    assert await ClassifyStage().resume_paused(_job(), _IO(), "{not json") is None
+
+
+@pytest.mark.asyncio
+async def test_resuming_after_every_record_moved_on_is_stale() -> None:
+    io = _IO()
+    io.bound = []
+    result = await ClassifyStage().resume_paused(_job(), io, SemanticMetadata(summary="s").model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.STALE and io.saved == []
+
+
 @pytest.mark.parametrize(
     ("error", "sends"),
     [
@@ -266,3 +329,11 @@ async def test_a_service_outage_counts_a_send_only_when_the_request_may_have_rea
         requests=result.requests, now_ms=1, ledger_now=0, limits=PauseLimits(),
     )
     assert (decision.state.sends, decision.state.charged) == (sends, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_content_filter_refusal_says_so_in_the_reason() -> None:
+    io = _IO()
+    io.outcome = ExtractionContentFilteredError()
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.FAILED and "content filter" in (result.reason or "")

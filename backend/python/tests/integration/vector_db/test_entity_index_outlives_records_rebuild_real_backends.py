@@ -20,7 +20,7 @@ backend, because each step starts from what the one before left:
 Listings are served from the last refresh on OpenSearch, so the journey
 publishes writes before it reads one.
 
-  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.15
+  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.20
   cd backend/python && pytest \\
     tests/integration/vector_db/test_entity_index_outlives_records_rebuild_real_backends.py -m integration
 

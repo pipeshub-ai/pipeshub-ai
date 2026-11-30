@@ -8,6 +8,7 @@ from app.config.constants.arangodb import (
     Connectors,
     ProgressStatus,
 )
+from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -28,11 +29,14 @@ from app.modules.indexing.parse_now_marker import (
     marker_fields,
 )
 from app.modules.indexing.replay_set import note_record_completed
+from app.modules.pipeline import parser_identity
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
+    DOWNLOADED_REV,
     NOT_PROVIDED,
     PROJECTION_TIMEOUT_SECONDS,
     PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
     default_union_cache,
     project_properties,
     projection_enabled,
@@ -293,7 +297,7 @@ class SinkOrchestrator(Transformer):
             raise RecordDeletedError(record_id)
 
         if not skip_blob:
-            ctx.settings[STORED_REV] = record_doc.get("contentRev") or None
+            ctx.settings[STORED_REV] = self._content_rev(ctx, record_doc)
             # One read of the settings picks the layout and mints the run; nothing below reads it again.
             ctx.settings[STORED_WRITE] = mint_stored_write(await artifact_settings(self.config_service))
             attempt = current_attempt()
@@ -399,6 +403,41 @@ class SinkOrchestrator(Transformer):
         except Exception as exc:
             self.logger.warning("Entity point of deleted record %s not removed (the sweep removes it): %s", ctx.record.id, type(exc).__name__)
 
+    @staticmethod
+    def _content_rev(ctx: TransformContext, record_doc: dict[str, Any]) -> str | None:
+        """The revision the run's content is of: the one it downloaded when it has one, else what the record names.
+
+        The record can move to a newer revision between the run's download and this read. Labelling the older
+        blocks (or the values that came with them) with the newer revision would pass them off as current, so
+        a run bound to its downloaded revision stores under it.
+        """
+        bound = ctx.settings.get(DOWNLOADED_REV)
+        return bound if isinstance(bound, str) and bound else (record_doc.get("contentRev") or None)
+
+    def _values_for(self, ctx: TransformContext, record_doc: dict[str, Any]) -> object:
+        """The handed values, only while the record still names the push they came from.
+
+        A push names its revision in ``externalRevisionId`` and leaves ``contentRev`` as the run wrote it, so a
+        later push is seen only there (the same check as the processor's ``_pushed_properties``). This read is
+        early in the run; the projection's write checks the same id again (``_values_revision_id``).
+        """
+        bound = ctx.settings.get(DOWNLOADED_REV)
+        if isinstance(bound, str) and bound:
+            named_id = record_doc.get("externalRevisionId")
+            named = parse_revision_id(named_id)
+            accepted = ctx.settings.get(PUSHED_REVISION_ID)
+            if named is None or named[2] != bound or (accepted is not None and named_id != accepted):
+                return NOT_PROVIDED  # projection counts the refusal (``values_unavailable``)
+        return ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
+
+    @staticmethod
+    def _values_revision_id(ctx: TransformContext, provided: object) -> str | None:
+        """The ``externalRevisionId`` the projection's write must still find, when it writes handed values of a bound run."""
+        if provided is NOT_PROVIDED or not ctx.settings.get(DOWNLOADED_REV):
+            return None
+        accepted = ctx.settings.get(PUSHED_REVISION_ID)
+        return accepted if isinstance(accepted, str) and accepted else None
+
     async def _project_properties(self, ctx: TransformContext, record_doc: dict[str, Any]) -> None:
         """Write the record's filterable property values onto the record (``RECORD_PROPERTY_PROJECTION``).
 
@@ -407,6 +446,11 @@ class SinkOrchestrator(Transformer):
         """
         if not projection_enabled():
             return
+        if ctx.settings.get(RUN_SUPERSEDED):
+            # This run's stored write lost: the run is not the newest, so it has no values to stamp as such.
+            record_property_projection("superseded_run")
+            return
+        provided = self._values_for(ctx, record_doc)
         try:
             async with asyncio.timeout(PROJECTION_TIMEOUT_SECONDS):
                 await project_properties(
@@ -415,7 +459,8 @@ class SinkOrchestrator(Transformer):
                     cache=default_union_cache(),
                     record=ctx.record,
                     record_doc=record_doc,
-                    provided=ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED),
+                    provided=provided,
+                    revision_id=self._values_revision_id(ctx, provided),
                     logger=self.logger,
                 )
         except Exception as exc:
@@ -803,13 +848,13 @@ class SinkOrchestrator(Transformer):
             return None
         if not await is_artifact_write_enabled(self.config_service):
             return None
-        rev = record_doc.get("contentRev")
+        rev = self._content_rev(ctx, record_doc)
         if not rev or not record.virtual_record_id:
             return None
         reconciliation = (
             ctx.reconciliation_context.new_metadata if ctx.reconciliation_context else None
         )
-        properties = await self._provided_properties(record, record_doc)
+        properties = await self._provided_properties(ctx, record, record_doc)
         try:
             written = await self.artifact_writer.write_revision(
                 record,
@@ -842,15 +887,19 @@ class SinkOrchestrator(Transformer):
         return node is not None and node.get("storedRun") == run
 
     async def _provided_properties(
-        self, record: Record, record_doc: dict[str, Any]
+        self, ctx: TransformContext, record: Record, record_doc: dict[str, Any]
     ) -> RecordMetadata | None:
-        """The values a ticket's source provided, for ``properties.json``.
+        """The values the record's source provided, for ``properties.json``.
 
-        Indexing builds a plain ``Record`` from the record document; a ticket's
+        Values the run was handed (a push's, in ``ctx.settings``) win. Otherwise
+        indexing builds a plain ``Record`` from the record document; a ticket's
         fields are in its tickets document, read here only for a record whose
         type is stored there. Never fails the write: without them the set is
         stored without ``properties.json``.
         """
+        handed = ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
+        if isinstance(handed, RecordMetadata):
+            return handed
         if isinstance(record, TicketRecord):
             return ticket_metadata(record)
         tickets = CollectionNames.TICKETS.value
@@ -938,6 +987,10 @@ class SinkOrchestrator(Transformer):
             "processingStartedAt": None,
             "isDirty": False,
         }
+        # With the copy: a commit that moves the record to a replacement copy receives these fields in the same write.
+        status.update(parser_identity.indexed_parser_fields(
+            getattr(ctx, "parser_identity", None), getattr(ctx, "parser_identity_source", None), at=timestamp, vrid=record.virtual_record_id,
+        ))
         if current_attempt() is not None:
             status.update(cleared_fields())
         if ctx.settings.get(ENRICHMENT_FOLLOWS):

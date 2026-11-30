@@ -15,6 +15,13 @@ from app.api.middlewares.caller_role import (
     fetch_caller_role,
     normalize_auth_role,
 )
+from app.api.middlewares.principal_kind import (
+    PRINCIPAL_APP,
+    PRINCIPAL_HUMAN,
+    PRINCIPAL_SERVICE,
+    PRINCIPAL_UNKNOWN,
+    oauth_principal_kind,
+)
 from app.api.middlewares.token_policy import (
     ACCEPTED_SERVICE_SCOPES,
     AuthTokenType,
@@ -43,7 +50,16 @@ _OAUTH_DERIVED_CLAIMS = (
     "oauthClientId",
     "knowledgeLimit",
     "actsAsServiceAccount",
+    "principalKind",
+    "appId",
 )
+
+#: Who is behind a request, set here and never read from a claim (see
+#: `principal_kind`): `human` (a session, a PAT, an authorization-code token, or
+#: a delegated token acting as its person), `app` (a client_credentials token),
+#: `service_account` (a service account's own token), `service` (a
+#: service-to-service token). A run that must answer as a person refuses
+#: everything but `human`.
 
 #: What the user let a connected app see (``apps`` / ``recordGroups`` /
 #: ``records``), signed into the app's OAuth or personal access token by Node.
@@ -56,6 +72,9 @@ SERVICE_IDENTITY_CLAIM = "actsAsServiceAccount"
 _KNOWLEDGE_LIMIT_KEYS = ("apps", "recordGroups", "records")
 
 DEFAULT_SESSION_CHECK_TTL_SECONDS = 30.0
+
+#: Scopes no token may hold any more; mirrors ``RetiredTokenScopes`` in the Node API.
+RETIRED_TOKEN_SCOPES = frozenset({"config:write"})
 
 
 def session_check_ttl_seconds() -> float:
@@ -134,10 +153,21 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
     return token
 
 
+def _normalize_knowledge_limit(limit: Mapping[str, Any]) -> dict[str, list[str]]:
+    return {
+        key: [i for i in limit.get(key) or [] if isinstance(i, str) and i]
+        if isinstance(limit.get(key), list) else []
+        for key in _KNOWLEDGE_LIMIT_KEYS
+    }
+
+
 def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str, Any]:
     """Add metadata and normalize OAuth tokens for scope enforcement."""
     payload["user"] = token
     payload["token_type"] = AuthTokenType.REGULAR.value
+    for claim in ("principalKind", "appId"):
+        payload.pop(claim, None)
+    payload["principalKind"] = PRINCIPAL_HUMAN
     limit = payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
     # Dropped unless the client_credentials branch below puts it back, so the
     # claim on a session or a user grant is never honoured.
@@ -148,14 +178,19 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         if not scopes:
             raise _invalid_credentials("no_scopes")
         payload["isOAuth"] = True
-        payload["oauthScopes"] = scopes
+        # A token issued before config:write was retired keeps it in its claim; it no longer
+        # counts (organization configuration changes only from an interactive session).
+        payload["oauthScopes"] = [s for s in scopes if s not in RETIRED_TOKEN_SCOPES]
         payload["oauthClientId"] = payload.get("client_id")
         if isinstance(limit, dict):
-            payload[KNOWLEDGE_LIMIT_CLAIM] = {
-                key: [i for i in limit.get(key) or [] if isinstance(i, str) and i]
-                if isinstance(limit.get(key), list) else []
-                for key in _KNOWLEDGE_LIMIT_KEYS
-            }
+            payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
+        kind = oauth_principal_kind(payload)
+        if kind == PRINCIPAL_UNKNOWN:
+            raise _invalid_credentials("unknown_principal")
+        # A service account's own token keeps its `userId` (the account), so
+        # the routes that read as the account still do; the kind tells a route
+        # that needs a person that none is present.
+        payload["principalKind"] = kind
         # A client_credentials token has no caller of its own: its userId is
         # the client id. The `createdBy` claim carries the identity it acts
         # as, which Node resolves when minting the token — the application's
@@ -165,9 +200,15 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         #
         # Pointing an application at a different identity revokes the tokens
         # it has already issued, so a claim reaching here is never stale.
-        if payload.get("userId") == payload.get("client_id") and payload.get("createdBy"):
-            payload["userId"] = payload["createdBy"]
-            payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
+        #
+        # `userId` keeps carrying that identity so every route that reads it
+        # behaves as before, but the request is marked as an app so that a
+        # route which needs a person can tell.
+        if kind == PRINCIPAL_APP:
+            payload["appId"] = payload["client_id"]
+            if payload.get("createdBy"):
+                payload["userId"] = payload["createdBy"]
+                payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
 
     payload["role"] = normalize_auth_role(payload.get("role"))
     return payload
@@ -185,6 +226,8 @@ def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, 
         payload.pop(claim, None)
     payload["user"] = token
     payload["token_type"] = AuthTokenType.SCOPED.value
+    payload["principalKind"] = PRINCIPAL_SERVICE
+    payload.pop("appId", None)
     # A service token never carries org-admin rights, whatever its claims say.
     payload["role"] = "member"
     return payload
@@ -370,6 +413,13 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
     if payload.get("isOAuth"):
         caller = await fetch_caller_role(request, config_service)
         _refuse_unconfirmed(caller, "Token is no longer valid", "token_revoked")
+        if caller.knowledge_limit_given:
+            # A personal access token's owner may have changed its limit since it was
+            # signed; what Node stores now is the limit, not the claim.
+            if caller.knowledge_limit is None:
+                payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
+            else:
+                payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(caller.knowledge_limit)
         return caller.role
 
     caller = await _session_checks.get(
@@ -497,3 +547,91 @@ async def deny_service_tokens(request: Request) -> None:
 
 
 _tag_auth_policy(deny_service_tokens, "deny_service")
+
+
+#: Same wording as the Node API's session-only refusal (require-session-auth.middleware.ts).
+SESSION_ONLY_DETAIL = (
+    "This endpoint requires an interactive user session; OAuth access tokens and personal "
+    "access tokens are not accepted"
+)
+
+
+def refuse_delegated_caller(request: Request) -> None:
+    """403 for a caller on an OAuth access token, a personal access token or a
+    client_credentials token (all ``isOAuth``), whatever its scopes.
+
+    For writes that mint or hold credentials, point stored credentials at another host, or
+    run a local command. Node forwards the caller's own token, so a request Node makes for
+    an interactive session arrives as a session token and passes.
+    """
+    if _authenticated_user(request).get("isOAuth") is True:
+        raise AuthRejected(status.HTTP_403_FORBIDDEN, SESSION_ONLY_DETAIL, reason="session_required")
+
+
+async def require_interactive_session(request: Request) -> None:
+    """FastAPI dependency form of `refuse_delegated_caller` for a route as a whole."""
+    refuse_delegated_caller(request)
+
+
+def is_set_value(value: object) -> bool:
+    """Whether a body value sets anything: ``None``, ``{}`` and ``[]`` do not; an object or list
+    with any entry (a ``null`` entry included, since a handler may read it as "clear this") does,
+    and so does any scalar, an empty string or ``0`` among them. The key names inside are not
+    looked at."""
+    if value is None:
+        return False
+    if isinstance(value, (dict, list)):
+        return len(value) > 0
+    return True
+
+
+def _outside_allowlist(
+    body: object, allowed: Mapping[str, bool | Iterable[str]], empty_allowed: frozenset[str], prefix: str = "",
+) -> bool:
+    if not is_set_value(body):
+        return False
+    if not isinstance(body, dict):
+        return True
+    for key, value in body.items():
+        rule = allowed.get(key)
+        if rule is None or rule is False:
+            # Off the list: refused whenever present, unless this path may be sent empty.
+            if f"{prefix}{key}" in empty_allowed and not is_set_value(value):
+                continue
+            return True
+        if rule is True:
+            continue
+        if _outside_allowlist(value, dict.fromkeys(rule, True), empty_allowed, f"{prefix}{key}."):
+            return True
+    return False
+
+
+def require_interactive_session_except(
+    allowed: Mapping[str, bool | Iterable[str]],
+    empty_allowed: Iterable[str] = (),
+) -> Callable[..., Coroutine[Any, Any, None]]:
+    """Like `require_interactive_session`, but a delegated caller may still send the keys in
+    ``allowed`` (``True`` takes any value, a list of names takes an object whose own keys are
+    among them). Any other key is refused whenever it is present, even with an empty value, so a
+    field the handler reads but nobody listed (a credential, an OAuth app link, a host) can never
+    reach it from a token. ``empty_allowed`` names dotted paths of off-list keys that may be sent
+    empty (``{}``, ``[]``, ``null``) because a real caller does; name that caller where it is set.
+    An allowlist is used instead of a list of names to refuse because no such list is complete.
+    A body that is not valid JSON is left to the handler, which refuses it."""
+    rules = {name: (True if rule is True else list(rule)) for name, rule in allowed.items() if rule is not False}
+    empty = frozenset(empty_allowed)
+
+    async def _check_body(request: Request) -> None:
+        if _authenticated_user(request).get("isOAuth") is not True:
+            return
+        try:
+            body = await request.json()
+        except Exception:
+            return
+        if _outside_allowlist(body, rules, empty):
+            raise AuthRejected(status.HTTP_403_FORBIDDEN, SESSION_ONLY_DETAIL, reason="session_required")
+
+    # Read by the route tests to find which keys a route lets a token send.
+    _check_body.session_only_allowlist = rules  # type: ignore[attr-defined]
+    _check_body.session_only_empty_allowed = sorted(empty)  # type: ignore[attr-defined]
+    return _check_body

@@ -19,7 +19,6 @@ from typing import Any
 from app.modules.agents.tool_domain import derive_tool_domain
 from app.utils.user_messages import where_to_authenticate
 
-
 # ---------------------------------------------------------------------------
 # Connector filter fetch (route handlers only — filters only, not full config)
 # ---------------------------------------------------------------------------
@@ -258,7 +257,8 @@ def _build_auth_status_section(state: dict[str, Any], *, parts: list[str]) -> No
     if not unauthenticated:
         return
 
-    where = where_to_authenticate(is_service_account=bool(state.get("is_service_account")))
+    # A service-account agent keeps the run the caller's (is_service_account False) and signs in on the agent.
+    where = where_to_authenticate(is_service_account=bool(state.get("is_service_account") or state.get("service_agent")))
     parts.append("### Needs Authentication")
     parts.append(
         "The following toolsets are configured for this agent but are NOT "
@@ -308,6 +308,11 @@ _MCP_FAILURE_GUIDANCE = {
     "blocked": "this deployment's security policy blocks it; only an administrator can change that",
     "timeout": "it didn't respond in time; this is usually temporary, so suggest trying again shortly",
     "unreachable": "it couldn't be reached or returned an error; this is usually temporary",
+    # WP-84: the server answered, without any of the tools this agent was given (``NO_TOOLS_OFFERED``).
+    "mcp_no_tools_offered": (
+        "it no longer offers the tools this agent was given; an administrator can review its tools in "
+        "Workspace → MCP Servers"
+    ),
 }
 _MCP_FAILURE_DEFAULT_GUIDANCE = "it failed to load this request"
 _MCP_SIGN_IN_HERE_GUIDANCE = (
