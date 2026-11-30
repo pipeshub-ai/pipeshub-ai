@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import entity_discovery, entity_filters
+from app.agents.actions.knowledge_graph.ops import entity_discovery
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     INCOMPLETE_NOTE,
     PREPARING_NOTE,
@@ -831,6 +832,12 @@ class TestTheAppsItNames:
         assert "drive-9" in ledger.nodes
         assert ledger.records == {"r1", "r2", "r3"}
         assert "conf-1" not in ledger.nodes
+
+    def test_the_app_a_native_kind_names_alone_is_labelled(self) -> None:
+        hit = replace(_hit("rb1", "named_entity"), custom_kind="runbook", custom_kind_app_id="conf-1")
+        results, shown, named_alone = entity_discovery._render_hits([hit], CONTEXT, None, with_kind=True)
+        assert results[0]["apps"] == ["Confluence"] and shown == []
+        assert named_alone == ["conf-1"]
 
 
 class TestInATurnOthersRead:
