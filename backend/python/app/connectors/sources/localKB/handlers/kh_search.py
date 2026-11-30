@@ -79,6 +79,10 @@ class SearchPage:
     not_ready: list[str] = field(default_factory=list)
     # The cursor to go on with when this page has no rows because the scan stopped at a bound; None on every other page.
     scan_cursor: str | None = None
+    # Of the rows a read was asked to pass over before its page (``skip``), how many it passed: fewer when the listing ends or a scan stops at a bound first.
+    skipped: int = 0
+    # Where a page placed past every row it was asked to pass over starts: the cursor a read of that page alone resumes from.
+    placed_cursor: str | None = None
 
 
 def _connector_key(app_id: str) -> str:
@@ -101,8 +105,12 @@ async def search_page(
     max_concurrency: int | None = DEFAULT_MAX_CONCURRENCY,
     limit_apps: list[str] | None = None,
     max_depth: int = 50,
+    skip: int = 0,
 ) -> SearchPage:
     """Assemble one page. A bad cursor raises `CursorError`; the caller answers 400.
+
+    ``skip``: the rows before the page that this read passes over (going forward only), read in the same query as the page: a numbered page placed in
+    one read instead of a read of the rows before it and another of the page. Only the page's own rows are named and returned.
 
     ``sort_field`` and ``sort_dir`` are the provider's own names, the same ones
     the query's comparator uses, so nothing re-maps them between the cursor and
@@ -122,6 +130,8 @@ async def search_page(
 
     filters = dict(filters or {})
     direction = cursor.direction if cursor else "next"
+    if skip and direction != "next":
+        raise ValueError("skip places a page going forward only")
     descending = sort_dir.upper() == "DESC"
 
     # Grants grouped by connector. A provider that reads them per connector
@@ -156,7 +166,7 @@ async def search_page(
     recount = cursor is not None and not reuse_total
     results = await _run(
         provider, targets,
-        org_id=org_id, access=access, limit=limit,
+        org_id=org_id, access=access, limit=limit + skip,
         sort_field=sort_field, sort_dir=sort_dir, filters=filters,
         after=cursor.boundary.as_after() if cursor else None,
         direction=direction, include_total=not reuse_total and not recount,
@@ -209,13 +219,15 @@ async def search_page(
             )
             for app_id, payload in zip(targets, results)
         ],
-        limit=limit,
+        limit=limit + skip,
         descending=descending,
         reverse=direction == "prev",
     )
+    placed = min(skip, len(merged.rows))
+    shown = merged.rows[placed:]
 
     # One batch check names the parents of the rows this page returns.
-    await provider.name_knowledge_hub_parents(merged.rows, org_id, access, user_key=user_key)
+    await provider.name_knowledge_hub_parents(shown, org_id, access, user_key=user_key)
 
     more_beyond = any(
         payload["hasMore"] or _connector_key(app_id) not in merged.exhausted
@@ -244,6 +256,7 @@ async def search_page(
             cursor.items_seen if direction == "next"
             else max(0, cursor.items_seen - len(merged.rows))
         )
+    seen_before += placed
 
     def issue(
         boundary: Boundary,
@@ -274,8 +287,10 @@ async def search_page(
         )
 
     has_next = more_beyond if direction == "next" else True
-    has_prev = (cursor is not None) if direction == "next" else more_beyond
-    total, total_capped = at_least_shown(total, seen_before + len(merged.rows), capped=total_capped)
+    has_prev = (cursor is not None or placed > 0) if direction == "next" else more_beyond
+    total, total_capped = at_least_shown(total, seen_before + len(shown), capped=total_capped)
+    # The page's own first row; with none shown, the last row passed over (where a page placed short of the rows asked to pass resumes).
+    first = Boundary.of(shown[0]) if shown else merged.last
 
     next_cursor = prev_cursor = None
     if merged.rows or stalled is not None:
@@ -284,25 +299,30 @@ async def search_page(
             # still hold rows *ahead* of it, so it carries no live set and the
             # next page queries them all — correct, only less selective.
             next_cursor = issue(
-                merged.last or Boundary.of(stalled), "next", seen_before + len(merged.rows),
+                merged.last or Boundary.of(stalled), "next", seen_before + len(shown),
                 live if direction == "next" else None,
             )
         if has_prev:
             # Going back never carries a live set: a connector that ran out
             # going forward can still hold rows behind the boundary.
-            prev_cursor = issue(merged.first or Boundary.of(stalled), "prev", seen_before, None)
+            prev_cursor = issue(first or Boundary.of(stalled), "prev", seen_before, None)
+
+    # No live set: which connectors hold rows past a row passed over is not known, so a page read from here asks them all.
+    placed_cursor = issue(Boundary.of(merged.rows[placed - 1]), "next", seen_before, None) if skip and placed == skip else None
 
     return SearchPage(
-        rows=merged.rows,
+        rows=shown,
         total=total,
         counts_by_type=counts,
-        start_index=seen_before + 1 if merged.rows else 0,
-        end_index=seen_before + len(merged.rows),
+        start_index=seen_before + 1 if shown else 0,
+        end_index=seen_before + len(shown),
         next_cursor=next_cursor,
         prev_cursor=prev_cursor,
         total_capped=total_capped,
         not_ready=not_ready,
-        scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not merged.rows and stalled is not None else None,
+        scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not shown and stalled is not None else None,
+        skipped=placed,
+        placed_cursor=placed_cursor,
     )
 
 

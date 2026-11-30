@@ -7,7 +7,7 @@ The chart's Localhost seccomp profiles for Qdrant are Compose's profile resolved
 import json
 import unittest
 
-from seccomp_oci import ARCHES, SOURCE, resolve, target, render
+from seccomp_oci import ARCHES, SOURCE, kernel, kernel_floor, render, resolve, target
 
 IO_URING = {"io_uring_setup", "io_uring_enter", "io_uring_register"}
 
@@ -52,7 +52,37 @@ class OciProfileTest(unittest.TestCase):
         self.assertEqual(resolve(profile, "amd64", frozenset({"CAP_SYS_ADMIN"}))["syscalls"], [])
 
 
+    def test_no_rule_gated_above_the_kernel_floor_becomes_an_unconditional_allow(self) -> None:
+        """The OCI format has no kernel condition: a rule Docker applies only on a newer kernel than every supported
+        node runs would otherwise be allowed on nodes where Docker refuses it."""
+        docker = json.loads(SOURCE.read_text())
+        floor = kernel_floor(docker)
+        above = {name for rule in docker["syscalls"]
+                 if kernel((rule.get("includes") or {}).get("minKernel", "0")) > floor for name in rule["names"]}
+        within = {name for rule in docker["syscalls"]
+                  if "minKernel" in (rule.get("includes") or {}) and kernel(rule["includes"]["minKernel"]) <= floor
+                  for name in rule["names"]}
+        self.assertEqual(floor, (5, 1))  # io_uring arrived in Linux 5.1
+        self.assertLessEqual({"ptrace", "process_vm_readv", "process_vm_writev"} | IO_URING, within)
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                self.assertFalse(above & _names(json.loads(target(arch).read_text())))
+
+    def test_a_rule_gated_above_the_floor_is_dropped_and_one_at_it_is_kept(self) -> None:
+        profile = {"defaultAction": "SCMP_ACT_ERRNO", "archMap": [{"architecture": "SCMP_ARCH_X86_64"}], "syscalls": [
+            {"names": ["io_uring_setup"], "action": "SCMP_ACT_ALLOW", "includes": {"minKernel": "5.1"}},
+            {"names": ["ptrace"], "action": "SCMP_ACT_ALLOW", "includes": {"minKernel": "4.8"}},
+            {"names": ["newcall"], "action": "SCMP_ACT_ALLOW", "includes": {"minKernel": "6.9"}},
+        ]}
+        self.assertEqual(_names(resolve(profile, "amd64")), {"io_uring_setup", "ptrace"})
+
+
 class ChartDocsTest(unittest.TestCase):
+    def test_the_chart_states_the_kernel_the_io_uring_profile_is_for(self) -> None:
+        readme = (target("amd64").parents[1] / "README.md").read_text(encoding="utf-8")
+        section = readme[readme.index("### Qdrant and io_uring"):]
+        self.assertIn("Linux 5.1 or later", section[:section.index("\n## ")])
+
     def test_the_chart_tells_operators_to_copy_its_oci_profiles_not_composes(self) -> None:
         chart = target("amd64").parents[1]
         for doc in (chart / "values.yaml", chart / "README.md"):

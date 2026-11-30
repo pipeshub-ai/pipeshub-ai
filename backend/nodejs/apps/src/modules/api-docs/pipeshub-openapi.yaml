@@ -3387,6 +3387,13 @@ components:
       additionalProperties: false
       properties:
         text: { type: string, minLength: 1, maxLength: 160, description: At most 160 characters (code points) }
+    AgentHarnessTurnMemories:
+      type: object
+      required: [saved, waiting, settling]
+      properties:
+        saved: { type: integer, minimum: 0, description: Kept as memories }
+        waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
+        settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -60159,8 +60166,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent, or the caller cannot read it }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent, or the caller cannot read it" }
         '409': { description: Another version was published at the same moment; try again }
   /agents/{agentKey}/versions/{version}:
     get:
@@ -60190,7 +60197,7 @@ paths:
                       definition: { type: object, additionalProperties: true, description: The agent's definition as published }
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:read }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
   /agents/{agentKey}/versions/{version}/rollback:
     post:
       tags:
@@ -60231,8 +60238,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published at the same moment; try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
   /agents/{agentKey}/export:
@@ -85955,6 +85962,33 @@ paths:
         '403': { description: OAuth token lacks conversation:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
+  /conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getChatHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:read]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks conversation:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
     get:
       tags: [Conversations]
@@ -87066,7 +87100,7 @@ paths:
       operationId: getAgentHarnessRunCost
       security:
         - bearerAuth: []
-        - oauth2: [conversation:read]
+        - oauth2: [agent:read]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -87084,7 +87118,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -87304,6 +87338,34 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks agent:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
+  /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Agent Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getAgentHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
@@ -89759,6 +89821,53 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
         '503': { description: Memory is not configured on this deployment }
+  /agent-harness/internal/runs/{runId}/memories/search:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Search the run's person's memories (recall_memories)
+      operationId: internalAgentHarnessSearchMemories
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
+        first, the memories the run could be given that `q` matches (BM25 over each memory's words),
+        under the same gates as recall read now: the org's policy and the person's own switch, no
+        personal memory in a shared conversation, and each memory's label passing for the run's person
+        with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
+        deployment cannot act as a run's person.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: q, in: query, required: true, description: "What to look for, in words", schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        '200':
+          description: The memories found, possibly none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memories]
+                properties:
+                  memories:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [memoryId, scope, kind, content, label]
+                      properties:
+                        memoryId: { type: string }
+                        scope: { type: string, enum: [user, session, agent] }
+                        kind: { type: string, enum: [fact, preference] }
+                        content: { type: string }
+                        label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+        '400': { description: Invalid query }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: Run not found }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
   /agent-harness/internal/runs/{runId}/memories:
     get:
       tags: [Agent Harness Internal]

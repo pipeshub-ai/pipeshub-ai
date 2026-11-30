@@ -1773,7 +1773,9 @@ async def test_an_old_release_copy_with_edges_is_a_source_when_its_original_is_g
 async def test_an_old_release_copy_with_only_mentions_is_a_source_too(world) -> None:
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
-    from tests.integration.graph_db.test_named_entity_graph_contract import _org as mention_org
+    from tests.integration.graph_db.test_named_entity_graph_contract import (
+        _org as mention_org,
+    )
 
     provider, run = world
     org = f"org-oldment-{run}"

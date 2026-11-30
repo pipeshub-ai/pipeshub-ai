@@ -37,7 +37,8 @@ export interface ResolvedClient {
 
 /**
  * The only calls allowed without an org bound, for the OAuth
- * lookups. Each returns at most one row and a store must fail
+ * lookups (and `adoptDevice`, which runs in the approver's org).
+ * Each returns at most one row and a store must fail
  * closed (throw) when a key matches more than one.
  */
 export interface IdentityLookup {
@@ -54,4 +55,15 @@ export interface IdentityLookup {
   resolveRefreshOrg(refreshToken: string): Promise<string | null>;
   /** The org that owns a client id (including the instance-wide first-party client). */
   resolveClient(clientId: string): Promise<ResolvedClient | null>;
+  /** The org that holds a device authorization (raw device code, any status), or null. The token endpoint polls as this org. */
+  resolveDeviceOrg(
+    deviceCode: string,
+    clientId: string,
+  ): Promise<string | null>;
+  /**
+   * Runs with the approving person's org bound, before their user code is looked up: brings the pending, unexpired device
+   * authorization with exactly this user code into that org when it is stored in another one. With one organisation it is
+   * already there, so the default does nothing.
+   */
+  adoptDevice(userCode: string): Promise<void>;
 }

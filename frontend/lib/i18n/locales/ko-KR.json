@@ -8228,6 +8228,7 @@
   },
   "memoryChip": {
     "saved": "기억에 저장됨",
+    "waiting": "검토 대기 중",
     "review": "검토"
   },
   "activityPanel": {
