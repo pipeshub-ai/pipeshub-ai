@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 from dataclasses import replace
@@ -122,6 +123,8 @@ class TestClockJumps:
         other = _live(tmp_path, clock, FakeReader(sample(4.0)))
         other.sample_once()
         clock.now += 15
+        # A worker that cannot take the read lock (it could not open live.read) reads and steps for itself.
+        other._ledger.reading = lambda: contextlib.nullcontext(True)  # type: ignore[method-assign]
 
         class SlowReader(FakeReader):
             def read(self) -> HostSample:
