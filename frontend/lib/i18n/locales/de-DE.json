@@ -74,8 +74,6 @@
       "historyTooLarge": "Diese Unterhaltung ist zu lang, um fortgesetzt zu werden. Starten Sie einen neuen Chat, um weiterzumachen.",
       "engineUnavailable": "Die Programmier-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "engineProfileUntrusted": "Die Programmier-Engine dieses Agenten ist für diese Bereitstellung nicht signiert und kann hier nicht laufen. Wenden Sie sich an Ihren Administrator.",
-      "engineSandboxMissing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist. Wenden Sie sich an Ihren Administrator.",
-      "engineRunsOff": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
       "configUnavailable": "Die Einstellungen Ihrer Organisation konnten gerade nicht geladen werden, daher wurde nichts gestartet. Senden Sie Ihre Nachricht gleich noch einmal.",
       "placement": "Dieser Agent kann auf diesem Server für Ihre Organisation nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "accountMissing": "Das Modellkonto dieses Agenten ist hier nicht eingerichtet. Bitten Sie Ihren Admin, unter KI-Modelle ein Modell für diese Engine einzurichten, und senden Sie dann erneut.",
@@ -116,7 +114,6 @@
       "sandboxUnavailable": "Für diese Aufgabe war keine Sandbox frei, daher wurde nichts ausgeführt. Versuchen Sie es in einigen Minuten erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "storeUnavailable": "Der Dateispeicher war mehrere Minuten lang nicht erreichbar, daher wurde diese Aufgabe beendet. Versuchen Sie es in einigen Minuten erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "eventFlood": "Die Coding-Engine hat weit mehr Aktualisierungen gesendet, als eine Aufgabe verarbeiten kann, deshalb wurde sie gestoppt. Senden Sie Ihre Nachricht erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
-      "gvisorUnavailable": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server. Bitten Sie Ihren Administrator, sie zu installieren — Installationsanleitung: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "Die Coding-Engine konnte die Tools von PipesHub nicht erreichen, daher wurde diese Aufgabe vor dem Abschluss beendet. Senden Sie Ihre Nachricht erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "egressVolumeExceeded": "Diese Aufgabe hat mehr Daten übertragen, als eine Aufgabe auf diesem Server darf, und wurde deshalb gestoppt. Bitten Sie um eine kleinere Aufgabe oder fragen Sie Ihren Administrator nach dem Limit.",
       "secretBlocked": "PipesHub hat eine Anfrage dieser Aufgabe blockiert, weil sie ein Geheimnis (einen API-Schlüssel oder ein Zugriffstoken) zu enthalten schien, daher wurde die Aufgabe beendet. Entfernen Sie das Geheimnis aus Ihrer Nachricht oder Ihren Dateien und senden Sie sie erneut.",
@@ -7843,7 +7840,6 @@
       "notInstalledHow": "{{engine}} ist auf diesem Server nicht installiert und kann daher noch nicht gewählt werden. Das ist keine Einstellung: Wer Ihren PipesHub-Server betreibt, installiert es mit {{command}}; danach kann es hier gewählt werden.",
       "notInstalledClaudeCode": "{{engine}} ist auf diesem Server nicht installiert und kann deshalb noch nicht gewählt werden. Benötigt wird Claude Code {{version}}, gebaut aus Ihrem eigenen claude-Binary – siehe {{command}}.",
       "runsOffAdmin": "Coding-Engines sind auf diesem Server ausgeschaltet. Führen Sie unter Docker Compose ./install.sh --enable-engines aus. Andernfalls setzen Sie HARNESS_ENGINE_RUNS=true in .env und starten Sie die App neu.",
-      "runsOffMember": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wenden Sie sich an Ihren Administrator.",
       "isolation": {
         "required": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server —",
         "guide": "Installationsanleitung",
@@ -7851,7 +7847,67 @@
         "noSyscallFilter": "Coding-Engines laufen auf gVisor ohne dessen eigenen Systemaufruf-Filter — eine Schutzschicht weniger.",
         "syscallFilterGuide": "So schalten Sie ihn ein"
       },
-      "orgDescription": "Die Engine, an die Chats im Agent-Modus Code- und Dateiarbeit übergeben, wenn eine Person keine andere gewählt hat."
+      "orgDescription": "Die Engine, an die Chats im Agent-Modus Code- und Dateiarbeit übergeben, wenn eine Person keine andere gewählt hat.",
+      "setup": {
+        "title": "Engine-Einrichtung",
+        "count": "{{ok}} von {{total}} bereit",
+        "ready": "Coding-Engines sind bereit: {{engines}}",
+        "showChecks": "Prüfungen anzeigen",
+        "hideChecks": "Prüfungen ausblenden",
+        "recheck": "Erneut prüfen",
+        "rechecking": "Wird geprüft…",
+        "recheckFailed": "Die Prüfungen konnten gerade nicht erneut ausgeführt werden. Versuchen Sie es gleich noch einmal.",
+        "state": {
+          "ok": "Erfüllt",
+          "action_needed": "Aktion erforderlich",
+          "unknown": "Konnte nicht geprüft werden"
+        },
+        "names": {
+          "engine_sandbox": "Engine-Sandbox",
+          "engine_runs": "Engine-Ausführung",
+          "isolation": "Sandbox-Isolation",
+          "images": "Engine-Images",
+          "models": "Modellzugriff",
+          "labs": "Labs: Agent-Harness"
+        },
+        "missing": {
+          "engine_sandbox": "Dieser Server hat keine Engine-Sandbox.",
+          "engine_runs": "Kein Worker auf diesem Server führt Coding-Engines aus.",
+          "isolation": "Die Sandbox-Laufzeit, die diese Engines brauchen, ist nicht installiert: {{engines}}.",
+          "images": "Nicht installiert oder für diesen Server nicht signiert: {{engines}}.",
+          "models": "Keines der KI-Modelle Ihrer Organisation kann verwendet werden von: {{engines}}.",
+          "labs": "Agent-Harness ist in Labs ausgeschaltet."
+        },
+        "unknown": "Konnte gerade nicht geprüft werden. Das ist kein Fehler; prüfen Sie erneut, um es noch einmal zu versuchen.",
+        "copyCommand": "Befehl kopieren",
+        "copied": "Befehl kopiert",
+        "copyFailed": "Der Befehl konnte nicht kopiert werden. Markieren und kopieren Sie ihn selbst.",
+        "addModel": "Modell hinzufügen",
+        "turnOn": "Einschalten",
+        "openPage": "Öffnen",
+        "readGuide": "Anleitung lesen",
+        "memberNotReady": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
+        "adminNotReady": "Coding-Engines sind noch nicht eingerichtet.",
+        "finishSetup": "Einrichtung in den KI-Einstellungen abschließen",
+        "notSetUpReason": "Noch nicht eingerichtet"
+      },
+      "cards": {
+        "title": "Engines",
+        "ready": "Bereit",
+        "needsSetup": "Einrichtung nötig",
+        "offForOrg": "Für Ihre Organisation aus",
+        "version": "Version {{version}}",
+        "needs": "Benötigt: {{checks}}",
+        "claudeCodeByo": "Claude Code läuft mit Ihrer eigenen claude-Binärdatei: Das Image wird auf Ihrem Server aus der mitgebrachten Datei gebaut.",
+        "adminGuide": "Admin-Handbuch",
+        "unavailableGroup": "Auf diesem Server nicht verfügbar",
+        "unavailableHelp": "Diese Engines haben kein für diesen Server signiertes Profil und können hier nicht laufen."
+      },
+      "banner": {
+        "notReady": "Coding-Engines sind noch nicht bereit.",
+        "openChecklist": "Einrichtungs-Checkliste öffnen",
+        "dismiss": "Ausblenden"
+      }
     },
     "org": {
       "title": "KI-Einstellungen der Organisation",

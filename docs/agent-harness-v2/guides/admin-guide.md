@@ -47,7 +47,7 @@ server has gVisor ([gVisor](#gvisor)).
 `HARNESS_ENGINE_RUNS`.
 While live workers run none (the switch is off, or the sandbox broker
 could not be reached when the worker started), the coding-engine pickers grey every engine with `ENGINE_RUNS_OFF`:
-admins read the switch to set, everyone else to ask their admin. `ENGINE_SANDBOX_MISSING` is only for a broker that
+admins read the fix in the setup checklist (below), everyone else that their admin can finish setup. `ENGINE_SANDBOX_MISSING` is only for a broker that
 reports no engine sandbox on the deployment (Helm today). Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
@@ -66,6 +66,18 @@ secret. The `GET /api/v1/agent-harness/model-accounts/coding-engine` answer carr
 admin's names the installer command, anyone else's the guide, and an admin's `?fresh=1` asks the broker again
 instead of reusing its answer of the last 30 seconds. Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts` and `engine-setup.http.test.ts`.
+
+In the app, Workspace → **AI settings** opens with the same checks as a checklist while engines are not ready: one
+row per check, each failing one with its fix (the command with **Copy command**, **Add model**, **Turn on** in Labs,
+or the guide), and **Re-check**, which reads them with `?fresh=1`. Once every check passes it folds to one line. One
+card per engine says **Ready**, **Needs setup** (naming the checks) or **Off for your org**; ACP engines with no
+signed profile here are listed apart, collapsed. While the harness is on and no engine is ready, admins see a
+one-line banner across Workspace linking to the checklist; dismissed, it comes back only when another check fails
+(kept per org in that browser). Everyone else reads one sentence, in the pickers and in a run that fails on setup:
+"Coding engines aren't set up yet. Your admin can finish setup in AI settings." Pinned by
+`frontend/app/(main)/workspace/ai-access/__tests__/engine-setup-checklist.test.tsx`,
+`frontend/app/(main)/workspace/ai-accounts/__tests__/engine-setup-member.test.tsx` and
+`frontend/app/(main)/workspace/__tests__/engine-setup-banner.test.tsx`.
 
 ### Switches
 

@@ -159,8 +159,6 @@
       "historyTooLarge": "此對話太長，無法繼續。請開始新的聊天。",
       "engineUnavailable": "此代理的程式設計引擎目前無法在此部署上執行。請聯絡你的管理員。",
       "engineProfileUntrusted": "此代理的程式設計引擎未針對此部署簽署，因此無法在此執行。請聯絡你的管理員。",
-      "engineSandboxMissing": "程式設計引擎需要沙箱附加元件，此部署未安裝。請聯絡你的管理員。",
-      "engineRunsOff": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "configUnavailable": "暫時無法載入你所屬組織的設定，因此沒有啟動任何操作。請稍後重新傳送訊息。",
       "placement": "此代理程式無法為你的組織在此伺服器上執行。請聯絡管理員。",
       "accountMissing": "此代理的模型帳戶在這裡尚未設定。請讓你的管理員在 AI 模型中為此引擎設定一個模型，然後再傳送。",
@@ -201,7 +199,6 @@
       "sandboxUnavailable": "沒有可用的沙箱來執行此任務，因此未執行任何動作。請幾分鐘後重試；如果問題持續發生，請聯絡管理員。",
       "storeUnavailable": "檔案儲存空間在幾分鐘內都無法連線，因此此任務已停止。請幾分鐘後重試；如果問題持續發生，請聯絡管理員。",
       "eventFlood": "編碼引擎傳送的更新遠超過任務可承受的數量，因此已被停止。請重新傳送訊息；如果問題持續發生，請聯絡管理員。",
-      "gvisorUnavailable": "程式設計引擎需要此伺服器上的 gVisor 沙箱執行環境。請請管理員安裝 — 安裝指南：https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "程式碼引擎無法連線到 PipesHub 的工具，因此此任務在完成前已停止。請重新傳送你的訊息；如果問題持續發生，請聯絡管理員。",
       "egressVolumeExceeded": "此任務傳輸的資料超過此伺服器上單一任務的上限，因此已停止。請改為較小的任務，或向管理員詢問該上限。",
       "secretBlocked": "此任務的一個請求看起來包含金鑰（API 金鑰或存取權杖），PipesHub 已將其攔截，因此任務已停止。請從訊息或檔案中移除該金鑰後重新傳送。",
@@ -7792,7 +7789,6 @@
       "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
       "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
       "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。在 Docker Compose 上，執行 ./install.sh --enable-engines。否則，設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
-      "runsOffMember": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
         "guide": "安裝指南",
@@ -7800,7 +7796,67 @@
         "noSyscallFilter": "程式碼引擎在 gVisor 上執行，但未啟用其自身的系統呼叫過濾器——少了一層防護。",
         "syscallFilterGuide": "如何開啟"
       },
-      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。"
+      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。",
+      "setup": {
+        "title": "引擎設定",
+        "count": "{{total}} 項中 {{ok}} 項就緒",
+        "ready": "程式設計引擎已就緒：{{engines}}",
+        "showChecks": "顯示檢查項目",
+        "hideChecks": "隱藏檢查項目",
+        "recheck": "重新檢查",
+        "rechecking": "正在檢查…",
+        "recheckFailed": "暫時無法重新執行檢查。請稍後再試。",
+        "state": {
+          "ok": "通過",
+          "action_needed": "需要處理",
+          "unknown": "無法檢查"
+        },
+        "names": {
+          "engine_sandbox": "引擎沙箱",
+          "engine_runs": "引擎執行",
+          "isolation": "沙箱隔離",
+          "images": "引擎映像檔",
+          "models": "模型存取",
+          "labs": "Labs：Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "此伺服器沒有引擎沙箱。",
+          "engine_runs": "此伺服器上沒有執行程式設計引擎的 worker。",
+          "isolation": "這些引擎所需的沙箱執行環境未安裝：{{engines}}。",
+          "images": "未安裝，或未針對此伺服器簽署：{{engines}}。",
+          "models": "你的組織的 AI 模型都不能用於：{{engines}}。",
+          "labs": "Labs 中的 Agent harness 已關閉。"
+        },
+        "unknown": "暫時無法檢查。這不是失敗；點擊重新檢查再試一次。",
+        "copyCommand": "複製指令",
+        "copied": "指令已複製",
+        "copyFailed": "無法複製指令。請選取後自行複製。",
+        "addModel": "新增模型",
+        "turnOn": "開啟",
+        "openPage": "開啟頁面",
+        "readGuide": "閱讀指南",
+        "memberNotReady": "程式設計引擎尚未設定。你的管理員可以在 AI 設定中完成設定。",
+        "adminNotReady": "程式設計引擎尚未設定。",
+        "finishSetup": "在 AI 設定中完成設定",
+        "notSetUpReason": "尚未設定"
+      },
+      "cards": {
+        "title": "引擎",
+        "ready": "就緒",
+        "needsSetup": "需要設定",
+        "offForOrg": "已為你的組織關閉",
+        "version": "版本 {{version}}",
+        "needs": "需要：{{checks}}",
+        "claudeCodeByo": "Claude Code 使用你自己的 claude 二進位檔執行：其映像檔在你的伺服器上由你提供的二進位檔建置。",
+        "adminGuide": "管理員指南",
+        "unavailableGroup": "此伺服器上無法使用",
+        "unavailableHelp": "這些引擎沒有針對此伺服器簽署的設定檔，因此無法在此執行。"
+      },
+      "banner": {
+        "notReady": "程式設計引擎尚未就緒。",
+        "openChecklist": "開啟設定清單",
+        "dismiss": "關閉"
+      }
     },
     "org": {
       "title": "組織 AI 設定",

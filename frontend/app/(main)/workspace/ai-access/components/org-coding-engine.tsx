@@ -8,7 +8,10 @@ import { ModelAccountsApi, isAccountsError, toAccountsError } from '../../ai-acc
 import { CodingEngineSelect } from '../../ai-accounts/components/coding-engine-select';
 import { EngineIsolationNotice } from '../../ai-accounts/components/engine-isolation-notice';
 import { LoadState, type Load } from '../../ai-accounts/components/load-state';
+import { ENGINE_SETUP_READ } from '../../ai-accounts/engine-setup';
 import type { CodingEngineView } from '../../ai-accounts/types';
+import { EngineCards } from './engine-cards';
+import { EngineSetupChecklist } from './engine-setup-checklist';
 
 const K = 'aiAccounts.codingEngine';
 const NONE = 'none';
@@ -16,11 +19,17 @@ const NONE = 'none';
 /** Dispatched on `window` by a setting that changes which engines the org allows: the card reads them again. */
 export const CODING_ENGINES_CHANGED = 'pipeshub:coding-engines-changed';
 
+/** Tells the workspace banner what this page just read, so it follows a re-check. */
+const announce = (view: CodingEngineView) => {
+  window.dispatchEvent(new CustomEvent<CodingEngineView>(ENGINE_SETUP_READ, { detail: view }));
+};
+
 /**
  * "Default coding engine for the org" (ENGPICK): the engine default-chat
  * Agent-mode turns hand code and file work to unless a person chose another.
  * Saved on change; the server refuses an engine the org cannot use now.
- * Above it, what the admin must know about the engines' sandbox (gVisor).
+ * Above it, the setup checklist (ENGINE-SETUP), folded to one line once every
+ * check passes, and one card per engine with its state.
  * Below it, whether turns hand long work to the engine on their own (DEEPROUTE).
  */
 export function OrgCodingEngine() {
@@ -34,7 +43,9 @@ export function OrgCodingEngine() {
   const read = useCallback(async () => {
     setLoad({ status: 'loading' });
     try {
-      setLoad({ status: 'ready', data: await ModelAccountsApi.codingEngine() });
+      const view = await ModelAccountsApi.codingEngine();
+      setLoad({ status: 'ready', data: view });
+      announce(view);
     } catch (caught) {
       setLoad({ status: 'error', error: isAccountsError(caught) ? caught : toAccountsError(caught) });
     }
@@ -47,11 +58,25 @@ export function OrgCodingEngine() {
     return () => window.removeEventListener(CODING_ENGINES_CHANGED, reread);
   }, [read]);
 
+  /** Re-check: the server asks its sources anew, and the rows update in place (no loading state). */
+  const recheck = async () => {
+    const view = await ModelAccountsApi.codingEngine({ fresh: true });
+    setLoad({ status: 'ready', data: view });
+    announce(view);
+  };
+
+  // A save answers no setup (only `GET` does): the checklist keeps the one it read.
+  const saved = (view: CodingEngineView) =>
+    setLoad((prev) => ({
+      status: 'ready',
+      data: view.setup == null && prev.status === 'ready' ? { ...view, setup: prev.data.setup } : view,
+    }));
+
   const choose = async (value: string) => {
     setSaving(true);
     setError(null);
     try {
-      setLoad({ status: 'ready', data: await ModelAccountsApi.putOrgCodingEngine(value === NONE ? null : value) });
+      saved(await ModelAccountsApi.putOrgCodingEngine(value === NONE ? null : value));
       addToast({ variant: 'success', title: t(`${K}.orgSaved`) });
     } catch (caught) {
       setError(
@@ -68,7 +93,7 @@ export function OrgCodingEngine() {
     setSaving(true);
     setRouteError(null);
     try {
-      setLoad({ status: 'ready', data: await ModelAccountsApi.putOrgAutoRoute(on) });
+      saved(await ModelAccountsApi.putOrgAutoRoute(on));
       addToast({ variant: 'success', title: t(`${K}.autoRoute.saved`) });
     } catch {
       setRouteError(t('aiAccounts.common.failed'));
@@ -81,7 +106,9 @@ export function OrgCodingEngine() {
     <LoadState load={load} onRetry={() => void read()}>
       {(view) => (
         <Flex direction="column" gap="3">
+          {view.setup && <EngineSetupChecklist setup={view.setup} onRecheck={recheck} />}
           <EngineIsolationNotice view={view} />
+          {view.setup && <EngineCards view={view} />}
           <CodingEngineSelect
             label={t(`${K}.orgLabel`)}
             helper={t(`${K}.orgHelper`)}
@@ -92,6 +119,7 @@ export function OrgCodingEngine() {
             disabled={saving}
             error={error}
             audience="admin"
+            setup={view.setup ? 'checklist' : undefined}
           />
           <AutoRouteSwitch checked={view.autoRoute} disabled={saving} error={routeError} onChange={(on) => void route(on)} />
         </Flex>
