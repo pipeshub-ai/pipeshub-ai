@@ -1330,16 +1330,21 @@ engines_env_differs() { # args: service key value
   [[ "$(engines_env_get "$ENGINES_ENV" "$2")" != "$3" ]]
 }
 
-# A step after the move to the broker failed. .env already says SANDBOX_MODE=broker and the proxy no longer takes the
-# app's Docker API credential, so an app still running as SANDBOX_MODE=docker would lose code execution: restart it
-# with what .env says (engines still off) before stopping, so the install keeps running code on the broker.
-engines_fail() { # args: message
-  if ${_engines_migrated:-false}; then
-    warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
-    engines_compose up -d --no-deps pipeshub-ai \
-      || warn "Could not restart pipeshub-ai either; start it with: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} up -d --no-deps pipeshub-ai"
-  fi
-  die "$1"
+# The EXIT trap of --enable-engines once the move to the broker has written SANDBOX_MODE=broker and the proxy may no
+# longer admit the app's Docker API credential. Any failing exit after that point (a die in any helper, a lookup that
+# fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
+# SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
+engines_recover_after_move() {
+  local status=$?
+  trap - EXIT
+  (( status == 0 )) && exit 0
+  warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
+  # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  engines_compose up -d --no-deps pipeshub-ai \
+    || warn "Could not restart pipeshub-ai either; start it with: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} up -d --no-deps pipeshub-ai"
+  exit "$status"
 }
 
 # The broker reaches Docker only through the proxy, and --no-deps waits for nothing, so each one is started and
@@ -2413,6 +2418,7 @@ if $ENGINES_ONLY; then
   ensure_gvisor true
 
   _engines_plane_changed=false
+  _engines_broker_started=false
   _engines_migrated=false
   if [[ "${SANDBOX_MODE-}" != broker ]]; then
     # The broker starts with credentials an .env from before it may lack (SEC-D-06, ADR-KEY-02).
@@ -2422,10 +2428,12 @@ if $ENGINES_ONLY; then
     export COMPOSE_PROFILES
     info "Starting the sandbox broker before the app moves code execution to it..."
     engines_start_plane || die "The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s. Code execution stays on SANDBOX_MODE=${SANDBOX_MODE:-docker} and coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
+    trap engines_recover_after_move EXIT
     engines_set_env SANDBOX_MODE broker
     sync_docker_proxy_app_token broker
     remove_legacy_socket_proxies
     _engines_plane_changed=true
+    _engines_broker_started=true
     _engines_migrated=true
   fi
   SANDBOX_PLAN=broker
@@ -2437,6 +2445,7 @@ if $ENGINES_ONLY; then
       info "Starting the sandbox broker and its proxies..."
       engines_start_plane || die "$_engines_broker_line"
       _engines_plane_changed=true
+      _engines_broker_started=true
     fi
     # Containers that already run are not proof the broker serves: engines would be on with no sandbox to run in.
     $_engines_plane_changed || wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
@@ -2446,18 +2455,19 @@ if $ENGINES_ONLY; then
   # is what counts: a run that stopped after writing SANDBOX_MODE=broker left it holding the old credential.
   if $_engines_migrated || $_engines_proxy_has_token; then
     engines_compose up -d --no-deps docker-socket-proxy \
-      || engines_fail "Could not restart docker-socket-proxy (output above); it may still admit the app's old Docker API credential. Coding engines stay off; re-run ./install.sh --enable-engines."
+      || die "Could not restart docker-socket-proxy (output above); it may still admit the app's old Docker API credential. Coding engines stay off; re-run ./install.sh --enable-engines."
     if engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
-      engines_fail "docker-socket-proxy still runs with the app's Docker API credential after its restart; coding engines stay off. Check DOCKER_PROXY_TOKEN in the compose files this run reads (${COMPOSE_FILES_SHOWN}), then re-run."
+      die "docker-socket-proxy still runs with the app's Docker API credential after its restart; coding engines stay off. Check DOCKER_PROXY_TOKEN in the compose files this run reads (${COMPOSE_FILES_SHOWN}), then re-run."
     fi
     _engines_plane_changed=true
   fi
   # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
   # it starts: a changed value restarts the broker here and the app below.
-  if $_engines_broker_registry_differs && ! $_engines_plane_changed; then
+  # A proxy restart above is not a broker restart: only a broker this run started already has this registry.
+  if $_engines_broker_registry_differs && ! $_engines_broker_started; then
     info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
-    engines_compose up -d --no-deps sandbox-broker || engines_fail "$_engines_broker_line"
-    wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || engines_fail "$_engines_broker_line"
+    engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
+    wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
     _engines_plane_changed=true
   fi
 
@@ -2489,6 +2499,7 @@ if $ENGINES_ONLY; then
   fi
   engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
+  trap - EXIT
   exit 0
 fi
 
