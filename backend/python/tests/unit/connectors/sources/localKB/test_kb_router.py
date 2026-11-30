@@ -1092,6 +1092,31 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
 
+    def test_a_failed_user_read_leaves_the_role_unknown(self):
+        """The update went through; a store failure while reloading the person is not a revoked role."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        gp = app.state.graph_provider
+
+        async def read(_user_id, *, org_id=None, raise_on_error=False):
+            if raise_on_error:
+                raise RuntimeError("graph down")
+            return None
+
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(side_effect=read)
+        gp.get_user_kb_permission = AsyncMock(return_value=None)
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+        assert resp.status_code == 200
+        assert resp.json()["userPermission"] is None
+
     def test_invalid_body(self):
         app, kb_svc, _ = _make_app()
         client = TestClient(app)
