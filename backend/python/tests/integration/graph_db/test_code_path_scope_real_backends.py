@@ -346,7 +346,7 @@ async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> Non
 
 async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fresh_bulk_data(store) -> None:
     """Right after a bulk write the statistics are stale: the plan must still start from the code files of the org (an index seek on (orgId, id)), never from
-    every record (that plan read the org's code files once per record and did not finish). Several shapes of data, each explained before anything analyses it."""
+    every record (that plan read the org's code files once per record and did not finish). Several shapes of data, each explained before anything analyses it. Smoke test that the head seeks, not a guard of the hints: at these sizes every variant of the statement plans the same; the hint guard is ``TestTheFourScopeHintsReachTheServer`` (tests/unit/services/graph_db/test_neo4j_hinted_queries.py)."""
     import uuid as _uuid
 
     from neo4j import AsyncGraphDatabase
@@ -386,7 +386,7 @@ async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(store, mon
 
 async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store) -> None:
     """Right after bulk writes the fill of one page (20 unscoped code files of a new org) must seek its ids on the code files' id index and its records by id: it
-    started from every record with a connector (300,000 db hits for 20 rows). Several shapes of data, each profiled before anything analyses it."""
+    started from every record with a connector (300,000 db hits for 20 rows). Several shapes of data, each profiled before anything analyses it. Smoke test that the head seeks, not a guard of the hints: at these sizes every variant of the statement plans the same; the hint guard is ``TestTheFourScopeHintsReachTheServer`` (tests/unit/services/graph_db/test_neo4j_hinted_queries.py)."""
     import uuid as _uuid
 
     from neo4j import AsyncGraphDatabase
@@ -425,7 +425,7 @@ async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store)
 
 async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None:
     """The size QA saw the planner start from the records at (3 orgs x 100,000 code files and records, written in bulk and not analysed): both statements still
-    seek, the pending check on the org's code files and the page fill on its 20 ids. One world, built in batches and removed with batched plain DELETEs."""
+    seek, the pending check on the org's code files and the page fill on its 20 ids. One world, built in batches and removed with batched plain DELETEs. Smoke test that the head seeks, not a guard of the hints: at these sizes every variant of the statement plans the same; the hint guard is ``TestTheFourScopeHintsReachTheServer`` (tests/unit/services/graph_db/test_neo4j_hinted_queries.py)."""
     import uuid as _uuid
 
     from neo4j import AsyncGraphDatabase
