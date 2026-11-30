@@ -4648,8 +4648,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         relationship = edge_collection_to_relationship(edge_collection)
         conditions, parameters = self._filter_conditions(filters, var="rel")
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
+        hint = f"USING INDEX rel:{relationship}(recordGroupId) " if relationship == "RECORD_LINK" and "recordGroupId" in filters else ""
         rows = await self.client.execute_query(
-            f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation",
+            f"MATCH ()-[rel:{relationship}]->() {hint}{where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation",
             parameters=parameters, txn_id=transaction)
         return int((rows[0].get("generation") if rows else 0) or 0)
 
