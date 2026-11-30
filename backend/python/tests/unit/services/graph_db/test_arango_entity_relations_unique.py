@@ -53,11 +53,21 @@ async def test_cleanup_keeps_the_oldest_and_loops_until_clean() -> None:
 
 async def test_unique_violation_on_insert_is_success() -> None:
     p = _provider()
-    p.http_client.execute_aql = AsyncMock(side_effect=[_unique_violation(), [EDGE], []])
+    p.http_client.execute_aql = AsyncMock(side_effect=[[], _unique_violation(), [EDGE]])
     assert await p.batch_create_entity_relations([EDGE]) is True
-    # The insert, its retry, then the note of the role the record's type carries.
+    # On its own: the note of the role the record's type carries, then the insert and its retry.
     assert p.http_client.execute_aql.await_count == 3
-    assert p.http_client.execute_aql.await_args_list[2].args[0] == p._NOTE_ROLE_CARRIERS
+    assert p.http_client.execute_aql.await_args_list[0].args[0] == p._NOTE_ROLE_CARRIERS
+
+
+async def test_on_its_own_the_role_is_noted_before_the_edge_is_written() -> None:
+    # A stop between the two statements must leave an extra pair, never an edge whose pair is missing.
+    p = _provider()
+    p.http_client.execute_aql = AsyncMock(side_effect=[[], [EDGE]])
+    await p.batch_create_entity_relations([EDGE])
+    note, upsert = p.http_client.execute_aql.await_args_list
+    assert note.args[0] == p._NOTE_ROLE_CARRIERS and note.kwargs.get("txn_id") is None
+    assert "UPSERT" in upsert.args[0]
 
 
 async def test_a_transaction_that_may_write_apps_notes_the_role_in_it() -> None:
