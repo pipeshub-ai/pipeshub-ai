@@ -638,6 +638,86 @@ async def test_an_older_member_that_stays_up_after_the_retirement_costs_one_back
         await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
 
 
+async def parked_keys(neo: Neo4jProvider, org: str, connector: str) -> list[str]:
+    with for_org(org, job="test"):
+        page = await neo.get_documents_paginated(
+            "records", limit=500, filters={"connectorId": connector, "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+            sort_field="_key", raise_on_error=True, after_key="")
+    return sorted(d["_key"] for d in page)
+
+
+async def test_records_a_rolled_back_member_parks_after_the_retirement_stay_visible(neo: Neo4jProvider) -> None:
+    """The reason index is retired; an older member (a rolled-back pod) then parks records with a reason and no flag. Every walk while it is
+    up, and every walk after the fleet is clean again, returns them."""
+    run = uuid.uuid4().hex[:8]
+    org, connector = f"org-{run}", f"conn-{run}"
+    await make_app(neo, org, connector, run)
+    await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"a-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    assert "record_parked_while_off" not in await indexes(neo)
+    try:
+        neo.fleet_verdict, neo._parked_flag_ready, neo._backfilled_at = Fleet(SCHEMA_GENERATION - 1), False, None
+        neo._reason_index_retired, neo._reason_index_checked_until, neo._older_member_seen = False, 0.0, False
+        assert await parked_keys(neo, org, connector) == [f"a-{run}"]
+        await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"b-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+        assert await parked_keys(neo, org, connector) == [f"a-{run}", f"b-{run}"], "a walk while the older member is up"
+        await neo.client.execute_query("CREATE (n:Record) SET n = $r", parameters={"r": record(f"c-{run}", org, connector, OFF, run, reason=CONNECTOR_OFF)})
+        neo.fleet_verdict = Fleet(SCHEMA_GENERATION)        # the older member leaves
+        assert await parked_keys(neo, org, connector) == [f"a-{run}", f"b-{run}", f"c-{run}"], "the first walk with the fleet clean again"
+        assert await flag_of(neo, f"c-{run}") is True
+    finally:
+        await neo.client.execute_query("MATCH (n {runTag: $r}) DETACH DELETE n", parameters={"r": run})
+
+
+async def test_a_reason_index_an_older_member_recreates_is_read_again_and_not_latched_away(neo: Neo4jProvider) -> None:
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    assert "record_parked_while_off" not in await indexes(neo)
+    try:
+        neo._reason_index_retired, neo._reason_index_checked_until = False, 0.0
+        assert await neo._reason_index_gone() and neo._reason_index_retired
+        await neo.client.execute_query("CREATE INDEX record_parked_while_off IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.reason, n.id)")
+        await neo.client.execute_query("CALL db.awaitIndexes(60)")
+        assert await neo._reason_index_gone(latch=False) is False and not neo._reason_index_retired
+    finally:
+        neo.fleet_verdict = UnknownFleet()
+        await neo.ensure_schema()
+
+
+async def test_an_incomplete_backfill_is_tried_again_at_the_next_walk_and_not_on_every_page(neo: Neo4jProvider) -> None:
+    neo.fleet_verdict = Fleet(SCHEMA_GENERATION)
+    await neo.ensure_schema()
+    await neo.client.execute_query("CALL db.awaitIndexes(60)")
+    await neo.ensure_schema()
+    attempts = 0
+    real = neo._backfill_parked_flag
+
+    async def held(*a: Any, **k: Any) -> bool:  # noqa: ANN401
+        nonlocal attempts
+        attempts += 1
+        return False
+
+    try:
+        neo._backfill_parked_flag = held
+        neo.fleet_verdict = Fleet(0)                             # an older member is up, and the reason index is gone: the flag read serves
+        neo._parked_flag_ready, neo._backfill_incomplete, neo._reason_index_retired, neo._backfilled_at = False, False, False, None
+        assert await neo._parked_flag_in_use(restart=True)
+        for _ in range(5):
+            assert await neo._parked_flag_in_use(restart=False)
+        assert attempts == 1, "the pages of one walk do not repeat a pass that a held row stopped"
+        assert await neo._parked_flag_in_use(restart=True)
+        assert attempts == 2, "the next walk tries again"
+    finally:
+        neo._backfill_parked_flag = real
+        neo.fleet_verdict = UnknownFleet()
+        await neo.ensure_schema()
+
+
 async def test_the_retired_check_is_asked_once_per_window_and_only_a_retirement_latches(neo: Neo4jProvider) -> None:
     neo.fleet_verdict = UnknownFleet()
     await neo.ensure_schema()

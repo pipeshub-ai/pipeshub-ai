@@ -1213,6 +1213,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._parked_flag_ready = False
         self._reason_index_retired = False
         self._backfilled_at: int | None = None
+        # An older member has been reported since the last backfill that ran with the fleet clean: what it parked has no flag.
+        self._older_member_seen = False
+        # The last backfill left a row unflagged; it is tried again at the start of the next walk, not on every page.
+        self._backfill_incomplete = False
+        self._reason_index_seen_gone = False
         self._reason_index_checked_until = 0.0
         self._unique_id_verified: set[str] = set()
 
@@ -2097,49 +2102,63 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
                                     op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
 
-    async def _reason_index_gone(self) -> bool:
+    async def _reason_index_gone(self, *, latch: bool = True) -> bool:
         """Whether the reason-keyed parked index has been retired (and so no read may name it): it is absent and its replacement, the flag's
-        index, is ONLINE. Only a retirement latches (a manual drop, or a store before ``ensure_schema``, has no online flag index and does
-        not). While it is not retired the answer is kept for 30 s, so a walk of many pages asks once; a failed ask keeps the last answer."""
-        if self._reason_index_retired:
+        index, is ONLINE. A retirement latches (a manual drop, or a store before ``ensure_schema``, has no online flag index and does not),
+        unless ``latch`` is False: while an older member is up it re-creates the index at its start, so the answer follows the store.
+        The answer is kept for 30 s, so a walk of many pages asks once; a failed ask keeps the last answer."""
+        if self._reason_index_retired and latch:
             return True
         now = time.monotonic()
         if now < self._reason_index_checked_until:
-            return False
+            return self._reason_index_seen_gone
         try:
             rows = await self.client.execute_query(
                 "SHOW INDEXES YIELD name, state WHERE name IN ['record_parked_while_off', 'record_parked_flag'] RETURN name, state")
         except Exception:
-            return False
+            return self._reason_index_retired
         state = {r["name"]: r["state"] for r in rows or []}
-        self._reason_index_retired = "record_parked_while_off" not in state and state.get("record_parked_flag") == "ONLINE"
-        if not self._reason_index_retired:
+        gone = "record_parked_while_off" not in state and state.get("record_parked_flag") == "ONLINE"
+        self._reason_index_seen_gone = gone
+        self._reason_index_retired = gone
+        if not (gone and latch):
             self._reason_index_checked_until = now + 30.0
-        return self._reason_index_retired
+        return gone
 
-    async def _parked_flag_in_use(self) -> bool:
-        """Whether the parked-while-off reads filter on the flag.
+    async def _parked_flag_in_use(self, *, restart: bool = True) -> bool:
+        """Whether the parked-while-off reads filter on the flag. ``restart`` is True at the first page of a walk.
 
         The verdict is read on every call and is monotone (see ``FleetVerdict``): a member below the generation, once seen, keeps the read on
         the reason until a backfill has run after the fleet is clean again, because what that member parked has no flag. A verdict that cannot
         be read changes nothing. Once the reason's index is retired no read may name it, so the flag is the only path: the backfill runs
-        (it is idempotent) and the flag is used whatever the verdict says."""
+        (it is idempotent) and the flag is used whatever the verdict says. While an older member is reported after that, it may park rows
+        without the flag at any time, so the backfill runs at the start of every walk, and once more when the fleet is clean again."""
         try:
             oldest: int | None = await self.fleet_verdict.oldest_schema_generation()
         except Exception:
             oldest = None
-        if oldest is not None and oldest < SCHEMA_GENERATION and oldest != self._backfilled_at:
-            self._parked_flag_ready = False          # an older member is new to us: the next read backfills (once for this verdict)
+        older = oldest is not None and oldest < SCHEMA_GENERATION
         clean = oldest is not None and oldest >= SCHEMA_GENERATION
-        gone = False if clean else await self._reason_index_gone()
+        if older:
+            self._older_member_seen = True
+        elif clean and self._older_member_seen:
+            self._parked_flag_ready = False          # the fleet is clean again: what the older member parked since is flagged by one more pass
+        gone = False if clean else await self._reason_index_gone(latch=not older)
+        if older and (oldest != self._backfilled_at or (gone and restart)):
+            self._parked_flag_ready = False          # new to us, or it may have parked since the last walk began: the next read backfills
         if not clean and not gone:
             return self._parked_flag_ready if oldest is None else False
         if not self._parked_flag_ready:
+            if self._backfill_incomplete and not restart:
+                return gone          # a held row stopped the last pass; the next walk tries again, not every page of this one
             complete = await self._backfill_parked_flag()
             self._backfilled_at = oldest
+            self._backfill_incomplete = not complete
             if not complete:
-                return gone          # a held row left some unflagged: the reason read serves while its index exists, and the next read tries again
+                return gone          # a held row left some unflagged: the reason read serves while its index exists, and the next walk tries again
             self._parked_flag_ready = True
+            if clean:
+                self._older_member_seen = False
             settle = getattr(self.fleet_verdict, "settle", None)
             if settle is not None:
                 try:
@@ -2662,7 +2681,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if (
                 collection == CollectionNames.RECORDS.value and filters
                 and filters.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value and filters.get("reason") == CONNECTOR_OFF
-                and "connectorId" in filters and await self._parked_flag_in_use()
+                and "connectorId" in filters and await self._parked_flag_in_use(restart=not after_key)
             ):
                 # The records parked by a connector turn-off are found by the flag (record_parked_flag), not by the reason's text. orgId
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
