@@ -1,12 +1,12 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2063,
- "claimedTestFiles": 4051,
- "claimedTests": 43655,
+ "harnessTestFiles": 2065,
+ "claimedTestFiles": 4053,
+ "claimedTests": 43687,
  "claimedFilesByLevel": {
   "cohesion": 64,
-  "component": 37,
+  "component": 38,
   "contract": 150,
   "deployment": 61,
   "e2e-browser": 100,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3315
+  "unit": 3316
  },
  "components": [
   {
@@ -13299,25 +13299,25 @@
    "id": "ENG",
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
-   "files": 359,
-   "tests": 2473,
+   "files": 361,
+   "tests": 2505,
    "filesByLevel": {
-    "component": 1,
+    "component": 2,
     "contract": 6,
     "e2e-browser": 3,
     "gate-slow": 11,
     "integration": 2,
     "integration-docker": 52,
-    "unit": 284
+    "unit": 285
    },
    "testsByLevel": {
-    "component": 8,
+    "component": 20,
     "contract": 31,
     "e2e-browser": 5,
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2162
+    "unit": 2182
    },
    "markers": {
     "docker": 63,
@@ -13385,6 +13385,18 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-setup.http.test.ts",
+     "level": "component",
+     "markers": [],
+     "tests": 12
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-signin-relay.test.ts",
@@ -15634,23 +15646,23 @@
    "id": "MAC",
    "name": "Model access routes and accounts",
    "status": "built",
-   "files": 64,
-   "tests": 490,
+   "files": 66,
+   "tests": 522,
    "filesByLevel": {
-    "component": 4,
+    "component": 5,
     "contract": 3,
     "e2e-browser": 1,
     "integration": 2,
     "integration-docker": 3,
-    "unit": 51
+    "unit": 52
    },
    "testsByLevel": {
-    "component": 23,
+    "component": 35,
     "contract": 28,
     "e2e-browser": 1,
     "integration": 3,
     "integration-docker": 6,
-    "unit": 429
+    "unit": 449
    },
    "markers": {
     "docker": 3
@@ -15680,6 +15692,18 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-setup.http.test.ts",
+     "level": "component",
+     "markers": [],
+     "tests": 12
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/engine-signin-relay.test.ts",
