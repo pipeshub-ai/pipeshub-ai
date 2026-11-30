@@ -43,6 +43,7 @@ from tests.integration.real_graph import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from contextlib import AbstractContextManager
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 
@@ -144,7 +145,7 @@ class Env:
     seeded: dict = field(default_factory=dict)
     extra_services: list = field(default_factory=list)
 
-    def bound(self):
+    def bound(self) -> AbstractContextManager[None]:
         """The org a request is bound to, as the app's per-request dependency (and a job's ``for_org``) does: the service's role reads need it."""
         return for_org(self.org_id, job="kb-it")
 

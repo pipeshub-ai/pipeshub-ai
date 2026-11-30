@@ -8,6 +8,8 @@ store "".
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from .fixture_graph import (
@@ -21,6 +23,9 @@ from .fixture_graph import (
     user_app,
 )
 from .test_kh_root_one_row_per_app import PREFIX, _Arango, _Neo4j
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
 
 P = f"{PREFIX}cr-"
 OA, OB = f"{P}oa", f"{P}ob"                       # the two organisations (their nodes carry these ids)
@@ -57,17 +62,15 @@ def world() -> tuple[list[dict], list[dict]]:
          _node("User", UB, orgId=OB, userId=UB_M, email="ub@example.com", fullName="Ub", isActive=True),
          _node("User", SRC, orgId=OA, userId=f"{SRC}-m", email="src@example.com", fullName="Src", isActive=True),
          _node("Teams", TA, orgId=OA, name="ta"), _node("Teams", TB, orgId=OB, name="tb")]
-    for a in (APP_U_A, APP_U_B, APP_U_NONE, APP_U_AB):
-        n.append(_node("App", a, with_org=False, name=a, type="ONEDRIVE", appGroup="OneDrive", scope="team", isActive=True,
-                       createdAtTimestamp=1))
+    n += [_node("App", a, with_org=False, name=a, type="ONEDRIVE", appGroup="OneDrive", scope="team", isActive=True, createdAtTimestamp=1)
+          for a in (APP_U_A, APP_U_B, APP_U_NONE, APP_U_AB)]
     n += [app(APP_A, APP_A, connector="ONEDRIVE", app_group="OneDrive", scope="team", orgId=OA),
           app(APP_E_A, APP_E_A, connector="ONEDRIVE", app_group="OneDrive", scope="team", orgId=""),
           app(APP_G_B, APP_G_B, connector="ONEDRIVE", app_group="OneDrive", scope="team", orgId=""),
           app(APP_B, APP_B, connector="ONEDRIVE", app_group="OneDrive", scope="team", orgId=OB),
           app(APP_B_L_A, APP_B_L_A, connector="ONEDRIVE", app_group="OneDrive", scope="team", orgId=OB)]
     e = [perm(UA, TA, role="READER"), perm(UB, TB, role="READER")]
-    for a in (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A):
-        e.append(user_app(TA, a))
+    e += [user_app(TA, a) for a in (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A)]
     e.append(user_app(TB, APP_B))
     e += [_org_link(OA, APP_A), _org_link(OA, APP_U_A), _org_link(OA, APP_E_A), _org_link(OB, APP_U_B), _org_link(OA, APP_U_AB),
           _org_link(OB, APP_U_AB), _org_link(OB, APP_B), _org_link(OA, APP_B_L_A), _org_link(OB, APP_G_B)]
@@ -96,11 +99,11 @@ def world() -> tuple[list[dict], list[dict]]:
     return n, e
 
 
-def store_fixture():
+def store_fixture() -> Callable[..., AsyncIterator]:
     """A fixture of the world loaded into each engine in turn (bound to ``be`` in a test file)."""
 
     @pytest.fixture(params=["neo4j", "arango"])
-    async def be(request, neo4j_provider, neo4j_settings, arango_provider, arango_settings):
+    async def be(request, neo4j_provider, neo4j_settings, arango_provider, arango_settings) -> AsyncIterator:
         store = _Arango(arango_provider, arango_settings) if request.param == "arango" else _Neo4j(neo4j_provider, neo4j_settings)
         store.name = request.param
         await store.drop()
