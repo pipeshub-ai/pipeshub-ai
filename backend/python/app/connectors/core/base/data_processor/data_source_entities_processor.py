@@ -7582,6 +7582,89 @@ class DataSourceEntitiesProcessor:
             )
             return False
 
+    @retry_on_deadlock()
+    async def unlink_shared_records_except(
+        self, connector_id: str, external_group_id: str, keep_external_ids: Iterable[str],
+    ) -> int:
+        """Take the records shared into a record group (a user's "Shared with Me") out of it, except ``keep_external_ids``:
+        for a connector that has just read every item the group's user is shared at the source. A record whose own
+        group this is stays. Its membership, inheritance and hierarchy edges to the group go, and a moved record's
+        membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
+        keep = set(keep_external_ids)
+        refreshes: list[tuple[str, str]] = []
+        async with self.data_store_provider.transaction() as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for edge in await tx_store.get_edges_to_node(
+                f"{CollectionNames.RECORD_GROUPS.value}/{group.id}", CollectionNames.BELONGS_TO.value,
+                raise_on_error=True,
+            ) or []:
+                collection, _, key = (edge.get("_from") or "").partition("/")
+                if edge.get("from_collection"):
+                    collection, key = edge["from_collection"], edge.get("from_id")
+                if collection != CollectionNames.RECORDS.value or not key:
+                    continue
+                doc = await tx_store.get_record_by_key(key, raise_on_error=True) or {}
+                if not doc or doc.get("recordGroupId") == group.id or doc.get("externalRecordId") in keep:
+                    continue
+                if not doc.get("recordGroupId") and not any(
+                    record_group_id_from_edge(e) not in (None, group.id)
+                    for e in await tx_store.get_edges_from_node(
+                        f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                ):
+                    # Its only group: without it the record would belong nowhere.
+                    continue
+                await self._drop_shared_groups(tx_store, key, [group.id])
+                refreshes.append((doc.get("virtualRecordId"), connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
+    @retry_on_deadlock()
+    async def link_shared_records(
+        self, connector_id: str, external_group_id: str, external_record_ids: Iterable[str],
+    ) -> int:
+        """Share stored records into a record group (a user's "Shared with Me") they are not in yet: the membership and
+        hierarchy edges a shared-with-me write gives. A record not stored, in the trash, or whose own group this is, is
+        left alone, and a linked record's membership is published again. Reads raise, so a failed read links nothing.
+        Returns how many were linked."""
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        refreshes: list[tuple[str, str]] = []
+        async with self.data_store_provider.transaction() as tx_store:
+            group = await tx_store.get_record_group_by_external_id(
+                connector_id=connector_id, external_id=external_group_id,
+            )
+            if not group:
+                return 0
+            for external_id in dict.fromkeys(external_record_ids):
+                record = await tx_store.get_record_by_external_id(
+                    connector_id, external_id, RecordVisibility.LIVE, raise_on_error=True,
+                )
+                if record is None or group.id == record.record_group_id or (
+                    record.external_record_group_id == external_group_id
+                ):
+                    continue
+                attached = {
+                    record_group_id_from_edge(edge)
+                    for edge in await tx_store.get_edges_from_node(
+                        f"{records}/{record.id}", CollectionNames.BELONGS_TO.value, raise_on_error=True,
+                    ) or []
+                }
+                if group.id in attached:
+                    continue
+                await tx_store.create_record_group_relation(record.id, group.id)
+                await self._create_hierarchy_edge(tx_store, group.id, groups, record.id, records)
+                refreshes.append((record.virtual_record_id, connector_id))
+        if refreshes:
+            await self._access_changed([connector_id])
+            await self._publish_membership_sync(refreshes)
+        return len(refreshes)
+
     @staticmethod
     async def _collect_group_subtree(
         tx_store: TransactionStore, group_id: str

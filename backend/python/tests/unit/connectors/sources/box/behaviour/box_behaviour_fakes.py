@@ -1046,6 +1046,43 @@ class FakeBoxRecordsDb:
                     continue
                 stored[f"{p.entity_type.value}:{p.external_id}"] = p
 
+    async def link_shared_records(self, connector_id: str, external_group_id: str, external_record_ids: Any) -> int:  # noqa: ANN401
+        """As the processor does: each stored record not in the group yet, and whose own group it is not, joins it."""
+        self._check("link_shared_records")
+        if external_group_id not in self.record_groups:
+            return 0
+        linked = 0
+        for external_id in dict.fromkeys(external_record_ids):
+            record = self.records.get(external_id)
+            if record is None or external_id in self.unlinked or record.external_record_group_id == external_group_id:
+                continue
+            links = self.shared_links.setdefault(external_id, set())
+            if external_group_id not in links:
+                links.add(external_group_id)
+                linked += 1
+        return linked
+
+    async def unlink_shared_records_except(
+        self, connector_id: str, external_group_id: str, keep_external_ids: Any,  # noqa: ANN401
+    ) -> int:
+        """As the processor does: every record shared into the group leaves it, except those kept, one whose own group
+        it is, and one it is the only group of."""
+        self._check("unlink_shared_records_except")
+        if external_group_id not in self.record_groups:
+            return 0
+        keep, left = set(keep_external_ids), 0
+        for external_id, links in self.shared_links.items():
+            record = self.records.get(external_id)
+            if external_group_id not in links or external_id in keep or record is None:
+                continue
+            if record.external_record_group_id == external_group_id:
+                continue
+            if not record.external_record_group_id and links == {external_group_id}:
+                continue
+            links.discard(external_group_id)
+            left += 1
+        return left
+
     def _fix_inheritance(self, record: Record, before: Record | None) -> None:
         """``inherit_at_write``: what the record inherits from, chosen as it is written. When it joins another group,
         or syncs after a placeholder stood in for it, its children in another group stop inheriting from it and take

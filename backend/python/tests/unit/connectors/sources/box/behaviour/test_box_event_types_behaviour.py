@@ -250,9 +250,10 @@ class TestDirectoryEvents:
         await connector.run_sync()
 
         reads = [(r.path, r.as_user) for r in box_api.requests[since:] if r.path.startswith(("/2.0/files/", "/2.0/folders/"))]
-        # A user added to a group has their root read as themselves in the same run (the walk's
-        # discovery of a user's root); no item is ever read by a user's id.
-        expected = [("/2.0/folders/0/items", BOB)] if event_type == "GROUP_ADD_USER" else []
+        # A user added to a group, or removed from one, has their root read as themselves in the same run (the walk's
+        # discovery of a user's root; a removal's also says what leaves their "Shared with Me"); no item is ever read
+        # by a user's id.
+        expected = [("/2.0/folders/0/items", BOB)] if event_type in ("GROUP_ADD_USER", "GROUP_REMOVE_USER") else []
         assert [r for r in reads if r[0] != "/2.0/folders/0"] == expected
         assert checkpoints.cursor()["cursor"] == box_api.stream_head
 

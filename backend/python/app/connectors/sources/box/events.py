@@ -72,6 +72,10 @@ UNAPPLIED_ITEM = "box_changes_unapplied"
 # A removal's outcome when its page is read or it is retried.
 APPLIED, UNSURE, FAILED = "applied", "unsure", "failed"
 UNPARSABLE_ITEM = "box_events_unparsable"
+# The seer mark of a user a group or a share was taken from: their "Shared with Me" is checked against their root.
+LEFT_TRIGGER = "left"
+# A user owed both a seer walk (a join, a new share) and that check.
+WALK_AND_LEFT_TRIGGER = "walk_and_left"
 
 
 def _get(obj: object, key: str) -> Any:  # noqa: ANN401
@@ -178,6 +182,8 @@ class Classified:
     delete: Optional[str] = None
     # A user an event added to a group: their root is owed a read (the walk's discovery of a user's root).
     joined: Optional[str] = None
+    # A user an event took a share from, or removed from a group: what their "Shared with Me" holds is owed a check.
+    left: Optional[str] = None
     unparsable: bool = False
 
 
@@ -251,6 +257,11 @@ def classify(event: Mapping[str, Any] | object, *, live: bool) -> Classified:
             or (event_type == 'COLLABORATION_ROLE_CHANGE' and role == NAMES_ONLY_ROLE)
         ):
             out.revocation = Revocation(item_id, principal_type, principal_id)
+        if principal_type == 'USER' and principal_id and (
+            event_type == 'COLLABORATION_REMOVE'
+            or (event_type == 'COLLABORATION_ROLE_CHANGE' and role == NAMES_ONLY_ROLE)
+        ):
+            out.left = principal_id
         return out
 
     if event_type in GROUP_TYPES:
@@ -272,6 +283,8 @@ def classify(event: Mapping[str, Any] | object, *, live: bool) -> Classified:
                               event_type=event_type, name=str(name) if name else None))
         if event_type == 'GROUP_ADD_USER' and _get(source, 'type') in (None, 'user'):
             out.joined = _id(_get(source, 'id'))
+        if event_type == 'GROUP_REMOVE_USER' and _get(source, 'type') in (None, 'user'):
+            out.left = _id(_get(source, 'id'))
         return out
 
     if event_type in USER_TYPES:
@@ -399,6 +412,7 @@ class EventReconciler:
         dropped."""
         deletes: list[str] = []
         joined: list[str] = []
+        left: list[str] = []
         carried: dict[str, list[list[str]]] = {}
         for event in sorted(events, key=_sort_key):
             if self.c._sign_in_refused:
@@ -429,6 +443,8 @@ class EventReconciler:
                 out.marks[0].narrowing = True
             if out.joined:
                 joined.append(out.joined)
+            if out.left:
+                left.append(out.left)
             for mark in out.marks:
                 if mark.kind == 'item':
                     if mark.id in deletes:
@@ -441,6 +457,8 @@ class EventReconciler:
             await self._delete(deletes, carried)
         if joined:
             await self._seer_marks(joined)
+        if left:
+            await self._seer_marks(left, trigger=LEFT_TRIGGER)
 
     def _unparsable(self, event: object) -> None:
         event_type = str(_get(event, 'event_type') or '')
@@ -512,15 +530,16 @@ class EventReconciler:
             else:
                 self._add(Mark('delete', item_id, narrowing=True, event_type='DELETE',
                                revocations=list((carried or {}).get(item_id, []))))
-    async def _seer_marks(self, box_ids: list[str], *, now: bool = False) -> None:
+    async def _seer_marks(self, box_ids: list[str], *, now: bool = False, trigger: Optional[str] = None) -> None:
         """A linked account added to a group, or granted an item the graph does not hold, may now see shares at its root
         that the graph does not hold: its root is owed a read (the walk's discovery of a user's root), made in this run after the events,
-        and kept until it completes."""
+        and kept until it completes. One a group or a share was taken from (``LEFT_TRIGGER``) may no longer see some of
+        what its "Shared with Me" holds: the same read says what stays."""
         wanted = sorted({b for b in box_ids if b in self.c._linked_users and self.c._may_act_as(b)})
         if not wanted:
             return
         try:
-            await self.c.raise_seer_marks(wanted, "shared_with" if now else "group_joined")
+            await self.c.raise_seer_marks(wanted, trigger or ("shared_with" if now else "group_joined"))
             self.c._seers_raised = True
         except Exception as e:
             error_class.log_failure(self.c.logger, "box.events.seer_marks_failed", e, include_error_text=False)

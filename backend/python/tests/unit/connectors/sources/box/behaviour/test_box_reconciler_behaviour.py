@@ -567,6 +567,132 @@ class TestGroupsAndUsers:
         assert [e for e, _ in db.withdrawn] == [mail("u-bob")]
         assert not db.readable(mail("u-bob"))
 
+    async def test_a_member_who_leaves_a_group_loses_its_shares_from_their_shared_with_me(self, box_api, db, checkpoints) -> None:
+        """Team, shared with Engineering, sits at the root of cat and bob. cat leaves: the run reads cat's root once and
+        Team leaves cat's "Shared with Me", with its access; bob, still a member, keeps both."""
+        team(box_api, db)
+        box_api.memberships["g-eng"].append("u-bob")
+        box_api.collaborate("fold-t", "g-eng", kind="group")
+        connector = await synced(box_api, db, checkpoints)
+        assert {f"0S:{mail('u-cat')}", f"0S:{mail('u-bob')}"} <= db.shared_links["fold-t"]
+        box_api.memberships["g-eng"].remove("u-cat")
+        box_api.add_event("GROUP_REMOVE_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-eng", "group_name": "Engineering"})
+        before = walks(box_api, "u-cat")
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["fold-t"]
+        assert f"0S:{mail('u-bob')}" in db.shared_links["fold-t"]
+        assert not {"fold-t", "doc"} & db.readable(mail("u-cat"))
+        assert {"fold-t", "doc"} <= db.readable(mail("u-bob"))
+        assert differences(box_api, db, PEOPLE) == {}
+        assert walks(box_api, "u-cat") == before + 1
+        assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
+
+    async def test_a_member_who_leaves_a_group_keeps_a_folder_also_shared_with_them(self, box_api, db, checkpoints) -> None:
+        """cat leaves Engineering but has their own share of Team: Team is still at cat's root, so it stays in their
+        "Shared with Me"."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "g-eng", kind="group")
+        box_api.collaborate("fold-t", "u-cat")
+        connector = await synced(box_api, db, checkpoints)
+        assert f"0S:{mail('u-cat')}" in db.shared_links["fold-t"]
+        box_api.memberships["g-eng"].remove("u-cat")
+        box_api.add_event("GROUP_REMOVE_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-eng", "group_name": "Engineering"})
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" in db.shared_links["fold-t"]
+        assert {"fold-t", "doc"} <= db.readable(mail("u-cat"))
+        assert differences(box_api, db, PEOPLE) == {}
+
+    async def test_a_removed_share_leaves_the_collaborators_shared_with_me(self, box_api, db, checkpoints) -> None:
+        """ann takes bob's share of Team: Team leaves bob's "Shared with Me" with its access; plan, still shared with
+        bob, stays."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        box_api.collaborate("plan", "u-bob")
+        connector = await synced(box_api, db, checkpoints)
+        assert f"0S:{mail('u-bob')}" in db.shared_links["fold-t"]
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-bob')}" not in db.shared_links["fold-t"]
+        assert f"0S:{mail('u-bob')}" in db.shared_links["plan"]
+        assert db.readable(mail("u-bob")) == {"plan"}
+        assert differences(box_api, db, PEOPLE) == {}
+        assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
+
+    async def test_a_leavers_shared_with_me_is_checked_again_after_a_graph_fault(self, box_api, db, checkpoints) -> None:
+        """The unlink fails: the mark stays, and the next run unlinks."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "g-eng", kind="group")
+        connector = await synced(box_api, db, checkpoints)
+        box_api.memberships["g-eng"].remove("u-cat")
+        box_api.add_event("GROUP_REMOVE_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-eng", "group_name": "Engineering"})
+        db.failing.add("unlink_shared_records_except")
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" in db.shared_links["fold-t"]
+        assert checkpoints.kv.get(f"/services/connectors/{CONNECTOR_ID}/box/seer_marks") == {"u-cat": "left"}
+        db.failing.discard("unlink_shared_records_except")
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["fold-t"]
+        assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
+
+    async def test_a_joiner_finds_a_stored_group_share_in_their_shared_with_me(self, box_api, db, checkpoints) -> None:
+        """Team, ann's and already stored, is shared with Ops; cat joins Ops. Team is at cat's root now, so it joins
+        cat's "Shared with Me" from the one listing of that root: no item is read for it."""
+        team(box_api, db)
+        box_api.add_group("g-ops", "Ops", ("u-bob",))
+        box_api.collaborate("fold-t", "g-ops", kind="group")
+        connector = await synced(box_api, db, checkpoints)
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["fold-t"]
+        box_api.memberships["g-ops"].append("u-cat")
+        box_api.add_event("GROUP_ADD_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-ops", "group_name": "Ops"})
+        start = len(box_api.requests)
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" in db.shared_links["fold-t"]
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["doc"]
+        assert {"fold-t", "doc"} <= db.readable(mail("u-cat"))
+        assert differences(box_api, db, PEOPLE) == {}
+        assert calls_since(box_api, start) == [f"GET /2.0/folders/{ROOT_ID}/items"]
+        assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
+
+    async def test_a_user_who_joins_one_group_and_leaves_another_gets_both(self, box_api, db, checkpoints) -> None:
+        """In one poll cat joins Ops (which holds plan) and leaves Engineering (which holds Team): one mark owes both the
+        join's walk and the leave's check, so plan joins cat's "Shared with Me" and Team leaves it."""
+        team(box_api, db)
+        box_api.add_group("g-ops", "Ops", ())
+        box_api.collaborate("fold-t", "g-eng", kind="group")
+        box_api.collaborate("plan", "g-ops", kind="group")
+        connector = await synced(box_api, db, checkpoints)
+        box_api.memberships["g-ops"].append("u-cat")
+        box_api.add_event("GROUP_ADD_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-ops", "group_name": "Ops"})
+        box_api.memberships["g-eng"].remove("u-cat")
+        box_api.add_event("GROUP_REMOVE_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-eng", "group_name": "Engineering"})
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["fold-t"]
+        assert f"0S:{mail('u-cat')}" in db.shared_links["plan"]
+        assert db.readable(mail("u-cat")) == {"plan"}
+        assert differences(box_api, db, PEOPLE) == {}
+        assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
+
     def test_the_connector_never_opens_the_app_to_the_org_team(self) -> None:
         """grants re-added for a withdrawn account stay inert while Box's app has no All-team gate edge."""
         names = set()

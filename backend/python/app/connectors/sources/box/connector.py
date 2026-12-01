@@ -115,7 +115,12 @@ from app.connectors.sources.box.acl import (
     read_item_acl,
 )
 from app.connectors.sources.box.common.apps import BoxApp
-from app.connectors.sources.box.events import EventReconciler, Mark
+from app.connectors.sources.box.events import (
+    LEFT_TRIGGER,
+    WALK_AND_LEFT_TRIGGER,
+    EventReconciler,
+    Mark,
+)
 from app.connectors.sources.box.governor import (
     BudgetExhausted,
     BudgetLedger,
@@ -3605,8 +3610,13 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if marks is None:
             return
         had_any = bool(marks)
-        for box_id in box_ids:
-            marks.setdefault(str(box_id), trigger)
+        for box_id in map(str, box_ids):
+            held = marks.get(box_id)
+            if held is None or held == trigger:
+                marks[box_id] = trigger
+            elif LEFT_TRIGGER in (held, trigger):
+                # Owed both: the walk of what the graph lacks, and the check of what their "Shared with Me" holds.
+                marks[box_id] = WALK_AND_LEFT_TRIGGER
         await self._walk_state.save_marks(marks, had_any=had_any)
 
     async def _run_seer_marks(self, users: list[AppUser]) -> None:
@@ -3645,8 +3655,19 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 self._read_complete = True
                 try:
                     walk = BoxWalk(self, in_scope, self._linked_users, service_account_id, budget=self._walk_budget)
-                    await walk.run([user], only_unstored=True)
-                    if self._read_complete and not walk.report.stopped and self._may_act_as(user.source_user_id):
+                    trigger = marks[user.source_user_id]
+                    if trigger == LEFT_TRIGGER:
+                        # Only their root is listed: what it shows is in the graph already, or a removal took it.
+                        await walk.list_roots([user])
+                    else:
+                        await walk.run([user], only_unstored=True)
+                    settled = await self._settle_shared_with_me(
+                        user, walk, unlink=trigger in (LEFT_TRIGGER, WALK_AND_LEFT_TRIGGER),
+                    )
+                    if (
+                        settled and self._read_complete and not walk.report.stopped
+                        and self._may_act_as(user.source_user_id)
+                    ):
                         marks.pop(user.source_user_id)
                 except Exception as e:
                     error_class.log_failure(
@@ -3657,6 +3678,37 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     self._read_complete = run_complete
         await self._walk_state.save_marks(marks, had_any=had_any)
         await self._walk_state.save_scope(scope_now)
+
+    async def _settle_shared_with_me(self, user: AppUser, walk: BoxWalk, *, unlink: bool) -> bool:
+        """The user's "Shared with Me" made to hold what their root, just listed to its end, shows of others' that the
+        graph holds: a join or a new share puts a stored item there, which the walk of what the graph lacks does not
+        write. ``unlink``: a group or a share was taken from them, so what it holds that their root no longer shows
+        leaves it; what they still see there through another share or group stays. Whether it was done: only a root
+        listed to its end says what is there."""
+        box_id = user.source_user_id
+        at_root = walk.roots_listed.get(box_id)
+        if at_root is None or not user.email:
+            return False
+        group = f"0S:{user.email.lower()}"
+        # Not the user's own, nor a hidden owner's (the walk's discovery leaves those out and knows no owner for them).
+        shared = sorted(i for i in at_root if walk.current_owner(i) not in (None, box_id))
+        linked = unlinked = 0
+        try:
+            if shared:
+                linked = await self.data_entities_processor.link_shared_records(self.connector_id, group, shared)
+            if unlink:
+                unlinked = await self.data_entities_processor.unlink_shared_records_except(
+                    self.connector_id, group, at_root,
+                )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "box.shared_with_me.settle_failed", e, include_error_text=False, source_user_id=box_id,
+            )
+            return False
+        self.logger.info(
+            "box.shared_with_me.settled", extra={"source_user_id": box_id, "linked": linked, "unlinked": unlinked},
+        )
+        return True
 
     async def _take_anchor(self) -> Anchor | None:
         """The event stream's position now, where the events after a walk that starts now begin."""

@@ -183,6 +183,8 @@ class BoxWalk:
         self.on_root_done = on_root_done
         self.entries: dict[str, dict] = {}
         self.seers: dict[str, list[str]] = {}
+        # Each user's root listed to its end: every item there, whoever owns it.
+        self.roots_listed: dict[str, set[str]] = {}
         self.listed: set[str] = set()
         # The children each folder listed in full showed, and the items placed by their stored parent alone (that
         # parent, the entry and who listed it).
@@ -308,9 +310,12 @@ class BoxWalk:
             if not self.can_act_as(box_id):
                 continue
             outcome: list[Listed] = []
+            at_root: set[str] = set()
             async for page in self._pages(box_id, ROOT_ID, outcome):
                 for entry in page:
                     item_id = str(entry.get("id") or "")
+                    if item_id:
+                        at_root.add(item_id)
                     if not item_id or owner_of(entry) in self.c._hidden_owners:
                         continue
                     self.entries.setdefault(item_id, entry)
@@ -318,6 +323,8 @@ class BoxWalk:
                     seers = self.seers.setdefault(item_id, [])
                     if box_id not in seers:
                         seers.append(box_id)
+            if outcome == [Listed.OK]:
+                self.roots_listed[box_id] = at_root
 
     async def _keep_unstored(self) -> None:
         """Only the discovered items the graph does not hold as Box shows them: a user newly in scope sees the rest
@@ -493,6 +500,11 @@ class BoxWalk:
         Every Box call of a walk is BULK work, which the monthly bulk call cap bounds (``budget``)."""
         with call_class(CallClass.BULK):
             return await self._run_walk(discover, as_seer=as_seer, only_unstored=only_unstored)
+
+    async def list_roots(self, users: Sequence["AppUser"]) -> None:
+        """Only list these users' roots (``roots_listed``): nothing is read or written."""
+        with call_class(CallClass.BULK):
+            await self.discover(users)
 
     async def _run_walk(self, discover: Optional[Sequence["AppUser"]], *, as_seer: bool, only_unstored: bool) -> WalkReport:
         self.c._walks_this_run.append(self)
