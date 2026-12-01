@@ -14,12 +14,11 @@ export interface MailLogEntry {
 export interface MailLogRepository {
   record(entry: MailLogEntry): Promise<void>;
   /**
-   * Deletes up to `limit` entries written before `cutoff`, in every organisation, oldest first; with `dryRun` only
-   * counts them. Returns how many (would) go.
+   * Deletes up to `limit` entries of `orgId` written before `cutoff`, oldest first; with `dryRun` only counts them.
+   * Null is the entries with no organisation (none on PostgreSQL). Returns how many (would) go.
    */
-  purgeBatch(opts: {
-    cutoff: Date;
-    limit: number;
-    dryRun: boolean;
-  }): Promise<{ deleted: number }>;
+  purgeBatch(
+    orgId: string | null,
+    opts: { cutoff: Date; limit: number; dryRun: boolean },
+  ): Promise<{ deleted: number }>;
 }

@@ -63,16 +63,17 @@ describe('retention purges on MongoDB', () => {
     });
   });
 
-  it('MongoMailLogRepository.purgeBatch deletes the oldest page past the cutoff, and only counts in dry-run', async () => {
+  it('MongoMailLogRepository.purgeBatch deletes the oldest page of the org past the cutoff, and only counts in dry-run', async () => {
     const ids = [new Types.ObjectId(), new Types.ObjectId()];
     const seen: Record<string, unknown> = {};
     const find = sinon.stub(MailModel, 'find').callsFake((() => chain(() => ids.map((_id) => ({ _id })), seen)) as never);
     const del = sinon.stub(MailModel, 'deleteMany').resolves({ deletedCount: 2 } as never);
     const cutoff = new Date(now - 90 * DAY);
-    expect(await new MongoMailLogRepository().purgeBatch({ cutoff, limit: 5000, dryRun: true })).to.deep.equal({ deleted: 2 });
+    const org = String(new Types.ObjectId());
+    expect(await new MongoMailLogRepository().purgeBatch(org, { cutoff, limit: 5000, dryRun: true })).to.deep.equal({ deleted: 2 });
     expect(del.called).to.equal(false);
-    expect(await new MongoMailLogRepository().purgeBatch({ cutoff, limit: 5000, dryRun: false })).to.deep.equal({ deleted: 2 });
-    expect(find.firstCall.args[0]).to.deep.equal({ createdAt: { $lt: cutoff } });
+    expect(await new MongoMailLogRepository().purgeBatch(org, { cutoff, limit: 5000, dryRun: false })).to.deep.equal({ deleted: 2 });
+    expect(find.firstCall.args[0]).to.deep.equal({ orgId: org, createdAt: { $lt: cutoff } });
     expect(seen).to.deep.include({ sort: { createdAt: 1 }, limit: 5000 });
     expect(del.firstCall.args[0]).to.deep.equal({ _id: { $in: ids } });
   });

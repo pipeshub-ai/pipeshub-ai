@@ -275,7 +275,7 @@ const pgStore: Store = {
     users: world.scoped(new PgUserRepository(), { ...USER_SPEC, listPurgeDue: { org: 0 }, stampDeletedAt: { org: 0 } }),
     groups: world.scoped(new PgGroupRepository(), { ...GROUP_SPEC, listPurgeDue: { org: 0 }, purgeDeleted: { org: 0 } }),
     documents: scoped(new PgDocumentRepository(), ledger, { pageUnderPrefix: 0 }),
-    mail: pgRepo(new PgMailLogRepository(), {}, ['purgeBatch']),
+    mail: pgRepo(new PgMailLogRepository(), { purgeBatch: 0 }),
     orgErase: () => editionOrgEraseRepository('postgres'),
   },
   raw: {

@@ -6,13 +6,15 @@ export class MongoMailLogRepository implements MailLogRepository {
     await new MailModel(entry).save();
   }
 
-  async purgeBatch(opts: {
-    cutoff: Date;
-    limit: number;
-    dryRun: boolean;
-  }): Promise<{ deleted: number }> {
+  async purgeBatch(
+    orgId: string | null,
+    opts: { cutoff: Date; limit: number; dryRun: boolean },
+  ): Promise<{ deleted: number }> {
     const ids = (
-      await MailModel.find({ createdAt: { $lt: opts.cutoff } }, { _id: 1 })
+      await MailModel.find(
+        { orgId: orgId ?? null, createdAt: { $lt: opts.cutoff } },
+        { _id: 1 },
+      )
         .sort({ createdAt: 1 })
         .limit(opts.limit)
         .lean()

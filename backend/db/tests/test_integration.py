@@ -655,7 +655,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     swept = ("session_families", "used_reset_links")
     families = [(t, p) for t in swept for p in ("DELETE", "SELECT")]
 
-    def as_jobs(c, readable, n_tables):
+    def as_jobs(c, readable, n_tables, swept=swept):
         tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE'").fetchall()]
         assert len(tables) == n_tables
         c.execute("SET ROLE pipeshub_jobs")      # no app.org_id: the system context of the gauges
@@ -688,7 +688,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     with connect(cluster, name) as c:      # the downgrade gives the jobs role back what identity_0005's code may still read
         assert [tuple(x) for x in c.execute(grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
         assert c.execute(policies).fetchone()[0] == 3
-        as_jobs(c, readable_before, 11)
+        as_jobs(c, readable_before, 11, swept=())      # identity_0009's sweep grant is gone; used_reset_links (identity_0002) stays
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         c.execute("DELETE FROM identity.org_auth_config; DELETE FROM identity.users; DELETE FROM identity.orgs")
     r = run_migrate(url, "downgrade", "identity_0004", PG_MIGRATE_ALLOW_DOWNGRADE="1")

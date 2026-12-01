@@ -3537,7 +3537,6 @@ policy platform.kv_entries kv_read cmd=r permissive=true roles=pipeshub_connecto
 policy platform.kv_entries kv_update cmd=w permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(platform.kv_access_path(key), true) OR platform.kv_outside(platform.kv_access_path(key), 'update'::text, expires_at)) check=(platform.kv_may(platform.kv_access_path(key), true) OR platform.kv_outside(platform.kv_access_path(key), 'update'::text, expires_at))
 policy platform.mail_log backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.mail_log import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
-policy platform.mail_log jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
 policy platform.mail_log org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.mail_log org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.mail_log restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
@@ -5163,8 +5162,7 @@ relacl platform.mail_log pipeshub_import DELETE grantable=false
 relacl platform.mail_log pipeshub_import INSERT grantable=false
 relacl platform.mail_log pipeshub_import SELECT grantable=false
 relacl platform.mail_log pipeshub_import UPDATE grantable=false
-relacl platform.mail_log pipeshub_jobs DELETE grantable=false
-relacl platform.mail_log pipeshub_jobs SELECT grantable=false
+relacl platform.mail_log pipeshub_node DELETE grantable=false
 relacl platform.mail_log pipeshub_node INSERT grantable=false
 relacl platform.mail_log pipeshub_node SELECT grantable=false
 relacl platform.mail_log pipeshub_restore INSERT grantable=false

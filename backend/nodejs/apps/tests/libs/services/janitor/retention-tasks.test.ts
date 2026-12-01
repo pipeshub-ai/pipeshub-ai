@@ -138,18 +138,24 @@ describe('janitor retention tasks', () => {
   });
 
   describe('mailLog', () => {
-    it('deletes past mailLogDays and asks for more while batches come back full', async () => {
+    it('deletes past mailLogDays org by org and stays on an org while its batches come back full', async () => {
       const purgeBatch = sinon.stub().resolves({ deleted: 5000 });
       setMailLogRepository({ purgeBatch } as unknown as MailLogRepository);
       const result = await mailLogTask.runBatch(ctx());
-      expect(purgeBatch.firstCall.args[0]).to.deep.equal({ cutoff: new Date(now.getTime() - 90 * DAY), limit: 5000, dryRun: false });
+      expect(purgeBatch.firstCall.args).to.deep.equal([O1, { cutoff: new Date(now.getTime() - 90 * DAY), limit: 5000, dryRun: false }]);
       expect(result).to.include({ deleted: 5000, more: true });
+      expect(result.cursor).to.deep.equal({ org: O1, after: 'more' });
       expect(mailLogTask.defaultDryRun).to.equal(true);
     });
 
-    it('a dry-run count never asks for another batch', async () => {
+    it('a dry-run count never asks the same org again: it moves on, removed orgs and the unowned pass included', async () => {
       setMailLogRepository({ purgeBatch: sinon.stub().resolves({ deleted: 5000 }) } as unknown as MailLogRepository);
-      expect(await mailLogTask.runBatch(ctx({ dryRun: true }))).to.include({ deleted: 5000, more: false });
+      const first = await mailLogTask.runBatch(ctx({ dryRun: true }));
+      expect(first).to.include({ deleted: 5000, more: true });
+      expect(first.cursor).to.deep.equal({ org: O2 });
+      const unowned = await mailLogTask.runBatch(ctx({ dryRun: true, cursor: { org: O2 } }));
+      expect(unowned.cursor).to.deep.equal({ org: null });
+      expect(await mailLogTask.runBatch(ctx({ dryRun: true, cursor: { org: null } }))).to.include({ more: false });
     });
   });
 

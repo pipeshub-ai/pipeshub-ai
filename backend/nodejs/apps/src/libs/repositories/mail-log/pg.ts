@@ -3,14 +3,12 @@
  * an entry that names another org, or a call with no org at all, is refused (the caller logs that the audit record was not saved).
  */
 import { stripNul } from '../strip-nul';
-import { assertOrg, inUnit, newObjectId } from '../pg-util';
+import { asOrg, assertOrg, inUnit, newObjectId } from '../pg-util';
 import type { MailLogEntry, MailLogRepository } from './types';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importMailDocs } from './pg-import';
 import { kernelTx } from '../pg';
 import type { Tx } from '../uow';
-import { system } from '../../context/orgContext';
-import { withJobsUow } from '../../db';
 
 export class PgMailLogRepository implements MailLogRepository, Importable {
   /** The migration copy: documents as they were stored (see ./pg-import.ts). */
@@ -44,21 +42,22 @@ export class PgMailLogRepository implements MailLogRepository, Importable {
     });
   }
 
-  /** As the jobs role, across organisations (`platform_data_0013`); the table is partitioned by month, so rows go by key. */
-  async purgeBatch(opts: {
-    cutoff: Date;
-    limit: number;
-    dryRun: boolean;
-  }): Promise<{ deleted: number }> {
+  /** In the organisation's own unit (`platform_data_0013`: the app role may delete its rows); partitioned by month, so rows go by key. */
+  async purgeBatch(
+    orgId: string | null,
+    opts: { cutoff: Date; limit: number; dryRun: boolean },
+  ): Promise<{ deleted: number }> {
+    if (orgId === null) return { deleted: 0 };
     const sql = opts.dryRun
       ? `/* pipeshub:platform.mail_log_purge_count */ SELECT count(*)::int AS n FROM
-           (SELECT 1 FROM platform.mail_log WHERE created_at < $1 LIMIT $2) c`
+           (SELECT 1 FROM platform.mail_log WHERE org_id = $1 AND created_at < $2 LIMIT $3) c`
       : `/* pipeshub:platform.mail_log_purge */ WITH gone AS (DELETE FROM platform.mail_log WHERE (org_id, created_at, id) IN
-           (SELECT org_id, created_at, id FROM platform.mail_log WHERE created_at < $1 ORDER BY created_at LIMIT $2) RETURNING 1)
+           (SELECT org_id, created_at, id FROM platform.mail_log WHERE org_id = $1 AND created_at < $2 ORDER BY created_at LIMIT $3) RETURNING 1)
          SELECT count(*)::int AS n FROM gone`;
-    return system('janitor.mailLog', () =>
-      withJobsUow({ write: !opts.dryRun }, async (k) => {
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: !opts.dryRun, fresh: true }, async (k) => {
         const { rows } = await k.query<{ n: number }>(sql, [
+          k.orgId,
           opts.cutoff,
           opts.limit,
         ]);
