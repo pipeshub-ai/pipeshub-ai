@@ -1,6 +1,5 @@
 {
   "imports": [
-    "libs/services/outbox/outbox.dispatcher.ts",
     "modules/artifacts/services/conversation-title.service.ts",
     "modules/enterprise_search/controller/es_controller.ts",
     "modules/enterprise_search/controller/non-streaming-chat.controller.ts",
@@ -20,9 +19,6 @@
     "modules/enterprise_search/utils/non-streaming-chat.ts",
     "modules/enterprise_search/utils/turn-stream.ts",
     "modules/enterprise_search/utils/utils.ts",
-    "modules/notification/service/notification-delivery.port.ts",
-    "modules/notification/service/notification-email.port.ts",
-    "modules/notification/service/notification.consumer.ts",
     "modules/projects/controller/project.controller.ts",
     "modules/user_management/services/user-directory.service.ts"
   ],
@@ -35,7 +31,6 @@
   "newModels": {
     "modules/enterprise_search/utils/fork-conversation.ts": 1,
     "modules/enterprise_search/utils/non-streaming-chat.ts": 1,
-    "modules/enterprise_search/utils/utils.ts": 3,
-    "modules/notification/service/notification.consumer.ts": 1
+    "modules/enterprise_search/utils/utils.ts": 3
   }
 }

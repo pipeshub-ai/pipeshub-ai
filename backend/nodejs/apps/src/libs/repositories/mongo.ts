@@ -168,6 +168,12 @@ export class MongoUnitOfWork implements UnitOfWork {
   }
 }
 
+/** A driver or Mongoose failure that may pass by itself, such as an election. */
+export const isTransientMongoError = (error: unknown): boolean =>
+  error instanceof mongoose.mongo.MongoError ||
+  // An operation buffered while the connection is down times out as a plain MongooseError.
+  (error instanceof mongoose.Error && error.name === 'MongooseError');
+
 /** The application's MongoDB database, once connected: for repository code that uses the driver directly. */
 export const mongoDb = (): Db | undefined => mongoose.connection.db;
 
