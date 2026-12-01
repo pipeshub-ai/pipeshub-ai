@@ -398,6 +398,19 @@ async def test_the_apps_a_user_reaches(w: World) -> None:
     await w.edge("permission", ("users", "c1"), ("apps", "nolink"), type="USER", role="BOGUS")           # a role no collection carries is no access
     await w.edge("permission", ("teams", "tm"), ("apps", "nolink"), type="TEAM", role="READER")
     assert "nolink" not in {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org))["apps"]}
+    # Whatever reaches an unlimited app, a user-app link or a source account, it has to be the org's: another org's app and a blank orgId no
+    # one here links stay out; a blank orgId the org links comes through.
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "orgId": o} for k, o in (
+        ("foreignLink", "elsewhere"), ("foreignAcct", "elsewhere"), ("blankLink", None), ("blankAcct", None), ("blankOrg", None))))
+    await w.nodes("users", {"_key": "acct2", "userId": "uid-acct2"}, {"_key": "acct3", "userId": "uid-acct3"})
+    for app in ("foreignLink", "blankLink", "blankOrg"):
+        await w.edge("userAppRelation", ("users", "c1"), ("apps", app))
+    await w.edge("authenticatedAs", ("users", "c1"), ("users", "acct2"), connectorId="foreignAcct")
+    await w.edge("authenticatedAs", ("users", "c1"), ("users", "acct3"), connectorId="blankAcct")
+    await w.nodes("organizations", {"_key": w.org})
+    await w.edge("orgAppRelation", ("organizations", w.org), ("apps", "blankOrg"))
+    reached = {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org))["apps"]}
+    assert reached & {"foreignLink", "foreignAcct", "blankLink", "blankAcct", "blankOrg"} == {"blankOrg"}
 
 
 async def test_a_limited_connector_is_reached_by_whom_its_limit_admits_whatever_edges_exist(w: World) -> None:
