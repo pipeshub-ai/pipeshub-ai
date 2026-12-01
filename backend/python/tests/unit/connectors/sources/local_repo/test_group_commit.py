@@ -1,10 +1,9 @@
 """A batch is made durable once, before its rows commit; a process killed before that point leaves objects no row names, and no committed row."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S603
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
-import os
 import signal
 import subprocess
 import sys

@@ -18,13 +18,13 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_core.contracts import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 BLOCK = 4096
 SAMPLE_WINDOW_SECONDS = 3600

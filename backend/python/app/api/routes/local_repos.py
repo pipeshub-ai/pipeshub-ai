@@ -17,8 +17,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from collections.abc import Callable
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -45,6 +44,9 @@ from app.connectors.sources.local_repo.connector import (
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -486,7 +488,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
     try:
         await asyncio.to_thread(repo.wait_commit, status["epoch"], COMMIT_WAIT_SECONDS)
-    except Exception:  # noqa: BLE001 - the failure is in the status; this reply says the commit was accepted
+    except Exception:  # the failure is in the status; this reply says the commit was accepted
         logger.warning("local repo: commit of %s failed", repo.key, exc_info=True)
     meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}

@@ -25,17 +25,23 @@ import threading
 import time
 import unicodedata
 import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic as _monotonic
 from time import perf_counter as _perf
 from time import time_ns
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.config import file_types
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import budget, code_rule
-from app.connectors.sources.local_repo.manifest_db import COMMITTED, MISSING, SCHEMA_VERSION, STAGED, ManifestDB
+from app.connectors.sources.local_repo.manifest_db import (
+    COMMITTED,
+    MISSING,
+    SCHEMA_VERSION,
+    STAGED,
+    ManifestDB,
+)
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -1038,7 +1044,7 @@ class Repo:
                     # staged at that sha with no object is bytes that were lost, and that is a failure to report.
                     if exc.reason != "staged_bytes_missing" or self._row_still_staged(db, getattr(exc, "path", None), getattr(exc, "sha", None)):
                         raise
-        except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
+        except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
             with db.tx() as conn:
@@ -1054,7 +1060,7 @@ class Repo:
                 for callback in callbacks:
                     try:
                         callback()
-                    except Exception:  # noqa: BLE001 - a callback must not end the build thread
+                    except Exception:  # a callback must not end the build thread
                         logger.warning("local repo: a commit callback failed", exc_info=True)
 
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:

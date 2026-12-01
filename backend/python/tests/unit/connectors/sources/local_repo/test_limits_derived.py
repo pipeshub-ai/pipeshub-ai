@@ -1,6 +1,6 @@
 """Page size, file size and transport limits derived from the transport, the reader and the measured cost, not chosen."""
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
