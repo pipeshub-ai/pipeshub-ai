@@ -112,3 +112,44 @@ describe('a call the agent got wrong and then made again', () => {
     expect(container.innerHTML).toContain('var(--red-11)');
   });
 });
+
+describe('the activity panel, for a call the agent got wrong and then made again', () => {
+  const tool = (toolCallId: string, name: string, status: 'failed' | 'completed', code?: string) => ({
+    toolCallId, name, status, ...(code ? { failure: { code } } : {}),
+  });
+  const panel = (tools: ReturnType<typeof tool>[]) => {
+    const view = toActivityView({
+      runId: RUN.runId, status: 'completed', engine: false, commands: [], omittedCommands: 0, tools, tasks: [], files: [], followups: [],
+    });
+    return render(
+      <Theme>
+        <ActivityPanelView run={RUN} state={{ view, connection: 'live' }} variant="pane" onClose={vi.fn()} />
+      </Theme>,
+    );
+  };
+
+  it('keeps its words, not in red', () => {
+    const { container } = panel([
+      tool('c1', 'knowledgegraph__search_timeline', 'failed', 'invalid_call'),
+      tool('c2', 'knowledgegraph__search_entities', 'completed'),
+      tool('c3', 'knowledgegraph__search_timeline', 'completed'),
+    ]);
+    expect(screen.getByTestId('activity-tool-failure').textContent).toContain('incorrectly; it can try again');
+    expect(container.innerHTML).not.toContain('var(--red-11)');
+    expect(container.innerHTML).not.toContain('data-accent-color="red"');
+  });
+
+  it('is not counted as a failure of its group', () => {
+    const { container } = panel([
+      tool('c1', 'knowledgegraph__search_timeline', 'failed', 'invalid_call'),
+      tool('c3', 'knowledgegraph__search_timeline', 'completed'),
+    ]);
+    expect(screen.getByTestId('activity-step-group').textContent).not.toContain('failed');
+    expect(container.innerHTML).not.toContain('var(--red-11)');
+  });
+
+  it('stays red while nothing has made up for it', () => {
+    const { container } = panel([tool('c1', 'knowledgegraph__search_timeline', 'failed', 'invalid_call')]);
+    expect(container.innerHTML).toContain('var(--red-11)');
+  });
+});
