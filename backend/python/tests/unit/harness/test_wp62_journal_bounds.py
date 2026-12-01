@@ -413,3 +413,60 @@ def test_restore_and_adoption_keep_every_record_the_run_read_in_its_tool_state()
     context.tool_state.pop("citation_ref_mapper")
     asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=child)]))
     assert set(tool_state_records(context.tool_state)()) >= every
+
+
+def _child_cases() -> dict[str, dict[str, Any]]:
+    return {
+        "live": {"finalResults": [_live(i, _MIB) for i in range(6)]},
+        "published": {"finalResults": [_block(f"p{i}", _MIB, publicationId=f"pub{i}") for i in range(6)]},
+        "outside-written": {"records": {f"vr{i}": _record(f"r{i}", _MIB, "SLACK") for i in range(6)}},
+    }
+
+
+def test_an_adopted_childs_call_names_the_sources_and_integrity_of_its_cited_sources() -> None:
+    from app.harness.assembly.deep import DeepCitations
+    from app.harness.citations import TRIMMED_KEY, bound_delta
+    from app.harness.knowledge.provenance import untrusted_in
+    from app.harness.labels import citation_provenance, citation_sources
+
+    for name, child in _child_cases().items():
+        bound_delta(child, log=MagicMock())
+        assert any(
+            isinstance(e, dict) and e.get(TRIMMED_KEY)
+            for f in ("records", "finalResults")
+            for e in (child.get(f, {}).values() if isinstance(child.get(f), dict) else child.get(f, []))
+        ), name
+        context = _context([], {})
+        context.tool_state.pop("citation_ref_mapper")
+        _, events = DeepCitations(CitationJournal(context), context, MagicMock()).adopt(child, "answer", "call-1")
+        (event,) = events
+        assert citation_sources(event.data) == citation_sources(child), name
+        assert citation_provenance(event.data) == citation_provenance(child), name
+        assert untrusted_in(event.data) == untrusted_in(child), name
+        assert not any(
+            isinstance(r, dict) and r.get(TRIMMED_KEY)
+            for r in (context.tool_state.get("final_results") or [])
+        ), name
+
+
+def test_a_stub_keeps_its_label_keys_whatever_their_length() -> None:
+    import copy
+
+    from app.harness.citations import bound_delta
+    from app.harness.labels import citation_sources
+
+    whole: dict[str, Any] = {
+        "finalResults": [_block(f"p{i}", _MIB, publicationId="p" * 2000, connectorId="c" * 2000) for i in range(6)]
+    }
+    trimmed = copy.deepcopy(whole)
+    bound_delta(trimmed, log=MagicMock())
+    assert citation_sources(trimmed) == citation_sources(whole)
+    assert all(b["metadata"]["publicationId"] == "p" * 2000 for b in trimmed["finalResults"])
+
+
+def test_untrimmed_never_names_a_live_item_by_its_bare_id() -> None:
+    from app.harness.citations import bound_delta, untrimmed
+
+    child: dict[str, Any] = {"finalResults": [_live(i, _MIB) for i in range(6)]}
+    bound_delta(child, log=MagicMock())
+    assert not [k for k in untrimmed(child).get("knownRecordIds", []) if k.startswith("live:")]

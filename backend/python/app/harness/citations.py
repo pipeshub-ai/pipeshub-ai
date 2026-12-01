@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, cast
 
+from app.models.citation_source import is_live_record_id
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
 from harness_core.contracts import canonical_digest
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
@@ -57,6 +58,13 @@ _WEB_STUB_KEYS = ("url", "sourceKind", "origin")
 # A trimmed record or block keeps what names it (ids, connector, kind, publication, attributes), not what it says.
 _CONTENT_KEYS = frozenset({"content", "block_containers", "blocks", "data", "text"})
 _STUB_VALUE_MAX_BYTES = 1024
+# What ``labels.classify_record`` and ``provenance.source_label`` read: kept in a stub whatever its length.
+_LABEL_KEYS = frozenset({
+    "recordId", "record_id", "id", "_key",
+    "connector", "connector_name", "connectorName", "connectorId", "connector_id",
+    "sourceKind", "origin", "externalRecordId", "external_record_id",
+    "publicationId", "publication_id", "recordType", "record_type", "attributes",
+})
 # Marks an entry the trim cut down: labels read it, ``restore`` leaves it out of the tools' state.
 TRIMMED_KEY = "trimmed"
 
@@ -67,6 +75,9 @@ def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     for key, value in entry.items():
+        if key in _LABEL_KEYS:
+            out[key] = value
+            continue
         if key in _CONTENT_KEYS or (isinstance(value, str) and len(value) > _STUB_VALUE_MAX_BYTES):
             continue
         if key == "metadata" and isinstance(value, dict):
@@ -206,11 +217,29 @@ def untrimmed(data: Mapping[str, Any]) -> dict[str, Any]:
         entries = items.items() if isinstance(items, dict) else enumerate(items)
         kept = {k: v for k, v in entries if not (isinstance(v, dict) and v.get(TRIMMED_KEY))}
         for v in items.values() if isinstance(items, dict) else items:
-            if isinstance(v, dict) and v.get(TRIMMED_KEY) and (record_id := _any_id(v)) and record_id not in named:
+            record_id = _any_id(v) if isinstance(v, dict) and v.get(TRIMMED_KEY) else None
+            # A live id alone names nothing checkable: it would make the delta's label incomplete.
+            if record_id is not None and not is_live_record_id(record_id) and record_id not in named:
                 named.append(record_id)
         out[field] = kept if isinstance(items, dict) else list(kept.values())
     if named:
         out["knownRecordIds"] = named
+    return out
+
+
+def trimmed_only(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The entries of ``data`` the trim cut down, by field: what ``untrimmed`` leaves out of the tools' state."""
+    out: dict[str, Any] = {}
+    for field in ("records", "finalResults", "toolRecords", "webRecords"):
+        items = data.get(field)
+        if isinstance(items, dict):
+            kept: Any = {k: v for k, v in items.items() if isinstance(v, dict) and v.get(TRIMMED_KEY)}
+        elif isinstance(items, list):
+            kept = [v for v in items if isinstance(v, dict) and v.get(TRIMMED_KEY)]
+        else:
+            continue
+        if kept:
+            out[field] = kept
     return out
 
 
