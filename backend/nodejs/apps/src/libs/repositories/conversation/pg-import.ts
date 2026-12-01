@@ -183,6 +183,7 @@ export function messageRow(d: NeutralDoc): Row | null {
     consent: obj(d.consent),
     consent_to: arr(d.consentTo),
     share_requests: arr(d.shareRequests),
+    unavailable_tools: arr(d.unavailableTools),
   };
 }
 

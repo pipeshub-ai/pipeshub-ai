@@ -13,6 +13,7 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import mongoose from 'mongoose';
 import { scheduledConversationOrigin } from '../../../src/modules/agent-harness/transport/scheduled-turn-mark';
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import {
@@ -215,6 +216,15 @@ class LegacyWriter {
   }
 }
 
+const UNAVAILABLE = {
+  kind: 'mcp',
+  instanceId: 'jira-1',
+  displayName: 'Jira',
+  problem: 'not_authenticated',
+  sharedCredential: false,
+  userCanConnect: true,
+};
+
 const answer = (
   text: string,
   extra: Record<string, unknown> = {},
@@ -243,6 +253,7 @@ const answer = (
     referenceData: [
       { name: 'PROJ-1', id: '1', app: 'jira', metadata: { key: 'PROJ-1' } },
     ],
+    unavailableTools: [UNAVAILABLE],
     ...extra,
   },
   questions: [],
@@ -520,6 +531,23 @@ for (const bin of pgBins()) {
           complete: true,
           sources: [{ kind: 'attachment', recordId: 'r-9' }],
         });
+      });
+
+      it('stores and reads the tools an answer ran without on PostgreSQL alone, with no Mongoose call', async () => {
+        const org = hexOrg();
+        // Without a connection, any Mongoose query now throws instead of waiting.
+        mongoose.set('bufferCommands', false);
+        try {
+          const sessionId = await conversation(org, hexOrg(), hexOrg(), leanWrite(org));
+          const rows = await transactAs(
+            (tx) => repo().listMessages(sessionId, { orgId: org }, tx),
+            org,
+          );
+          expect(rows[1]!.dto.unavailableTools).to.deep.equal([UNAVAILABLE]);
+          expect(rows[0]!.dto).to.not.have.property('unavailableTools');
+        } finally {
+          mongoose.set('bufferCommands', true);
+        }
       });
 
       it('PERFE2-7 on PostgreSQL: the next import reads the history the ledger accounts for', async () => {

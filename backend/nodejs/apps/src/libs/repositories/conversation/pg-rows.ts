@@ -16,6 +16,7 @@ import {
   shapeAttachment,
   shapeHarnessFields,
 } from './pg-schema';
+import { sanitizeUnavailableTools } from '../../../modules/enterprise_search/utils/unavailable-tools';
 import type {
   ChatSessionDto,
   CitationDto,
@@ -81,6 +82,7 @@ export interface MessageSqlRow {
   tools: unknown[];
   reasoning: unknown[];
   parts: unknown[];
+  unavailable_tools: unknown[];
   /** The version of the stored content; its label columns are never selected with it. */
   label_ver: string | null;
   created_at: Date;
@@ -230,6 +232,7 @@ export interface StoredMessage {
   tools: unknown[];
   reasoning: unknown[];
   parts: unknown[];
+  unavailableTools: unknown[];
   senderId: string | null;
   label: unknown;
   harness: Record<string, unknown> | null;
@@ -266,6 +269,7 @@ export function storedMessage(m: NewMessage): StoredMessage {
     tools,
     reasoning,
     parts,
+    unavailableTools: sanitizeUnavailableTools(m.unavailableTools),
     senderId: m.senderId != null ? String(m.senderId) : null,
     label: m.label != null ? clean(m.label) : null,
     harness: clean(shapeHarnessFields(m)),
@@ -305,6 +309,8 @@ export function messageDto(
   o.tools = r.tools;
   o.reasoning = r.reasoning;
   o.parts = r.parts;
+  // Absent when none, as the document schema kept it.
+  if (r.unavailable_tools.length) o.unavailableTools = r.unavailable_tools;
   put(o, 'senderId', r.sender_id);
   if (r.harness) Object.assign(o, r.harness);
   put(o, 'label', r.label);

@@ -679,6 +679,21 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findOpeningMessage(silent._id, org)).to.equal(null);
     });
 
+    it('keeps the tools an answer ran without through append, replace and read; an answer with none has no field', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const tool = { kind: 'mcp', instanceId: 'jira-1', displayName: 'Jira', problem: 'not_authenticated', sharedCredential: false, userCanConnect: true } as const;
+      const [a, none] = await repo.appendMessages(s._id, org, [botMsg('a', { unavailableTools: [tool] }), botMsg('b')]);
+      expect(a!.unavailableTools).to.deep.equal([tool]);
+      expect(none).to.not.have.property('unavailableTools');
+      const [, read] = await repo.listMessages(s._id, { orgId: org });
+      expect(read!.dto.unavailableTools).to.deep.equal([tool]);
+      const swapped = { ...tool, instanceId: 'slack-1', displayName: 'Slack', problem: 'not_configured' } as const;
+      const rep = await repo.replaceMessage(a!._id, org, botMsg('a2', { unavailableTools: [swapped] }));
+      expect(rep!.unavailableTools).to.deep.equal([swapped]);
+      expect((await repo.findMessage(s._id, org, a!._id))!.unavailableTools).to.deep.equal([swapped]);
+    });
+
     it('a NUL character in message text is stored as written', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

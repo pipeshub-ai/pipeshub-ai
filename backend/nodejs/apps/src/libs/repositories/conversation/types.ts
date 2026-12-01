@@ -141,6 +141,7 @@ export interface MessageDto {
   tools?: IToolCallItem[];
   reasoning?: IReasoningTurn[];
   parts?: IMessagePart[];
+  unavailableTools?: IMessage['unavailableTools'];
   /** The version of the stored content (an answer or error row); its label is never returned. */
   labelVer?: string;
   createdAt?: Date;

@@ -111,6 +111,7 @@ export interface ConversationChatMessages {
   consent: unknown;
   consent_to: Generated<unknown>;
   share_requests: Generated<unknown>;
+  unavailable_tools: Generated<unknown>;
 }
 
 export interface ConversationChatSessionMembers {

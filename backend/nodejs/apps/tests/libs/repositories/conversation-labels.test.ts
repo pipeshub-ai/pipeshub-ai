@@ -152,7 +152,7 @@ describe('conversation repository: answer labels', () => {
         {
           id: 'c'.repeat(24), session_id: SESSION, seq: 1, message_type: 'bot_response', content: 'x', content_format: 'MARKDOWN',
           status: null, confidence: null, citations: [], follow_up_questions: [], feedback: [], metadata: null, model_info: null,
-          applied_filters: null, attachments: [], reference_data: [], tools: [], reasoning: [], parts: [], label_ver: 'd'.repeat(24),
+          applied_filters: null, attachments: [], reference_data: [], tools: [], reasoning: [], parts: [], unavailable_tools: [], label_ver: 'd'.repeat(24),
           provenance: LABEL, label_history: [{ ver: 'legacy' }], created_at: new Date(), updated_at: new Date(),
         } as unknown as MessageSqlRow,
         ORG,

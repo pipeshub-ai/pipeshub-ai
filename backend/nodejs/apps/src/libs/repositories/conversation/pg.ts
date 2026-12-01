@@ -113,7 +113,7 @@ const SHARED_WITH = `COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', m.u
 // The label columns (provenance, label_history) are left out on purpose: no statement that returns rows names them.
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
   m.citations, m.follow_up_questions, m.feedback, m.metadata, m.model_info, m.applied_filters, m.attachments, m.reference_data,
-  m.tools, m.reasoning, m.parts, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness`;
+  m.tools, m.reasoning, m.parts, m.unavailable_tools, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness`;
 
 const CITATION_COLS = `c.id, c.content, c.chunk_index, c.citation_type, c.metadata, c.version, c.created_at, c.updated_at`;
 
@@ -1585,9 +1585,9 @@ export class PgConversationRepository
       SQL(`/* pipeshub:conversation.insert_message */ INSERT INTO conversation.chat_messages AS m
         (org_id, session_id, seq, id, message_type, content, content_format, status, confidence, citations,
          follow_up_questions, feedback, metadata, model_info, applied_filters, attachments, reference_data, tools, reasoning, parts,
-         created_at, updated_at, sender_id, label, harness, label_ver, provenance, label_history)
+         created_at, updated_at, sender_id, label, harness, label_ver, provenance, label_history, unavailable_tools)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-                $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb, $21, $22, $23, $24::jsonb, $25::jsonb, $26, $27::jsonb, $28::jsonb)
+                $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb, $21, $22, $23, $24::jsonb, $25::jsonb, $26, $27::jsonb, $28::jsonb, $29::jsonb)
         RETURNING @{M}`),
       [
         k.orgId,
@@ -1617,6 +1617,7 @@ export class PgConversationRepository
         m.labelVer ?? null,
         m.provenance ? JSON.stringify(m.provenance) : null,
         JSON.stringify(m.labelHistory ?? []),
+        JSON.stringify(s.unavailableTools),
       ],
     );
     return messageDto(rows[0] as MessageSqlRow, k.orgId).dto;
@@ -1680,7 +1681,7 @@ export class PgConversationRepository
             follow_up_questions = $9::jsonb, feedback = $10::jsonb, metadata = $11::jsonb, model_info = $12::jsonb, applied_filters = $13::jsonb,
             attachments = $14::jsonb, reference_data = $15::jsonb, tools = $16::jsonb, reasoning = $17::jsonb, parts = $18::jsonb,
             created_at = $19, updated_at = $20, sender_id = $21, label = $22::jsonb, harness = $23::jsonb,
-            label_ver = $24, provenance = $25::jsonb, label_history = $26::jsonb
+            label_ver = $24, provenance = $25::jsonb, label_history = $26::jsonb, unavailable_tools = $27::jsonb
           WHERE m.org_id = $1 AND m.id = $2::text RETURNING @{M}`),
         [
           k.orgId,
@@ -1708,6 +1709,7 @@ export class PgConversationRepository
           stamped.labelVer ?? null,
           stamped.provenance ? JSON.stringify(stamped.provenance) : null,
           JSON.stringify(archive ?? []),
+          JSON.stringify(s.unavailableTools),
         ],
       );
       return rows[0] ? messageDto(rows[0], k.orgId).dto : null;

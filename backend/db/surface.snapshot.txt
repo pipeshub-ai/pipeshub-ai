@@ -122,6 +122,7 @@ column conversation.chat_messages.session_id type=conversation.oid24 notnull=tru
 column conversation.chat_messages.share_requests type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.chat_messages.status type=text notnull=false identity= generated= default=-
 column conversation.chat_messages.tools type=jsonb notnull=true identity= generated= default='[]'::jsonb
+column conversation.chat_messages.unavailable_tools type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.chat_messages.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.chat_session_members.access_level type=text notnull=true identity= generated= default=-
 column conversation.chat_session_members.entry_id type=conversation.oid24 notnull=true identity= generated= default=-

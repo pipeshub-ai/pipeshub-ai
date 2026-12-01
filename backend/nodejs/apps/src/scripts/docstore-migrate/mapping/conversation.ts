@@ -268,6 +268,7 @@ export const chatSessionMessages: CollectionMapping = {
     { col: 'consent', path: 'consent', type: 'json' },
     jsonArray('consent_to', 'consentTo'),
     jsonArray('share_requests', 'shareRequests'),
+    jsonArray('unavailable_tools', 'unavailableTools'),
   ],
   derived: [],
   // An answer with no confidence is saved with `confidence: null` (the legacy chat and the durable projection both; R48MIGFIX-1):
@@ -336,11 +337,6 @@ export const chatSessionMessages: CollectionMapping = {
       path: 'answerMatchType',
       reason:
         'marks a capability card answer for display; the PostgreSQL store keeps none, and the card reads as an answer',
-    },
-    {
-      path: 'unavailableTools',
-      reason:
-        'the tools the asker could not use on a turn, shown under it; the PostgreSQL store keeps none',
     },
   ],
 };
