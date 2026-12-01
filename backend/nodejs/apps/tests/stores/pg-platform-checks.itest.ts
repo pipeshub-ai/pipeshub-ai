@@ -541,7 +541,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             [o, newId(), ago(age)],
           );
 
-        const removed = await sweeper.sweepOnce();
+        const removed = (
+          await sweeper.sweepBatch(undefined, { retentionTargets: true })
+        ).removed; // retention targets run in the janitor's batches
 
         expect(removed.used_reset_links).to.equal(2);
         expect(
@@ -551,7 +553,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(
           (await sql(`SELECT org_id FROM platform.docstore_changes WHERE rel = 'content.documents'`)).map((r) => r.org_id),
         ).to.deep.equal([A]);
-        expect((await sweeper.sweepOnce()).docstore_changes).to.equal(0);
+        expect(
+          (await sweeper.sweepBatch(undefined, { retentionTargets: true })).removed.docstore_changes,
+        ).to.equal(0);
       });
     });
 
