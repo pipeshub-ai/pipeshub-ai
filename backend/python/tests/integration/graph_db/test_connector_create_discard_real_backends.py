@@ -11,7 +11,7 @@ is postgres/test_connector_create_discard.py.
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_connector_create_discard_real_backends.py -m integration
 """

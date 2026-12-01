@@ -15,7 +15,7 @@ import {
   getPersonalConnectorRedirectType,
   personalConnectorHref,
 } from '../utils/admin-access-helpers';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
@@ -81,7 +81,7 @@ export function ConnectorDetailsLayout({
   onRefreshInstance,
   renderInstanceActions,
 }: ConnectorDetailsLayoutProps) {
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const connectorName = connector?.name ?? '';
@@ -343,7 +343,9 @@ export function ConnectorDetailsLayout({
         >
           {instances.map((instance) => (
             <InstanceCard
-              key={`${instance._key}-${instance.isAuthenticated ? '1' : '0'}`}
+              // Keyed by id alone: turning sync on also authenticates the instance, and a
+              // rebuilt card drops the keyboard focus its switch had.
+              key={instance._key}
               instance={instance}
               config={instance._key ? instanceConfigs?.[instance._key] : undefined}
               onManage={onManageInstance}

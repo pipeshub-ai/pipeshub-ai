@@ -64,6 +64,10 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_minted_token_shapes_run_both_principal_kind_tests(self) -> None:
+        checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
+        self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
@@ -86,15 +90,23 @@ class TestDecisions(unittest.TestCase):
     def test_a_compose_file_the_graph_legs_start_runs_them(self) -> None:
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
-                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/docker-compose.integration.{name}.yml"))
+                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
-        for path in (
-            "backend/nodejs/apps/src/modules/storage/storage.service.ts",
-            "backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
-        ):
+        self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
+
+    def test_the_node_key_value_service_runs_the_storage_and_kv_legs(self) -> None:
+        # the kv suite reads and writes through the Node service too (tests/integration/kv/test_kv_cross_language.py)
+        for path in ("backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
+                     "backend/nodejs/apps/src/libs/keyValueStore/providers/RedisDistributedKeyValueStore.ts"):
             with self.subTest(path=path):
-                self.assertEqual(runs(path) & MATRIX, {"matrix_storage"})
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
+
+    def test_the_node_manifest_runs_the_kv_leg(self) -> None:
+        # the kv suite installs the Node packages and runs the Node driver, so a manifest-only change runs it as the lock does
+        for path in ("backend/nodejs/apps/package.json", "backend/nodejs/apps/package-lock.json"):
+            with self.subTest(path=path):
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
 
     def test_node_code_outside_storage_runs_no_matrix_leg(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/enterprise_search/controller/es_controller.ts") & MATRIX, set())
@@ -411,7 +423,7 @@ class TestIntegrationShards(unittest.TestCase):
             "integration-tests/conftest.py",
             "integration-tests/retrieval/test_x.py",
             "integration-tests/uv.lock",
-            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+            "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
             ".github/workflows/integration-tests.yml",
             "scripts/shard_balance.py",
         ):
