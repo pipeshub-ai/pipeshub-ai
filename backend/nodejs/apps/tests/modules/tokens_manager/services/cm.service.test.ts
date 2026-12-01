@@ -1687,20 +1687,20 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result).to.deep.equal({})
       })
 
-      it('should return empty object on parse error', async () => {
+      it('should reject on parse error, not answer "nothing written yet"', async () => {
         mockKvStore.get.resolves('invalid-json')
 
-        const result = await configService.readDeploymentConfig()
+        const error = await configService.readDeploymentConfig().catch((e: unknown) => e)
 
-        expect(result).to.deep.equal({})
+        expect(error).to.be.instanceOf(SyntaxError)
       })
 
-      it('should return empty object on KV store error', async () => {
+      it('should reject on KV store error, not answer "nothing written yet"', async () => {
         mockKvStore.get.rejects(new Error('redis down'))
 
-        const result = await configService.readDeploymentConfig()
+        const error = await configService.readDeploymentConfig().catch((e: unknown) => e)
 
-        expect(result).to.deep.equal({})
+        expect((error as Error).message).to.equal('redis down')
       })
 
       it('should handle object value from KV store', async () => {

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import * as assert from 'node:assert';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -16,10 +16,22 @@ import type { WatchEvent } from '../watcher/replay-event-expander';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+// Every manager a test starts is shut down after the file, also when the test fails before its own shutdown: a watcher
+// left running keeps this process alive, and `node --test` then waits for it with no limit (a CI job hung for 6 hours).
+const managers: LocalSyncManager[] = [];
+function newManager(userData: string): LocalSyncManager {
+  const manager = new LocalSyncManager({ app: { getPath: () => userData } });
+  managers.push(manager);
+  return manager;
+}
+after(async () => {
+  await Promise.allSettled(managers.map((manager) => manager.shutdown()));
+});
+
 function setup() {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-userdata-'));
   const syncRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-syncroot-'));
-  return { manager: new LocalSyncManager({ app: { getPath: () => userData } }), syncRoot, userData };
+  return { manager: newManager(userData), syncRoot, userData };
 }
 
 function pull(overrides: Partial<ServePullRequest>): ServePullRequest {
@@ -130,7 +142,7 @@ test('after the snapshot is rebuilt from nothing, incremental pulls wait for a f
   }
   await fsp.unlink(path.join(syncRoot, 'gone.txt'));
 
-  const m2 = new LocalSyncManager({ app: { getPath: () => userData } });
+  const m2 = newManager(userData);
   await m2.start({ connectorId: 'c-1', rootPath: syncRoot });
   const refused = await m2.servePull(pull({ runId: 'inc', mode: 'INCREMENTAL' }));
   assert.equal(refused.ok, false);
@@ -155,7 +167,7 @@ test('changes made just before quit are reported at the next start', async () =>
   await sleep(200);
   await manager.shutdown();
 
-  const m2 = new LocalSyncManager({ app: { getPath: () => userData } });
+  const m2 = newManager(userData);
   await m2.start({ connectorId: 'c-1', rootPath: syncRoot });
   const { events } = await drain(m2, 'after', 'INCREMENTAL');
   const described = events.map((e) => `${e.type}:${e.oldPath ? `${e.oldPath}->` : ''}${e.path}`);
@@ -169,9 +181,12 @@ test('a file that could not be read when it changed is reported once it can be',
   const { manager, syncRoot } = setup();
   await manager.start({ connectorId: 'c-1', rootPath: syncRoot });
   await drain(manager, 'seed', 'INCREMENTAL');
+  // Made unreadable before it enters the root: written there and then locked, the watcher could hash it in between.
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-staging-'));
   const file = path.join(syncRoot, 'locked.txt');
-  await fsp.writeFile(file, 'secret');
-  fs.chmodSync(file, 0);
+  await fsp.writeFile(path.join(staging, 'locked.txt'), 'secret');
+  fs.chmodSync(path.join(staging, 'locked.txt'), 0);
+  await fsp.rename(path.join(staging, 'locked.txt'), file);
   await sleep(3500);
   const first = await drain(manager, 'while-locked', 'INCREMENTAL');
   assert.ok(!first.events.some((e) => e.path === 'locked.txt' && e.sha256), 'it cannot have a hash yet');
