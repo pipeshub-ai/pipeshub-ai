@@ -99,6 +99,7 @@ flowchart LR
 - [ ] A new infrastructure error extends `BaseError`, not `HttpError`, so its text stays in the log.
 - [ ] A new status in `errorForStatus` keeps the 4xx/5xx split and gets a case in `backend-error.test.ts`.
 - [ ] A Python 5xx sentence meant for readers goes in `READER_WRITTEN_MESSAGES`, with its source named and a test.
+- [ ] `UnauthorizedError` (401) only when the request's own bearer or session is refused or, on an anonymous route, the credential it submits (`WrongCredentialError`): every client refreshes or drops its token on a 401. Behind `authenticate`, a wrong form field is a `BadRequestError`, an unknown target a `NotFoundError`, a refusal a `ForbiddenError` (`tests/modules/auth/wrong-credential-sites.test.ts`).
 
 ### Editing the retry policy or upstream registry
 

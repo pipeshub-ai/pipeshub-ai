@@ -1231,7 +1231,7 @@ export class UserAccountController {
         );
         if (!isTurnstileValid) {
           throw authRefusal(
-            new WrongCredentialError(
+            new BadRequestError(
               'Invalid CAPTCHA verification. Please try again.',
             ),
             'captcha_failed',
@@ -1257,7 +1257,7 @@ export class UserAccountController {
       );
       if (!isPasswordCorrect) {
         throw authRefusal(
-          new WrongCredentialError('Current password is incorrect.'),
+          new BadRequestError('Current password is incorrect.'),
           'bad_current_password',
         );
       }

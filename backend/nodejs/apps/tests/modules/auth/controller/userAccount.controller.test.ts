@@ -1844,7 +1844,7 @@ describe('UserAccountController', () => {
   });
 
   describe('resetPassword (additional)', () => {
-    it('should call next(UnauthorizedError) when current password is incorrect', async () => {
+    it('should call next(BadRequestError) when current password is incorrect', async () => {
       const hashedPassword = await bcrypt.hash('CorrectPass1!', 10);
       const req: any = {
         body: { currentPassword: 'WrongPass1!', newPassword: 'NewPass1!' },
@@ -1859,7 +1859,7 @@ describe('UserAccountController', () => {
       await controller.resetPassword(req, res, next);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
       expect(next.firstCall.args[0].message).to.equal('Current password is incorrect.');
     });
   });
