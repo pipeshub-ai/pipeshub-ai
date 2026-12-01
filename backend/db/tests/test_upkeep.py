@@ -631,9 +631,9 @@ def test_a_space_registered_after_the_leaves_exist_is_indexed_by_build_indexes_a
     taken = []
     real = maintain.locked
 
-    def counting(url):
+    def counting(*args, **kwargs):
         taken.append(1)
-        return real(url)
+        return real(*args, **kwargs)
     monkeypatch.setattr(maintain, "locked", counting)
     assert maintain.main(["build-indexes"]) == 0
     assert missing() == [] and len(taken) == 8                                  # one migrate lock per leaf
@@ -894,9 +894,11 @@ def test_collection_purge_deletes_every_row_of_the_collection_in_every_org_then_
     adopt(cluster, name, ORG_A)
     place(cluster, name, ORG_A)                                        # one org in its own leaf, one in the hash tree
     old = dead_collection(cluster, name)
+    # every fill folds the deltas it finds, the dead collection's too: the dead collection is filled last, so its deltas are left
+    for org in (ORG_A, ORG_B):
+        fill(cluster, name, org, 1)
     for org in (ORG_A, ORG_B):
         fill(cluster, name, org, old)
-        fill(cluster, name, org, 1)
     live = rows_of(cluster, name, 1)
     assert set(rows_of(cluster, name, old)) == set(COLL_TABLES)
     with cluster.admin(name) as c:

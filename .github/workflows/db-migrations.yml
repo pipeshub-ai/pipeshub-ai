@@ -160,6 +160,11 @@ jobs:
             --allow='-kt.w_keys_add]' --allow='-kt.w_pref_put]' \
             --allow='-retrieval.collection_create]' \
             --allow='-retrieval.collection_mark_deleting]' \
+            --allow='-retrieval.collection_purge_due]' \
+            --allow='-retrieval.collection_purge_mark]' \
+            --allow='-retrieval.sweep_purged_collections]' \
+            --allow='-identity.next_org]' \
+            --allow='-identity.deleted_orgs]' \
             --allow='-retrieval.collection_stamp_set]' \
             --allow='-retrieval.collection_stamp_get]' \
             --allow='-retrieval.collection_get]' \
