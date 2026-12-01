@@ -659,6 +659,23 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                 (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
                 self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
 
+    def test_a_line_comment_ends_at_any_line_terminator(self) -> None:
+        """``//`` runs to LF, CR, U+2028 or U+2029. Ending it only at LF let the comment swallow the specifier after it,
+        and made a clause holding it fail, so a deletion elsewhere in the clause went unchecked."""
+        path = "backend/nodejs/apps/src/x.ts"
+        for end in ("\r", "\u2028", "\u2029"):
+            with self.subTest(end=repr(end)):
+                line = f"import {{ x }} from // c{end}'@/ee/billing';"
+                (error,) = edition_guard.check([], diff(path, line)).errors
+                self.assertIn("imports an edition directory", error)
+                (error,) = edition_guard.check([], diff(path, line), read=lambda _p: line + "\n").errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+                source = f"import {{\n  keep,\n  other // note{end}}} from '@/ee/billing';\nrun(keep);\n"
+                lines = source.count("\n")
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
     def test_a_deletion_above_a_re_export_comment_is_judged(self) -> None:
         path = "backend/nodejs/apps/src/x.ts"
         source = "export {\n  // re-export: keep the public name\n  secret as name,\n} from '@/ee/billing';\n"
@@ -675,7 +692,8 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         import time
 
         path = "backend/nodejs/apps/src/x.ts"
-        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n", "'c\\\r\n' e\u0301\u200d "):
+        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n", "'c\\\r\n' e\u0301\u200d ",
+                      "// c d e\r", "// c d e\u2028"):
             with self.subTest(piece=piece):
                 source = "import {\n  a, " + piece * 200 + "b: 1,\n} from '@/ee/billing';\n"
                 last = source.count("\n")

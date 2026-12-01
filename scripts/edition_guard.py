@@ -565,7 +565,9 @@ def _open_script_import(path: str, text: str) -> bool:
 # subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. An argument with no literal
 # at all (``require()`` in prose) is not judged. Only a specifier with a run-time part is left to review.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
-_SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
+# A ``//`` comment runs to a line terminator (LF, CR, U+2028 or U+2029), which ``\s`` then takes; it cannot stop short.
+_LINE_COMMENT = r"//[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])"
+_SCRIPT_GAP = re.compile(rf"(?:\s|/\*.*?\*/|{_LINE_COMMENT})*", re.S)
 
 
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
@@ -938,7 +940,6 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
 # reading and a failed match does not backtrack over every split. A ``*`` is either followed by a comment or is not the
 # start of ``*/``.
 _BLOCK_COMMENT = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/"
-_LINE_COMMENT = r"//[^\n]*\n"
 _CLAUSE = re.compile(
     rf"(?:[\w$\s{{}},\x80-\U0010ffff]|\*(?:{_BLOCK_COMMENT}|{_LINE_COMMENT}|(?!/))|{_LINE_COMMENT}|{_BLOCK_COMMENT}"
     r"""|'(?:[^'\\\n]|\\(?:\r\n|[\s\S]))*'|"(?:[^"\\\n]|\\(?:\r\n|[\s\S]))*"|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\}))*"""
@@ -1077,7 +1078,7 @@ def added_lines(diff: str) -> list[AddedLine]:
     out: list[AddedLine] = []
     path: str | None = None
     number = 0
-    for line in diff.splitlines():
+    for line in diff.split("\n"):  # git ends a line at LF only; a CR or U+2028 inside one is part of it
         if line.startswith("+++ "):
             target = line[4:].strip()
             path = None if target == "/dev/null" else target.removeprefix("b/")
@@ -1095,7 +1096,7 @@ def deleted_next_to(diff: str) -> dict[str, set[int]]:
     of the gap: a deletion inside a statement changes it without adding a line."""
     out: dict[str, set[int]] = {}
     path: str | None = None
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if line.startswith("+++ "):
             target = line[4:].strip()
             path = None if target == "/dev/null" else target.removeprefix("b/")
@@ -1134,7 +1135,7 @@ def check(
         source = read(path)
         spans = reader(path, source)
         if spans is None and source is not None:
-            text = source.splitlines()
+            text = source.split("\n")
             near = sorted(n for n in beside_deletions.get(path, ()) if 0 < n <= len(text))
             unparsed_beside += [AddedLine(path, n, text[n - 1]) for n in near]
         parsed[path] = None if spans is None else {
