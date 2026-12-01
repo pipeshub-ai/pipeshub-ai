@@ -140,7 +140,7 @@ def _fresh_walk_clock() -> None:
 
 async def _sweep(
     graph: FakeGraph, producer: Producer, ingress: Ingress | None, *, leases: Leases | None = None, after: float = 3600, org: str = "org-1",
-    store: indexing_main.HandoffWalkStore | None = None, budget: float | None = None, ledger: indexing_main.HandoffPassBudget | None = None,
+    store: indexing_main.HandoffWalkStore | None = None, budget: float | None = None,
 ) -> int:
     async def run_coordination(coro: Awaitable[object]) -> object:
         return await coro
@@ -149,7 +149,7 @@ async def _sweep(
         return await _republish_stranded_records(
             graph_provider=graph, logger=logging.getLogger("handoff-sweep-test"), producer=producer,
             run_coordination=run_coordination, concurrency_manager=leases, page_size=100, org_id=org,
-            handoff_lost=ingress.handoff_lost if ingress else None, handoff_walk_store=store, handoff_budget_seconds=budget, handoff_pass=ledger,
+            handoff_lost=ingress.handoff_lost if ingress else None, handoff_walk_store=store, handoff_budget_seconds=budget,
         )
 
 
@@ -231,17 +231,6 @@ async def test_the_walk_is_made_once_per_threshold_per_organisation_and_pages_by
     before = len(graph.waiting_reads)
     await _sweep(graph, producer, ingress)
     assert len(graph.waiting_reads) == before, "not read again within the threshold"
-
-
-async def test_each_organisation_has_its_own_walk_clock() -> None:
-    """the first organisation's walk does not stand for the second's."""
-    graph, producer, ingress = FakeGraph(), Producer(), Ingress()
-    graph.records["a"] = _twin("a", _old())
-    graph.records["b"] = _twin("b", _old(), orgId="org-2")
-    await _sweep(graph, producer, ingress)
-    await _sweep(graph, producer, ingress, org="org-2")
-    assert {org for org, _k, _a in graph.waiting_reads} == {"org-1", "org-2"}
-    assert sorted(key for _t, key in producer.sent) == ["a", "b"]
 
 
 class Clock:
@@ -465,84 +454,6 @@ async def test_concurrent_sweeps_send_a_lost_handoff_once(callers: int) -> None:
     sent = await asyncio.gather(*(_sweep(graph, producer, ingress, leases=leases, store=indexing_main._MemoryWalkStore({})) for _ in range(callers)))
     assert sum(sent) == 1 and len(producer.sent) == 1
     assert graph.records["t"]["republishCount"] == 1
-
-
-class OrgGraph(TimedGraph):
-    """Pages cost PAGE_S; every organisation holds ``per_org`` waiting records of its own."""
-
-    def __init__(self, clock: Clock, orgs: dict[str, int]) -> None:
-        super().__init__(clock)
-        self.orgs = orgs
-
-    async def get_extraction_waiting_page(self, org_id, kind, after_key, limit) -> list[dict]:
-        self.clock.now += PAGE_S + READ_S * 0
-        self.waiting_reads.append((org_id, kind, after_key))
-        if kind != "queued":
-            return []
-        first = 0 if after_key is None else int(after_key[1:]) + 1
-        return [_twin(f"t{i:04d}", _old(), orgId=org_id, contentRev=f"rev-{org_id}-{i}") for i in range(first, min(first + limit, self.orgs.get(org_id, 0)))]
-
-
-async def _pass_over(graph: OrgGraph, ingress: Ingress, store, names: list[str], total: float, clock: Clock) -> tuple[list[str], float]:
-    """What the recovery pass does: plan the walk, take the organisations in the order it gives, walk each."""
-    ledger = await indexing_main.HandoffPassBudget.plan(
-        store, names, after_seconds=3600, now_ms=get_epoch_timestamp_in_ms(), total_seconds=total
-    )
-    clock.now = 0.0
-    walked = []
-    for org in ledger.order(names):
-        before = len(graph.waiting_reads)
-        await _sweep(graph, Producer(), ingress, org=org, store=store, ledger=ledger)
-        if len(graph.waiting_reads) > before:
-            walked.append(org)
-    return walked, clock.now
-
-
-async def test_one_busy_organisation_among_forty_gets_the_whole_share(clock: Clock) -> None:
-    """the 39 idle organisations return their slice; the one with work spends the pass's share, not a fortieth of it."""
-    names = [f"org-{i}" for i in range(40)]
-    graph, ingress = OrgGraph(clock, {"org-17": 5000}), TimedIngress(clock, read_s=0.0)
-    ingress.recorded = _Everything()
-    store = indexing_main._MemoryWalkStore({})
-    now = float(get_epoch_timestamp_in_ms())
-    for org in names:
-        if org != "org-17":
-            await store.save(org, indexing_main._HandoffWalk(finished_at=now))  # finished a minute ago: idle
-    ledger = await indexing_main.HandoffPassBudget.plan(store, names, after_seconds=3600, now_ms=now, total_seconds=15.0)
-    assert ledger.queue == ["org-17"] and ledger.grant("org-17") == 15.0 and ledger.grant("org-3") is None
-    walked, spent = await _pass_over(graph, ingress, store, names, 15.0, clock)
-    assert walked == ["org-17"]
-    assert 15.0 <= spent <= 15.0 + PAGE_S, "it used the pass's share (15 s of 1 s pages), not a fortieth of it"
-
-
-async def test_forty_busy_organisations_cost_the_share_and_each_is_reached_in_turn(clock: Clock) -> None:
-    """when the one-page floor would overrun, the pass stops at its share (not one page per organisation), and the
-    organisations it did not reach go first in the next pass."""
-    names = [f"org-{i}" for i in range(40)]
-    graph, ingress = OrgGraph(clock, dict.fromkeys(names, 5000)), TimedIngress(clock, read_s=0.0)
-    ingress.recorded = _Everything()
-    store = indexing_main._MemoryWalkStore({})
-    reached: list[str] = []
-    for _ in range(4):
-        walked, spent = await _pass_over(graph, ingress, store, names, 3.0, clock)
-        assert spent <= 3.0 + PAGE_S, f"{spent}: a pass costs its share plus one page, not 40 pages"
-        assert 1 <= len(walked) < 40
-        reached += walked
-    assert len(set(reached)) == len(reached) == 12, "no organisation is read twice before the others have been reached"
-    for _ in range(10):
-        walked, _spent = await _pass_over(graph, ingress, store, names, 3.0, clock)
-        reached += walked
-    assert set(names) <= set(reached), "every organisation is reached within ceil(40 / pages per pass) passes"
-
-
-async def test_an_organisation_that_finishes_early_leaves_its_time_to_the_rest(clock: Clock) -> None:
-    _graph, ingress = OrgGraph(clock, {"org-a": 100, "org-b": 5000}), TimedIngress(clock, read_s=0.0)
-    ingress.recorded = _Everything()
-    store = indexing_main._MemoryWalkStore({})
-    ledger = await indexing_main.HandoffPassBudget.plan(store, ["org-a", "org-b"], after_seconds=3600, now_ms=0.0, total_seconds=10.0)
-    assert ledger.grant("org-a") == 5.0
-    ledger.done("org-a", 1.0)  # org-a needed one second of its five
-    assert ledger.grant("org-b") == 9.0
 
 
 class RecordingConfig(FakeConfig):

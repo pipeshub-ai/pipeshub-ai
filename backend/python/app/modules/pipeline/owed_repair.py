@@ -40,12 +40,12 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Mapping
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 REPAIR_PAGE = 500
-# The repair's share of one recovery pass, spent by the organisations it still has to read (see ``RepairBudget``).
+# The repair's share of one recovery pass.
 REPAIR_SHARE = 0.1
 _LAST_EXTRACTION = "lastExtractionTimestamp"
 
@@ -54,16 +54,15 @@ _LAST_EXTRACTION = "lastExtractionTimestamp"
 class RepairPlace:
     after: str = ""
     done: bool = False
-    walked_at: int = 0  # when a pass last read for the organisation: the ones read longest ago go first
 
     def to_json(self) -> str:
-        return json.dumps({"after": self.after, "done": self.done, "walkedAt": self.walked_at})
+        return json.dumps({"after": self.after, "done": self.done})
 
     @classmethod
     def from_json(cls, raw: object) -> RepairPlace:
         try:
             data = json.loads(raw) if isinstance(raw, str) else raw
-            return cls(after=str(data.get("after") or ""), done=data.get("done") is True, walked_at=int(data.get("walkedAt") or 0))  # type: ignore[union-attr]
+            return cls(after=str(data.get("after") or ""), done=data.get("done") is True)  # type: ignore[union-attr]
         except (TypeError, ValueError, AttributeError):
             return cls()
 
@@ -82,54 +81,6 @@ class ConfigPlaceStore(ConfigPlaceStoreBase[RepairPlace]):
 
     def _write(self, place: RepairPlace) -> object:
         return place.to_json()
-
-    async def forget_organisations_not_in(self, org_ids: Collection[str]) -> int:
-        """Delete the place of every organisation that is gone (one small key each). Nothing is deleted when the list of live
-        organisations is empty (a failed read of it reads the same), and a store that cannot list or delete costs only this tidy-up."""
-        if not org_ids:
-            return 0
-        removed = 0
-        try:
-            for key in await self._config.list_keys_in_directory(self.PREFIX):
-                org_id = str(key).removeprefix(self.PREFIX).strip("/")
-                if org_id and org_id not in org_ids and await self._config.delete_config(self.PREFIX + org_id):
-                    removed += 1
-        except Exception as exc:
-            self._logger.warning("Could not tidy the owed-copy repair's places (%s)", type(exc).__name__)
-        return removed
-
-
-class RepairBudget:
-    """The repair's time for one recovery pass, shared by the organisations it still has to read.
-
-    ``total_seconds`` is the pass's share. Organisations whose pass is not finished are queued, the ones read longest ago first; each, in
-    turn, may spend what is left of the share divided among the organisations still to be read, so what one does not spend goes on to the
-    rest. The one-page floor belongs to the pass, not to each organisation: once the share is spent the others are not read this pass and
-    go first in the next one."""
-
-    def __init__(self, total_seconds: float, queue: list[str]) -> None:
-        self.remaining = total_seconds
-        self.queue = list(queue)
-        self.read = 0
-
-    @classmethod
-    async def plan(cls, places: ConfigPlaceStore, org_ids: Sequence[str], *, total_seconds: float) -> RepairBudget:
-        loaded = [(org_id, await places.load(org_id)) for org_id in org_ids]
-        pending = sorted((p.walked_at, org_id) for org_id, p in loaded if not p.done)
-        return cls(total_seconds, [org_id for _, org_id in pending])
-
-    def next_slice(self, org_id: str) -> float | None:
-        """The seconds ``org_id`` may spend now, or None when it is not queued or the share is spent after the first one read."""
-        if org_id not in self.queue:
-            return None
-        if self.remaining <= 0 and self.read > 0:
-            return None
-        self.queue.remove(org_id)
-        return max(0.0, self.remaining) / (len(self.queue) + 1)
-
-    def spent(self, seconds: float) -> None:
-        self.read += 1
-        self.remaining -= seconds
 
 
 @dataclass
@@ -244,11 +195,11 @@ async def repair_unmarked_copies(
             if has_the_shape_of_an_unmarked_copy(row):
                 result.marked += await _mark_group(graph, row, entities_owed=entities_owed, due_ms=due_ms)
         if len(rows) < page:
-            place = RepairPlace(after=place.after, done=True, walked_at=now_ms)
+            place = RepairPlace(after=place.after, done=True)
             result.done = True
             await places.save(org_id, place)
             return result
-        place = RepairPlace(after=str(rows[-1].get("_key") or rows[-1].get("id") or ""), walked_at=now_ms)
+        place = RepairPlace(after=str(rows[-1].get("_key") or rows[-1].get("id") or ""))
         await places.save(org_id, place)
         if monotonic() >= deadline:
             return result

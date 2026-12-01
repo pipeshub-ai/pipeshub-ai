@@ -5,7 +5,6 @@ from typing import Any
 import pytest
 
 from app.modules.pipeline.owed_repair import (
-    RepairBudget,
     RepairPlace,
     has_the_shape_of_an_unmarked_copy,
     repair_unmarked_copies,
@@ -237,60 +236,3 @@ async def test_copies_of_one_content_that_look_alike_are_marked_in_one_step_what
     await _repair(graph, places, page=1, seconds=0.0)
     assert graph.pages == 1
     assert sorted(k for k, r in graph.rows.items() if r.get("classifyOwed")) == ["copy-a", "copy-b", "copy-c"]
-
-
-@pytest.mark.asyncio
-async def test_the_pass_budget_is_shared_by_the_organisations_read_longest_ago_first_and_the_finished_ones_are_left_out() -> None:
-    places = _Places()
-    places.places = {"org-a": RepairPlace(walked_at=30), "org-b": RepairPlace(walked_at=10), "org-c": RepairPlace(done=True), "org-d": RepairPlace(walked_at=20)}
-    budget = await RepairBudget.plan(places, ["org-a", "org-b", "org-c", "org-d"], total_seconds=9.0)  # type: ignore[arg-type]
-    assert budget.queue == ["org-b", "org-d", "org-a"]
-    assert budget.next_slice("org-c") is None
-    first = budget.next_slice("org-b")
-    assert first == pytest.approx(3.0)
-    budget.spent(1.0)  # it spent a third of its slice: the rest goes to the others
-    assert budget.next_slice("org-d") == pytest.approx(4.0)
-    budget.spent(8.0)  # the share is spent
-    assert budget.next_slice("org-a") is None, "an organisation that finds the share spent is left to the next pass, where it goes first"
-    assert budget.queue == ["org-a"]
-
-
-@pytest.mark.asyncio
-async def test_the_first_organisation_always_gets_its_page_even_when_the_share_is_nothing() -> None:
-    budget = RepairBudget(0.0, ["org-a", "org-b"])
-    assert budget.next_slice("org-a") == 0.0, "a slice of no time still reads one page"
-    budget.spent(0.2)
-    assert budget.next_slice("org-b") is None
-
-
-@pytest.mark.asyncio
-async def test_the_places_of_organisations_that_are_gone_are_deleted_and_nothing_is_deleted_for_an_empty_list() -> None:
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.modules.pipeline.owed_repair import ConfigPlaceStore
-
-    config = MagicMock()
-    config.list_keys_in_directory = AsyncMock(return_value=[ConfigPlaceStore.PREFIX + "org-a", ConfigPlaceStore.PREFIX + "org-gone"])
-    config.delete_config = AsyncMock(return_value=True)
-    store = ConfigPlaceStore(config, MagicMock())
-    assert await store.forget_organisations_not_in({"org-a"}) == 1
-    config.delete_config.assert_awaited_once_with(ConfigPlaceStore.PREFIX + "org-gone")
-    config.delete_config.reset_mock()
-    assert await store.forget_organisations_not_in(set()) == 0
-    config.delete_config.assert_not_awaited()
-    config.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("down"))
-    assert await store.forget_organisations_not_in({"org-a"}) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_pass_that_stops_mid_organisation_records_when_it_read() -> None:
-    """The rotation of the pass budget orders the organisations by when they were last read, so a mid-pass save carries the time."""
-    graph, places = _Graph(), _Places()
-    graph.add("a-twin", extractionStatus="QUEUED")
-    for index in range(4):
-        graph.window_copy(f"copy-{index}")
-    await repair_unmarked_copies(graph, ORG, places, entities_owed=False, now_ms=1_234, seconds=0.0, page=2)  # type: ignore[arg-type]
-    saved = places.places[ORG]
-    assert not saved.done and saved.walked_at == 1_234
-    assert RepairPlace.from_json(saved.to_json()).walked_at == 1_234, "and it survives the store"
-

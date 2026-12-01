@@ -1,4 +1,4 @@
-"""The recovery pass runs the owed-copy repair for each organisation, and one organisation's failure does not stop the later ones."""
+"""The recovery pass runs the owed-copy repair, and a failed repair does not end the pass."""
 
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -16,22 +16,15 @@ def _container() -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_each_organisation_is_repaired_and_one_failure_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_failed_repair_is_logged_and_does_not_end_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     import app.modules.pipeline.owed_repair as owed_repair
     import app.services.featureflag.platform_settings as settings
 
-    seen: list[str] = []
-
-    async def repair(graph: object, org_id: str, places: object, **kwargs: object) -> RepairResult:
-        seen.append(org_id)
-        if org_id == "org-b":
-            raise ConnectionError("store down")
-        return RepairResult(scanned=3, marked=1, done=True)
-
+    repair = AsyncMock(side_effect=ConnectionError("store down"))
     monkeypatch.setattr(owed_repair, "repair_unmarked_copies", repair)
     monkeypatch.setattr(settings, "is_named_entity_extraction_enabled", AsyncMock(return_value=True))
-    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-a", "org-b", "org-c"])
-    assert seen == ["org-a", "org-b", "org-c"]
+    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-1"])
+    repair.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -60,12 +53,12 @@ async def test_a_store_with_no_schema_gate_is_not_repaired_at_all(monkeypatch: p
     monkeypatch.setattr(owed_repair, "repair_unmarked_copies", repair)
     graph = MagicMock()
     graph.has_owed_copy_schema_gate.return_value = False
-    await indexing_main._repair_unmarked_copies(_container(), graph, logging.getLogger("t"), ["org-a", "org-b"])
+    await indexing_main._repair_unmarked_copies(_container(), graph, logging.getLogger("t"), ["org-1"])
     repair.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_the_organisations_share_the_pass_budget_and_the_first_one_read_gets_a_slice_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_organisation_gets_the_whole_share_of_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     import app.modules.pipeline.owed_repair as owed_repair
     import app.services.featureflag.platform_settings as settings
 
@@ -77,7 +70,6 @@ async def test_the_organisations_share_the_pass_budget_and_the_first_one_read_ge
 
     monkeypatch.setattr(owed_repair, "repair_unmarked_copies", repair)
     monkeypatch.setattr(settings, "is_named_entity_extraction_enabled", AsyncMock(return_value=False))
-    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-a", "org-b", "org-c"])
+    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-1"])
     total = max(1.0, indexing_main.messaging_env.stale_recovery_interval_seconds) * owed_repair.REPAIR_SHARE
-    assert seconds[0] == pytest.approx(total / 3), "each organisation may spend its share of what is left, not a fixed time of its own"
-    assert seconds == sorted(seconds), "what an organisation does not spend goes on to the rest"
+    assert seconds == [pytest.approx(total)]

@@ -786,16 +786,9 @@ async def recover_in_progress_records(
         except Exception as exc:  # no stage runtime (a test container): no hand-off walk
             logger.warning("The lost-hand-off walk of the stranded sweep is off this pass: no stage runtime (%s)", type(exc).__name__)
             handoff_lost = None
-        # The walk's share of the pass, spent by the organisations that have work, and its place kept for the whole cluster.
+        # The walk's share of the pass, and its place kept for the whole cluster.
         walk_store = ConfigWalkStore(app_container.config_service(), logger)
-        walk_pass = None
-        stranded_after = messaging_env.stranded_record_republish_after_seconds
-        if handoff_lost is not None and stranded_after > 0:
-            walk_pass = await HandoffPassBudget.plan(
-                walk_store, org_ids, after_seconds=stranded_after, now_ms=get_epoch_timestamp_in_ms(),
-                total_seconds=max(1.0, messaging_env.stale_recovery_interval_seconds) * HANDOFF_WALK_SHARE,
-            )
-            org_ids = walk_pass.order(org_ids)
+        walk_seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * HANDOFF_WALK_SHARE
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stranded_republish"):
@@ -810,7 +803,7 @@ async def recover_in_progress_records(
                         org_id=org_id,
                         handoff_lost=handoff_lost,
                         handoff_walk_store=walk_store,
-                        handoff_pass=walk_pass,
+                        handoff_budget_seconds=walk_seconds,
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
@@ -1661,8 +1654,8 @@ def _handoff_still_needed(
 
 #: The walk name of the indexed records whose stage hand-off may be lost.
 _HANDOFF_WALK = "HANDOFF_PENDING"
-#: The share of one recovery interval the lost-hand-off walk may spend (page reads, stage-state reads and sends together), across all the
-#: organisations of the pass; what a pass reads follows from how fast the stores answer, measured as it goes.
+#: The share of one recovery interval the lost-hand-off walk may spend (page reads, stage-state reads and sends together); what a pass
+#: reads follows from how fast the stores answer, measured as it goes.
 HANDOFF_WALK_SHARE = 0.25
 
 
@@ -1673,18 +1666,16 @@ class _HandoffWalk:
     kind: int = 0
     after_key: str | None = None
     finished_at: float | None = None
-    walked_at: float | None = None  # when a pass last read for this organisation: who goes first when the pass cannot reach everyone
 
     def to_json(self) -> dict[str, Any]:
-        return {"kind": self.kind, "afterKey": self.after_key, "finishedAt": self.finished_at, "walkedAt": self.walked_at}
+        return {"kind": self.kind, "afterKey": self.after_key, "finishedAt": self.finished_at}
 
     @classmethod
     def from_json(cls, value: object) -> "_HandoffWalk":
         if not isinstance(value, dict):
             return cls()
-        kind, after_key, finished, walked = value.get("kind"), value.get("afterKey"), value.get("finishedAt"), value.get("walkedAt")
+        kind, after_key, finished = value.get("kind"), value.get("afterKey"), value.get("finishedAt")
         return cls(
-            walked_at=float(walked) if isinstance(walked, (int, float)) and not isinstance(walked, bool) else None,
             kind=kind if isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind <= len(EXTRACTION_WAITING_KINDS) else 0,
             after_key=after_key if isinstance(after_key, str) else None,
             finished_at=float(finished) if isinstance(finished, (int, float)) and not isinstance(finished, bool) else None,
@@ -1737,53 +1728,6 @@ class ConfigWalkStore(ConfigPlaceStoreBase[_HandoffWalk]):
 
     def _write(self, place: _HandoffWalk) -> object:
         return place.to_json()
-
-
-class HandoffPassBudget:
-    """The walk's time for one recovery pass, shared by the organisations that have work.
-
-    ``total_seconds`` is the pass's share. Only organisations that are mid-cycle (not finished within the threshold) are in the queue,
-    so an idle organisation returns its slice; each queued organisation, in turn, may spend what is left of the share divided among
-    the organisations still to be walked, so what one does not spend goes on to the rest. The one-page floor belongs to the pass,
-    not to each organisation: once the share is spent the remaining organisations are not read this pass, and they go first in the
-    next one (the order is by when a pass last read for them), so a pass costs its share plus one page however many organisations
-    are mid-cycle."""
-
-    def __init__(self, total_seconds: float, queue: list[str]) -> None:
-        self.remaining = total_seconds
-        self.queue = list(queue)
-        self.walked = 0
-
-    @classmethod
-    async def plan(
-        cls, store: HandoffWalkStore, org_ids: Sequence[str], *, after_seconds: float, now_ms: float, total_seconds: float
-    ) -> "HandoffPassBudget":
-        places = {org: await store.load(org) for org in org_ids}
-        busy = [
-            org for org in org_ids
-            if not (places[org].finished_at is not None and now_ms - places[org].finished_at < after_seconds * 1000)
-        ]
-        busy.sort(key=lambda org: places[org].walked_at or 0)
-        return cls(total_seconds, busy)
-
-    def order(self, org_ids: Sequence[str]) -> list[str]:
-        """The organisations of the pass, those with work first, in the order they are walked."""
-        return [*self.queue, *(org for org in org_ids if org not in self.queue)]
-
-    def grant(self, org_id: str) -> float | None:
-        """This organisation's seconds, or None when it has no walk this pass (idle, or the share is spent)."""
-        if org_id not in self.queue:
-            return None
-        if self.remaining <= 0 and self.walked > 0:
-            return None
-        return max(self.remaining, 0.0) / len(self.queue)
-
-    def done(self, org_id: str, spent_seconds: float, *, walked: bool = True) -> None:
-        if org_id in self.queue:
-            self.queue.remove(org_id)
-        if walked:
-            self.remaining -= spent_seconds
-            self.walked += 1
 
 
 def _republishes_since_queued(record: dict[str, Any], enabled_at: object = None) -> int:
@@ -2115,13 +2059,11 @@ def _clock_or(value: object, default: float) -> float:
 async def _repair_unmarked_copies(
     app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, org_ids: Sequence[str]
 ) -> None:
-    """The owed-copy repair (``modules/pipeline/owed_repair.py``) for the organisations it has not finished, within its share of the recovery
-    pass (``REPAIR_SHARE``) divided among them; one organisation's failure does not stop the later ones. A store whose schema cannot refuse
-    the owed fields has nothing to repair and is not read."""
+    """The owed-copy repair (``modules/pipeline/owed_repair.py``) within its share of the recovery pass (``REPAIR_SHARE``); a failed repair
+    does not end the pass. A store whose schema cannot refuse the owed fields has nothing to repair and is not read."""
     from app.modules.pipeline.owed_repair import (
         REPAIR_SHARE,
         ConfigPlaceStore,
-        RepairBudget,
         repair_unmarked_copies,
     )
     from app.services.featureflag.platform_settings import (
@@ -2133,18 +2075,11 @@ async def _repair_unmarked_copies(
     places = ConfigPlaceStore(app_container.config_service(), logger)
     try:
         entities_owed = await is_named_entity_extraction_enabled(app_container.config_service())
-        _ = await places.forget_organisations_not_in(set(org_ids))
-        budget = await RepairBudget.plan(
-            places, org_ids, total_seconds=max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
-        )
     except Exception as exc:
         logger.warning("The owed-copy repair is off this pass (%s)", type(exc).__name__)
         return
-    for org_id in list(budget.queue):
-        seconds = budget.next_slice(org_id)
-        if seconds is None:
-            continue
-        started = time.monotonic()
+    seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
+    for org_id in org_ids:
         try:
             with for_org(org_id, job="owed_copy_repair"):
                 outcome = await repair_unmarked_copies(
@@ -2154,8 +2089,6 @@ async def _repair_unmarked_copies(
                 logger.info("owed_copy_repair org=%s marked=%d scanned=%d done=%s", org_id, outcome.marked, outcome.scanned, outcome.done)
         except Exception as exc:
             _org_pass_failed(logger, "owed_copy_repair", org_id, exc)
-        finally:
-            budget.spent(time.monotonic() - started)
 
 
 async def _republish_stranded_records(
@@ -2171,7 +2104,6 @@ async def _republish_stranded_records(
     handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
     handoff_walk_store: HandoffWalkStore | None = None,
     handoff_budget_seconds: float | None = None,
-    handoff_pass: HandoffPassBudget | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2449,9 +2381,8 @@ async def _republish_stranded_records(
 
     async def _pages_awaiting_handoff() -> AsyncGenerator[list[dict], None]:
         """INDEXED records still waiting for classification (QUEUED; deferred to first use): a keyset page per set through
-        ``get_extraction_waiting_page`` (a seek of the set's own index, so a page costs a page). The walk spends the seconds the
-        pass's ``HandoffPassBudget`` grants this organisation (what is left of the pass's share divided among the organisations
-        still to be walked; ``handoff_budget_seconds`` when a caller gives one), measured as it goes over the page reads, the
+        ``get_extraction_waiting_page`` (a seek of the set's own index, so a page costs a page). The walk spends
+        ``handoff_budget_seconds`` (the pass's share of the interval by default), measured as it goes over the page reads, the
         stage-state reads and the sends together; it keeps its place in the cluster's store, so whichever pod takes the recovery
         lease next goes on from there. A cycle over both sets ends the walk until ``after_seconds`` later (a lost hand-off cannot
         be younger). Whether the hand-off is really lost (no stage state) is asked per record."""
@@ -2461,36 +2392,26 @@ async def _republish_stranded_records(
         walk = await store.load(org_id)
         if walk.finished_at is not None and pass_started_ms - walk.finished_at < after_seconds * 1000:
             return
-        if handoff_pass is not None:
-            granted = handoff_pass.grant(org_id)
-            if granted is None:
-                return  # the pass's share is spent: this organisation goes first in the next pass
-            budget = granted
-        elif handoff_budget_seconds is not None:
+        if handoff_budget_seconds is not None:
             budget = handoff_budget_seconds
         else:
             budget = messaging_env.stale_recovery_interval_seconds * HANDOFF_WALK_SHARE
         started = _walk_clock()
-        walk.walked_at = pass_started_ms
-        try:
-            while walk.kind < len(EXTRACTION_WAITING_KINDS):
-                page = await graph_provider.get_extraction_waiting_page(
-                    org_id, EXTRACTION_WAITING_KINDS[walk.kind], walk.after_key, page_size,
-                )
-                if page:
-                    walk.after_key = page[-1].get("_key") or page[-1].get("id") or walk.after_key
-                    yield page
-                if len(page) < page_size:
-                    walk.kind += 1
-                    walk.after_key = None
-                if _walk_clock() - started >= budget:
-                    await store.save(org_id, walk)
-                    return  # the next pass goes on from here
-            walk.kind, walk.after_key, walk.finished_at = 0, None, pass_started_ms
-            await store.save(org_id, walk)
-        finally:
-            if handoff_pass is not None:
-                handoff_pass.done(org_id, _walk_clock() - started)
+        while walk.kind < len(EXTRACTION_WAITING_KINDS):
+            page = await graph_provider.get_extraction_waiting_page(
+                org_id, EXTRACTION_WAITING_KINDS[walk.kind], walk.after_key, page_size,
+            )
+            if page:
+                walk.after_key = page[-1].get("_key") or page[-1].get("id") or walk.after_key
+                yield page
+            if len(page) < page_size:
+                walk.kind += 1
+                walk.after_key = None
+            if _walk_clock() - started >= budget:
+                await store.save(org_id, walk)
+                return  # the next pass goes on from here
+        walk.kind, walk.after_key, walk.finished_at = 0, None, pass_started_ms
+        await store.save(org_id, walk)
 
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}

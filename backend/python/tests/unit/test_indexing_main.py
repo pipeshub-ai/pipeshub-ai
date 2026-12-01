@@ -2620,8 +2620,8 @@ class TestRunWorkersWarning:
 
 class TestTheRecoveryPassWiresTheLostHandoffWalk:
     """the stranded sweep gets the stage ingress' own hand-off check, and losing the stage runtime is loud.
-    it gets a time budget that is its share of the recovery interval divided among the organisations, and a store for
-    its place that is the cluster's key-value store."""
+    it gets a time budget that is its share of the recovery interval, and a store for its place that is the cluster's
+    key-value store."""
 
     @staticmethod
     async def _pass(monkeypatch, resolve, orgs=("org-1",)) -> tuple[list[dict[str, object]], MagicMock]:
@@ -2654,24 +2654,19 @@ class TestTheRecoveryPassWiresTheLostHandoffWalk:
         assert calls[0]["handoff_lost"] is None
         assert any("lost-hand-off walk" in str(c.args[0]) for c in logger.warning.call_args_list)
 
-    @pytest.mark.parametrize("orgs", [1, 3, 40])
-    async def test_the_walks_time_is_one_share_of_the_interval_for_the_whole_pass(self, monkeypatch, orgs) -> None:
+    async def test_the_walk_gets_the_whole_share_of_the_interval(self, monkeypatch) -> None:
         from app.indexing_main import (
             HANDOFF_WALK_SHARE,
             ConfigWalkStore,
-            HandoffPassBudget,
             messaging_env,
         )
 
-        names = [f"org-{i}" for i in range(orgs)]
-        calls, _logger = await self._pass(monkeypatch, AsyncMock(return_value=MagicMock()), orgs=names)
+        calls, _logger = await self._pass(monkeypatch, AsyncMock(return_value=MagicMock()))
         interval = max(1.0, messaging_env.stale_recovery_interval_seconds)
-        assert sorted(c["org_id"] for c in calls) == sorted(names)
-        ledgers = {id(c["handoff_pass"]) for c in calls}
-        assert len(ledgers) == 1, "one ledger for the pass, shared by the organisations"
-        ledger = calls[0]["handoff_pass"]
-        assert isinstance(ledger, HandoffPassBudget) and ledger.remaining == pytest.approx(interval * HANDOFF_WALK_SHARE)
-        assert all(isinstance(c["handoff_walk_store"], ConfigWalkStore) for c in calls)
+        assert [c["org_id"] for c in calls] == ["org-1"]
+        assert calls[0]["handoff_budget_seconds"] == pytest.approx(interval * HANDOFF_WALK_SHARE)
+        assert "handoff_pass" not in calls[0]
+        assert isinstance(calls[0]["handoff_walk_store"], ConfigWalkStore)
 
 
 class TestRecoverInProgressRecordsAdditional:
