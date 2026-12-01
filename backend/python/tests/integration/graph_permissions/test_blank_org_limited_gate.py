@@ -1,12 +1,15 @@
 """A limited connector without an orgId (one the orgId backfill could not stamp) is the org's that links it, and its limit
-decides who passes the gate: CREATOR its creator alone, ORG nobody (it names no org). One only another org links, or whose
-orgId names another org, stays out. Needs the throwaway stores of `docker-compose.yml`."""
+decides who passes the gate, who finds it in entity search and who sees it in the team list: CREATOR its creator alone, ORG
+nobody (it names no org). One only another org links, or whose orgId names another org, stays out. Needs the throwaway
+stores of `docker-compose.yml`."""
 
 from __future__ import annotations
 
 import uuid
 
 import pytest
+
+from app.config.constants.arangodb import CollectionNames
 
 from .fixture_graph import _node, app, bt, ip, nr, rec, rg
 from .loaders import arango_shape, load_into_arango, load_into_neo4j
@@ -64,3 +67,9 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         for app_id in ours:
             got = await provider.check_record_access_with_details(who, org, f"r-{app_id}")
             assert (got is not None) == (app_id in reached), (who, app_id)
+        context = await provider.get_entity_access_context(who, org)
+        assert {a["id"] for a in context["apps"]} & ours == reached, who
+        listed, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
+            user_id=who, scope="team", search=suffix, limit=50, is_admin=False)
+        assert {d.get("_key") or d.get("id") for d in listed} & ours == reached, who
