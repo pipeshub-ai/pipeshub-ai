@@ -262,9 +262,11 @@ describe('docstore-migrate: the reverse write of one document', () => {
     const entry = new Schema({ userId: { type: Schema.Types.ObjectId } }, { _id: false });
     const model = mongoose.model<unknown>('ReverseOpEntryIds', new Schema({ list: [entry] }), 'reverseOpEntryIds');
     const [id, user] = [new ObjectId(), new ObjectId()];
-    const op = replaceOp(model, { _id: String(new ObjectId()), list: [{ _id: id, userId: user }, { userId: user }] });
+    // the decoder gives an entry id back as lower-case hex text
+    const op = replaceOp(model, { _id: String(new ObjectId()), list: [{ _id: id.toHexString(), userId: user }, { userId: user }] });
     const list = (op.replaceOne.replacement as { list: Array<{ _id?: ObjectId; userId: ObjectId }> }).list;
-    expect(list.map((e) => e._id && String(e._id))).to.deep.equal([String(id), undefined]);
+    expect(list[0]!._id, 'an ObjectId, as the source held it').to.be.instanceOf(ObjectId);
+    expect(list.map((e) => e._id && e._id.toHexString())).to.deep.equal([id.toHexString(), undefined]);
     expect(String(list[0]!.userId)).to.equal(String(user));
   });
 });
