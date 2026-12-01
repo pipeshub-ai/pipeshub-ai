@@ -74,6 +74,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findForShare',
   'findForTurn',
   'findForUnshare',
+  'findGranted',
   'findHarnessSession',
   'findInOrg',
   'findLatestQuestionBefore',

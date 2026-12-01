@@ -32,7 +32,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, patchTurnSession: 1, reserveChangeRevs: 1, retireMessages: 1, findLive: 2, findDetail: 2, renameSession: 2, softDeleteGranted: 1, applyEditionUpdate: 2, countByProject: 0, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1,
           appendFeedback: 1, findMessage: 1, findOpeningMessage: 1, replaceTitle: 1, countMessages: 1, findLatestQuestionBefore: 1, findAnswers: 1, getCitations: 1, deleteCitations: 1, discardSession: 1,
           listMessageLabels: 0, listMessagesOfRuns: 0, listAnswerClosures: 0, saveAnswerClosures: 0, listShareMarks: 0,
-          findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
+          findGranted: 2, findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
           listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0,
           listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0, bumpAclVersion: 0,
         }),

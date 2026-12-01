@@ -304,12 +304,39 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findForShare(ag._id, actor(org, owner), agent('zz'))).to.equal(null);
       expect(await repo.findForUnshare(ag._id, actor(org, owner), agent('ag'))).to.not.equal(null);
       expect(await repo.findForUnshare(s._id, actor(org, owner), agent('ag'))).to.equal(null);
+      // The guard's grant: any caller, but only a live row of that org and that kind.
+      expect((await repo.findGranted(CHAT, s._id, org))?._id).to.equal(s._id);
+      expect(await repo.findGranted(agent('ag'), s._id, org)).to.equal(null);
+      expect((await repo.findGranted(agent('ag'), ag._id, org))?._id).to.equal(ag._id);
+      expect(await repo.findGranted(agent('zz'), ag._id, org)).to.equal(null);
+      expect(await repo.findGranted(CHAT, s._id, fx.newId())).to.equal(null);
       expect(await repo.findArchivable(CHAT, s._id, actor(org, owner))).to.not.equal(null);
       // userId must be the owner even for a write member.
       expect(await repo.findArchivable(CHAT, s._id, actor(org, writer))).to.equal(null);
       expect(await repo.findDeletable(s._id, actor(org, owner))).to.not.equal(null);
       expect(await repo.findForFeedback(CHAT, s._id, actor(org, writer))).to.not.equal(null);
       expect(await repo.findForFeedback(CHAT, s._id, actor(org, fx.newId()))).to.equal(null);
+    });
+
+    it('setSharing carries the access-version update in its write, or refuses it on a store that keeps none', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId();
+      const s = await open(org, owner);
+      const before = (await repo.findGranted(CHAT, s._id, org))!;
+      const write = repo.setSharing(CHAT, s._id, {
+        isShared: true,
+        sharedWith: [{ userId: reader, accessLevel: 'read' }],
+        aclBump: { $inc: { __v: 1 } },
+      });
+      const after = async () => (await repo.findGranted(CHAT, s._id, org))!;
+      if (!fx.aclVersions) {
+        const refused = await write.then(() => undefined, (e: unknown) => e);
+        expect((refused as Error)?.message).to.equal('Access versions are not kept on this document store');
+        expect((await after()).isShared).to.equal(false);
+        return;
+      }
+      await write;
+      expect((await after()).__v).to.equal((before.__v ?? 0) + 1);
+      expect((await after()).isShared).to.equal(true);
     });
   });
 

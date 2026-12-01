@@ -1,7 +1,6 @@
 {
   "imports": [
     "modules/enterprise_search/services/conversation/scoped-session.ts",
-    "modules/enterprise_search/services/conversation/sharing/conversation-sharing.ts",
     "modules/user_management/services/user-directory.service.ts"
   ],
   "saves": {},

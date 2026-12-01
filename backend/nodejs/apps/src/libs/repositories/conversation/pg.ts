@@ -230,6 +230,10 @@ const FIND_OWNED = find('s.user_id = $5::text');
 const FIND_FOR_SHARE = find('s.user_id = $5::text AND s.initiator = $5::text');
 const FIND_FOR_UNSHARE = find('s.initiator = $5::text');
 const FIND_DELETABLE = find(INITIATOR_OR_WRITER);
+/** No check of who asks (the guard made it); `$5` is still typed, as every `FIND` passes it. */
+const FIND_GRANTED = find('$5::text IS NOT NULL');
+const LOCK_SESSION = `/* pipeshub:conversation.lock_session */ SELECT 1 FROM conversation.chat_sessions s
+  WHERE s.org_id = $1 AND s.id = $2::text FOR UPDATE`;
 const FIND_FOR_FEEDBACK_CHAT = find(
   '(s.initiator = $5::text OR (s.is_shared AND @{MEM}))',
 );
@@ -1036,6 +1040,23 @@ export class PgConversationRepository
     scope: SessionScope = { kind: 'chat' },
   ): Promise<ChatSessionDto | null> {
     return this.lookup(FIND_FOR_UNSHARE, scope, id, actor);
+  }
+
+  async findGranted(
+    scope: SessionScope,
+    id: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<ChatSessionDto | null> {
+    const actor = { orgId, userId: '' };
+    const oid = oidOf(id);
+    if (!tx || !oid) return this.lookup(FIND_GRANTED, scope, id, actor);
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // Lock, then read in a new statement: a read that waited on the lock would see the member rows as they were before.
+      await k.query(LOCK_SESSION, [k.orgId, oid]);
+      return this.lookup(FIND_GRANTED, scope, id, actor, tx);
+    });
   }
 
   findDeletable(
@@ -1871,9 +1892,13 @@ export class PgConversationRepository
       isShared?: boolean;
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
+      aclBump?: Record<string, unknown>;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
+    if (Object.keys(patch.aclBump ?? {}).length > 0) {
+      throw new Error('Access versions are not kept on this document store');
+    }
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {

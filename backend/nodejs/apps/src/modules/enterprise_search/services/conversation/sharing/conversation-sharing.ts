@@ -1,10 +1,17 @@
-import mongoose, { ClientSession } from 'mongoose';
 import {
   BadRequestError,
   InternalServerError,
   NotFoundError,
 } from '../../../../../libs/errors/http.errors';
-import { idOf } from '../../../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../../../libs/repositories/ids';
+import {
+  getConversationRepository,
+  type ChatSessionDto,
+  type SessionScope,
+  type SessionShareDto,
+} from '../../../../../libs/repositories/conversation';
+import { createUnitOfWork } from '../../../../../libs/repositories/doc-store';
+import type { Tx } from '../../../../../libs/repositories/uow';
 import { getUserRepository } from '../../../../../libs/repositories/user';
 import { CallerIdentity } from '../../../../../libs/types/caller-identity';
 import { AppConfig } from '../../../../tokens_manager/config/config';
@@ -16,14 +23,7 @@ import {
   inDurableTransaction,
   type StoreSession,
 } from '../../../../../libs/repositories/agent-harness/durable-transaction';
-import { mongoSession } from '../../../../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { sessionParticipantsOf } from '../../../../../libs/repositories/agent-harness/session-roles/mongo';
-import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../constants/constants';
-import { ChatSession } from '../../../schema/chat.session.schema';
-import {
-  IChatSessionDocument,
-  IConversation,
-} from '../../../types/conversation.interfaces';
 import {
   persistableSharedWith,
   sharedWithUserId,
@@ -71,11 +71,18 @@ export interface IConversationSharing {
 /** A share write and who may read the conversation before and after it (SS1). */
 interface ParticipantChange {
   result: ConversationShareResult;
-  updated: IChatSessionDocument;
+  updated: ChatSessionDto;
+}
+
+/** What a share write stores: the share rows, and the shared flag and link when they change. */
+interface SharingPatch {
+  isShared?: boolean;
+  sharedWith: SessionShareDto[];
+  clearShareLink?: boolean;
 }
 
 const toResult = (
-  doc: IChatSessionDocument,
+  doc: ChatSessionDto,
   appliedAccessLevel: AccessLevel,
 ): ConversationShareResult => ({
   id: doc._id,
@@ -86,10 +93,31 @@ const toResult = (
 });
 
 /** Plain chats and agent chats share one collection: the kind keeps a share on its own kind. */
-const kindScope = (grant: ConversationAccessGrant): Record<string, unknown> =>
+const kindScope = (grant: ConversationAccessGrant): SessionScope =>
   grant.session.agentKey !== undefined
-    ? { ...ONLY_AGENT, agentKey: grant.session.agentKey }
-    : EXCLUDE_AGENT;
+    ? { kind: 'agent', agentKey: grant.session.agentKey }
+    : { kind: 'chat' };
+
+/** The granted conversation as stored now, while it is still live in the caller's org; held until `tx` ends. */
+const findConversation = (
+  grant: ConversationAccessGrant,
+  identity: CallerIdentity,
+  tx?: Tx,
+): Promise<ChatSessionDto | null> =>
+  getConversationRepository().findGranted(
+    kindScope(grant),
+    grant.session._id.toString(),
+    identity.orgId,
+    tx,
+  );
+
+/** Owner and user shares as the harness reads roles; team rows name no user. */
+const participantsOf = (doc: ChatSessionDto) =>
+  sessionParticipantsOf({
+    userId: doc.userId,
+    isShared: doc.isShared,
+    sharedWith: userSharedWithRows(persistableSharedWith(doc.sharedWith)),
+  });
 
 /** The inbound request's id, for the participant record's log line (never journaled). */
 const requestIdOf = (identity: CallerIdentity): { requestId?: string } => {
@@ -143,7 +171,7 @@ export class ConversationSharing implements IConversationSharing {
     // A write share is stored as write (OWD-19); the guards decide what each level may do.
     const level: AccessLevel = accessLevel ?? 'read';
     const validUsers = userIds.map((id) => ({
-      userId: new mongoose.Types.ObjectId(id),
+      userId: id,
       accessLevel: level,
     }));
     let newlySharedIds: string[] = [];
@@ -152,13 +180,8 @@ export class ConversationSharing implements IConversationSharing {
       participants,
       grant,
       identity,
-      async (session, before) => {
-        const conversation = await ChatSession.findOne({
-          _id: grant.session._id,
-          orgId: identity.orgId,
-          isDeleted: false,
-          ...kindScope(grant),
-        });
+      async (tx, before) => {
+        const conversation = await findConversation(grant, identity, tx);
         if (!conversation) {
           throw new NotFoundError('Conversation not found or unauthorized');
         }
@@ -189,11 +212,12 @@ export class ConversationSharing implements IConversationSharing {
             mergedSharedWith.push(newUser);
           }
         }
-        const updateObject: Partial<IConversation> = {
-          isShared: true,
-          sharedWith: mergedSharedWith,
-        };
-        return this.write(grant, updateObject, session, level);
+        return this.write(
+          grant,
+          { isShared: true, sharedWith: mergedSharedWith as SessionShareDto[] },
+          tx,
+          level,
+        );
       },
     );
     await conversationExtensions().content.shared(
@@ -217,21 +241,14 @@ export class ConversationSharing implements IConversationSharing {
     participants?: ParticipantRecorder,
   ): Promise<ConversationShareResult> {
     requestedIds.forEach((id) => {
-      if (!mongoose.Types.ObjectId.isValid(id)) {
+      if (!isValidId(id)) {
         throw new BadRequestError(`Invalid user ID format: ${id}`);
       }
     });
     const userIds = normalizedIds(requestedIds);
-    const findConversation = (): Promise<IChatSessionDocument | null> =>
-      ChatSession.findOne({
-        _id: grant.session._id,
-        orgId: identity.orgId,
-        isDeleted: false,
-        ...kindScope(grant),
-      });
     // Revoke before the list changes: a refused revoke leaves the people listed, so the owner can retry. A chat
     // that is gone asks the query service nothing.
-    if (!(await findConversation())) {
+    if (!(await findConversation(grant, identity))) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
     const change = this.shareChange(grant, identity, userIds);
@@ -240,8 +257,8 @@ export class ConversationSharing implements IConversationSharing {
       participants,
       grant,
       identity,
-      async (session, before) => {
-        const conversation = await findConversation();
+      async (tx, before) => {
+        const conversation = await findConversation(grant, identity, tx);
         if (!conversation) {
           throw new NotFoundError('Conversation not found or unauthorized');
         }
@@ -252,14 +269,14 @@ export class ConversationSharing implements IConversationSharing {
           const id = sharedWithUserId(share);
           return id === undefined || !userIds.includes(id.toLowerCase());
         });
-        const updateObject: Partial<IConversation> = {
-          sharedWith: updatedSharedWith,
+        const patch: SharingPatch = {
+          sharedWith: updatedSharedWith as SessionShareDto[],
+          ...(updatedSharedWith.length === 0 && {
+            isShared: false,
+            clearShareLink: true,
+          }),
         };
-        if (updatedSharedWith.length === 0) {
-          updateObject.isShared = false;
-          updateObject.shareLink = undefined;
-        }
-        return this.write(grant, updateObject, session, 'read');
+        return this.write(grant, patch, tx, 'read');
       },
     );
     // Again after the commit: a view that read the old list may have granted in between.
@@ -284,14 +301,15 @@ export class ConversationSharing implements IConversationSharing {
 
   private async write(
     grant: ConversationAccessGrant,
-    updateObject: Partial<IConversation>,
-    session: ClientSession | undefined,
+    patch: SharingPatch,
+    tx: Tx,
     appliedAccessLevel: AccessLevel,
   ): Promise<ParticipantChange> {
-    const updated = await ChatSession.findOneAndUpdate(
-      { _id: grant.session._id.toString(), ...kindScope(grant) },
-      { ...updateObject, ...conversationExtensions().acl.versionBump() },
-      { returnDocument: 'after', session, runValidators: true },
+    const updated = await getConversationRepository().setSharing(
+      kindScope(grant),
+      grant.session._id.toString(),
+      { ...patch, aclBump: conversationExtensions().acl.versionBump() },
+      tx,
     );
     if (!updated) {
       throw new InternalServerError(
@@ -304,7 +322,7 @@ export class ConversationSharing implements IConversationSharing {
   /**
    * Runs a share change with the harness's record of who may read the conversation (SS1): the
    * change and its record commit in one durable transaction of the document store, or neither
-   * does. Without a recorder (the harness off) the change runs in its own transaction as before.
+   * does. Without a recorder (the harness off) the change runs in its own unit of work.
    * `before` takes the conversation as it was read, ahead of any edit.
    */
   private async withParticipantRecord(
@@ -312,29 +330,29 @@ export class ConversationSharing implements IConversationSharing {
     grant: ConversationAccessGrant,
     identity: CallerIdentity,
     change: (
-      session: ClientSession | undefined,
-      before: (conversation: IChatSessionDocument) => void,
+      tx: Tx,
+      before: (conversation: ChatSessionDto) => void,
     ) => Promise<ParticipantChange>,
   ): Promise<ConversationShareResult> {
     if (recorder === undefined) {
-      return (await this.inTransaction((session) => change(session, () => {})))
-        .result;
+      return (
+        await createUnitOfWork(this.rsAvailable).run((tx) =>
+          change(tx, () => {}),
+        )
+      ).result;
     }
     return inDurableTransaction(async (tx) => {
       let before: ParticipantsChanged['before'] | undefined;
-      const { result, updated } = await change(
-        mongoSession(tx),
-        (conversation) => {
-          before = sessionParticipantsOf(conversation);
-        },
-      );
+      const { result, updated } = await change(tx, (conversation) => {
+        before = participantsOf(conversation);
+      });
       await recorder.participantsChanged(
         {
           orgId: identity.orgId,
           sessionId: grant.session._id.toString(),
           actorId: identity.userId,
-          before: before ?? sessionParticipantsOf(updated),
-          after: sessionParticipantsOf(updated),
+          before: before ?? participantsOf(updated),
+          after: participantsOf(updated),
           ...requestIdOf(identity),
         },
         tx,
@@ -348,7 +366,7 @@ export class ConversationSharing implements IConversationSharing {
     userIds: readonly string[],
     identity: CallerIdentity,
   ): Promise<void> {
-    const invalid = userIds.find((id) => !mongoose.Types.ObjectId.isValid(id));
+    const invalid = userIds.find((id) => !isValidId(id));
     if (invalid !== undefined) {
       throw new BadRequestError(`Invalid user ID format: ${invalid}`);
     }
@@ -360,28 +378,6 @@ export class ConversationSharing implements IConversationSharing {
     const unknownId = userIds.find((id) => !orgUserIds.has(id));
     if (unknownId !== undefined) {
       throw new BadRequestError(`User not found: ${unknownId}`);
-    }
-  }
-
-  private async inTransaction<T>(
-    work: (session: ClientSession | undefined) => Promise<T>,
-  ): Promise<T> {
-    if (!this.rsAvailable) {
-      return work(undefined);
-    }
-    const session = await mongoose.startSession();
-    try {
-      session.startTransaction();
-      const result = await work(session);
-      await session.commitTransaction();
-      return result;
-    } catch (error) {
-      if (session.inTransaction()) {
-        await session.abortTransaction();
-      }
-      throw error;
-    } finally {
-      await session.endSession();
     }
   }
 }

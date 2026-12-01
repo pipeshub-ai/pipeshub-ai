@@ -650,6 +650,21 @@ export class MongoConversationRepository implements ConversationRepository {
     return doc ? toPlain<ChatSessionDto>(doc) : null;
   }
 
+  async findGranted(
+    scope: SessionScope,
+    id: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<ChatSessionDto | null> {
+    // In a transaction, a concurrent write to the row is a write conflict and the unit retries with a fresh read.
+    const doc = await ChatSession.findOne(
+      { _id: id, orgId, isDeleted: false, ...scopeFilter(scope) },
+      null,
+      { session: sessionOf(tx) },
+    );
+    return doc ? toPlain<ChatSessionDto>(doc) : null;
+  }
+
   async findDeletable(
     id: string,
     actor: SessionActor,
@@ -1327,10 +1342,11 @@ export class MongoConversationRepository implements ConversationRepository {
       isShared?: boolean;
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
+      aclBump?: Record<string, unknown>;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
-    const updateObject: Record<string, unknown> = {};
+    const updateObject: Record<string, unknown> = { ...patch.aclBump };
     if (patch.isShared !== undefined) updateObject.isShared = patch.isShared;
     updateObject.sharedWith = patch.sharedWith;
     // An undefined value is dropped from an update, so the link is unset explicitly.

@@ -820,6 +820,16 @@ export interface ConversationRepository {
     actor: SessionActor,
     scope?: SessionScope,
   ): Promise<ChatSessionDto | null>;
+  /**
+   * A live conversation of the org and of the scope's kind, whoever asks: for a route whose guard has granted the caller.
+   * Given `tx`, the row is held until the unit ends, so a read-modify-write of its members loses no concurrent change.
+   */
+  findGranted(
+    scope: SessionScope,
+    id: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<ChatSessionDto | null>;
   /** The conversation the owner may delete. */
   findDeletable(
     id: string,
@@ -1014,7 +1024,11 @@ export interface ConversationRepository {
     title: string,
     tx?: Tx,
   ): Promise<boolean>;
-  /** Replaces the member list. `clearShareLink` also clears the link when nobody is left. */
+  /**
+   * Replaces the member list. `clearShareLink` also clears the link when nobody is left. `aclBump` is the edition's
+   * access-version update (`acl.versionBump()`), merged into the write; a store that keeps no access version refuses a
+   * non-empty one, so no cached access decision outlives the change.
+   */
   setSharing(
     scope: SessionScope,
     id: string,
@@ -1022,6 +1036,7 @@ export interface ConversationRepository {
       isShared?: boolean;
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
+      aclBump?: Record<string, unknown>;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
