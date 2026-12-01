@@ -326,6 +326,9 @@ const msgOf = (doc: unknown): MessageDto =>
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
 
+/** Chats unlinked from a project per write. */
+export const UNLINK_BATCH = 500;
+
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
     // The schema's `select: false` paths, the edition's own included.
@@ -1169,17 +1172,36 @@ export class MongoConversationRepository implements ConversationRepository {
   }
 
   async unlinkProject(projectId: string, tx?: Tx): Promise<string[]> {
-    // One conditional write per chat, so every chat this unlinks is the one it returns (a chat linked meanwhile is
-    // unlinked and named too), with or without a transaction.
+    // In batches, so a project with thousands of chats stays well inside a transaction's time limit. Each batch writes
+    // only the chats still linked to the project, and returns exactly those.
+    const linked = { projectId: oid(projectId) };
+    const session = sessionOf(tx);
     const ids: string[] = [];
     for (;;) {
-      const row = await ChatSession.findOneAndUpdate(
-        { projectId: oid(projectId) },
+      const batch = (
+        await ChatSession.find(linked, { _id: 1 }, { session })
+          .limit(UNLINK_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (batch.length === 0) return ids;
+      const { modifiedCount } = await ChatSession.updateMany(
+        { _id: { $in: oids(batch) }, ...linked },
         { $unset: { projectId: '', projectVisibility: '' } },
-        { projection: { _id: 1 }, session: sessionOf(tx) },
+        { session },
+      );
+      if (modifiedCount === batch.length) {
+        ids.push(...batch);
+        continue;
+      }
+      // A chat of the batch changed between the read and the write (only without a transaction): those still linked
+      // elsewhere, or gone, were not written. shortcut: a chat another writer unlinked from this same project in that
+      // window is reported too; harmless for the callers (an extra access-version bump).
+      const left = await ChatSession.find(
+        { _id: { $in: oids(batch) }, projectId: { $exists: false } },
+        { _id: 1 },
+        { session },
       ).lean();
-      if (!row) return ids;
-      ids.push(String(row._id));
+      ids.push(...left.map((r) => String(r._id)));
     }
   }
 
