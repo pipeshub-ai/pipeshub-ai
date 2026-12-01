@@ -1112,3 +1112,51 @@ def test_the_graph_build_counters_read_cannot_lose_its_organisation_filter_or_it
     bad.write_text(text.replace(old, new, 1), encoding="utf-8")
     with pytest.raises(vetted.ManifestError, match=re.escape(message)):
         vetted.load(bad)
+
+
+@pytest.mark.parametrize("body, message", [
+    # the comma join: a second reference to the same table, unfiltered, which returned another organisation's rows
+    ("RETURN QUERY SELECT x.id FROM kt.notes n, kt.notes x WHERE n.org_id = v_org LIMIT 5;", "reads 2 table(s)"),
+    # no schema: search_path resolves the name to a table of the function's schema
+    ("RETURN QUERY SELECT n.id FROM notes n WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    ("RETURN QUERY SELECT n.id FROM kt.notes n JOIN notes m ON m.id = n.id WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    # the session's organisation reassigned
+    ("v_org := p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("v_org = p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("SELECT p_x INTO v_org; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+])
+def test_the_bodies_an_earlier_review_got_past_the_manifest_are_refused(body, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(reads=["kt.notes"], body=body))
+
+
+def test_a_common_table_expression_a_function_call_and_a_distinct_from_are_not_unqualified_tables():
+    vetted.parse(entry(reads=["kt.notes"], body="""RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title IS NOT DISTINCT FROM p_x)
+        SELECT m.id FROM m, unnest(ARRAY[1]) u LIMIT 5;"""))
+
+
+def test_a_table_declared_global_that_the_registry_holds_as_org_scoped_is_reported(vdb):
+    """``global_reads`` lifts the org-filter rule for a table: the catalog must agree it is a global one."""
+    fn = FNS["kt.notes_by_title(text, int)"]
+    with vdb.admin() as c:
+        found = vetted.problems(c, {**FNS, fn.signature: dataclasses.replace(fn, global_reads=("kt.notes",))})
+    assert ("71 function declares a table global that the registry holds as org-scoped", "kt.notes_by_title(text,integer) -> kt.notes") in found
+
+
+def test_every_vetted_functions_grants_are_the_ones_the_surface_snapshot_records():
+    """A manifest's ``grants`` renders into the function's GRANT lines and the snapshot records the live ones, so an edit of one that the
+    other does not follow (a stray replace that dropped a role from another function) fails here, before the surface check does."""
+    snapshot = {}
+    for line in (BACKEND / "db" / "surface.snapshot.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("funcacl "):
+            _, sig, role, _priv = line.split(" ", 3)
+            snapshot.setdefault(sig, set()).add(role)
+    compared, off = 0, []
+    for fn in FNS.values():
+        sig = f"{fn.schema}.{fn.name}({','.join('integer' if a.type == 'int' else a.type for a in fn.args)})"
+        if sig in snapshot:
+            compared += 1
+            if set(vetted._grants(fn)) != snapshot[sig] and fn.qualified != "platform.job_checkpoint":      # that one also grants the import role
+                off.append((fn.qualified, sorted(vetted._grants(fn)), sorted(snapshot[sig])))
+    assert compared > 90, compared
+    assert off == [], off

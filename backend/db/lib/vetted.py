@@ -370,11 +370,19 @@ def _check_identity(fn: Fn, where: str) -> None:
                     raise ManifestError(f"{where}: the body names {t}, which reads/writes/fanout/audit does not list")
 
     if fn.scope == "org" and fn.cls == "read":
+        text = normalise(fn.body)
+        if re.search(r"\bv_org\s*:=|(?:^|;|\bthen|\belse|\bbegin|\bloop)\s*v_org\s*=|\binto\s+(?:strict\s+)?v_org\b", text, re.I):
+            raise ManifestError(f"{where}: the body assigns v_org (the session's organisation is read once, in the prologue)")
+        ctes = set(re.findall(r"\b([a-z_][a-z0-9_]*)\s*(?:\([^)]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(", text, re.I))
+        for name in re.findall(r"(?<!distinct )\b(?:from|join)\s+([a-z_][a-z0-9_]*)\b(?!\s*[.(])", text, re.I):
+            if name.lower() not in ctes and name.lower() not in ("lateral", "unnest", "only"):
+                raise ManifestError(f"{where}: the body reads {name} without a schema (search_path would resolve it; name the table as {fn.schema}.{name})")
         # every table of the schema the body reads is read under the session's organisation: ``<alias>.org_id = v_org`` as many times as
         # the body names a table (the prologue returns nothing with no organisation bound; this is the predicate that confines the rows)
         if not set(fn.global_reads) <= set(fn.reads):
             raise ManifestError(f"{where}: global_reads names a table that reads does not")
-        refs = [t for t in _TABLE_REF.findall(normalise(fn.body)) if t.partition(".")[0].lower() == fn.schema and t.lower() not in fn.global_reads]
+        named = _TABLE_REF.findall(text) + re.findall(rf",\s*({re.escape(fn.schema)}\.[a-z_][a-z0-9_]*)\b(?![.(])", text, re.I)      # FROM a, b: a table too
+        refs = [t for t in named if t.partition(".")[0].lower() == fn.schema and t.lower() not in fn.global_reads]
         filters = re.findall(r"\b\w+\.org_id = v_org\b|(?<![\w.])org_id = v_org\b", normalise(fn.body))
         if refs and len(filters) < len(refs):
             raise ManifestError(f"{where}: the body reads {len(refs)} table(s) of {fn.schema} but filters {len(filters)} by org_id = v_org")
@@ -721,6 +729,10 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND (vetted_read OR vetted_write))", (t,)).fetchone()[0]
             if not ok:
                 out.append(("71 function reads a table that did not opt into vetted_read", f"{canon} -> {t}"))
+        for t in f.global_reads:
+            ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND class = 'global')", (t,)).fetchone()[0]
+            if not ok:
+                out.append(("71 function declares a table global that the registry holds as org-scoped", f"{canon} -> {t}"))
         for t in (*f.writes, *f.fanout, *([f.audit] if f.audit else [])):
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND vetted_write)", (t,)).fetchone()[0]
             if not ok:

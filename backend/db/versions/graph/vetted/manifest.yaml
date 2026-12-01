@@ -416,7 +416,7 @@ functions:
   - name: graph.principals_by_email
     class: read
     scope: org
-    grants: [pipeshub_connectors, pipeshub_indexing]       # the build path; the query service never reads the build counter
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
     args:
       - {name: p_colls, type: "text[]", max_items: 3, item_not_null: true, item_enum: [users, groups, person]}
       - {name: p_emails, type: "text[]", max_items: 1000, item_not_null: true, item_length: [1, 1000]}
