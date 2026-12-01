@@ -2740,7 +2740,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
-                # vocabulary: closed (order_filters are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
+                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
