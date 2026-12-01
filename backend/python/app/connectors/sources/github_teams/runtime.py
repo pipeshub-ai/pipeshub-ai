@@ -28,17 +28,15 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.failure_notices import NO_REFRESH_TOKEN
 from app.connectors.core.base.error.stream_errors import extract_source_status
-from app.connectors.core.base.token_service.oauth_service import RefreshTokenInvalidError
+from app.connectors.core.base.token_service.oauth_service import (
+    RefreshTokenInvalidError,
+)
 from app.connectors.core.sync.run_context import get_run_sync_id, note_backoff_wait
 from app.sources.client.github.github import GitHubResponse
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.error_class import classify_error
 
 from .constants import (
-    GITHUB_SEARCH_CONCURRENCY,
-    GITHUB_SEARCH_WINDOW_BUDGET,
-    GITHUB_SEARCH_WINDOW_SECONDS,
-    HTTP_UNAUTHORIZED,
     _AUTH_ERROR_MARKERS,
     _GITHUB_MAX_RETRIES,
     _GITHUB_OP_DEFAULT_TIMEOUT_SECONDS,
@@ -50,6 +48,10 @@ from .constants import (
     _REPO_LOOKUP_TTL_SECONDS,
     _RETRYABLE_STATUS_CODES,
     _RETRYABLE_TRANSPORT_ERRORS,
+    GITHUB_SEARCH_CONCURRENCY,
+    GITHUB_SEARCH_WINDOW_BUDGET,
+    GITHUB_SEARCH_WINDOW_SECONDS,
+    HTTP_UNAUTHORIZED,
 )
 
 if TYPE_CHECKING:

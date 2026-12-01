@@ -23,7 +23,13 @@ from app.services.notification.types import (
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-from .access import AccessPolicy, ArtifactNotFoundError, is_direct_share, reader_edge
+from .access import (
+    SHARED_VERSION,
+    AccessPolicy,
+    ArtifactNotFoundError,
+    is_direct_share,
+    reader_edge,
+)
 from .gallery import ArtifactDisplayPolicy
 
 if TYPE_CHECKING:
@@ -87,14 +93,33 @@ class ArtifactSharingService:
         """Grant READER to each target that cannot already read the artifact
         directly, and notify them. A READER edge from a shared conversation is
         tagged and keeps a note of that grant, so each outlives the other."""
-        artifact_name = await self._authorize(actor, artifact_id)
+        artifact_name, current = await self._authorize(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
+        refreshed: list[dict[str, Any]] = []
         recipients: list[str] = []
+        reshared: list[str] = []
         for user_id, user_key in targets.items():
             edge = await self._get_permission_edge(user_key, artifact_id)
-            if edge and (edge.get("role") != "READER" or is_direct_share(edge)):
+            if edge and edge.get("role") != "READER":
+                continue
+            if is_direct_share(edge):
+                # Shared again: the share now records the file's current version. One made before the version was
+                # recorded counts as made on the first.
+                if (edge.get(SHARED_VERSION) or 1) != current:
+                    refreshed.append(
+                        reader_edge(
+                            user_key,
+                            artifact_id,
+                            direct=True,
+                            chat=bool(edge.get("chatGranted")),
+                            now=now,
+                            created_at=edge.get("createdAtTimestamp"),
+                            shared_version=current,
+                        )
+                    )
+                    reshared.append(user_id)
                 continue
             # Any edge left here is an untagged READER edge: a shared conversation's grant.
             edges.append(
@@ -105,12 +130,14 @@ class ArtifactSharingService:
                     chat=edge is not None,
                     now=now,
                     created_at=(edge or {}).get("createdAtTimestamp"),
+                    shared_version=current,
                 )
             )
             recipients.append(user_id)
+        if edges or refreshed:
+            await self._graph.batch_create_edges(edges + refreshed, CollectionNames.PERMISSION.value)
+            await notify_principals_changed(actor.org_id, user_ids=recipients + reshared)  # a new READER grant
         if edges:
-            await self._graph.batch_create_edges(edges, CollectionNames.PERMISSION.value)
-            await notify_principals_changed(actor.org_id)  # a new READER grant
             await self._notify(actor, artifact_id, artifact_name, recipients)
         return len(edges)
 
@@ -156,19 +183,21 @@ class ArtifactSharingService:
         if to_delete:
             await self._graph.batch_delete_edges(to_delete, CollectionNames.PERMISSION.value)
         if to_keep_for_chat or to_delete:
-            await notify_principals_changed(actor.org_id)  # a narrowing PERMISSION write
+            await notify_principals_changed(actor.org_id, user_ids=user_ids)  # a narrowing PERMISSION write
         return len(to_keep_for_chat) + len(to_delete)
 
-    async def _authorize(self, actor: Actor, artifact_id: str) -> str:
+    async def _authorize(self, actor: Actor, artifact_id: str) -> tuple[str, int]:
         """Only the owner manages sharing, and only of an artifact the gallery
-        shows. Returns the artifact's display name."""
+        shows. Returns the artifact's display name and its current version."""
         record = await self._access.authorize_write(actor, artifact_id)
         artifact_doc = await self._graph.get_document(
             artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True
         )
         if not artifact_doc or not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        return artifact_doc.get("name") or record.get("recordName") or ""
+        version = record.get("version")
+        current = version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
+        return artifact_doc.get("name") or record.get("recordName") or "", current
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor.

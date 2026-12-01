@@ -8,6 +8,9 @@ import pytest
 from fastapi import HTTPException
 
 from tests.support.bound_org import bind_test_org
+from tests.support.edition import (
+    org_wide_service_account_agents,  # noqa: F401 - fixture
+)
 
 
 @pytest.fixture(autouse=True)
@@ -435,6 +438,74 @@ class TestIsWebSearchEnabled:
         assert _is_web_search_enabled([], is_universal_agent=True) is True
 
 
+class TestServiceAgentKnowledgeUserId:
+    """A service-account agent's knowledge is searched as its creator when it is unbound, and only as an
+    identity of the caller's own organisation."""
+
+    @pytest.mark.asyncio
+    async def test_missing_created_by(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _service_agent_knowledge_user_id({}, AsyncMock(), MagicMock(), "o1")
+        assert exc_info.value.status_code == 500
+        assert "createdBy" in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_creator_doc_not_found(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value=None)
+        with pytest.raises(HTTPException) as exc_info:
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
+        assert exc_info.value.status_code == 403
+        assert "creator" in exc_info.value.detail.lower()
+
+    @pytest.mark.asyncio
+    async def test_creator_doc_no_user_id(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value={"orgId": "o1", "email": "a@b.com"})
+        with pytest.raises(HTTPException) as exc_info:
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
+        assert exc_info.value.status_code == 500
+        assert "user id" in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_an_unbound_agent_reads_as_its_creator(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "orgId": "o1", "email": "creator@co.com"})
+        assert await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1") == "u1"
+
+    @pytest.mark.asyncio
+    async def test_rejects_caller_from_another_org(self) -> None:
+        from app.api.routes.agent import (
+            AgentNotFoundError,
+            _service_agent_knowledge_user_id,
+        )
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "orgId": "org-a", "email": "creator@co.com"})
+        with pytest.raises(AgentNotFoundError):
+            await _service_agent_knowledge_user_id({"createdBy": "ck1", "_key": "sa-1"}, gp, MagicMock(), "org-b")
+
+    @pytest.mark.asyncio
+    async def test_rejects_creator_missing_org(self) -> None:
+        from app.api.routes.agent import (
+            AgentNotFoundError,
+            _service_agent_knowledge_user_id,
+        )
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "email": "creator@co.com"})
+        with pytest.raises(AgentNotFoundError):
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
+
+
 # ============================================================================
 # _build_agent_capability_context — lines 637-698
 # ============================================================================
@@ -646,6 +717,7 @@ class TestGetAssistantAgent:
 # ============================================================================
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestUpdateAgentServiceAccountGuards:
     @pytest.mark.asyncio
     async def test_no_reasoning_model(self):

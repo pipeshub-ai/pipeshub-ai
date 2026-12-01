@@ -573,6 +573,14 @@ services:
       - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
       - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
       - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
+      # GitHub code sync over git smart HTTP (per-file REST is the fallback). GITHUB_FULL_SYNC_CONTENT_SOURCE: auto
+      # (default) uses git when it is cheaper and falls back to REST on any failure; api turns git off. The cache of fetched
+      # repositories and its scratch indexes live in the data volume, so they survive a restart and are shared by the
+      # replicas that mount it. PIPESHUB_CONNECTOR_CACHE_MAX_BYTES caps the cache (empty: the volume's free space).
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=${GITHUB_FULL_SYNC_CONTENT_SOURCE:-auto}
+      - PIPESHUB_CONNECTOR_CACHE_DIR=${PIPESHUB_CONNECTOR_CACHE_DIR:-/data/pipeshub/connector-cache}
+      - PIPESHUB_CONNECTOR_SCRATCH_DIR=${PIPESHUB_CONNECTOR_SCRATCH_DIR:-/data/pipeshub/connector-scratch}
+      - PIPESHUB_CONNECTOR_CACHE_MAX_BYTES=${PIPESHUB_CONNECTOR_CACHE_MAX_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
@@ -586,6 +594,9 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
+      # Skip sentence points with fewer letters and digits than this (default 5),
+      # such as `}` or `try {` cut from code. Set 0 to keep them all.
+      - EMBED_SENTENCE_MIN_ALNUM=${EMBED_SENTENCE_MIN_ALNUM:-}
       # Vector points per record: A (default), B (one per text block), C (B plus
       # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
       # default 32, sentence points a block; a block over 50,000 characters or longer than
@@ -616,6 +627,7 @@ services:
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -1385,7 +1397,7 @@ services:
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
       - QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=20000
-      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=256
+      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
       - QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE=1000
     volumes:
       - qdrant_storage:/qdrant/storage
