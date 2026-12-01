@@ -2730,7 +2730,7 @@ describe('an answer that finishes while another chat is open', () => {
     expect(unread()).toEqual([]);
   });
 
-  it('sends no answer-ready notice when a regenerate request fails, only the failure toast', async () => {
+  it('says nothing when a regenerate request fails', async () => {
     const slotId = newSlot('conv-1');
     viewAnotherChat();
     useChatStore.getState().updateSlot(slotId, {
@@ -2743,7 +2743,7 @@ describe('an answer that finishes while another chat is open', () => {
 
     await streamRegenerateForSlot(slotId, 'a1', { modelKey: 'm1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' });
 
-    expect(toasts().map((t) => t.title)).toEqual(["Couldn't regenerate. Check your connection and try again."]);
+    expect(toasts()).toEqual([]);
     expect(unread()).toEqual([]);
   });
 
