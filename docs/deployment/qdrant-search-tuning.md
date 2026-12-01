@@ -13,7 +13,18 @@ without a rebuild.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `QDRANT_HNSW_EF` | `256` | How many graph candidates a search keeps (the HNSW beam). Higher is more accurate and a little slower. `0` uses the collection's own default, which is the `ef_construct` it was built with (100 on collections built before this setting existed). |
-| `QDRANT_OVERSAMPLING` | `1.5` | How many times the requested depth the int8 scan passes to the full-precision re-score. `1` re-scores only the requested depth. |
+| `QDRANT_OVERSAMPLING` | per quantization (below) | How many times the requested depth the quantized scan passes to the full-precision re-score. `1` re-scores only the requested depth. Set, it applies to every collection with re-scoring on. |
+
+Unset, the oversampling and re-scoring follow the collection's own
+quantization, read from Qdrant and cached for five minutes:
+
+| Quantization | Oversampling | Re-score | Why |
+| --- | --- | --- | --- |
+| int8 scalar (the default before Qdrant 1.19), product | 1.5 | on | measured below |
+| binary `one_bit` | 3 | on | Qdrant's guidance for 1-bit binary; staging needed it too |
+| binary `one_and_half_bits` / `two_bits` | 2.5 / 2 | on | more bits keep more of the order; not measured |
+| TurboQuant `bits1` / `bits1_5` / `bits2` | 3 / 2.5 / 2 | on | Qdrant re-scores these by default; same reasoning as binary |
+| TurboQuant `bits4` / `bits8`, none | Qdrant's default | Qdrant's default | the query is scored at full precision |
 
 Both apply to the dense leg only and take effect on the next search. A value that
 is not a finite number in range (`QDRANT_HNSW_EF` 0-4096, `QDRANT_OVERSAMPLING`
@@ -70,3 +81,62 @@ requested number. After that the two runs were identical for all 300 queries.
 This makes the order of ties stable; it is not a guarantee. The extra margin covers
 ties that reach two results past the cut, and a longer run of equal scores at the
 cut is still trimmed by Qdrant in its own order before the sort.
+
+## Storage layout of new collections
+
+These settings choose how collections created after they are set are
+quantized and where each structure lives. They are read by the indexing and
+query services; set them on both.
+
+Unset, Qdrant 1.19 and later create a collection with the balanced layout:
+TurboQuant 2-bit pinned in RAM, the HNSW graph `cached`, the originals, sparse
+index and payload on disk (recall and sizing in
+[vector-storage-autotune.md](vector-storage-autotune.md)). An older or
+unreadable server gets int8 scalar with every bulk structure on disk, as
+before. Any of the settings below means the operator chose the layout, and the
+default is not applied; `VECTOR_QUANTIZATION=scalar` keeps int8. Existing
+collections are never changed by the default.
+
+| Variable | Values | What it does |
+| --- | --- | --- |
+| `VECTOR_STORAGE_PRESET` | `default`, `balanced`, `low_memory` | `default` is the store's own default above. `balanced` chooses that layout explicitly, on any server that can build it. `low_memory` is the layout staging ran before TurboQuant: 1-bit binary quantization pinned in RAM and scored with an 8-bit query, the HNSW graph `cached`, the originals, sparse index and payload on disk. The variables below override single parts of it. |
+| `VECTOR_QUANTIZATION` | `none`, `scalar`, `product`, `binary`, `turbo` | Quantization type. Choosing another type than the preset's drops the preset's encodings. |
+| `VECTOR_BINARY_ENCODING` | `one_bit`, `one_and_half_bits`, `two_bits` | Bits per dimension of a binary copy (Qdrant 1.15+). |
+| `VECTOR_BINARY_QUERY_ENCODING` | `default`, `binary`, `scalar4bits`, `scalar8bits` | How the query is encoded against a binary copy (Qdrant 1.15+). |
+| `VECTOR_TURBO_BITS` | `1`, `1.5`, `2`, `4`, `8` (or `bits1` ... `bits8`) | TurboQuant bits (Qdrant 1.18+, `8` needs 1.20). |
+| `VECTOR_MEMORY_ORIGINALS`, `_QUANTIZED`, `_HNSW`, `_PAYLOAD`, `_PAYLOAD_INDEXES`, `_SPARSE_INDEX` | `pinned`, `cached`, `cold` | Qdrant 1.19+ memory tier of that structure. `pinned` is not allowed for the originals or the payload. |
+
+A value outside the list is ignored with a warning. A combination no store can
+build (an encoding without its quantization type, `pinned` originals) makes
+collection creation fail with the reason.
+
+**How Qdrant gets them.** A structure with a tier is sent its `memory` field
+and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
+stays memory-mapped on a server that ignores `memory`. A structure without a
+tier is sent only the legacy flag, as before. Over gRPC an older server drops
+fields it does not know without an error, so PipesHub reads the server version
+first and refuses tiers before 1.19, TurboQuant before 1.18 and binary
+encodings before 1.15. While the version cannot be read it sends none of these
+either: the create fails and is tried again, rather than risk a server that
+ignores them. A payload index tier is set on the indexes of a new
+collection only.
+
+**Other stores.** OpenSearch builds `none` and `scalar`; a `cached` tier on the
+originals, quantized vectors or HNSW graph preloads their Lucene files
+(`index.store.preload`), `cold` is how it reads them anyway, and anything else
+is refused. Redis keeps everything in RAM: it accepts only `none` and `pinned`
+tiers; its own `dense_dtype` (FLOAT16 by default) is the lever for size.
+pgvector stores every space as halfvec with a 1-bit copy searched with a
+1-bit query and re-ranked; it accepts only `binary` with `one_bit` and a
+`default` or `binary` query, and no tier. A quantization left at its default is
+not checked on any store, as before.
+
+**Existing collections.** None of this changes a collection that exists. With
+`VECTOR_STORAGE_RECONCILE_ENABLED=true` the storage reconcile moves one setting
+per pass toward the layout, but only settings that were chosen: the
+quantization type and encodings only when the preset or `VECTOR_QUANTIZATION`
+and its encodings name them, and a tier only when its variable is set. A
+structure that already has a tier nobody chose here keeps it, and a quantized
+copy whose `always_ram` is reset keeps its type and parameters. Every change
+of a quantization, its tier or the HNSW tier rewrites every segment, so run it
+with disk headroom. Payload index tiers are not reconciled.

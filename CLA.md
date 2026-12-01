@@ -72,7 +72,7 @@ This Agreement is governed by the laws of the State of Delaware, USA, without re
 
 ## Our commitment to contributors
 
-Any Contribution You make is also released under the open source license the Project uses at the time You contribute it (currently Apache License 2.0). Versions already released under that license stay available under it.
+Any Contribution You make is also released under the license that covers the part of the Project it goes into, as it stands when You contribute it: the Project's open source license (currently Apache License 2.0), or, for a Contribution to an `ee/` directory, the PipesHub Enterprise License in that directory's `LICENSE` file. Versions already released under a license stay available under it.
 
 ---
 

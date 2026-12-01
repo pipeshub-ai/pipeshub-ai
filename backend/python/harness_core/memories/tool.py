@@ -25,6 +25,7 @@ from harness_core.memories.types import (
     MemoryScope,
     MemoryUnavailable,
 )
+from harness_core.security.token_patterns import redact_tokens
 from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import EFFECT_TAG_KEY
 
@@ -146,6 +147,12 @@ class RememberTool(Tool):
             scope = cast("MemoryScope", item["scope"])
             if scope not in self._scopes:
                 results.append(_not_kept(item, "That scope is not available in this conversation."))
+                continue
+            # The words say never to keep a secret; this holds when a model keeps one anyway (remember, and the
+            # coding hand-off's list, which reaches here), as ADR-MEM-02's pass drops it. Echoed masked.
+            masked = redact_tokens(str(item["content"]))
+            if masked != item["content"]:
+                results.append(_not_kept({**item, "content": masked}, "Not kept: memories never hold a secret or credential."))
                 continue
             replaces = item.get(REPLACES_FIELD)
             proposal = MemoryProposal(

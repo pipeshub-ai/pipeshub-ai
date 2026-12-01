@@ -7,6 +7,13 @@ those conditions the way Docker does when it starts a container (moby/profiles `
 the chart's Qdrant container can hold at most (the runtime's default set; under ``hardened`` it drops them all, and a
 call a capability gates is then refused by the kernel), and writes what is left.
 
+Docker also gates entries on the host kernel (``includes.minKernel``), which the OCI format cannot express either. The
+profile is for nodes where io_uring exists, so its floor is the kernel the source gates the io_uring calls on (Linux
+5.1): an entry gated at or below that floor holds on every node the profile is for and is kept; one gated above it
+would be an unconditional allow on a node where Docker refuses it, so it is dropped (a refused call is the safe side).
+The chart README states the floor. ``ptrace`` and ``process_vm_*`` (gated on 4.8, where ptrace can no longer bypass
+seccomp) are therefore allowed only because no supported node runs an older kernel.
+
     python3 deployment/helm/tests/seccomp_oci.py          # rewrite the chart's profiles
 """
 
@@ -29,18 +36,38 @@ DEFAULT_CAPS = frozenset({
 })
 
 
-def _applies(rule: dict, arch: str, caps: frozenset[str]) -> bool:
+def kernel(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def kernel_floor(profile: dict) -> tuple[int, ...] | None:
+    """The oldest kernel the profile is for: the one the source gates the io_uring calls on. ``None`` when no rule
+    has a kernel gate, so there is nothing to resolve."""
+    if not any("minKernel" in (rule.get("includes") or {}) for rule in profile["syscalls"]):
+        return None
+    gates = [rule["includes"]["minKernel"] for rule in profile["syscalls"]
+             if "io_uring_setup" in rule["names"] and "minKernel" in (rule.get("includes") or {})]
+    if len(gates) != 1:
+        raise ValueError("the source profile must gate io_uring_setup on exactly one minKernel")
+    return kernel(gates[0])
+
+
+def _applies(rule: dict, arch: str, caps: frozenset[str], floor: tuple[int, ...] | None) -> bool:
     includes, excludes = rule.get("includes") or {}, rule.get("excludes") or {}
     if arch in (excludes.get("arches") or []) or caps & set(excludes.get("caps") or []):
         return False
     if includes.get("arches") and arch not in includes["arches"]:
         return False
-    # minKernel is left to the runtime: a call the node's kernel lacks is not one Qdrant can make.
+    # A kernel gate the OCI format cannot carry: kept only when every node the profile is for meets it.
+    if "minKernel" in includes and kernel(includes["minKernel"]) > floor:
+        return False
     return set(includes.get("caps") or []) <= caps
 
 
 def resolve(profile: dict, arch: str, caps: frozenset[str] = DEFAULT_CAPS) -> dict:
-    """``profile`` (Docker's format) as the OCI ``LinuxSeccomp`` Docker would apply on ``arch`` with ``caps``."""
+    """``profile`` (Docker's format) as the OCI ``LinuxSeccomp`` Docker would apply on ``arch`` with ``caps``, on any
+    kernel at or above the profile's floor."""
+    floor = kernel_floor(profile)
     native = ARCHES[arch]
     entry = next(a for a in profile["archMap"] if a["architecture"] == native)
     out: dict = {"defaultAction": profile["defaultAction"]}
@@ -50,7 +77,7 @@ def resolve(profile: dict, arch: str, caps: frozenset[str] = DEFAULT_CAPS) -> di
     out["syscalls"] = [
         {key: rule[key] for key in ("names", "action", "errnoRet", "args") if rule.get(key) not in (None, [])}
         for rule in profile["syscalls"]
-        if _applies(rule, arch, caps)
+        if _applies(rule, arch, caps, floor)
     ]
     return out
 
