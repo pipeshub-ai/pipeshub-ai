@@ -4204,6 +4204,7 @@ async function archiveGranted(
       : await convRepo().setArchived(
           scope,
           grantedId,
+          orgId,
           action === 'archive' ? { by: userId } : null,
           tx,
         );

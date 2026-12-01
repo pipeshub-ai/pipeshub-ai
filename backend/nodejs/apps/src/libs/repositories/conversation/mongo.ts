@@ -1385,9 +1385,11 @@ export class MongoConversationRepository implements ConversationRepository {
   async setArchived(
     scope: SessionScope,
     id: string,
+    orgId: string,
     archived: { by: string } | null,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
     const set = archived
       ? {
           isArchived: true,
@@ -1396,7 +1398,7 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       : { isArchived: false, archivedBy: null, lastActivityAt: Date.now() };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...kindFilter(scope), isDeleted: false },
+      { _id: id, orgId, ...kindFilter(scope), isDeleted: false },
       // An archived chat is out of the list; restoring it must not bring back a pin the owner no longer remembers.
       archived && scope.kind === 'chat'
         ? { $set: set, $unset: { isPinned: 1 } }

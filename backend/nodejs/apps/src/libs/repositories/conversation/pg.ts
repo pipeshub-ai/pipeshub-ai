@@ -1938,19 +1938,21 @@ export class PgConversationRepository
   async setArchived(
     scope: SessionScope,
     id: string,
+    orgId: string,
     archived: { by: string } | null,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(tx, { write: true }, (k) =>
-      this.one(
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, orgId);
+      return this.one(
         k,
         SQL(`/* pipeshub:conversation.set_archived */ UPDATE conversation.chat_sessions s SET
             is_archived = $4::boolean, archived_by = $5::text, is_pinned = s.is_pinned AND NOT $4::boolean,
             nulls = CASE WHEN $5::text IS NULL THEN array_append(array_remove(s.nulls, 'archived_by'), 'archived_by') ELSE array_remove(s.nulls, 'archived_by') END,
             last_activity_at = $6, updated_at = $6
-          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3 RETURNING @{S}`),
+          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3 AND NOT s.is_deleted RETURNING @{S}`),
         [
           k.orgId,
           oid,
@@ -1960,8 +1962,8 @@ export class PgConversationRepository
           new Date(),
         ],
         DOC_SHAPE,
-      ),
-    );
+      );
+    });
   }
 
   async discardSession(

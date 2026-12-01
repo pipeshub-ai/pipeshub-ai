@@ -263,7 +263,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       const w = await world();
       await inOrg(
         w.org,
-        () => conversations.setArchived({ kind: 'chat' }, w.session._id, { by: w.owner }),
+        () => conversations.setArchived({ kind: 'chat' }, w.session._id, w.org, { by: w.owner }),
         w.owner,
       );
       const listArchived = async () => {

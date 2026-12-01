@@ -235,7 +235,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const agentList = await repo.listSessions(q(org, user, { scope: agent('a1'), archived: 'notTrue' }));
       expect(agentList.rows.map((r) => r._id)).to.deep.equal([ag._id]);
       expect((await repo.listSessions(q(org, user, { scope: agent('other'), archived: 'notTrue' }))).total).to.equal(0);
-      await repo.setArchived(CHAT, chat._id, { by: user });
+      await repo.setArchived(CHAT, chat._id, org, { by: user });
       expect((await repo.listSessions(q(org, user))).total).to.equal(0);
       const archived = await repo.listSessions(q(org, user, { archived: 'only' }));
       expect(archived.rows.map((r) => r._id)).to.deep.equal([chat._id]);
@@ -394,12 +394,22 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const unshared = await repo.setSharing(CHAT, s._id, { isShared: false, sharedWith: [], clearShareLink: true });
       expect(unshared).to.include({ isShared: false });
       expect(unshared!.sharedWith).to.deep.equal([]);
-      const arch = await repo.setArchived(CHAT, s._id, { by: user });
+      const arch = await repo.setArchived(CHAT, s._id, org, { by: user });
       expect(arch).to.include({ isArchived: true, archivedBy: user });
-      const back = await repo.setArchived(CHAT, s._id, null);
+      const back = await repo.setArchived(CHAT, s._id, org, null);
       expect(back).to.include({ isArchived: false });
       expect(back!.archivedBy).to.equal(null);
-      expect(await repo.setArchived(agent('a'), s._id, { by: user })).to.equal(null);
+      expect(await repo.setArchived(agent('a'), s._id, org, { by: user })).to.equal(null);
+    });
+
+    it('setArchived writes only a live chat of the org it names', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      // Another org's write is refused or writes nothing (PostgreSQL refuses a unit bound to another org).
+      expect(await repo.setArchived(CHAT, s._id, fx.newId(), { by: user }).catch(() => null), 'another org').to.equal(null);
+      expect((await repo.findById(s._id))!.isArchived ?? false).to.equal(false);
+      await repo.softDelete(s._id, actor(org, user));
+      expect(await repo.setArchived(CHAT, s._id, org, { by: user }), 'a deleted chat').to.equal(null);
     });
 
     it('replaceTitle writes only over the title it expects, in the chat\'s own org, and in the unit of work it is given', async () => {
@@ -1318,7 +1328,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await open(org, owner, { title: 'in project', projectId: project, projectVisibility: 'project', lastActivityAt: t - 1 });
       await open(org, owner, { title: 'agent', sessionType: 'agent', agentKey: 'k' });
       const archived = await open(org, reader, { title: 'archived' });
-      await repo.setArchived(CHAT, archived._id, { by: reader });
+      await repo.setArchived(CHAT, archived._id, org, { by: reader });
 
       expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no' })).rows)).to.deep.equal(['in project', 'own', 'shared']);
       const readerScope = { access: access({ owned: false, shareRows: true, projectIds: [project] }) };
@@ -1350,7 +1360,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await repo.appendMessages(answered._id, org, [{ messageType: 'tool_call', content: 'budget tool output', createdAt: new Date(), updatedAt: new Date() }]);
       await open(org, other, {}, userMsg('budget too'));
       const archivedChat = await open(org, owner, {}, userMsg('budget archived'));
-      await repo.setArchived(CHAT, archivedChat._id, { by: owner });
+      await repo.setArchived(CHAT, archivedChat._id, org, { by: owner });
       const part: ConversationListPart = { scope: { access: access({ kind: 'any', shareRows: true }) }, archived: 'no' };
       const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10 });
       expect(found.sessionIds).to.deep.equal([mine._id]);
@@ -1366,8 +1376,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const t = Date.now();
       const c = await open(org, user, { title: 'chat', lastActivityAt: t - 2 });
       const g = await open(org, user, { title: 'agent', sessionType: 'agent', agentKey: 'k', lastActivityAt: t - 1 });
-      await repo.setArchived(CHAT, c._id, { by: user });
-      await repo.setArchived(agent('k'), g._id, { by: user });
+      await repo.setArchived(CHAT, c._id, org, { by: user });
+      await repo.setArchived(agent('k'), g._id, org, { by: user });
       const res = await repo.listConversationUnion({
         orgId: org,
         userId: user,
@@ -1400,7 +1410,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findDetail(CHAT, s._id, org))!.rev).to.equal(before.rev + 1);
       expect(await repo.renameSession(agent('k'), s._id, org, 'x')).to.equal(null);
       expect(await repo.findDetail(CHAT, s._id, fx.newId())).to.equal(null);
-      await repo.setArchived(CHAT, s._id, { by: user });
+      await repo.setArchived(CHAT, s._id, org, { by: user });
       expect(await repo.findDetail(CHAT, s._id, org, { liveOnly: true })).to.equal(null);
       expect(await repo.findDetail(CHAT, s._id, org)).to.not.equal(null);
       expect(await repo.findLive(CHAT, s._id, org, undefined, { liveOnly: true })).to.equal(null);
@@ -1460,8 +1470,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const agentChat = await open(org, owner, { title: 'archived agent chat', sessionType: 'agent', agentKey: 'k', projectId: project, projectVisibility: 'project' });
       await repo.setSharing(CHAT, chat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
       await repo.setSharing(agent('k'), agentChat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
-      await repo.setArchived(CHAT, chat._id, { by: owner });
-      await repo.setArchived(agent('k'), agentChat._id, { by: owner });
+      await repo.setArchived(CHAT, chat._id, org, { by: owner });
+      await repo.setArchived(agent('k'), agentChat._id, org, { by: owner });
       const viaProject: ListAccess = { kind: 'any', owned: false, shareRows: false, projectIds: [project] };
       const titles = async (user: string) =>
         (await repo.listVisibleSummaries(org, user, [chat._id, agentChat._id], [project], { access: viaProject })).map((r) => r.title);
@@ -1559,9 +1569,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const c = await open(org, user, { title: 'budget chat' });
       const a = await open(org, user, { title: 'budget agent', sessionType: 'agent', agentKey: 'k1', conversationSource: 'agent_chat' });
       const gone = await open(org, user, { title: 'budget old', sessionType: 'agent', agentKey: 'k2', conversationSource: 'agent_chat' });
-      await repo.setArchived(CHAT, c._id, { by: user });
-      await repo.setArchived(agent('k1'), a._id, { by: user });
-      await repo.setArchived(agent('k2'), gone._id, { by: user });
+      await repo.setArchived(CHAT, c._id, org, { by: user });
+      await repo.setArchived(agent('k1'), a._id, org, { by: user });
+      await repo.setArchived(agent('k2'), gone._id, org, { by: user });
       const res = await repo.searchArchived({ orgId: org, userId: user, escapedSearch: 'budget', contentMatchIds: [], deletedAgentKeys: ['k2'], skip: 0, limit: 10 });
       expect(res.assistantCount).to.equal(1);
       expect(res.agentCount).to.equal(1);
@@ -1574,7 +1584,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const org = fx.newId(), user = fx.newId();
       for (const [k, t] of [['g1', 10], ['g1', 20], ['g2', 30]] as const) {
         const s = await open(org, user, { sessionType: 'agent', agentKey: k, conversationSource: 'agent_chat', lastActivityAt: t });
-        await repo.setArchived(agent(k), s._id, { by: user });
+        await repo.setArchived(agent(k), s._id, org, { by: user });
       }
       const res = await repo.listArchivedAgentGroups({ orgId: org, userId: user, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 1 });
       expect(res.totalAgents).to.equal(2);
@@ -1614,12 +1624,12 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const share = { isShared: true, sharedWith: [{ userId: viewer, accessLevel: 'read' as const }] };
       const assistant = await open(org, owner, { title: 'assistant' });
       await repo.setSharing(CHAT, assistant._id, share);
-      await repo.setArchived(CHAT, assistant._id, { by: owner });
+      await repo.setArchived(CHAT, assistant._id, org, { by: owner });
       const agentChat = await open(org, owner, { title: 'agent', sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
       await repo.setSharing(agent('ag'), agentChat._id, share);
-      await repo.setArchived(agent('ag'), agentChat._id, { by: owner });
+      await repo.setArchived(agent('ag'), agentChat._id, org, { by: owner });
       const inProject = await open(org, owner, { title: 'project', projectId: project, projectVisibility: 'project' });
-      await repo.setArchived(CHAT, inProject._id, { by: owner });
+      await repo.setArchived(CHAT, inProject._id, org, { by: owner });
       const ids = [assistant._id, agentChat._id, inProject._id];
       const seenBy = async (who: string) => (await repo.listVisibleSummaries(org, who, ids, [project])).map((r) => r.title).sort();
 

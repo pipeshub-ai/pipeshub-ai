@@ -1049,9 +1049,11 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
+  /** Archives or restores a live session of the org; null when there is none. */
   setArchived(
     scope: SessionScope,
     id: string,
+    orgId: string,
     archived: { by: string } | null,
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;

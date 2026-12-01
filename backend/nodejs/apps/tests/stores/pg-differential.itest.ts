@@ -207,14 +207,14 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('updateUserQueryContent unknown', conv.updateUserQueryContent(newId(), ORG, s3._id, 'x'));
 
   // ---- archive, delete, project links
-  await step('archive chat', conv.setArchived(CHAT, s2._id, { by: ALICE }));
-  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, { by: ALICE }));
-  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, { by: ALICE }));
+  await step('archive chat', conv.setArchived(CHAT, s2._id, ORG, { by: ALICE }));
+  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, ORG, { by: ALICE }));
+  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, ORG, { by: ALICE }));
   await step('list archived', conv.listSessions(q({ archived: 'only' })));
   await step('searchArchived', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'a', contentMatchIds: [], deletedAgentKeys: ['ag2'], skip: 0, limit: 10 }));
   await step('searchArchived by content', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'zzz', contentMatchIds: [s2._id], deletedAgentKeys: null, skip: 0, limit: 10 }));
   await step('listArchivedAgentGroups', conv.listArchivedAgentGroups({ orgId: ORG, userId: ALICE, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 }));
-  await step('unarchive', conv.setArchived(CHAT, s2._id, null));
+  await step('unarchive', conv.setArchived(CHAT, s2._id, ORG, null));
   await step('list after unarchive', conv.listSessions(q({ archived: 'no' })));
   // ---- pin
   const pinFirst = { isPinned: -1, lastActivityAt: -1, _id: -1 } as const;
@@ -224,9 +224,9 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('pin an agent chat', conv.setPinned(a1._id, actor(ALICE), true));
   await step('list pinned first', conv.listSessions(q({ sort: pinFirst })));
   await step('list shared hides the pin', conv.listSessions(q({ userId: BOB, owned: false, shared: true, omitSharedWith: true, sort: pinFirst })));
-  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, { by: ALICE }));
+  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, ORG, { by: ALICE }));
   await step('pin an archived chat', conv.setPinned(s1._id, actor(ALICE), true));
-  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, null));
+  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, ORG, null));
   await step('list after the pin cycle', conv.listSessions(q({ sort: pinFirst })));
   await step('pin s3', conv.setPinned(s3._id, actor(ALICE), true));
   await step('unpin s3', conv.setPinned(s3._id, actor(ALICE), false));
