@@ -20,6 +20,7 @@ from app.api.routes import agent, ai_models_registry, mcp_servers, skills, tools
 from app.connectors.api import router
 from app.connectors.sources.localKB.api import knowledge_hub_router
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core.org_context import for_org
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import kb as postgres_kb
@@ -299,6 +300,7 @@ async def test_an_unknown_parent_folder_is_not_named() -> None:
 async def test_a_record_outside_the_knowledge_base_is_not_named(kb_context) -> None:
     service = _kb_service(_get_kb_context_for_record=kb_context)
 
-    result = await service.move_record("kb1", EMAIL, None, "u1")
+    with for_org("o1", job="t"):  # as in a request: the service reads the caller in the bound org
+        result = await service.move_record("kb1", EMAIL, None, "u1")
 
     assert (result["code"], result["reason"]) == (404, "The record was not found in this knowledge base.")
