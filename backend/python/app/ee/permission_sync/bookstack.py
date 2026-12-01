@@ -227,7 +227,7 @@ class BookStackPermissionsMixin:
                 # Its role edges may already be deleted; the next sync applies the event again.
                 done = False
 
-        self.logger.info("✅ Finished processing user upsert events and role resyncs")
+        self.logger.info("Finished processing user upsert events and role resyncs")
         return done
 
     async def _withdraw_user_roles(self, user_id: int, name: Optional[str]) -> None:
@@ -268,7 +268,7 @@ class BookStackPermissionsMixin:
         if not self._users_stored:
             # The processor attaches a member only through their stored user, so a role
             # written now would leave out everyone the user sync didn't store.
-            self.logger.warning("⚠️ BookStack users were not all stored, so role members stay as stored this sync")
+            self.logger.warning("BookStack users were not all stored, so role members stay as stored this sync")
             return False
 
         # 1. Fetch details for all roles, including the users assigned to each role.
@@ -281,13 +281,13 @@ class BookStackPermissionsMixin:
         roles_complete = self._roles_read is not ReadOutcome.INTERRUPTED
         if self._roles_read is ReadOutcome.REFUSED:
             self.logger.error(
-                "❌ BookStack refused part of the role list or a role's details; roles not read keep their "
+                "BookStack refused part of the role list or a role's details; roles not read keep their "
                 "stored members until they can be read"
             )
             if not await self._keep_refused_roles():
                 return False
         elif not roles_complete:
-            self.logger.warning("⚠️ BookStack roles were not all read; the next sync reads them again")
+            self.logger.warning("BookStack roles were not all read; the next sync reads them again")
         if not all_roles_with_details:
             if self._roles_read is ReadOutcome.COMPLETE:
                 self.logger.warning("No roles found in BookStack. Aborting user group sync.")
@@ -298,7 +298,7 @@ class BookStackPermissionsMixin:
         all_users_with_details = await self._fetch_all_users_with_details()
         if self._users_read is ReadOutcome.INTERRUPTED:
             self.logger.warning(
-                "⚠️ BookStack users were not read in full, so role members stay as stored this sync"
+                "BookStack users were not read in full, so role members stay as stored this sync"
             )
             return False
 
@@ -350,7 +350,7 @@ class BookStackPermissionsMixin:
         if roles_batch:
             self.logger.info(f"Submitting {len(roles_batch)} roles with their users...")
             await self.data_entities_processor.on_new_app_roles(roles_batch)
-            self.logger.info("✅ Successfully processed app roles and permissions.")
+            self.logger.info("Successfully processed app roles and permissions.")
         else:
             self.logger.info("No app roles were processed.")
         if self._roles_read is ReadOutcome.COMPLETE:
@@ -475,7 +475,7 @@ class BookStackPermissionsMixin:
         self._users_read = _combined(outcome, details_outcome)
         if self._users_read is ReadOutcome.REFUSED:
             self.logger.error(
-                f"❌ BookStack refused part of the user list; roles are written from the {len(detailed_users)} "
+                f"BookStack refused part of the user list; roles are written from the {len(detailed_users)} "
                 "users read, so access through them is withdrawn from the rest until they can be read"
             )
         self.logger.info(f"Successfully fetched details for {len(detailed_users)} users.")

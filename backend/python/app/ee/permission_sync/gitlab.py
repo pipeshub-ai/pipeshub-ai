@@ -202,7 +202,7 @@ class GitLabProjectsPermissionsMixin:
                 permission_confidential_level.append(permission)
             else:
                 self.logger.warning(
-                    "Member %s has unrecognized access level %s, skipping", member.name, level
+                    "Member %s has unrecognized access level %s, skipping", member.id, level
                 )
 
         (
