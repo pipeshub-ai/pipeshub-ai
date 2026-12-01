@@ -112,7 +112,7 @@ const findConversation = (
   );
 
 /** Owner and user shares as the harness reads roles; team rows name no user. */
-const participantsOf = (doc: ChatSessionDto) =>
+const participantsOf = (doc: ChatSessionDto): ParticipantsChanged['before'] =>
   sessionParticipantsOf({
     userId: doc.userId,
     isShared: doc.isShared,
@@ -205,7 +205,7 @@ export class ConversationSharing implements IConversationSharing {
         );
         const mergedSharedWith = [...existingSharedWith];
         for (const newUser of validUsers) {
-          const existingUser = existingUserMap.get(newUser.userId.toString());
+          const existingUser = existingUserMap.get(newUser.userId);
           if (existingUser) {
             existingUser.accessLevel = newUser.accessLevel;
           } else {
@@ -214,7 +214,7 @@ export class ConversationSharing implements IConversationSharing {
         }
         return this.write(
           grant,
-          { isShared: true, sharedWith: mergedSharedWith as SessionShareDto[] },
+          { isShared: true, sharedWith: mergedSharedWith },
           tx,
           level,
         );
@@ -270,7 +270,7 @@ export class ConversationSharing implements IConversationSharing {
           return id === undefined || !userIds.includes(id.toLowerCase());
         });
         const patch: SharingPatch = {
-          sharedWith: updatedSharedWith as SessionShareDto[],
+          sharedWith: updatedSharedWith,
           ...(updatedSharedWith.length === 0 && {
             isShared: false,
             clearShareLink: true,

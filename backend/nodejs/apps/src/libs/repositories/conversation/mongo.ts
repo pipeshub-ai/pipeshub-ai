@@ -1078,7 +1078,7 @@ export class MongoConversationRepository implements ConversationRepository {
             // A Compare models branch is opened by its id, never listed.
             { compareOf: { $exists: false } },
           ],
-        }).cast(),
+        }).cast() as Record<string, unknown>,
       },
       { $group: { _id: '$projectId', count: { $sum: 1 } } },
     ]);
@@ -1289,7 +1289,10 @@ export class MongoConversationRepository implements ConversationRepository {
       },
       // A schema without `activeRun` (no edition keeps leases) would drop the lease condition and write anyway: kept, it
       // matches nothing there.
-      { ...opts(tx), strictQuery: false },
+      {
+        ...opts(tx),
+        ...(patch.leaseRunId !== undefined && { strictQuery: false }),
+      },
     );
     return result.matchedCount > 0;
   }

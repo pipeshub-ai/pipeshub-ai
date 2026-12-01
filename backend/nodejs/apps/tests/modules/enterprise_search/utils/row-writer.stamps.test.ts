@@ -87,8 +87,8 @@ describe('row writer: change stamps', () => {
     })
 
     const rows = store.messagesOf(session._id)
-    const answerRow = rows.find((m) => String(m._id) === String(bot!._id))!
-    const cardRow = rows.find((m) => String(m._id) === String(card!._id))!
+    const answerRow = rows.find((m) => String(m._id) === bot!._id)!
+    const cardRow = rows.find((m) => String(m._id) === card!._id)!
     expect(answerRow.content).to.equal('new answer')
     expect(answerRow.changeRev).to.be.greaterThan(before)
     expect(cardRow.changeRev).to.be.greaterThan(answerRow.changeRev as number)

@@ -209,8 +209,7 @@ export class PgNotificationRepository
     if (!oidOf(row.orgId)) bad.push('orgId');
     if (typeof row.type !== 'string' || row.type === '') bad.push('type');
     if (!oidOf(row.assignedTo)) bad.push('assignedTo');
-    if (!absent(row.deletedBy) && !oidOf(row.deletedBy))
-      bad.push('deletedBy');
+    if (!absent(row.deletedBy) && !oidOf(row.deletedBy)) bad.push('deletedBy');
     const outside = (field: string, allowed: ReadonlySet<string>): void => {
       const v = row[field];
       if (!absent(v) && !allowed.has(v as string)) bad.push(field);

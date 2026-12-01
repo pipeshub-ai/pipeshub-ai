@@ -542,23 +542,13 @@ export async function copySessionUpToMessage(
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
       const batch = await withLabelFields(page, orgId, repo);
-      const kept = await forkerMaySee(
-        source,
-        forkId,
-        batch,
-        userId,
-        orgId,
-      );
+      const kept = await forkerMaySee(source, forkId, batch, userId, orgId);
       if (kept.length > 0) {
         const copied = kept.map((row) =>
           pointMessageAtCopies(
             withExpiredApprovals(
               stubCollaboratorTurn(
-                detachCopiedRuns(
-                  stripMessageForCopy(
-                    row as unknown as Record<string, unknown>,
-                  ),
-                ),
+                detachCopiedRuns(stripMessageForCopy(row)),
                 userId,
               ),
             ),

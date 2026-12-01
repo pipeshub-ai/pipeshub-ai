@@ -194,7 +194,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         await handler(req, res, (e?: unknown) => {
           failed = e;
         });
-        if (failed) throw failed;
+        if (failed) throw failed instanceof Error ? failed : new Error('the handler failed');
         return { status, body };
       };
 

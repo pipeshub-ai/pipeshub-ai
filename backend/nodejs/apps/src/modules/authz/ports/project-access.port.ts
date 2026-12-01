@@ -1,4 +1,7 @@
-import { ProjectDto, ProjectRole } from '../../projects/types/project.interfaces';
+import {
+  ProjectDto,
+  ProjectRole,
+} from '../../projects/types/project.interfaces';
 import { Subject } from '../domain/types';
 
 export interface IProjectAccessPort {

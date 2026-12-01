@@ -3752,13 +3752,13 @@ export const forkArtifactCopier =
  */
 const forkSourceOf = async (
   req: AuthenticatedUserRequest,
-  orgId: string,
+  // The auth layer's id may come in either form, hence `String` below.
+  orgId: { toString(): string },
   opts: { liveOnly: boolean },
 ): Promise<TurnSession | null> => {
   const row = await convRepo().findById(
     String(conversationGrantOf(req).session._id),
   );
-  // `String`: the auth layer's id may come in either form.
   return row &&
     row.orgId === String(orgId) &&
     row.isDeleted !== true &&
@@ -6968,7 +6968,7 @@ export const updateAgentFeedbackWith =
 
       const feedbackArgs = {
         sessionId: String(conversationGrantOf(req).session._id),
-        scope: { kind: 'agent', agentKey } as SessionScope,
+        scope: { kind: 'agent' as const, agentKey },
         editionFilter: editionKindOf(req, { agentKey }),
         orgId: String(orgId),
         conversationId: conversationId!,

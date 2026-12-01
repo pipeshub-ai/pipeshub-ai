@@ -15,9 +15,7 @@ export interface DeliveryPlan {
    * takes someone's access away between the two is seen either here, or, when it commits after this, by that
    * change itself, which then finds the stored row. Throws `RetryableDeliveryError` when it cannot tell.
    */
-  stillFor?: (
-    userIds: readonly string[],
-  ) => Promise<ReadonlySet<string>>;
+  stillFor?: (userIds: readonly string[]) => Promise<ReadonlySet<string>>;
 }
 
 export interface INotificationDeliveryPolicy {
@@ -25,10 +23,7 @@ export interface INotificationDeliveryPolicy {
    * Decides who gets the event, before the empty-recipients check. Throws
    * `RetryableDeliveryError` when the answer may differ on a later try.
    */
-  plan(
-    event: NotificationBrokerMessage,
-    base: string[],
-  ): Promise<DeliveryPlan>;
+  plan(event: NotificationBrokerMessage, base: string[]): Promise<DeliveryPlan>;
 }
 
 /** A failure that may pass, so the event is retried rather than dropped. */

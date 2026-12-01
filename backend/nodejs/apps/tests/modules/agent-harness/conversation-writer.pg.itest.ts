@@ -390,10 +390,15 @@ for (const bin of pgBins()) {
         const stamps = messages.map((m) => m.changeRev as number);
         expect(stamps.every((r) => Number.isInteger(r) && r > 0 && r <= sessionRev), `stamps ${String(stamps)} within rev ${sessionRev}`).to.equal(true);
         expect([...stamps].sort((a, b) => a - b), 'stamps follow the write order').to.deep.equal(stamps);
-        const { rev: _rev, ...session } = (row?.session ?? {}) as Record<string, unknown>;
+        const session: Record<string, unknown> = { ...row?.session };
+        delete session.rev;
         return comparable({
           row: { ...row, session, harnessLedger: { ...ledger, digest: 'digest' } },
-          messages: messages.map(({ changeRev: _stamp, ...m }) => m),
+          messages: messages.map((m) => {
+            const copy: Record<string, unknown> = { ...m };
+            delete copy.changeRev;
+            return copy;
+          }),
           citations,
         });
       };
