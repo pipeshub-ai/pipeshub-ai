@@ -365,12 +365,23 @@ check_process() {
 # stop_grace_period, Helm terminationGracePeriodSeconds) covers the wait and Node's.
 DRAIN_WAIT_S=40
 
+# Reads SHUTDOWN_TASK_TIMEOUT as Python's env_seconds does (float(): sign, decimal point, exponent, "_" between
+# digits, surrounding blanks); unset, unreadable, negative or non-finite falls back to its 20 s default.
 drain_wait_s() {
-    local t=${SHUTDOWN_TASK_TIMEOUT:-0}
-    t=${t%%.*}
-    [[ "$t" =~ ^[0-9]+$ ]] || t=0
-    t=$((10#$t + 20))
-    echo $((t > DRAIN_WAIT_S ? t : DRAIN_WAIT_S))
+    awk -v floor="$DRAIN_WAIT_S" 'BEGIN {
+        t = ENVIRON["SHUTDOWN_TASK_TIMEOUT"]
+        gsub(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/, "", t)
+        d = "[0-9](_?[0-9])*"
+        s = 20
+        if (t ~ ("^[+-]?(" d "([.](" d ")?)?|[.]" d ")([eE][+-]?" d ")?$")) {
+            gsub(/_/, "", t)
+            s = t + 0
+            if (s < 0 || (s != 0 && s == s * 2)) s = 20  # s == 2s: an exponent too large is inf
+        }
+        if (s > 1e9) s = 1e9  # keeps the deadline inside shell arithmetic
+        w = int(s) + 20
+        printf "%d\n", (w > floor ? w : floor)
+    }'
 }
 
 # Waits until DRAIN_DEADLINE, which cleanup sets once for every group it drains.

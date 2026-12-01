@@ -148,10 +148,24 @@ stop_and_wait "$$"
 
 @pytest.mark.parametrize(
     ("shutdown_task_timeout", "wait_s"),
-    [(None, 40), ("20", 40), ("240", 260), ("240.5", 260), ("08", 40), ("90", 110), ("soon", 40), ("-5", 40)],
+    [
+        (None, 40), ("20", 40), ("240", 260), ("240.5", 260), ("08", 40), ("90", 110),
+        # Every form Python's float() reads, so Node never stops while indexing still drains.
+        ("2.4e2", 260), ("+240", 260), ("1e3", 1020), (" 240 ", 260), ("2_40", 260), (".5e3", 520), ("1.e2", 120),
+        # Python falls back to its 20 s default for these: 20 + 20 is the 40 s floor.
+        ("soon", 40), ("-5", 40), ("inf", 40), ("-inf", 40), ("nan", 40), ("1e400", 40), ("", 40), ("1__0", 40),
+        ("0x10", 40), ("240s", 40),
+    ],
 )
 def test_the_drain_wait_follows_indexings_drain_and_is_never_below_40_s(shutdown_task_timeout, wait_s) -> None:
     assert _drain_wait_s(shutdown_task_timeout) == wait_s
+
+
+@pytest.mark.parametrize("raw", ["240", "2.4e2", "+240", "1e3", "2_40", " 90 ", "-5", "inf", "nan", "1e400", "soon", "0x10"])
+def test_the_drain_wait_reads_shutdown_task_timeout_as_python_does(monkeypatch, raw) -> None:
+    monkeypatch.setenv("SHUTDOWN_TASK_TIMEOUT", raw)
+
+    assert _drain_wait_s(raw) == max(40, int(messaging_env.shutdown_task_timeout) + 20)
 
 
 # Node drains its in-flight requests for up to this long once it is signalled (see docker-compose.yml).
