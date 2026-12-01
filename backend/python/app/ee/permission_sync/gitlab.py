@@ -59,6 +59,9 @@ class GitLabProjectsPermissionsMixin:
         could not be read, which keeps the group's stored access."""
         if await self._copies_no_source_access():
             return []
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
         c = self.c
         members_res = await c.runtime.ds_call(
             c.data_source.list_group_members, group_id=group_path, get_all=True,
@@ -76,10 +79,21 @@ class GitLabProjectsPermissionsMixin:
                 # Minimal Access (5) cannot see the group's projects. Guest is 10.
                 if (getattr(member, "access_level", 0) or 0) < 10 or not member_has_access(member):
                     continue
-                permission = await self._transform_restrictions_to_permissions(member)
+                try:
+                    permission = await self._transform_restrictions_to_permissions(member)
+                except PrincipalLookupError as e:
+                    # One unknown grant makes the list unknown: keep the stored one.
+                    self.logger.warning(
+                        "Could not resolve a member of GitLab group %s: %s. Keeping its stored access.",
+                        group_path, e,
+                    )
+                    c.note_sync_problem(f"members of group {group_path}: {e}")
+                    group_permissions = None
+                    break
                 if permission:
                     group_permissions.append(permission)
 
+        if group_permissions is not None:
             # Always ensure the creator has access to the group node
             creator_permission = c.creator_user_permission()
             if creator_permission is not None and not any(
@@ -102,6 +116,9 @@ class GitLabProjectsPermissionsMixin:
                 [(group, []) for group in self._build_project_record_groups(project)]
             )
             return
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
         project_id = project.id
         project_name = project.name
         dict_member: dict[int, GroupMember] = {}
@@ -138,6 +155,11 @@ class GitLabProjectsPermissionsMixin:
                     )
                 else:
                     self.logger.info("No members found for project %s", project_id)
+                # Access is unknown: the groups are written with no grants (hidden) so the
+                # project's records still sit under their named groups.
+                await c.data_entities_processor.on_new_record_groups(
+                    [(group, None) for group in self._build_project_record_groups(project)]
+                )
                 return
             if listing_failed:
                 self.logger.error(
@@ -181,13 +203,26 @@ class GitLabProjectsPermissionsMixin:
         permission_merge_requests_level: list[Permission] = []
 
         for member in dict_member.values():
-            if not member_has_access(member):
-                continue
-            permission = await self._transform_restrictions_to_permissions(member)
-            if not permission:
-                continue
             level: int = getattr(member, "access_level", 0) or 0
-            if level < 10:
+            # Minimal Access (5) cannot see the project. Skip it before the lookup, so an
+            # unreadable member who would get no grant cannot hold back the rewrite.
+            if level < 10 or not member_has_access(member):
+                continue
+            try:
+                permission = await self._transform_restrictions_to_permissions(member)
+            except PrincipalLookupError as e:
+                # A member whose identity could not be read is unknown, not gone: keep the
+                # stored grants rather than rewrite them without that member.
+                self.logger.warning(
+                    "Could not resolve a member of project %s (%s): %s. Keeping its stored access.",
+                    project_id, project_name, e,
+                )
+                c.note_sync_problem(f"members of project {project.path_with_namespace}: {e}")
+                await c.data_entities_processor.on_new_record_groups(
+                    [(group, None) for group in self._build_project_record_groups(project)]
+                )
+                return
+            if not permission:
                 continue
             permission_project_level.append(permission)
             if level == 10:
@@ -202,7 +237,7 @@ class GitLabProjectsPermissionsMixin:
                 permission_confidential_level.append(permission)
             else:
                 self.logger.warning(
-                    "Member %s has unrecognized access level %s, skipping", member.name, level
+                    "Member %s has unrecognized access level %s, skipping", member.id, level
                 )
 
         (
@@ -245,14 +280,19 @@ class GitLabProjectsPermissionsMixin:
 
         When a user is not found and ``create_pseudo_group_if_missing`` is True,
         creates a pseudo-group to preserve the permission until a real AppUser
-        row is created on the next sync.
+        row is created on the next sync. A lookup or write that fails raises
+        ``PrincipalLookupError``: the grant is unknown, which is not "no grant".
         """
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
         c = self.c
         try:
             if principal_type == EntityType.USER.value:
                 user = await c.data_entities_processor.get_user_by_source_id(
                     source_user_id=principal_id,
                     connector_id=c.connector_id,
+                    raise_on_error=True,
                 )
                 if user:
                     return Permission(
@@ -264,6 +304,7 @@ class GitLabProjectsPermissionsMixin:
                     pseudo_group = await c.data_entities_processor.get_user_group_by_external_id(
                         connector_id=c.connector_id,
                         external_id=principal_id,
+                        raise_on_error=True,
                     )
                     if not pseudo_group:
                         pseudo_group = await self._create_pseudo_group(principal_id)
@@ -281,8 +322,7 @@ class GitLabProjectsPermissionsMixin:
                 self.logger.debug("User %s not found in DB, skipping permission", principal_id)
                 return None
         except Exception as e:
-            self.logger.error("Failed to create permission from principal: %s", e)
-            return None
+            raise PrincipalLookupError(f"user {principal_id}: {e}") from e
 
     async def _keep_pseudo_group(self, account_id: str) -> None:
         """Note every stored copy of a reused pseudo-group kept, so the unlink after a full
@@ -295,27 +335,23 @@ class GitLabProjectsPermissionsMixin:
             self.logger.error("Could not keep the pseudo-group of user %s: %s", account_id, e)
             c.note_sync_problem(f"pseudo-group of user {account_id}: could not be kept: {e}")
 
-    async def _create_pseudo_group(self, account_id: str) -> AppUserGroup | None:
+    async def _create_pseudo_group(self, account_id: str) -> AppUserGroup:
         """Create a pseudo-group for a user without an email address.
 
         The pseudo-group preserves the permission until the user's real
-        AppUser row is created on the next sync.
+        AppUser row is created on the next sync. A failed write raises.
         """
         c = self.c
-        try:
-            pseudo_group = AppUserGroup(
-                app_name=Connectors.GITLAB,
-                connector_id=c.connector_id,
-                source_user_group_id=account_id,
-                name=f"{PSEUDO_USER_GROUP_PREFIX}_{account_id}",
-                org_id=c.data_entities_processor.org_id,
-            )
-            await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info("Created pseudo-group for user without email: %s", account_id)
-            return pseudo_group
-        except Exception as e:
-            self.logger.error("Failed to create pseudo-group for %s: %s", account_id, e)
-            return None
+        pseudo_group = AppUserGroup(
+            app_name=Connectors.GITLAB,
+            connector_id=c.connector_id,
+            source_user_group_id=account_id,
+            name=f"{PSEUDO_USER_GROUP_PREFIX}_{account_id}",
+            org_id=c.data_entities_processor.org_id,
+        )
+        await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
+        self.logger.info("Created pseudo-group for user without email: %s", account_id)
+        return pseudo_group
 
 
 class GitLabIssuesPermissionsMixin:
@@ -326,7 +362,8 @@ class GitLabIssuesPermissionsMixin:
         """Principals who see a confidential issue regardless of their project role.
 
         Resolved through the same path as member permissions, so an author without a
-        resolvable identity is parked on a pseudo-group rather than dropped.
+        resolvable identity is parked on a pseudo-group rather than dropped. A lookup that
+        fails raises, so the issue is retried instead of rewritten without that grant.
         """
         if await self.c.data_entities_processor.skips_permission_writes(self.c.connector_id):
             return []

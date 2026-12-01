@@ -191,6 +191,7 @@ class GitHubTeamsPermissionsMixin:
                 "the repo filter.",
                 repo.full_name, error, getattr(repo, "visibility", "private"),
             )
+            self._unlistable_repos.append(str(repo.full_name))
             return None
 
         self.logger.error(
@@ -244,7 +245,7 @@ class GitHubTeamsPermissionsMixin:
             self.logger.warning(
                 "Collaborator %s carries role %r, which maps to no PermissionType; "
                 "granting nothing. Custom repository roles are not yet mapped.",
-                getattr(user, "login", user.id), role,
+                user.id, role,
             )
             return None
         return await self._create_user_permission(str(user.id), ptype)

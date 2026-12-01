@@ -167,10 +167,11 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
 
         monkeypatch.setattr(db_metrics, "METRICS_BACKEND", NoopBackend())
     log = logging.getLogger("t")
-    fake = _Fake()
 
     async def make(*_a, **_k) -> _Fake:
-        return fake
+        # Each factory its own provider: one shared instance would be wrapped twice (graph, then vector) and time a call
+        # twice under two different reentrancy keys.
+        return _Fake()
 
     monkeypatch.setenv("DATA_STORE", "neo4j")
     monkeypatch.setenv("VECTOR_DB_TYPE", "qdrant")
@@ -186,4 +187,7 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
     graph = asyncio.run(GraphDBProviderFactory.create_provider(log, None))
     assert ("search" in vars(graph)) is on
     vec = asyncio.run(VectorDBProviderFactory.create_provider(log, None))
-    assert ("search" in vars(vec)) is on
+    # Vector providers are also wrapped by the traffic governor (health reporting, telemetry or not), so a wrapper on
+    # the instance proves nothing: what is asserted is that a call is timed only with telemetry on.
+    asyncio.run(vec.search())
+    assert (_count(hist, "search") == 1) is on

@@ -574,7 +574,8 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             return entity_id, entity_name
 
         except (ValueError, IndexError):
-            self.logger.error(f"Could not parse ID and name from audit log detail: '{detail}'")
+            # Not the detail itself: it is "(id) Name", a person's name for a user event.
+            self.logger.error(f"Could not parse ID and name from the detail of audit event {event.get('id')}")
             return None, None
 
     def _get_iso_time(self) -> str:
