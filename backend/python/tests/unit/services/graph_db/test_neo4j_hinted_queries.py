@@ -125,6 +125,28 @@ class TestAHintTheServerIgnoresIsNotSilent:
         address = Address(("localhost", 7687))
         return ResultSummary(address, True, True, {"server": ServerInfo(address, (5, 8)), "statuses": statuses})
 
+    async def test_a_server_before_5_23_reports_its_hint_notification_as_the_same_code(self) -> None:
+        """Before 5.23 the server sends ``notifications`` only, and the driver turns each into a status of its own (``01N42``, the
+        unknown warning), keeping the notification's category. A hint notification must still read as the missing hinted index."""
+        from neo4j.addressing import Address
+        from neo4j.api import ServerInfo
+
+        from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
+
+        address = Address(("localhost", 7687))
+        summary = ResultSummary(address, True, True, {"server": ServerInfo(address, (5, 20)), "notifications": [
+            {"code": "Neo.ClientNotification.Schema.HintedIndexNotFound", "title": "hint", "description": "the index does not exist",
+             "severity": "WARNING", "category": "HINT"},
+            {"code": "Neo.ClientNotification.Statement.UnknownLabelWarning", "title": "label", "description": "no such label",
+             "severity": "WARNING", "category": "UNRECOGNIZED"},
+        ]})
+        result = MagicMock()
+        result.data = AsyncMock(return_value=[{"a": 1}])
+        result.consume = AsyncMock(return_value=summary)
+        notices: list[str] = []
+        await Neo4jClient._rows(result, plain=False, notices=notices)
+        assert notices == ["Neo.ClientNotification.Schema.HintedIndexNotFound", "01N42"]
+
     async def test_the_client_reports_the_codes_of_the_summary_without_reading_a_deprecated_property(self) -> None:
         import warnings
 

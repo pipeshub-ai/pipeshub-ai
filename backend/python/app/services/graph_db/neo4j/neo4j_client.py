@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from neo4j import (
     AsyncGraphDatabase,
     AsyncSession,
+    NotificationClassification,
     NotificationDisabledClassification,
     Query,
 )
@@ -202,6 +203,16 @@ def _driver_seconds(
 # What the server's notifications are reported as. The driver's own ``summary_notifications`` is deprecated, so the GQL status of each notification is
 # read (the status objects carry only notifications beyond the one success or no-data status); the one the provider acts on keeps the code it had.
 _NOTICE_CODES = {"01N31": "Neo.ClientNotification.Schema.HintedIndexNotFound"}
+# A server before 5.23 sends notifications only; the driver gives each the status 01N42 and keeps its category. The statements here hint
+# nothing but an index, so a hint notification is the hinted index's.
+_HINT_NOTICE = "Neo.ClientNotification.Schema.HintedIndexNotFound"
+
+
+def _notice_code(status: Any) -> str:  # noqa: ANN401
+    """The code a notification is reported as: the hinted-index notice whether the server sent it with a GQL status or as a bare hint."""
+    if status.gql_status in _NOTICE_CODES:
+        return _NOTICE_CODES[status.gql_status]
+    return _HINT_NOTICE if status.classification == NotificationClassification.HINT else status.gql_status
 
 
 class Neo4jClient:
@@ -907,7 +918,7 @@ class Neo4jClient:
             except Exception:
                 logging.getLogger(__name__).debug("could not record the server time of a statement", exc_info=True)
             if notices is not None:
-                notices.extend(_NOTICE_CODES.get(s.gql_status, s.gql_status) for s in summary.gql_status_objects if s.is_notification)
+                notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
         return rows
 
     async def _run_autocommit(
