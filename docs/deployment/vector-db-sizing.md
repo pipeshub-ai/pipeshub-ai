@@ -185,27 +185,31 @@ With telemetry on, the same figures are gauges:
 
 ## Write-ahead log
 
-Every Qdrant collection keeps a write-ahead log (WAL) on disk, split into
-segments of a fixed size. Once a collection has taken a few segments of writes,
-Qdrant keeps the segments it is writing and the last closed one, so the WAL
-stays at about 1.25 times the segment size for as long as the collection
-exists. A collection that has taken few writes uses little: the segment files
-are sparse until written.
+Qdrant keeps a write-ahead log (WAL) on disk for every shard of every
+collection, in segments of a fixed size: the segment it is writing, the next
+one, and the last closed one. The files are sparse, so a shard that has taken
+few writes uses little. Once it has taken a few segments of writes it keeps
+about 1.2 to 1.6 times the segment size for as long as it exists. A collection
+uses that once per shard, and once per replica on a cluster.
 
-| Segment size | WAL on disk after 600 MB of writes |
-| --- | --- |
-| 256 MB | 321 MB |
-| 32 MB | 38 MB |
+| Segment size | Shards | WAL on disk after 600 MB of writes (Qdrant 1.20.2) |
+| --- | --- | --- |
+| 256 MB | 1 | 322 MB |
+| 32 MB | 1 | 38 MB |
+| 32 MB | 2 | 101 MB (49 + 52) |
 
-PipesHub creates collections with 32 MB segments (Qdrant's own default).
-`QDRANT_WAL_CAPACITY_MB` on the PipesHub services changes
-it (1-1024; anything else falls back to 32 with a warning).
+PipesHub creates every collection with 32 MB segments (Qdrant's own default).
+Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to 32 with a
+warning) on the PipesHub services to change it: in the Compose `.env`, or
+`vectorDb.qdrantWalCapacityMb` in Helm. It replaces the Qdrant server's
+`QDRANT__STORAGE__WAL__WAL_CAPACITY_MB`, which no longer applies to collections
+PipesHub creates.
 
-Qdrant fixes a collection's WAL size when it creates the collection and has no
-API to change it (an update that sets it succeeds but
-changes nothing). Collections created before this setting keep their old size
-(256 MB segments on earlier installs) until they are created
-again, for example by a new embedding model or a rebuild of the vector store.
+Qdrant fixes a collection's WAL size when it creates the collection, and has no
+API to change it: an update that sets it answers `ok` and changes nothing, also
+after a restart. Collections created before this setting keep their old size
+(256 MB segments on earlier installs) until they are created again, for example
+by a new embedding model or a rebuild of the vector store.
 
 ## Disk and io_uring
 

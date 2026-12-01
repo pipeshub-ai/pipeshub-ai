@@ -130,10 +130,9 @@ _CONTAINER_AWARE_RAM_SIZE = (1, 20, 0)
 # Applies to collections created after it is set; an existing graph keeps the value it was built with.
 QDRANT_HNSW_EF_CONSTRUCT_ENV = "QDRANT_HNSW_EF_CONSTRUCT"
 DEFAULT_HNSW_EF_CONSTRUCT = 256
-# Once a collection has taken a few segments of writes, Qdrant keeps the open segments and the last
-# closed one on disk, about 1.25x this size for good: 321 MB at 256 MB against 38 MB at 32 MB. Qdrant
-# fixes it at creation (an update leaves it unchanged), and passing it here keeps it off whatever the
-# server's own WAL setting is.
+# Once a shard has taken a few segments of writes, Qdrant keeps 1.2-1.6x this size of WAL on disk for
+# good, per shard: 322 MB at 256 MB against 38 MB at 32 MB. Qdrant fixes it at creation (an update
+# answers ok and leaves it unchanged), and passing it here keeps it off the server's own WAL setting.
 QDRANT_WAL_CAPACITY_MB_ENV = "QDRANT_WAL_CAPACITY_MB"
 DEFAULT_WAL_CAPACITY_MB = 32
 MAX_WAL_CAPACITY_MB = 1024
