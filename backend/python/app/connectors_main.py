@@ -922,7 +922,7 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
     """Periodically refresh the connector_active gauge; best-effort, never fatal."""
     while True:
         try:
-            # Counted in the database: a tenant can have thousands of collection
+            # Counted in the database: an org can have thousands of collection
             # Apps, and reading every App here stalled the event loop for seconds.
             # A count of every org's Apps; PostgreSQL counts them org by org only under a system context.
             with system("connector_metrics"):

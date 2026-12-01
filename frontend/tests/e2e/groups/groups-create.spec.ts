@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/base.fixture';
 
-// OSS Groups page is an Enterprise placeholder — create UI lives in EE.
+// OSS Groups page is a placeholder — create UI is not part of this build.
 test.describe('Groups Create', () => {
   test.skip(true, 'Groups is an Enterprise feature: this build shows its placeholder (groups-enterprise-placeholder.spec.ts)');
   test.beforeEach(async ({ page }) => {

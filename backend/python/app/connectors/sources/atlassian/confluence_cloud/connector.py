@@ -642,7 +642,7 @@ class ConfluenceConnector(BaseConnector):
         self._audit_log_refused: int | None = None
 
     async def _build_confluence_client(self):
-        """EE override point: swap to EE ConfluenceClient for org-scoped OAuth inheritance."""
+        """Override point for the client build: ``build_from_services`` reads the connector's auth and resolves its OAuth app config by id."""
         return await ExternalConfluenceClient.build_from_services(
             logger=self.logger,
             config_service=self.config_service,

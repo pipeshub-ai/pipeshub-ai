@@ -84,7 +84,7 @@ async function expectUserInGroup(
     .toBe(shouldExist);
 }
 
-// OSS Groups page is an Enterprise placeholder — edit sidebar lives in EE.
+// OSS Groups page is a placeholder — edit sidebar is not part of this build.
 test.describe('Groups Edit Behavior', () => {
   test.skip(true, 'Groups is an Enterprise feature: this build shows its placeholder (groups-enterprise-placeholder.spec.ts)');
   test.beforeEach(async ({ page }) => {

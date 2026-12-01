@@ -33761,8 +33761,8 @@ paths:
           description: |
             Community edition: every request to this path is answered with this, without checking
             the token (`HTTP_NOT_IMPLEMENTED`, "Delegation — letting a service account act on behalf
-            of a named person — is an Enterprise capability and is not built into the Community
-            edition. Service accounts acting with their own access are available here.").
+            of a named person — is not built into the Community edition. Service accounts acting with
+            their own access are available here.").
           content:
             application/json:
               schema:
@@ -33841,8 +33841,8 @@ paths:
           description: |
             Community edition: every request to this path is answered with this, without checking
             the token (`HTTP_NOT_IMPLEMENTED`, "Delegation — letting a service account act on behalf
-            of a named person — is an Enterprise capability and is not built into the Community
-            edition. Service accounts acting with their own access are available here.").
+            of a named person — is not built into the Community edition. Service accounts acting with
+            their own access are available here.").
           content:
             application/json:
               schema:
@@ -33911,8 +33911,8 @@ paths:
           description: |
             Community edition: every request to this path is answered with this, without checking
             the token (`HTTP_NOT_IMPLEMENTED`, "Delegation — letting a service account act on behalf
-            of a named person — is an Enterprise capability and is not built into the Community
-            edition. Service accounts acting with their own access are available here.").
+            of a named person — is not built into the Community edition. Service accounts acting with
+            their own access are available here.").
           content:
             application/json:
               schema:
@@ -33970,8 +33970,8 @@ paths:
           description: |
             Community edition: every request to this path is answered with this, without checking
             the token (`HTTP_NOT_IMPLEMENTED`, "Delegation — letting a service account act on behalf
-            of a named person — is an Enterprise capability and is not built into the Community
-            edition. Service accounts acting with their own access are available here.").
+            of a named person — is not built into the Community edition. Service accounts acting with
+            their own access are available here.").
           content:
             application/json:
               schema:

@@ -588,13 +588,12 @@ class MessagingEnvConfig:
         """Payload fields forming the hierarchical fairness key, outermost
         first, comma-separated.
 
-        The default ``orgId,connectorId`` is deliberate: ``orgId`` separates
-        customers but *not* users within one customer -- every user in an org
-        shares its ``orgId``, so keying on it alone gives a single-org
-        install one queue and no fairness. ``connectorId`` (the connector
-        instance id, and the knowledge-base id for uploads) is what separates
-        one user's sync from another's. Fairness runs across orgs first, then
-        across connectors inside each org.
+        The default ``orgId,connectorId`` is deliberate: every user in an
+        org shares its ``orgId``, so keying on it alone gives an install one
+        queue and no fairness. ``connectorId`` (the connector instance id,
+        and the knowledge-base id for uploads) is what separates one user's
+        sync from another's. Fairness runs across the outer key first, then
+        across connectors inside it.
         """
         raw = os.getenv("FAIR_SCHEDULING_KEY_FIELDS", "orgId,connectorId")
         fields = tuple(part.strip() for part in raw.split(",") if part.strip())
