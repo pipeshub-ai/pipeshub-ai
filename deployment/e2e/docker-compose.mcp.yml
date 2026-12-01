@@ -33,7 +33,7 @@ services:
       MCP_RUNNER_IMAGE: ${E2E_MCP_RUNNER_IMAGE:?}
 
   pxh-fake-mcp:
-    image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
     user: "${E2E_UID:?}:${E2E_GID:?}"
     working_dir: /tmp
     labels: *e2e-labels
