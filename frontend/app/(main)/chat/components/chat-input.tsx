@@ -62,6 +62,7 @@ import {
 import { chatModelOptions, useAuthStore } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
+import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { toast } from '@/lib/store/toast-store';
@@ -104,6 +105,7 @@ import {
   selectAgentHarnessOn,
   selectAgentHarnessResumeEnabled,
   selectMcpEnabled,
+  selectPromptLibraryEnabled,
   selectSkillsEnabled,
   useFeatureFlagsStore,
 } from '@/lib/store/feature-flags-store';
@@ -405,6 +407,8 @@ export function ChatInput({
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
@@ -2347,6 +2351,12 @@ export function ChatInput({
     });
   }, [removeFile]);
 
+  // Added after what is already typed, never over it; nothing is sent.
+  const handleInsertPrompt = useCallback((content: string) => {
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${content}` : content));
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
+
   // Track Shift key state for the paste-as-plain-text bypass (see handlePaste).
   // ClipboardEvent carries no modifier state, so it has to be tracked globally.
   useEffect(() => {
@@ -3365,6 +3375,32 @@ export function ChatInput({
                 gates={gatesMenuEntry}
               />
             )
+          )}
+
+          {isPromptLibraryEnabled && !isSearchMode && (
+            <Tooltip content={t('chat.promptLibrary.title')} side="top">
+              <IconButton
+                type="button"
+                className="touch-size"
+                variant="ghost"
+                color="gray"
+                size="2"
+                disabled={isRegenerateMode}
+                aria-label={t('chat.promptLibrary.title')}
+                onClick={() => setIsPromptLibraryOpen(true)}
+                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+              >
+                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isPromptLibraryEnabled && isPromptLibraryOpen && (
+            <PromptLibraryDialog
+              open
+              onOpenChange={setIsPromptLibraryOpen}
+              draft={message}
+              onInsert={handleInsertPrompt}
+            />
           )}
         </Flex>
 
