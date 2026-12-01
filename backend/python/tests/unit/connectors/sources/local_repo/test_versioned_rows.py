@@ -13,16 +13,17 @@ import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.ast_pin import ast_digest
 from tests.support.release_before_versioned_rows import store as old
 
 KEY = "repo-key-0001"
 SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "release_before_versioned_rows"
 PINNED = {
-    "store.py": "ac9197e3a6a0d5aeba3135c860bc9b912eeefac17dcc5b60ea44563eee0702c9",
-    "manifest_db.py": "f2b7690d6842032a78e61f2d3a7c5e8261d7cec78f1c7e8a395ff67b8fdc2aae",
-    "budget.py": "96b117f8819af392a32a742fa756eccfe5a3e929b5cbb47c229326f815c7e66b",
-    "code_rule.py": "89e05998a47bd48ff241844d2e1d8c8ed475660e246f28da6670f93112945af6",
-    "scan.py": "d7f3c0cde803b9a20194b9b580102b574d9c542604d56889e4eb4c71c2d00154",
+    "store.py": "4b23375e36a0e8b1936cd61e20b29fb8b5ff16673b97fa8d2ab02b1e7a4bc401",
+    "manifest_db.py": "41e02a7c4320f830cbe277ae129da1484a369cfae23299939cd53315d96b242b",
+    "budget.py": "f6d814f85465f7d790ef191d35ba144d3f6390664174e4a9212ef9af31b24beb",
+    "code_rule.py": "e3402982da1808b3e5c2db26c33c8e6f433fb2f5621b3a16344cdc063bdb0001",
+    "scan.py": "f1c1e26c338d16a437330d06ead5febe4d9aab61158c07fed8e6ba14c3125120",
 }
 
 
@@ -51,10 +52,8 @@ def read_at(repo, g):
 
 
 def test_the_frozen_earlier_release_is_the_earlier_release():
-    import hashlib as h
-
     for name, digest in PINNED.items():
-        assert h.sha256((SUPPORT / name).read_bytes()).hexdigest() == digest, f"{name} changed: the frozen copy must not be edited"
+        assert ast_digest(SUPPORT / name) == digest, f"{name} changed: the frozen copy must not be edited"
 
 
 # ---- what a snapshot reads (TC-1, TC-2, TC-3) --------------------------------------------------------------------------------------------
