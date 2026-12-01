@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import os
 import random
-import time
 
 import pytest
 
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
+from tests.support.cpu_budget import thread_cpu
 
 POOL = [
     "src", "lib", "a", "dist", "build", "node_modules", "x.egg-info", "pkg.png", "assets.zip", "foo.min.js", "data.db", ".DS_Store",
@@ -140,6 +140,6 @@ def test_a_newline_in_a_directory_name_does_not_hide_a_rule():
 def test_hostile_patterns_stay_linear_on_a_name_full_of_newlines():
     stack = plain_stack(["*" * 100 + ".x", "a/" + "**/" * 30 + "z"])
     name = ("ab\n" * 1400) + "q"
-    start = time.process_time()
-    assert not stack.ignored(name, False)
-    assert time.process_time() - start < 5
+    with thread_cpu() as cpu:
+        assert not stack.ignored(name, False)
+    assert cpu.seconds < 5
