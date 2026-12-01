@@ -216,6 +216,8 @@ class LocalRepoConnector(FolderConnector):
             return repo.open_object(row[0], row[1]), row
         except store.StoreError as exc:
             raise scan.PathRefused(f"cannot open: {exc.reason}") from exc
+        except FileNotFoundError as exc:  # the repository was removed while the sync ran
+            raise scan.PathRefused("cannot open: the repository is gone") from exc
 
     def _open_fd(self, rel: str) -> int:
         """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""
@@ -249,10 +251,15 @@ class LocalRepoConnector(FolderConnector):
             if exc.reason == "not_pushed":
                 raise scan.PathRefused("nothing has been pushed to this repository yet") from exc
             raise scan.PathRefused(f"repository is not available ({exc.reason})") from exc
+        except FileNotFoundError as exc:  # the repository was removed while the sync ran
+            raise scan.PathRefused("repository is not available (gone)") from exc
         if root is None:
             raise scan.PathRefused("nothing has been pushed to this repository yet")
         self._repo_dir = str(repo.dir)
-        self.repo_name = repo.meta().get("name")
+        try:
+            self.repo_name = repo.meta().get("name")
+        except FileNotFoundError as exc:
+            raise scan.PathRefused("repository is not available (gone)") from exc
         self.web_base = f"local-repo://{self.connector_id}"  # not the repository key: the key is the client's handle and does not belong in a search result
         return root
 

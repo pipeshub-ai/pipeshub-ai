@@ -346,3 +346,53 @@ def test_reads_racing_destroy_leave_nothing_behind_and_fail_only_as_missing(tmp_
                 t.join(SETTLE_S)
         assert not owner.dir.exists(), sorted(str(p.relative_to(owner.dir)) for p in owner.dir.rglob("*"))
     assert not errors, errors[:5]
+
+
+# ---- the connector: a repository that goes while a sync reads it is refused as gone, not raised as a missing file ------------------------------
+def gone_connector(tmp_path, monkeypatch):
+    from tests.unit.connectors.sources.local_repo.test_connector import (
+        KEY as CONNECTOR_KEY,
+    )
+    from tests.unit.connectors.sources.local_repo.test_connector import connector
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    c, _ = connector()
+    return c, CONNECTOR_KEY
+
+
+def test_a_sync_that_loses_the_repository_while_resolving_its_root_is_refused_as_gone(tmp_path, monkeypatch):
+    from app.connectors.sources.local_folder import scan
+
+    c, key = gone_connector(tmp_path, monkeypatch)
+    repo = store.Repo("org-1", "u1", key)
+    repo.save_meta(name="x")
+    repo.store([e("a.py", "A\n")])
+    repo.commit()
+
+    def gone(self):
+        raise FileNotFoundError("manifest.db")
+
+    monkeypatch.setattr(store.Repo, "meta", gone)  # the name is read from the database after the tree is found
+    with pytest.raises(scan.PathRefused, match="gone"):
+        c._resolve_root({"customValues": {"repo_key": key}})
+    monkeypatch.undo()
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    monkeypatch.setattr(store.Repo, "current_tree", gone)
+    with pytest.raises(scan.PathRefused, match="gone"):
+        c._resolve_root({"customValues": {"repo_key": key}})
+
+
+def test_a_sync_that_loses_the_repository_while_opening_a_file_is_refused_as_gone(tmp_path, monkeypatch):
+    from app.connectors.sources.local_folder import scan
+
+    c, key = gone_connector(tmp_path, monkeypatch)
+    c._repo_key = key
+    store.Repo("org-1", "u1", key).save_meta(name="x")
+
+    def gone(self, g, path):
+        raise FileNotFoundError("manifest.db")
+
+    monkeypatch.setattr(store.Repo, "generation", lambda self: 1)
+    monkeypatch.setattr(store.Repo, "snapshot_row", gone)
+    with pytest.raises(scan.PathRefused, match="gone"):
+        c._open_row("a.py")
