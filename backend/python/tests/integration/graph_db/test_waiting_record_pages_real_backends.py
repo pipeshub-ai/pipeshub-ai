@@ -6,6 +6,7 @@ of its leg. The PostgreSQL half is ``postgres/test_waiting_record_pages_pg.py``,
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -21,9 +22,8 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
     RECORDS,
     World,
-    analyze_as_owner,
+    leaves_autovacuum_off,
     record_doc,
-    restore_autovacuum,
     world,
 )
 
@@ -140,7 +140,7 @@ async def test_a_republish_claim_on_the_page_snapshot_applies_once_and_not_again
         assert await world.provider.update_node_fields_if_match(moved, RECORDS, claim, snapshot) is False
 
 
-async def test_a_record_carries_the_two_flags_and_the_clear_removes_the_pending_one_on_any_store(world: World) -> None:
+async def test_a_record_carries_the_two_flags_and_the_clear_removes_the_pending_one_on_any_store(world: World) -> None:  # noqa: F811
     """The fields are accepted by each store's schema (strict on ArangoDB and PostgreSQL), read back as written, and a ``None`` removes the pending flag."""
     store = world
     c = store.connector("flags")
@@ -181,7 +181,7 @@ async def test_every_provider_write_that_puts_a_record_in_line_sets_the_clock_th
             assert isinstance(doc.get("queuedAtTimestamp"), (int, float)) and doc["queuedAtTimestamp"] >= before, (name, doc.get("queuedAtTimestamp"))
 
 
-async def _entering(p, org: str, writer: str, key: str, c: str, status: str) -> None:  # noqa: ANN001
+async def _entering(p, org: str, writer: str, key: str, c: str, status: str) -> None:
     """One provider write of ``status`` on the record ``key`` of connector ``c``, by the entry point ``writer`` names."""
     if writer == "update_node":
         assert await p.update_node(key, RECORDS, {"indexingStatus": status})
@@ -290,7 +290,7 @@ async def test_a_record_created_if_absent_in_a_waiting_status_carries_the_waitin
         assert await world.waiting_marked(key) in (True, None)
 
 
-async def _walk_split(w: World, kind: str, status: str, connector: str | None, bound: float, limit: int) -> list[str]:  # noqa: F811
+async def _walk_split(w: World, kind: str, status: str, connector: str | None, bound: float, limit: int) -> list[str]:
     keys: list[str] = []
     cursor = None
     with for_org(w.org, job="test"):
@@ -350,14 +350,17 @@ async def test_the_three_split_seeks_return_what_their_reference_does_in_order_f
 
 
 async def test_the_backfill_marks_legacy_waiting_rows_so_the_due_seek_finds_them_and_leaves_other_rows_alone(world: World) -> None:  # noqa: F811
-    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+    from app.modules.indexing.waiting_backfill import (
+        BackfillState,
+        backfill_waiting_markers,
+    )
 
     c = world.connector("legacy")
     now = int(time.time() * 1000)
     old = now - 7_200_000
-    legacy = {"unmarked": dict(queuedAtTimestamp=old), "no-clock": dict(updatedAtTimestamp=old - 5)}
+    legacy = {"unmarked": {"queuedAtTimestamp": old}, "no-clock": {"updatedAtTimestamp": old - 5}}
     if world.store != "arango":                     # its schema refuses a text clock
-        legacy["text-clock"] = dict(queuedAtTimestamp=str(old - 9))
+        legacy["text-clock"] = {"queuedAtTimestamp": str(old - 9)}
     rows = [record_doc(world.key(k), world.org, c, QUEUED, **v) for k, v in legacy.items()]
     rows.append(record_doc(world.key("done"), world.org, c, COMPLETED, queuedAtTimestamp=old))
     await world.seed(rows)
@@ -381,7 +384,10 @@ async def test_the_backfill_keeps_a_pending_rate_limit_wait_due_on_every_store(w
     """A record an earlier release queued with a wait pending has no deferralPending, or has no queue time and an update time after the end of the wait. The backfill
     sets the flag and holds the repaired clock below the end of the wait, so the deferral seek finds the record and the rule still reads its wait as due."""
     from app.modules.indexing.rate_limit_deferral import deferral_due
-    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+    from app.modules.indexing.waiting_backfill import (
+        BackfillState,
+        backfill_waiting_markers,
+    )
 
     c = world.connector("wait")
     now = int(time.time() * 1000)
@@ -562,17 +568,17 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
         # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
         await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
-        await analyze_as_owner(world, leaves_autovacuum=False)          # as the owner: the connectors login's ANALYZE is refused
+        async with leaves_autovacuum_off(world):          # as the owner: the connectors login's ANALYZE is refused; autovacuum comes back on leaving
 
-        async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
-            await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
-            rows = await tx.fetch("SELECT coalesce(sum(pg_stat_get_xact_numscans(oid)), 0)::bigint AS n FROM pg_class WHERE relkind = 'i' AND relname LIKE '%nodes_record_waiting'")
-            return int(rows[0]["n"])
+            async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
+                await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
+                rows = await tx.fetch("SELECT coalesce(sum(pg_stat_get_xact_numscans(oid)), 0)::bigint AS n FROM pg_class WHERE relkind = 'i' AND relname LIKE '%nodes_record_waiting'")
+                return int(rows[0]["n"])
 
-        with for_org(world.org, job="test"):
-            assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
-        buffers = await postgres_buffers(world, c, None)
-        assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
+            with for_org(world.org, job="test"):
+                assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
+            buffers = await postgres_buffers(world, c, None)
+            assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
 
 
 async def explained_buffers(tx: Any, connector: str, after: str | None) -> int:  # noqa: ANN401
@@ -658,31 +664,31 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
                                       s=QUEUED, o=world.org, k=1000)
         return float(hits)
 
-    if world.store == "postgres":
-        # The statistics of the table say it is nearly empty when the load starts, and nothing analyzes it after (as right after a bulk load, before the next
-        # autovacuum): the plan of the page must not depend on them.
-        await analyze_as_owner(world, leaves_autovacuum=False)          # as the owner: the connectors login's ANALYZE is refused
-    await world.seed(waiting + filler(small, 0))
-    before = await cost()
-    old_before = await main_cost() if world.store == "neo4j" else 0.0
-    await world.seed(filler(large - small, small))
-    after = await cost()
-    if world.store == "neo4j":
-        old_after = await main_cost()
-        assert old_after >= old_before * 3, f"main's page was expected to grow with the store ({old_before} -> {old_after})"
-    print(f"\nwaiting-page cost on {world.store}: {before} at {small} records, {after} at {large}" + (f"; main's page {old_before} -> {old_after}" if world.store == "neo4j" else ""))
-    if world.store == "arango":
-        assert after <= max(before * 3, 15.0), (before, after)        # wall time, generous: only a store-sized cost would fail it
-    elif world.store == "postgres":
-        # An absolute bound per page, from the page size: one entry and one heap row per record of the page (a few buffers each, shared by the rows that fit
-        # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
-        # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
-        # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
-        await restore_autovacuum(world)
-        report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
-        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
-    else:
-        assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
+    async with contextlib.AsyncExitStack() as stack:
+        if world.store == "postgres":
+            # The statistics of the table say it is nearly empty when the load starts, and nothing analyzes it after (as right after a bulk load, before the next
+            # autovacuum): the plan of the page must not depend on them.
+            await stack.enter_async_context(leaves_autovacuum_off(world))          # as the owner: the connectors login's ANALYZE is refused; autovacuum comes back on leaving
+        await world.seed(waiting + filler(small, 0))
+        before = await cost()
+        old_before = await main_cost() if world.store == "neo4j" else 0.0
+        await world.seed(filler(large - small, small))
+        after = await cost()
+        if world.store == "neo4j":
+            old_after = await main_cost()
+            assert old_after >= old_before * 3, f"main's page was expected to grow with the store ({old_before} -> {old_after})"
+        print(f"\nwaiting-page cost on {world.store}: {before} at {small} records, {after} at {large}" + (f"; main's page {old_before} -> {old_after}" if world.store == "neo4j" else ""))
+        if world.store == "arango":
+            assert after <= max(before * 3, 15.0), (before, after)        # wall time, generous: only a store-sized cost would fail it
+        elif world.store == "postgres":
+            # An absolute bound per page, from the page size: one entry and one heap row per record of the page (a few buffers each, shared by the rows that fit
+            # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
+            # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
+            # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
+            report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
+            assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
+        else:
+            assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
 
 
 # ---- a page bigger than the vetted function's, and a connector id the function refuses --------------------------------------------------

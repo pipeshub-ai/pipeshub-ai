@@ -9,7 +9,13 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.graph_db import test_waiting_record_pages_real_backends as shared
-from tests.integration.graph_db.waiting_pages_support import analyze_as_owner, make_statistics_stale, record_doc, restore_autovacuum, world_fixture
+from tests.integration.graph_db.waiting_pages_support import (
+    analyze_as_owner,
+    make_statistics_stale,
+    record_doc,
+    restore_autovacuum,
+    world_fixture,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -19,7 +25,8 @@ world = world_fixture(("postgres",))
 globals().update({name: case for name, case in vars(shared).items() if name.startswith("test_")})
 
 
-async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_load_leaves(world) -> None:  # noqa: ANN001, F811
+@pytest.mark.pg_table_lock           # changes the planner statistics and the storage settings of the shared graph.nodes leaves
+async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_load_leaves(world) -> None:
     """The statistics say the table is empty (analyzed as its owner before the load, autovacuum off for the leaves, nothing after): the planner then takes a scan
     of the primary key and sorts every record of the org per page, thousands of buffers where the walk of the partial index reads dozens. Called as they are (no
     setting), the functions do that in some runs (the planner does not always flip); through the provider's call path (sorting off for the transaction) they keep the walk
@@ -75,7 +82,7 @@ async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_loa
         await restore_autovacuum(world)
 
 
-async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connector(world) -> None:  # noqa: ANN001, F811
+async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connector(world) -> None:
     """The cursor of a seek carries a lower bound on the clock, so the index starts at the cursor: a page deep into a connector's due rows reads as little as the first."""
     import json
     import os

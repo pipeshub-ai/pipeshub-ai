@@ -190,7 +190,7 @@ def json_default(value: object) -> str:
     return json.dumps(value, sort_keys=True)
 
 
-async def analyze_as_owner(world: World, *, leaves_autovacuum: bool | None = None) -> None:  # noqa: F811
+async def analyze_as_owner(world: World, *, leaves_autovacuum: bool | None = None) -> None:
     """``ANALYZE graph.nodes`` as the table's owner (PG_ADMIN_URL): the connectors login's ANALYZE is refused with a warning and changes nothing, so a test that sets
     the statistics through it measures whatever autovacuum left. Asserts that some leaf was analyzed by the call. ``leaves_autovacuum`` False/True turns autovacuum
     off/on for the leaves (reloption), so the statistics stay as set until the test says otherwise."""
@@ -221,7 +221,18 @@ async def analyze_as_owner(world: World, *, leaves_autovacuum: bool | None = Non
         await con.close()
 
 
-async def restore_autovacuum(world: World) -> None:  # noqa: F811
+@contextlib.asynccontextmanager
+async def leaves_autovacuum_off(world: World) -> AsyncIterator[None]:
+    """``analyze_as_owner(world, leaves_autovacuum=False)`` for the length of the ``async with``: the leaves get autovacuum back on the way out, however it is left
+    (a failed ALTER or ANALYZE inside the call too, so a later test of the same database never inherits the override)."""
+    try:
+        await analyze_as_owner(world, leaves_autovacuum=False)
+        yield
+    finally:
+        await restore_autovacuum(world)
+
+
+async def restore_autovacuum(world: World) -> None:
     """Autovacuum back on for the leaves of graph.nodes (``analyze_as_owner(..., leaves_autovacuum=False)`` turned it off)."""
     import asyncpg
 
@@ -237,7 +248,7 @@ async def restore_autovacuum(world: World) -> None:  # noqa: F811
         await con.close()
 
 
-async def make_statistics_stale(world: World) -> None:  # noqa: F811
+async def make_statistics_stale(world: World) -> None:
     """Leave the statistics of the leaves of graph.nodes as a table that was nearly empty when it was last analyzed has them (a tuple, a page, no column statistics),
     whatever autovacuum did meanwhile: what a bulk load leaves until the next analyze. Needs a superuser (PG_ADMIN_URL)."""
     import asyncpg
