@@ -89,8 +89,9 @@ async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only
 
 
 async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
-    """A limited connector the orgId backfill could not stamp is the partition's, so its limit decides who passes the gate, finds it in entity search
-    and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose orgId names another org stays out."""
+    """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
+    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose
+    orgId names another org stays out, linked or not."""
     await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
     await w.nodes("organizations", {"_key": w.org})
     for who in ("c", "m"):
@@ -101,11 +102,19 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
                   {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
                   {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
     apps = ("mine", "empty", "orgWide", "foreign")
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
     for app in apps:
         await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
         await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+
+    async def reached_by(user_id: str) -> tuple[set[str], set[str]]:
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return {a["id"] for a in context["apps"]} & set(apps), {r["_key"] for r in listed} & set(apps)
+    assert await w.allowed("c", *records) == set()                                # not linked by the org yet: nobody's
+    assert await reached_by("uid-c") == (set(), set())
+    for app in apps:
         await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
-    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
     assert await w.allowed("c", *records) == {"r-mine", "r-empty"}
     assert await w.allowed("m", *records) == set()
     for user_id, reached in (("uid-c", {"mine", "empty"}), ("uid-m", set())):
