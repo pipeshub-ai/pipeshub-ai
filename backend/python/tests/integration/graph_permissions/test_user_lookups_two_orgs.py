@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
 from app.api.routes.chatbot import (
+    _attachment_caller,
     _org_user_keys,
+    _records_owned_by,
     _resolve_user_keys,
     readable_for_reader,
 )
@@ -85,12 +88,15 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
             vectorMembershipBackfilled=True),
         rec(f"ux-{run}", f"ux-{run}", connector_id=f"kbx-{run}", orgId=w["other"], origin="UPLOAD",
             virtualRecordId=f"vux-{run}", indexingStatus="COMPLETED"),
+        rec(f"att-{run}", f"att-{run}", connector_id=w["kb"], orgId=w["org"], origin="UPLOAD"),
     ]
     edges = [
         bt(w["here"], w["org"], entity_type="ORGANIZATION"), bt(w["there"], w["other"], entity_type="ORGANIZATION"),
         perm(w["here"], w["kb"], role="OWNER"), bt(f"u-{run}", w["kb"]),
         perm(w["there"], w["kb_there"], role="OWNER"), bt(f"ut-{run}", w["kb_there"]),
         perm(w["here"], f"kbx-{run}", role="OWNER"), bt(f"ux-{run}", f"kbx-{run}"),
+        # a chat attachment this org's record uploaded: the upload writes its OWNER edge from that record
+        perm(w["here"], f"att-{run}", role="OWNER"),
         user_app(w["here"], w["app"]),
         nr(w["app"], w["group"]), bt(w["group"], w["app"]), ip(w["group"], w["app"]),
         nr(w["group"], w["record"]), bt(w["record"], w["group"]), ip(w["record"], w["group"]),
@@ -100,6 +106,11 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
     return w
+
+
+def _request(org: str, person: str) -> object:
+    """What a route reads off a request: the caller's claims."""
+    return SimpleNamespace(state=SimpleNamespace(user={"orgId": org, "userId": person}))
 
 
 def _key(user: object) -> object:
@@ -143,6 +154,10 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "artifact gallery": (await _answer(ArtifactGalleryService(graph)._resolve_user_key(actor)), here),
         "artifact share target": (await _answer(ArtifactSharingService(graph)._resolve_targets(sharer, [person])),
                                   {person: here}),
+        # a chat attachment: who may delete it (its uploader), and whether the person owns it to share it onward
+        "attachment deleter": (await _answer(_attachment_caller(_request(org, person), graph)), (org, here, False)),
+        "attachment ownership": (await _answer(_records_owned_by(graph, org, person, [w["record"].replace("r-", "att-", 1)])),
+                                 {w["record"].replace("r-", "att-", 1)}),
         # sharing a conversation's records: the grantor, and the people named
         "conversation grantor": (await _answer(_resolve_user_keys(graph, org, [person])), [here]),
         "conversation share target": (await _answer(_org_user_keys(graph, org, [person])), [here]),
