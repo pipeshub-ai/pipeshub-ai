@@ -36,6 +36,7 @@ import {
   deleteAgentConversation,
   findSessionIdsMatchingContent,
   getMessages,
+  handleRegenerationSuccess,
   patchTurnSession,
   releaseRun,
   reserveRun,
@@ -157,6 +158,30 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const row = (await repo.findById(String(conversation._id)))!;
         expect(row).to.include({ status: CONVERSATION_STATUS.FAILED, failReason: 'broke' });
         expect(row.conversationErrors!.map((e) => e.message)).to.deep.equal(['broke']);
+      });
+    });
+
+    it('a regenerated answer\'s frame carries the chat\'s counter at the answer\'s change stamp', async () => {
+      const org = newId(), user = newId();
+      await inOrg(org, async () => {
+        const { conversation } = await firstTurn(org, user);
+        const [a] = await appendMessages(conversation._id, org, [answer('v1')]);
+        const { conversation: frame } = await handleRegenerationSuccess(
+          { answer: 'v2', citations: [], followUpQuestions: [] } as never,
+          conversation,
+          a!._id,
+          org,
+          null,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'turn',
+        );
+        const stored = (await getMessages(conversation._id, { orgId: org })).find((m) => String(m._id) === String(a!._id))!;
+        expect(stored.content).to.equal('v2');
+        expect((stored as { changeRev?: number }).changeRev).to.be.a('number');
+        expect((frame as { rev: number }).rev, 'the frame\'s rev is the answer\'s change stamp').to.equal((stored as { changeRev?: number }).changeRev);
       });
     });
 

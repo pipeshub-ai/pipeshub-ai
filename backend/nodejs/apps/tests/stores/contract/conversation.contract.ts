@@ -1226,6 +1226,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row).to.include({ title: 't', status: 'Failed', failReason: 'why', lastActivityAt: 1234 });
       expect(row.modelInfo).to.include({ modelKey: 'k2' });
       expect(row.conversationErrors!.map((e) => e.message)).to.deep.equal(['e1']);
+      // Every stored error entry carries its own id, on both stores.
+      expect(String((row.conversationErrors![0] as { _id?: unknown })._id)).to.match(/^[0-9a-f]{24}$/);
       for (let i = 0; i < MAX_CONVERSATION_ERRORS; i += 1) {
         await repo.patchTurnSession(s._id, org, { lastActivityAt: 1, appendError: { message: `n${String(i)}` } });
       }
