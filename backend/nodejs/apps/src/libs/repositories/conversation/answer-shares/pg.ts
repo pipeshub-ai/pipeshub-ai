@@ -40,6 +40,22 @@ const isObj = (v: unknown): v is Obj =>
 const listOf = (v: unknown): Obj[] =>
   Array.isArray(v) ? (v as unknown[]).filter(isObj) : [];
 
+/**
+ * Every row write of a chat locks the chat before its rows, the order an append takes (it allocates under the chat's
+ * lock): two writes then never wait on each other in opposite orders. The lock is the one the stamp's update takes, so it
+ * leaves the chat's key to readers (a closure's foreign key check does not wait on it). False when the chat is not there.
+ */
+export async function lockChatForRowWrite(
+  k: PgKernelTx,
+  sessionId: string,
+): Promise<boolean> {
+  const { rowCount } = await k.query(
+    '/* pipeshub:conversation.lock_chat_rows */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text FOR NO KEY UPDATE',
+    [k.orgId, sessionId],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
 /** The answer row, of its chat and org, live, and an answer or a failed answer; locked until the unit ends. */
 async function lockAnswer(
   k: PgKernelTx,
@@ -48,6 +64,8 @@ async function lockAnswer(
   const sid = oidOf(row.sessionId);
   const mid = oidOf(row.messageId);
   if (!sid || !mid) return null;
+  // The chat first, then the answer, as every row write of a chat takes them.
+  if (!(await lockChatForRowWrite(k, sid))) return null;
   const { rows } = await k.query<Locked>(
     `/* pipeshub:conversation.answer_share_lock */ SELECT m.label_ver, m.consent, m.consent_to, m.share_requests, m.label_history
       FROM conversation.chat_messages m

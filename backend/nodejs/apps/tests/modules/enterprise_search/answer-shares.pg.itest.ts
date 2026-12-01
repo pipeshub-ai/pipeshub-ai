@@ -129,6 +129,40 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    // Every row write takes the chat's lock before its rows'. A unit that appended (so holds the chat) and then rewrites
+    // an answer must not meet a replacement, removal or share of that answer that took the row first and now waits on
+    // the chat: that is a deadlock PostgreSQL breaks by aborting one unit (counted, then retried by the unit).
+    it('a unit that appends then rewrites an answer never deadlocks with a replacement, removal or share of it', async () => {
+      const org = newId(), owner = newId();
+      const deadlocks = async (): Promise<number> =>
+        Number((await stack.admin((c) => c.query('SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()'))).rows[0].deadlocks);
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      await inOrg(org, async () => {
+        const before = await deadlocks();
+        const rewrite = (repo: ReturnType<typeof getConversationRepository>, id: string, content: string, tx?: never) =>
+          repo.replaceMessage(id, org, { messageType: 'bot_response', content, requestedBy: owner, createdAt: new Date(), updatedAt: new Date() } as never, tx);
+        const others: Array<(repo: ReturnType<typeof getConversationRepository>, s: { _id: string }, a: MessageDto) => Promise<unknown>> = [
+          (repo, _s, a) => rewrite(repo, a._id, 'other'),
+          (repo, s, a) => repo.retireMessages(s._id, org, [a._id], owner),
+          (repo, s, a) => {
+            const ver = a.labelVer as string;
+            return repo.setAnswerConsent({ orgId: org, sessionId: s._id, messageId: a._id }, { labelVer: ver, expected: null, consent: { by: owner, at: new Date(), ver, scope: 'everyone' }, covers: 'everyone' });
+          },
+        ];
+        for (const other of others) {
+          const { s, a, repo } = await chatWithAnswer(org, owner);
+          const first = new PgUnitOfWork().run(async (tx) => {
+            await repo.appendMessages(s._id, org, [{ messageType: 'user_query', content: 'q2', createdAt: new Date(), updatedAt: new Date() } as never], tx);
+            await sleep(300); // holds the chat while the other write takes the answer
+            await rewrite(repo, a._id, 'mine', tx as never).catch(() => null);
+          });
+          await sleep(100);
+          await Promise.all([first, other(repo, s, a).catch(() => null)]);
+        }
+        expect((await deadlocks()) - before, 'deadlocks PostgreSQL broke').to.equal(0);
+      });
+    });
+
     // A share and a regeneration of the same answer, at once: each locks the answer row, then the chat, so neither
     // deadlocks the other, and the share holds only if it was made on the version that is still current.
     it('a share and a regeneration of one answer at once leave it shared only at its current version', async () => {

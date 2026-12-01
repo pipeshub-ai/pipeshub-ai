@@ -2323,6 +2323,14 @@ export class PgConversationRepository
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
+      // The chat first, then the row (lockChatForRowWrite).
+      const chat = await k.query<{ session_id: string }>(
+        '/* pipeshub:conversation.message_chat */ SELECT m.session_id FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text',
+        [k.orgId, oid],
+      );
+      const chatId = chat.rows[0]?.session_id;
+      if (chatId === undefined || !(await answerShares.lockChatForRowWrite(k, chatId)))
+        return null;
       // Locked and read with its label: the label of the version being replaced is archived, with its run and share, in the
       // same statement. The new version is shared with no one and has no asks.
       const found = await k.query<{
@@ -2414,6 +2422,8 @@ export class PgConversationRepository
     if (!sid || !ids.length) return 0;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
+      // The chat first, then the rows (lockChatForRowWrite).
+      if (!(await answerShares.lockChatForRowWrite(k, sid))) return 0;
       // Locked and read with their labels: each answer's label is archived, with the time it was retired, in its write.
       const found = await k.query<{
         id: string;
