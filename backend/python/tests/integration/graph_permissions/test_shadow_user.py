@@ -138,6 +138,15 @@ class _Config:
         self.values[key] = value
         return True
 
+    async def create_config_if_absent(self, key: str, value: object, **_: object) -> bool:
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
+
 
 async def _decide_link(provider, config: _Config, *, names_creator: bool = False) -> str:
     """The link decision a sync makes after a whole user listing, through the real processor and this store."""

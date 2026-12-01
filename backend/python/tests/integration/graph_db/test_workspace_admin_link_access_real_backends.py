@@ -29,6 +29,15 @@ class _Config:
         self.values[key] = value
         return True
 
+    async def create_config_if_absent(self, key: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
+
 
 async def _retype(provider, org: str, conf_type: str) -> None:
     if hasattr(provider, "client") and hasattr(provider.client, "execute_query") and not hasattr(provider, "http_client"):
