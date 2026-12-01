@@ -3251,12 +3251,9 @@ describe('Knowledge Base Controller', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
-    it('should call next when storage upload fails with 404', async () => {
+    const replaceWhenStorageRejects = async (storageError: unknown) => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
-      const storageError: any = new Error('Not found in storage')
-      storageError.response = { status: 404 }
       sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(storageError)
-
       const handler = updateRecord(
         createMockKeyValueStore(),
         createMockAppConfig(),
@@ -3265,14 +3262,53 @@ describe('Knowledge Base Controller', () => {
         params: { recordId: 'r1' },
         body: UPDATE_RECORD_FILE_BUFFER,
       })
-      const res = createMockResponse()
       const next = createMockNext()
-
-      await handler(req, res, next)
-
+      await handler(req, createMockResponse(), next)
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(InternalServerError)
+      // The record is never updated in Python after storage refused the file.
       expect(connectorStub.callCount).to.equal(2)
+      return next.firstCall.args[0]
+    }
+
+    it('answers 409 with a whole sentence when the stored file is gone (storage 404)', async () => {
+      // A plain error with a response, not an AxiosError: the status is read from `response` alone.
+      const storageError = Object.assign(new Error('Not found in storage'), { response: { status: 404 } })
+
+      const err = await replaceWhenStorageRejects(storageError)
+
+      expect(err).to.be.instanceOf(ConflictError)
+      expect(err.message).to.equal(
+        'The stored file for this record is missing. Delete this record and upload the file again.',
+      )
+      expect(err.cause).to.deep.equal({ status: 404 })
+    })
+
+    for (const status of [401, 403]) {
+      it(`answers our own 500 when storage refuses our scoped token (${status})`, async () => {
+        const storageError = Object.assign(new Error(`Request failed with status code ${status}`), {
+          response: { status, data: { error: { code: 'HTTP_UNAUTHORIZED', message: 'Invalid token' } } },
+        })
+
+        const err = await replaceWhenStorageRejects(storageError)
+
+        expect(err).to.be.instanceOf(InternalServerError)
+        expect(err.message).to.include('PipesHub tried to save this file')
+        expect(err.message).to.not.include('Invalid token')
+        expect(err.cause).to.deep.equal({ status })
+      })
+    }
+
+    it("answers storage's 400 with storage's sentence", async () => {
+      const sentence = 'This document cannot be versioned'
+      const storageError = Object.assign(new Error('Request failed with status code 400'), {
+        isAxiosError: true,
+        response: { status: 400, data: { error: { code: 'HTTP_BAD_REQUEST', message: sentence } } },
+      })
+
+      const err = await replaceWhenStorageRejects(storageError)
+
+      expect(err).to.be.instanceOf(BadRequestError)
+      expect(err.message).to.equal(sentence)
     })
 
     it('should call next when storage upload fails with non-404 error, carrying the storage failure as its cause', async () => {

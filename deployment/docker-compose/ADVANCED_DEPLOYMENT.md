@@ -13,6 +13,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
 - [Durable agent harness topology](#durable-agent-harness-topology)
@@ -315,6 +316,67 @@ about the replica-set config and runs without transactions).
   your secret store. A single-node set starts with a new key if the volume is
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
+
+## Qdrant storage upgrades
+
+Qdrant converts its storage one minor release at a time (the latest patch of each) and cannot downgrade it. An
+older release still opens newer storage without an error and runs on it, so the volume records the release that
+last started on it in `/qdrant/storage/.pipeshub-qdrant-version`, and every Compose file's `qdrant` command runs a
+storage guard (`deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh`) before Qdrant. A start can die while
+Qdrant migrates, so a second record, `/qdrant/storage/.pipeshub-qdrant-opened`, names the release that last
+*finished* opening the volume: a watcher the guard starts beside Qdrant writes it once Qdrant answers `/readyz`. The
+guard:
+
+- starts Qdrant and rewrites the record when the image is the recorded release, a newer patch of it, or one minor
+  newer than a release that finished opening the volume;
+- refuses (exit 78, reason in `docker compose -p <project> logs qdrant`) an image older than the record (an older
+  patch included), more than one minor newer, or one minor newer than a release that started and never finished
+  opening it (start that release again until it is ready first);
+- refuses a volume that has collections but no record unless the image is Qdrant 1.16 or older: such a volume
+  comes from before the record, when PipesHub shipped 1.15. If a later release opened it, set
+  `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
+- records the image on a volume without collections.
+
+The watcher checks `/readyz` every 5 seconds, so the finished record can trail readiness by that much. Before you
+stop a Qdrant you started to step a volume by hand, wait until it is written:
+`docker compose -p <project> exec qdrant cat /qdrant/storage/.pipeshub-qdrant-opened` names the running release.
+Stopping earlier loses nothing, but the next minor is refused until that release has started again and become
+ready. `./install.sh` writes the record itself after each step it runs.
+
+`./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
+
+1. Takes the volume's release from its record; without one, from `PIPESHUB_QDRANT_STORAGE_VERSION` (what you say
+   opened it, the same setting the guard reads), then `QDRANT_STORAGE_VERSION` in `.env` (what the installer last
+   recorded), then the image of the project's existing `qdrant` container (only if its command is Qdrant itself, an
+   install from before the guard, and it was ever started; a guarded container with no record on the volume never
+   opened it), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again
+   first, and an image older than the recorded release (an older patch included) stops the install.
+2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
+   `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
+   pinned one, in a throwaway container with no network, each until every collection has loaded. The volume
+   records each release before it opens it, so a rerun after a failed or interrupted step resumes from that
+   release and never opens the volume with an older one.
+3. Counts the points of every collection under the release it started from and under the pinned release, and
+   stops before starting PipesHub if they differ. A release in between that counts differently is reported and the
+   walk goes on: 1.18.3 has reported fewer points than 1.17.1 and 1.19.2 on the same storage. The starting counts
+   are kept on the volume (`/qdrant/storage/.pipeshub-qdrant-upgrade-baseline`) until the pinned release counts the
+   same, so a rerun after an interruption or a stop compares against them again before it starts PipesHub.
+
+Starting a Compose file directly (`docker compose up -d`) gets the guard but not the walk: on an older volume it
+refuses, and `./install.sh --upgrade` does the walk. A Compose file from before the guard has no check at all, so do
+not start one on a volume a newer release opened.
+
+`./install.sh` walks only the volume of the project it manages (`pipeshub-ai`, or `PIPESHUB_PROJECT`). A hot-reload
+stack (`hot-reload/docker-compose.dev.*.yml`) is its own Compose project, so when its guard refuses an older volume,
+`./install.sh --upgrade` does not reach that volume, and pointing `PIPESHUB_PROJECT` at the hot-reload project would
+start the base stack on its data. The volume holds development data, so the supported path is to remove it and
+index again. Removing it deletes every collection in it for good, so copy anything you need first:
+
+1. Find the hot-reload project's name before you stop anything: `docker compose ls -a` lists every project,
+   stopped ones included, with the compose files each was started from.
+2. Stop it by that name: `docker compose -p <project> -f hot-reload/docker-compose.dev.<store>.yml down`.
+3. Remove its Qdrant volume: `docker volume rm <project>_qdrant_storage`. This cannot be undone.
+4. Start the hot-reload stack again and index the sources again.
 
 ---
 

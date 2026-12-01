@@ -30,6 +30,8 @@ import {
   isClientIdMetadataUrl,
 } from './client_metadata_document';
 import { dynamicClientOwnerOrg } from './dynamic-client-org';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { docStore } from '../../../libs/repositories/store-select';
 
 /** Who consented to an authorization request. */
 export interface Consenter {
@@ -222,13 +224,11 @@ export class OAuthDcrService {
         !sameMembers(stored.allowedScopes, allowedScopes) ||
         !sameMembers(stored.allowedGrantTypes, allowedGrantTypes)
       ) {
-        await getOAuthAppRepository().setDynamicGrant(
-          stored.orgId,
-          stored._id,
-          {
+        await this.inClientOrg(stored.orgId, () =>
+          getOAuthAppRepository().setDynamicGrant(stored.orgId, stored._id, {
             allowedScopes,
             allowedGrantTypes,
-          },
+          }),
         );
       }
       const app = { ...stored, ...fresh };
@@ -273,13 +273,15 @@ export class OAuthDcrService {
       throw new BadRequestError('Instance is not initialized');
     }
     try {
-      await this.oauthAppService.createDynamicClient({
-        ...fresh,
-        clientId,
-        orgId,
-        createdBy: consenter.userId,
-        isConfidential: false,
-      });
+      await this.inClientOrg(orgId, () =>
+        this.oauthAppService.createDynamicClient({
+          ...fresh,
+          clientId,
+          orgId,
+          createdBy: consenter.userId,
+          isConfidential: false,
+        }),
+      );
       this.logger.info('Stored client from its metadata document', {
         client_id: clientId,
       });
@@ -290,6 +292,16 @@ export class OAuthDcrService {
       }
     }
     return this.oauthAppService.getAppByClientId(clientId);
+  }
+
+  /**
+   * Writes a stored client's row as the organisation that stores it (`clientOrg`, or the row's own), which may not be the
+   * consenting person's: PostgreSQL binds one organisation per unit of work. The server names it, never the request.
+   */
+  private inClientOrg<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+    return docStore() === 'postgres'
+      ? forEnumeratedOrg(orgId, 'oauth.dynamic_client', fn)
+      : fn();
   }
 
   private mcpToolScopes(): string[] {

@@ -21,6 +21,7 @@ import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/do
 import {
   GOVERNED_MEMORY_FEATURE,
   MEMORY_OFF,
+  MAX_RECALLED_MEMORIES,
   MemoryEntry,
   MemoryPolicy,
 } from '../../../../src/modules/agent-harness/domain/memory';
@@ -266,7 +267,7 @@ export function describeMemoryAdmissionContract(
     it('AD-2: policy user, a personal conversation: the actor\'s passing memories are pinned and served', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
-      const older = await seed({ ownerId: alice, label: labelOf('r1') });
+      const older = await seed({ ownerId: alice, label: labelOf('r1'), kind: 'fact' });
       const newer = await seed({ ownerId: alice, label: { complete: true, sources: [] }, kind: 'fact' });
       await seed({ ownerId: bob });
       const admitted = await send(alice);
@@ -288,6 +289,26 @@ export function describeMemoryAdmissionContract(
       ]);
     });
 
+    it('ADR-MEM-03 D1: the request ranks the pin: standing preferences, then what it asks about, then the newest', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const role = await seed({ ownerId: alice, kind: 'fact', content: 'The user is CTO of PipesHub.' });
+      const filler = [];
+      for (let i = 0; i < 25; i += 1) {
+        filler.push(await seed({ ownerId: alice, kind: 'fact', content: `Unrelated note number ${i}.` }));
+      }
+      const style = await seed({ ownerId: alice, kind: 'preference', content: 'Answer in British English.' });
+      const asked = (query: string): Partial<SubmitDurableRun> => ({
+        input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+      });
+      const pinned = (await pinOf(await send(alice, asked('As CTO, what should I prioritise?'))))?.recalled;
+      expect(pinned?.slice(0, 2)).to.deep.equal([style.memoryId, role.memoryId]);
+      expect(pinned).to.have.length(MAX_RECALLED_MEMORIES);
+      // Asked about nothing it holds, the run is given the newest, as before; the old fact is not among them.
+      const unrelated = (await pinOf(await send(alice, asked('Kafka consumer lag'))))?.recalled;
+      expect(unrelated?.slice(0, 2)).to.deep.equal([style.memoryId, filler[24]!.memoryId]);
+      expect(unrelated).to.not.include(role.memoryId);
+    });
+
     it('AD-3: two users in a shared conversation: neither is given the other\'s memories', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
@@ -305,6 +326,19 @@ export function describeMemoryAdmissionContract(
       expect(servedToBob).to.not.include.members([alicePersonal.memoryId, aliceHere.memoryId, bobPersonal.memoryId]);
       const alicesTurn = await send(alice, { sessionId: first.sessionId });
       expect(await pinOf(alicesTurn)).to.deep.equal({ recalled: [aliceHere.memoryId], writeScopes: ['session'] });
+    });
+
+    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async function () {
+      // Who else reads a chat is the conversation's to say: the in-memory stores keep none.
+      if (backend.openToProject === undefined) this.skip();
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await backend.openToProject(orgId, first.sessionId);
+      await seed({ ownerId: alice });
+      const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      const next = await send(alice, { sessionId: first.sessionId });
+      expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
     });
 
     it('AD-10: a schedule\'s firing is given its actor\'s memories, read with that credential, and proposes none', async () => {

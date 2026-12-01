@@ -47,6 +47,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The version-skew scenarios extract earlier release trees with `git archive` (release_tree.py).
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -69,13 +71,22 @@ jobs:
         run: |
           requirements/install.sh dev --project . --editable
 
+      # `-c /dev/null --noconftest`: integration-tests' pytest.ini wants pytest-order and its conftest a running stack.
+      - name: Check the release-tree lookup
+        run: |
+          PYTHONPATH=backend/python python -m pytest -q -c /dev/null --noconftest \
+            integration-tests/unit/test_fault_release_trees.py
+
       - name: Run the crash catalog
         working-directory: integration-tests/harness/fault
+        # The suite's own options are written `--name=value`: pytest reads the command line before it loads this
+        # directory's conftest, so a separate value that is an existing directory (the artifacts one, made just
+        # above) is taken as a test path, moves the rootdir away from pytest.ini, and the options go unrecognised.
         run: |
           mkdir -p "$RUNNER_TEMP/harness-fault"
-          python -m pytest -v --broker "${{ matrix.broker }}" \
-            --fault-artifacts "$RUNNER_TEMP/harness-fault" \
-            --junitxml "$RUNNER_TEMP/harness-fault/junit.xml"
+          python -m pytest -v --broker="${{ matrix.broker }}" \
+            --fault-artifacts="$RUNNER_TEMP/harness-fault" \
+            --junitxml="$RUNNER_TEMP/harness-fault/junit.xml"
 
       # Logs carry ids, counts and reason codes only; the suite fails if one holds content or a secret.
       - name: Upload logs and results

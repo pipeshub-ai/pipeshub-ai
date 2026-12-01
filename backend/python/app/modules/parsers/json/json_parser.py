@@ -46,6 +46,10 @@ from app.modules.parsers.json.structured_data_utils import (
     stringify_scalar_array,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.transformers.block_container_validator import (
+    _MIN_IMAGE_PAYLOAD_CHARS,
+    strip_base64_images,
+)
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.utils.logger import create_logger
 
@@ -53,22 +57,33 @@ logger = create_logger("json_parser")
 
 # A string literal (kept whole, so `//` inside one stays) or a `//` / `/* */` comment.
 _JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# A string literal, or a comma that only precedes a closing bracket.
+_TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.S)
+# What servers put before a JSON body so a script tag cannot read it: `)]}'` (Google), `for(;;);`, `while(1);`.
+_XSSI_PREFIX = re.compile(r"\A\s*(?:\)\]\}'|for\s*\(\s*;\s*;\s*\)\s*;?|while\s*\(\s*1\s*\)\s*;?)[ \t]*\r?\n?")
+
+
+def _keep_strings(match: re.Match[str]) -> str:
+    # A space for what is taken out, so the tokens either side stay apart: ``[1/* c */2]`` is not ``[12]``.
+    return match.group(0) if match.group(0).startswith('"') else " "
 
 
 def _loads_allowing_comments(text: str) -> object:
-    """json.loads, retried with comments removed when the text does not parse.
+    """json.loads, retried with the usual near-JSON habits removed when the text does not parse.
 
-    JSON with comments is common in repositories: Kafka's protocol schemas start with a
-    `//` licence header, tsconfig.json and editor settings carry them. Plain JSON never
-    reaches the retry; text that is still not JSON raises as before.
+    Repositories hold JSON with comments (Kafka's protocol schemas start with a `//` licence header,
+    tsconfig.json), with trailing commas (ONC and OOBE test data) and behind an anti-hijacking prefix
+    (update-check and doodle replies) and with a string wrapped over two lines. Plain JSON never reaches the retry; text that is still not JSON
+    raises as before.
     """
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        stripped = _JSONC_TOKEN.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
-        if stripped == text:
-            raise
-        return json.loads(stripped)
+        repaired = _XSSI_PREFIX.sub("", text, count=1)
+        repaired = _JSONC_TOKEN.sub(_keep_strings, repaired)
+        repaired = _TRAILING_COMMA.sub(_keep_strings, repaired)
+        # strict=False lets a string span lines (a description wrapped in the file), which a JSON reader refuses.
+        return json.loads(repaired, strict=False)
 
 
 def _decode_and_load(content: bytes) -> Any:  # noqa: ANN401
@@ -309,6 +324,9 @@ class JSONParser:
         path: str,
         data_format: DataFormat,
     ) -> int:
+        # A field that carries an image (a doodle, a trace) is not text: block validation refuses a TEXT block
+        # with an image payload, and the payload would take the whole file with it.
+        text = strip_base64_images(text)
         idx = len(self._blocks)
         block = Block(
             index=idx,
@@ -412,9 +430,23 @@ class JSONParser:
         )
 
     @staticmethod
+    def _strip_images(value: Any) -> Any:  # noqa: ANN401
+        """*value* with every base64 image payload in its strings replaced by the placeholder. Done before the value is
+        serialised: ``json.dumps`` writes a line break as ``\\n``, and a payload wrapped over lines is then no longer
+        recognised as one."""
+        if isinstance(value, str):
+            # A string shorter than the smallest payload block validation takes for an image cannot hold one.
+            return strip_base64_images(value) if len(value) >= _MIN_IMAGE_PAYLOAD_CHARS else value
+        if isinstance(value, list):
+            return [JSONParser._strip_images(v) for v in value]
+        if isinstance(value, dict):
+            return {k: JSONParser._strip_images(v) for k, v in value.items()}
+        return value
+
+    @staticmethod
     def _safe_dumps(value: Any) -> str:
         try:
-            return json.dumps(value, default=str, ensure_ascii=False)
+            return json.dumps(JSONParser._strip_images(value), default=str, ensure_ascii=False)
         except Exception:
             return str(value)
 

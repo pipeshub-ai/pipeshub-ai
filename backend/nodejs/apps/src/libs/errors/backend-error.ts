@@ -310,7 +310,12 @@ export const handleBackendError = (
   // body that was not JSON). The error's own `message` is axios's wording
   // ("Request failed with status code 503"), which must never reach a reader.
   const bodyDetail =
-    data?.detail ?? data?.reason ?? data?.message ?? asText(source.msg);
+    data?.detail ??
+    data?.reason ??
+    data?.message ??
+    // Another Node service's error body (error.middleware.ts).
+    asText(asRecord(data?.error)?.message) ??
+    asText(source.msg);
   // A caught error's own message is a last resort, and only when it was not
   // written by the HTTP client.
   const ownMessage = asText(source.message);

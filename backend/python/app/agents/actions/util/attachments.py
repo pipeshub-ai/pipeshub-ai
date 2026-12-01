@@ -37,6 +37,7 @@ from app.services.record_content import (
     ResolvedRecordContent,
 )
 from app.utils.error_class import is_stamped, log_failure
+from app.utils.record_access import knowledge_user_id_of
 
 logger = logging.getLogger(__name__)
 _audit_logger = logging.getLogger("pipeshub.attachment_audit")
@@ -155,7 +156,7 @@ async def resolve_attachments(
         return bundle
 
     org_id = state.get("org_id")
-    user_id = state.get("user_id")
+    user_id = knowledge_user_id_of(state)
     config_service = state.get("config_service")
     graph_provider = state.get("graph_provider")
     conversation_id = state.get("conversation_id")
@@ -200,7 +201,11 @@ async def resolve_attachments(
         ))
         return bundle
 
-    actor = Actor(org_id=org_id, user_id=user_id)
+    actor = Actor(
+        org_id=org_id, user_id=user_id,
+        run_id=state.get("run_id"), acl_version=state.get("acl_version"),
+        conversation_id=state.get("conversation_id"),
+    )
     # Knowledge records are read as the run's user; the chat's artifacts as their owner.
     artifact_actor = artifact_owner(state)
 

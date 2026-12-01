@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": null
+        "installSh": "written with PIPESHUB_ENGINES, and only by install.sh's coding-engine steps: the wizard's .env rewrite (engines_env_block), engines_prepare_for_launch and engines_check_broker_after_launch around a launch that asked for engines, and the --enable-engines / --disable-engines steps; which value each writes is in those functions. A run that takes none of them keeps the value .env has, and with none the default (false) holds"
       },
       "parser": "env_flag"
     },
@@ -2927,6 +2927,16 @@
       "name": "SANDBOX_BROKER_COMPONENT_KEY",
       "kind": "env",
       "reason": "key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it"
+    },
+    {
+      "name": "EGRESS_PROXY_COMPONENT_KEY_PREVIOUS",
+      "kind": "env",
+      "reason": "key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
+    },
+    {
+      "name": "SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS",
+      "kind": "env",
+      "reason": "key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
     }
   ],
   "envFlagParse": {

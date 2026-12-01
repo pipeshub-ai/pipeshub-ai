@@ -7,6 +7,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from app.core.org_context import OrgContext
 
 _HIER = ("PARENT_CHILD", "ATTACHMENT")
+_IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one aborted the transaction
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
 VETTED_BOUND = 100_000
@@ -118,6 +120,7 @@ class _Txn:
         self._task: asyncio.Task | None = None
         self._ended: BaseException | None = None
         self._commit_origin = None  # the frame that asked for the commit, for its db.query record
+        self._last_failure: Exception | None = None
 
     async def _main(self) -> None:
         try:
@@ -133,14 +136,25 @@ class _Txn:
                     try:
                         result = await fn(tx)
                     except Exception as e:      # the caller decides; the unit is the caller's to roll back
+                        if getattr(e, "sqlstate", None) == _IN_FAILED_TRANSACTION and self._last_failure is not None:
+                            # A caller went on after the failure that aborted the unit: raised from it, the later one is classified by it
+                            # (a timeout is retried), as the Neo4j driver raises "Transaction failed" from what ended its transaction.
+                            e.__cause__ = self._last_failure
+                        else:
+                            self._last_failure = e
                         if not fut.done():
                             fut.set_exception(e)
                     else:
+                        self._last_failure = None       # an aborted unit fails every later statement, so a call that answered followed no failure
                         if not fut.done():
                             fut.set_result(result)
         except _Rollback:
             self._ended = TransactionClosed("the transaction was rolled back")
         except BaseException as e:   # the unit did not open, the connection was lost, the commit failed, or the task was cancelled
+            if isinstance(e, FailedTransaction) and self._last_failure is not None:
+                # The COMMIT of a unit a swallowed failure aborted: raised from that failure (not from the 25P02 its probe
+                # met, which says nothing of why), as a later statement is above.
+                e.__cause__ = self._last_failure
             self._ended = e
             if isinstance(e, asyncio.CancelledError):
                 raise
@@ -224,12 +238,14 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed") -> Any:  # noqa: ANN401
-        """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only)."""
+                 isolation: str = "read_committed", timeout_ms: int | None = None) -> Any:  # noqa: ANN401
+        """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
+        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own)."""
         if transaction:
             return await self._txn(transaction).run(fn)
+        limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
-        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system")
+        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
 
     async def _validate_upserts(self, collection: str, docs: list[dict], transaction: str | None = None) -> None:
         """Check every document before the first write. A payload lacking required fields is legal only for a node that exists: one read per batch
@@ -306,6 +322,21 @@ class PgBase:
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return self.is_write_conflict(error)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """A statement that ran past its ``statement_timeout`` (which also bounds a lock wait when it is the shorter one), or no pooled
+        connection in time: the unit rolled back whole, or never began. Also a failure raised from one (a statement or the COMMIT sent
+        after a caller went on past the timeout, see ``_Txn``). A lock timeout is a transient conflict already. Like
+        ``is_transient_error`` here it does not read ``explicit``: every PostgreSQL graph transaction is a real one, and a
+        decorated method that runs statements outside one re-runs them as it does after a lock timeout."""
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, DbTimeout) and not isinstance(cause, LockTimeout):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
 
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
