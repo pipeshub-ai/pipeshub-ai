@@ -68,7 +68,8 @@ def _bound(data: dict[str, Any]) -> int:
                 size -= len(canonical_json(items.pop()))
             else:
                 key = next(reversed(items))
-                size -= len(canonical_json(key)) + len(canonical_json(items.pop(key)))
+                size -= len(canonical_json(key)) + 1 + len(canonical_json(items.pop(key)))  # and its colon
+            size -= 1 if items else 0  # the comma that went with it
             dropped += 1
     return dropped
 

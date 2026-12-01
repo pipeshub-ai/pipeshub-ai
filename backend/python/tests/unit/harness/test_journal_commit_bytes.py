@@ -184,6 +184,8 @@ def searching_world(citation_bytes: int = CITATION_BYTES, *also: str, max_turns:
 
     async def ask(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
         world.ran["ask"] += 1  # type: ignore[attr-defined]
+        if args.get("queue"):
+            _ = world.journal.queue_input(RUN, "use the 2025 one")
         cited = [NewEvent(CITATIONS, {"q": args["q"], "blocks": "b" * citation_bytes}, critical=False)] if "q" in args else []
         return ToolExecution(status="ok", content={"asked": args["question"]}, events=cited, needs_input=True)
 
@@ -291,6 +293,23 @@ async def test_questions_larger_together_than_a_commits_room_all_commit_with_the
             assert not {e.data["invocationId"] for e in events if e.type == "tool.outcome"} & {"t1.1", "t1.2"}, command
     assert_reads_commit_whole(world, 3)
     assert all(size < NODE_LIMIT for _, size in committed(commits))
+
+
+async def test_questions_answered_by_queued_input_commit_each_read_whole_when_they_fill_more_than_a_commit() -> None:
+    """Input queued while the questions ran, seen once the search's read committed, answers them: the questions' reads
+    commit with it, cut between reads only, so a crash between two commits never leaves a read without its citations."""
+    calls = [
+        ("search", {"q": "q0"}),
+        ("ask", {"q": "q1", "question": "Which?"}),
+        ("ask", {"q": "q2", "question": "When?", "queue": True}),
+    ]
+    world = searching_world(5 * MIB)
+    _, port = scripted(reply("", *calls), reply("done"))
+    done = await world.run(world.kernel(port))
+    assert done.status == "completed", done
+    assert len(port.calls) == 2, "the queued input answered the questions"
+    assert_reads_commit_whole(world, 3)
+    assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
 
 
 async def test_questions_too_large_for_one_commit_with_their_completion_fail_the_run_unjournaled() -> None:
