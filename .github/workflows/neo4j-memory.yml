@@ -80,7 +80,7 @@ jobs:
           PIPESHUB_VOCABULARY_SCAN: '1'
         run: |
           pytest tests/unit/services/graph_db/test_query_text_vocabulary.py --timeout=600 --junitxml="$RUNNER_TEMP/vocabulary-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/vocabulary-junit.xml" --min-tests 40
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/vocabulary-junit.xml" --min-tests 40 --allow test_get_records_by_status_pages_with_parameters  # a strict xfail (open, tracked) reads as a skip
 
   settings:
     runs-on: ubuntu-latest
