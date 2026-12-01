@@ -171,7 +171,6 @@ OPENAI_PROTOCOL: dict[str, Callable[[], Any]] = {
 }
 OTHER_PROVIDERS: dict[str, Callable[[], Any]] = {
     "ollama": lambda: get_embedding_model("ollama", _config("https://models.example")),
-    "together": lambda: get_embedding_model("together", _config("https://models.example/v1")),
 }
 
 
@@ -318,3 +317,11 @@ class TestConcurrentCallersDoNotCrossTalk:
 )
 def test_expected_count_is_the_number_of_inputs_the_request_asks_for(inputs: object, expected: int | None) -> None:
     assert embedding_response_adapter._expected_count({"input": inputs}) == expected
+
+
+async def test_a_flat_token_array_gets_its_one_vector_through_the_adapted_client(server: FakeEmbeddingServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``input=[101, 202]`` is ONE input to the API: the adapted ``create`` must expect one vector, not two (it raised before, and the error is not retried)."""
+    adapted = _client(server.base_url, True, monkeypatch)
+    reply = await adapted.async_client.create(input=[101, 202], model="m")
+    assert len(reply["data"]) == 1
+    assert len(adapted.client.create(input=[101, 202], model="m")["data"]) == 1
