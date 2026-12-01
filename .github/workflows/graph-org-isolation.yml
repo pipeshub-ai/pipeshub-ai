@@ -130,6 +130,7 @@ jobs:
             tests/integration/graph_permissions/test_agent_listing_org_scope.py
             tests/integration/graph_permissions/test_kh_gate_team_user_of_another_org.py
             tests/integration/graph_permissions/test_kh_role_walk_user_of_another_org.py
+            tests/integration/graph_permissions/test_app_role_walk_user_of_another_org.py
             tests/integration/graph_permissions/test_context_permissions_unstamped_app.py
             -m integration
           )

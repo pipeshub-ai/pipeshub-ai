@@ -27785,6 +27785,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Determine role based on conditions (highest privilege wins)
             RETURN CASE
+                // A user who is not of the app's organization (its own, else the one linked to it) reaches it by no grant
+                WHEN NOT {cypher_user_in_org(user_var, cypher_app_org(node_var))} THEN null
                 // No access path at all: no access
                 WHEN NOT has_user_app_rel AND NOT has_team_app_rel AND (direct_role IS NULL AND (NOT has_direct_perm OR {node_var}.type = 'KB')) AND team_kb_role IS NULL THEN null
                 // An explicit role (direct grant or team share) wins; the higher of the two
