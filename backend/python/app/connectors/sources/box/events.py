@@ -8,13 +8,15 @@ they narrow access and must not wait for a read that may fail:
 - **Provisional revocation** (``Revocation``). A live ``COLLABORATION_REMOVE``, or a ``COLLABORATION_ROLE_CHANGE`` to
   exactly ``uploader`` (who sees names only), removes the named user's or group's own grant on the named item at once.
   The mark's read then writes the truth, restoring the grant if Box still has it. Nothing is ever granted from a
-  payload, and replayed history is never applied this way. A grantee the graph does not hold (an external
-  collaborator, say) is left to the read.
+  payload, and replayed history is never applied this way. A removal the graph refuses (its write or the grantee's
+  lookup fails), or whose grantee the graph does not find, is kept on its mark and retried first, every run, until
+  it is applied or the mark's read writes Box's state.
 - **Deletes.** ``DELETE`` removes the record when its page is read; an ``UNDELETE`` after it reads the item again.
 
 Marks are kept in KV (``box/marks``) until they are applied, so the stream position can move past a page as soon as its
 marks are stored: an item that keeps failing never holds the stream, a platform full sync's prep (which deletes every
-sync point) loses none, and the run applies them before it walks. While a mark that narrows access is pending, the
+sync point) loses none, and the run applies the narrowing ones before it walks. Marks are applied once a run, after
+the stream is read, so a mark's attempts count runs, not pages. While a mark that narrows access is pending, the
 stream position lives under ``v2-marks`` (``state.py``) so a build rolled back to walks.
 
 A known folder is read again on its own: a rename or a move within its owner rewrites what is stored under it from the
@@ -67,6 +69,8 @@ REWRITE_BATCH = 500
 # Folder levels a subtree rewrite follows (Box allows far fewer in practice).
 MAX_DEPTH = 64
 UNAPPLIED_ITEM = "box_changes_unapplied"
+# A removal's outcome when its page is read or it is retried.
+APPLIED, UNSURE, FAILED = "applied", "unsure", "failed"
 UNPARSABLE_ITEM = "box_events_unparsable"
 
 
@@ -108,6 +112,9 @@ class Mark:
     regroup: bool = False
     # Grantees a later event took the item from: not linked by an earlier grant on the same page (not stored).
     unshared: list[str] = field(default_factory=list, compare=False)
+    # Removals read from the stream and not applied yet (a graph fault): [principal type, principal Box id], retried
+    # before anything else is done for this mark, every run, until they are applied.
+    revocations: list[list[str]] = field(default_factory=list)
 
     @property
     def key(self) -> str:
@@ -127,6 +134,7 @@ class Mark:
         self.name = later.name or self.name
         self.moved = self.moved or later.moved
         self.regroup = self.regroup or later.regroup
+        self.revocations = self.revocations + [r for r in later.revocations if r not in self.revocations]
         # A newer event is read again however often the older one failed.
         self.attempts = 0
 
@@ -136,7 +144,7 @@ class Mark:
             "actor": self.actor or "", "acl": self.acl, "narrowing": self.narrowing, "replay": self.replay,
             "event_type": self.event_type, "shared_with": self.shared_with, "groups": self.groups,
             "name": self.name or "", "attempts": self.attempts, "moved": self.moved,
-            "regroup": self.regroup,
+            "regroup": self.regroup, "revocations": self.revocations,
         }
 
     @classmethod
@@ -150,6 +158,7 @@ class Mark:
             [str(s) for s in value.get("shared_with") or []], [str(g) for g in value.get("groups") or []],
             value.get("name") or None, int(value.get("attempts") or 0), value.get("moved") is True,
             value.get("regroup") is True,
+            revocations=[[str(a), str(b)] for a, b in (value.get("revocations") or [])],
         )
 
 
@@ -305,6 +314,8 @@ class EventReconciler:
         self.replay_reads = 0
         self.revoked = 0
         self._loaded = False
+        # Marks that failed in this run: attempts count runs, not applications.
+        self._failed_this_run: set[str] = set()
 
     # ---- durable marks ---------------------------------------------------------------------------------------
 
@@ -388,6 +399,7 @@ class EventReconciler:
         dropped."""
         deletes: list[str] = []
         joined: list[str] = []
+        carried: dict[str, list[list[str]]] = {}
         for event in sorted(events, key=_sort_key):
             if self.c._sign_in_refused:
                 return
@@ -401,11 +413,17 @@ class EventReconciler:
                 self._unparsable(event)
                 continue
             if out.delete:
-                self.marks.pop(f"item:{out.delete}", None)
+                held = self.marks.pop(f"item:{out.delete}", None)
+                if held is not None and held.revocations:
+                    # A removal not applied yet goes with the delete, in case the delete fails too.
+                    carried.setdefault(out.delete, []).extend(held.revocations)
                 deletes.append(out.delete)
                 continue
-            if out.revocation is not None:
-                await self._revoke(out.revocation)
+            if out.revocation is not None and await self._revoke(out.revocation) != APPLIED and out.marks:
+                # Not applied (a graph fault, or no grantee found): kept on the mark and retried first, every run,
+                # until it is.
+                out.marks[0].revocations.append([out.revocation.principal_type, out.revocation.principal_id])
+                out.marks[0].narrowing = True
             if out.joined:
                 joined.append(out.joined)
             for mark in out.marks:
@@ -417,7 +435,7 @@ class EventReconciler:
                         continue
                 self._add(mark)
         if deletes:
-            await self._delete(deletes)
+            await self._delete(deletes, carried)
         if joined:
             await self._seer_marks(joined)
 
@@ -428,46 +446,69 @@ class EventReconciler:
         self.unparsable[event_type] += 1
         self.c.logger.warning("box.events.unparsable", extra={"event_type": event_type, "source_keys": ",".join(keys)})
 
-    async def _revoke(self, revocation: Revocation) -> None:
-        """Remove the grantee's own grant on the item now. One the graph does not hold (no stored record, a user who is
-        not a linked account, a group not stored) is left to the item's read. A failed write is logged; the read
-        that follows still applies Box's state."""
-        processor = self.c.data_entities_processor
+    async def _revoke(self, revocation: Revocation) -> str:
+        """Remove the grantee's own grant on the item now. ``APPLIED`` once the graph's answer is known: the edge went,
+        or the stored record holds none. ``UNSURE`` when the lookup finds no grantee (not a linked account, no stored
+        group): an empty answer is never taken as done on its own, so the removal stays on its mark until a later
+        lookup finds the grantee or the mark's read writes Box's state. ``FAILED`` on a graph fault; the lookups raise
+        on an outage instead of answering "not held". The caller keeps anything not applied and retries it first,
+        every run."""
+        c = self.c
+        processor = c.data_entities_processor
+        kind = revocation.principal_type
         try:
-            if revocation.principal_type == 'GROUP':
-                group = await processor.get_user_group_by_external_id(self.c.connector_id, revocation.principal_id)
+            if kind == 'GROUP':
+                group = await processor.get_user_group_by_external_id(
+                    c.connector_id, revocation.principal_id, raise_on_error=True,
+                )
                 node_id = getattr(group, 'id', None) if group is not None else None
             else:
-                user = await processor.get_user_by_source_id(revocation.principal_id, self.c.connector_id)
+                user = await processor.get_user_by_source_id(revocation.principal_id, c.connector_id, raise_on_error=True)
                 node_id = getattr(user, 'id', None) if user is not None else None
             if not node_id:
-                self.c.logger.info(
-                    "box.events.revocation_left_to_read",
-                    extra={"item_id": revocation.item_id, "principal_type": revocation.principal_type},
-                )
-                return
-            removed = await processor.remove_principal_grant(
-                self.c.connector_id, revocation.item_id, revocation.principal_type, node_id,
-            )
+                c.logger.info("box.events.revocation_unsure", extra={"item_id": revocation.item_id, "principal_type": kind})
+                return UNSURE
+            removed = await processor.remove_principal_grant(c.connector_id, revocation.item_id, kind, node_id)
             self.revoked += removed or 0
-            self.c.logger.info(
-                "box.events.revoked_on_read",
-                extra={"item_id": revocation.item_id, "principal_type": revocation.principal_type,
-                       "edges": removed or 0},
-            )
+            c.logger.info("box.events.revoked_on_read",
+                          extra={"item_id": revocation.item_id, "principal_type": kind, "edges": removed or 0})
+            return APPLIED
         except Exception as e:
             error_class.log_failure(
-                self.c.logger, "box.events.revocation_failed", e, include_error_text=False, item_id=revocation.item_id,
+                c.logger, "box.events.revocation_failed", e, include_error_text=False, item_id=revocation.item_id,
+                principal_type=kind,
             )
+            return FAILED
 
-    async def _delete(self, item_ids: list[str]) -> None:
-        """Deletes, applied when read. One that fails is kept as a mark and tried again."""
+    async def _retry_revocations(self, mark: Mark) -> set[str]:
+        """The mark's removals not applied yet, tried again. What is still left (``UNSURE``, ``FAILED``) stays on it."""
+        left, outcomes = [], set()
+        for kind, principal_id in mark.revocations:
+            outcome = await self._revoke(Revocation(mark.id, kind, principal_id))
+            if outcome != APPLIED:
+                left.append([kind, principal_id])
+                outcomes.add(outcome)
+        mark.revocations = left
+        return outcomes
+
+    async def retry_revocations(self) -> None:
+        """Every removal kept on a mark, tried again. Graph calls only, no Box call, so a run that cannot read Box (or
+        cannot walk) still takes them; the marks themselves stay for their reads."""
+        for mark in list(self.marks.values()):
+            if self.c._sign_in_refused:
+                return
+            if mark.revocations:
+                await self._retry_revocations(mark)
+
+    async def _delete(self, item_ids: list[str], carried: Optional[dict[str, list[list[str]]]] = None) -> None:
+        """Deletes, applied when read. One that fails is kept as a mark (with any removal its item still owed) and tried
+        again."""
         for item_id in item_ids:
             if await self._settles(self.c._execute_deletions([item_id])):
                 self.marks.pop(f"delete:{item_id}", None)
             else:
-                self._add(Mark('delete', item_id, narrowing=True, event_type='DELETE'))
-
+                self._add(Mark('delete', item_id, narrowing=True, event_type='DELETE',
+                               revocations=list((carried or {}).get(item_id, []))))
     async def _seer_marks(self, box_ids: list[str], *, now: bool = False) -> None:
         """A linked account added to a group, or granted an item the graph does not hold, may now see shares at its root
         that the graph does not hold: its root is owed a read (the walk's discovery of a user's root), made in this run after the events,
@@ -497,18 +538,27 @@ class EventReconciler:
 
     # ---- applying marks ----------------------------------------------------------------------------------------
 
-    async def apply(self) -> None:
-        """Apply every pending mark: deletes, then groups (an ACL naming a group needs it stored), then users, then
-        items. A mark whose read fails stays for the next run."""
+    async def apply(self, *, narrowing_only: bool = False) -> None:
+        """Apply the pending marks, narrowing ones first (each holding a removal not applied yet retries it before
+        anything is read for it): deletes, then groups (an ACL naming a group needs it stored), then users, then items.
+        ``narrowing_only``: while a walk is owed, the walk reads what widens. A mark whose work fails stays for the next
+        run, and its attempts count once a run."""
         order = {'delete': 0, 'group': 1, 'user': 2, 'item': 3}
-        for mark in sorted(self.marks.values(), key=lambda m: (order.get(m.kind, 9), m.id)):
+        for mark in sorted(self.marks.values(),
+                           key=lambda m: (not m.revocations, not m.narrowing, order.get(m.kind, 9), m.id)):
             if self.c._sign_in_refused:
                 return
+            if narrowing_only and not mark.narrowing:
+                continue
             if mark.kind == 'item' and mark.replay:
                 if self.replay_reads >= REPLAY_READS_PER_RUN:
                     continue
                 self.replay_reads += 1
-            if mark.kind == 'delete':
+            left = await self._retry_revocations(mark) if mark.revocations else set()
+            if FAILED in left:
+                # The graph refused the removal: nothing is read for this mark until the removal is applied.
+                settled = False
+            elif mark.kind == 'delete':
                 settled = await self._settles(self.c._execute_deletions([mark.id]))
             elif mark.kind == 'group':
                 settled = await self._settles(self._apply_group(mark))
@@ -519,6 +569,9 @@ class EventReconciler:
             if settled:
                 self.marks.pop(mark.key, None)
                 continue
+            if mark.key in self._failed_this_run:
+                continue
+            self._failed_this_run.add(mark.key)
             mark.attempts += 1
             self.c.logger.warning(
                 "box.events.mark_kept",

@@ -3489,6 +3489,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self._read_complete = True
             self._walk_covered = False
             self._place_unknown = False
+            reconciler = EventReconciler(self)
+            marks_loaded = await reconciler.load()
+            if marks_loaded:
+                await self._retry_kept_removals(reconciler)
             self.logger.info("📦 [Full Sync] Syncing users...")
             users = await self._sync_users(full_sync=True)
             if await self._stopped_by_refused_sign_in():
@@ -3505,11 +3509,17 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 return
 
             await self._withhold_hidden_content()
-            # Changes the stream named that are not applied yet (kept in KV, which a platform full sync's prep keeps)
-            # are applied before the walk: a walk that cannot read an item keeps what is stored.
-            reconciler = EventReconciler(self)
-            if await reconciler.load() and reconciler.marks and self._read_complete:
-                await reconciler.apply()
+            if marks_loaded:
+                # Narrowing goes first, before any step of the walk, so a walk that cannot run or finish holds nothing
+                # back. The changes since an unfinished walk's anchor are read now (an unrelated fault may keep that
+                # walk unfinished for runs), and every narrowing mark, those kept in KV across a platform full sync's
+                # prep among them, is applied: a walk that cannot read an item keeps what is stored. What widens waits
+                # for the walk.
+                unfinished = await self._walk_state.read_checkpoint()
+                if unfinished is not None and self._resumable(owed, unfinished):
+                    await self._read_events_since_anchor(reconciler, unfinished.anchor)
+                if reconciler.marks and self._read_complete:
+                    await reconciler.apply(narrowing_only=True)
                 await reconciler.save()
             if await self._stopped_by_refused_sign_in():
                 return
@@ -3652,15 +3662,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         A platform full sync's prep deletes the sync points but not the checkpoint, so it resumes too, and then reports
         itself incomplete (``full_sync_coverage``)."""
         checkpoint = await self._walk_state.read_checkpoint()
-        resumable = (
-            checkpoint is not None
-            and checkpoint.anchor is not None
-            and owed.reasons <= {WALK_INCOMPLETE}
-            and owed.generation in (None, checkpoint.generation)
-            # A walk under other filters skipped what these may take in, or wrote what they leave out.
-            and checkpoint.scope_key == self._scope.key()
-        )
-        if checkpoint is not None and resumable:
+        if checkpoint is not None and self._resumable(owed, checkpoint):
             self.logger.info("box.walk.resumed", extra={"roots_done_before": len(checkpoint.completed_roots)})
         else:
             if owed.unknown_reasons:
@@ -3671,6 +3673,28 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if checkpoint.anchor is not None:
             await self._walk_state.save_checkpoint(checkpoint)
         return checkpoint
+
+    def _resumable(self, owed: OwedWalk, checkpoint: WalkCheckpoint) -> bool:
+        """Whether the owed walk resumes this checkpoint: only an unfinished walk does, of the same generation."""
+        return (
+            checkpoint.anchor is not None
+            and owed.reasons <= {WALK_INCOMPLETE}
+            and owed.generation in (None, checkpoint.generation)
+            # A walk under other filters skipped what these may take in, or wrote what they leave out.
+            and checkpoint.scope_key == self._scope.key()
+        )
+
+    async def _retry_kept_removals(self, reconciler: Optional[EventReconciler] = None) -> None:
+        """Removals kept on marks from earlier runs (the graph refused them, or could not find the grantee) are graph
+        writes only: tried first in every run, before anything reads Box, so neither a Box outage, a refused sign-in,
+        an unreadable user list nor a walk that cannot run holds them back."""
+        if reconciler is None:
+            reconciler = EventReconciler(self)
+            if not await reconciler.load():
+                return
+        if any(m.revocations for m in reconciler.marks.values()):
+            await reconciler.retry_revocations()
+            await reconciler.save()
 
     async def _walk_users(self, users: list[AppUser], readers: set[str], checkpoint: WalkCheckpoint) -> BoxWalk:
         """Walk what the active PipesHub users who can be acted as see (``walk.BoxWalk``)."""
@@ -3849,6 +3873,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._read_complete = True
         self._start_run()
         await self._load_scope()
+        await self._retry_kept_removals()
         users: list[AppUser] = []
         users_complete = False
         try:
@@ -3932,9 +3957,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
     async def _read_event_stream(self, users: list[AppUser], *, refresh_complete: bool) -> None:
         """Read the stream page by page while pages return events. Each page's live revocations and deletes are applied
-        as it is read; its marks are stored, then the position moves past it; then every pending mark is applied. A
-        page whose marks cannot be stored is not passed. A stale group list (``refresh_complete`` false) applies no mark
-        but deletes and revocations: a read written without a group drops that group's grant."""
+        as it is read; its marks are stored, then the position moves past it. Once the stream is read (or a poll fails),
+        every pending mark is applied once, narrowing ones first, so a mark costs one read a run however many pages
+        there are. A page whose marks cannot be stored is not passed. A stale group list (``refresh_complete`` false)
+        applies no mark but deletes and revocations: a read written without a group drops that group's grant."""
         try:
             position = await self._stream_position()
         except Exception as e:
@@ -3945,10 +3971,6 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return
         stream_position = position.cursor if position is not None else 'now'
         updated_at = position.taken_at if position is not None else None
-        if refresh_complete and reconciler.marks:
-            # What earlier runs could not apply goes first.
-            await reconciler.apply()
-            await reconciler.save()
         if not await self._remove_met_on_the_event_path(reconciler):
             return
         for _ in range(self.MAX_EVENT_PAGES):
@@ -3970,7 +3992,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     self._stream_gap = True
                     return
                 self.logger.warning("box.incremental.poll_failed", extra={"status": response.status})
-                return
+                break
             data = self._to_dict(response.data)
             events = data.get('entries') or []
             next_position = data.get('next_stream_position')
@@ -3984,28 +4006,71 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             if next_position and str(next_position) != stream_position:
                 stream_position = str(next_position)
                 updated_at = int(datetime.now(timezone.utc).timestamp() * 1000)
-            if acted_on and refresh_complete and reconciler.marks:
+            if not await self._remove_met_on_the_event_path(reconciler):
+                return
+            if updated_at is not None and not refresh_complete:
+                # No mark is applied this run: the position moves past each page once its marks are stored.
+                await self._save_stream_position(Anchor(stream_position, updated_at), reconciler)
+            if not events:
+                break
+        if refresh_complete and not self._sign_in_refused:
+            if reconciler.marks:
                 if grantees := reconciler.new_grantees():
                     await self.raise_seer_marks(grantees, "shared_with")
                     await self._run_seer_marks(users)
                 await reconciler.apply()
-                await reconciler.save()
+                if not await reconciler.save():
+                    return
+            # The position moves once what the marks met out of scope is removed (or owed a read): a removal that
+            # fails part way keeps it, and the next run reads the same changes again.
             if not await self._remove_met_on_the_event_path(reconciler):
                 return
             if updated_at is not None:
-                await self._walk_state.save_position(
-                    Anchor(stream_position, updated_at), held_attempts=0, marks_pending=reconciler.narrowing_pending,
-                    # An incremental run reads under the filters the last walk read under: others owe a walk.
-                    scope_key=self._scope.key(),
-                )
-            if not events:
-                break
+                await self._save_stream_position(Anchor(stream_position, updated_at), reconciler)
+            if await self._stopped_by_refused_sign_in():
+                return
         reconciler.report()
         self.logger.info(
             "box.incremental.done",
             extra={"marks_pending": len(reconciler.marks), "revoked_on_read": reconciler.revoked,
                    "events_unparsable": sum(reconciler.unparsable.values())},
         )
+
+    async def _save_stream_position(self, anchor: Anchor, reconciler: EventReconciler) -> None:
+        await self._walk_state.save_position(
+            anchor, held_attempts=0, marks_pending=reconciler.narrowing_pending,
+            # An incremental run reads under the filters the last walk read under: others owe a walk.
+            scope_key=self._scope.key(),
+        )
+
+    async def _read_events_since_anchor(self, reconciler: EventReconciler, anchor: Anchor) -> None:
+        """While a walk is owed, the changes since its anchor are read too: removals and deletes are applied as they
+        are read, and their marks stored, so no unrelated fault that keeps the walk unfinished holds a revocation back.
+        The position does not move: the stream goes on from the anchor once the walk settles."""
+        position = anchor.cursor
+        for _ in range(self.MAX_EVENT_PAGES):
+            if self._sign_in_refused:
+                return
+            response = await self.data_source.events_get_events(
+                stream_position=position, stream_type='admin_logs_streaming', limit=500,
+                event_type=sorted(BOX_EVENTS_ACTED_ON),
+            )
+            if not response.success:
+                if self._is_sign_in_refusal(response):
+                    self._sign_in_refused = True
+                self.logger.warning("box.walk_owed.poll_failed", extra={"status": response.status})
+                return
+            data = self._to_dict(response.data)
+            events = data.get('entries') or []
+            acted_on = self._acted_on(events)
+            if acted_on:
+                await reconciler.read(acted_on, live=True)
+                if not await reconciler.save():
+                    return
+            next_position = data.get('next_stream_position')
+            if not events or not next_position or str(next_position) == position:
+                return
+            position = str(next_position)
 
     def _stream_position_rejected(self, response: BoxResponse) -> bool:
         """Box refusing the stored position (too old, or unknown): the changes since it cannot be read."""

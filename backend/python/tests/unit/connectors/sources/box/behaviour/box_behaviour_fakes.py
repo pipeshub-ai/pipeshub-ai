@@ -739,6 +739,8 @@ class FakeBoxRecordsDb:
         self.fail_lookup_softly_for: set[str] = set()
         self.fail_active_users = False
         self.failing: set[str] = set()
+        # Lookups that answer None whatever is stored, as a store whose read comes back empty.
+        self.answers_empty: set[str] = set()
         # Record ids whose record node is stored but whose file node is not.
         self.missing_file_nodes: set[str] = set()
         self.fail_write_for: set[str] = set()
@@ -1084,7 +1086,14 @@ class FakeBoxRecordsDb:
     async def get_all_app_users(self, connector_id: str) -> list[Any]:
         return list(self.app_users.values())
 
-    async def get_user_by_source_id(self, source_user_id: str, connector_id: str) -> AppUser | None:
+    async def get_user_by_source_id(
+        self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
+    ) -> AppUser | None:
+        if not raise_on_error and "get_user_by_source_id" in self.failing:
+            return None                                                     # a soft read answers "not there" on a fault
+        if "get_user_by_source_id" in self.answers_empty:
+            return None                                                     # a lookup that comes back empty
+        self._check("get_user_by_source_id")
         return next((u for u in self.app_users.values() if u.source_user_id == source_user_id), None)
 
     async def get_app_user_by_email(self, email: str, connector_id: str) -> AppUser | None:

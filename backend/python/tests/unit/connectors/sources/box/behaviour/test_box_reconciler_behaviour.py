@@ -595,7 +595,7 @@ class TestOrderAndCost:
         assert len(box_api.calls("GET", "/2.0/folders/fold-t")) == 1
 
     async def test_t10_a_mark_newer_than_a_kept_one_reads_again(self, box_api, db, checkpoints) -> None:
-        """A mark kept from an earlier run is merged with a newer one on the same item, and read once more."""
+        """A mark kept from an earlier run is merged with a newer one on the same item, and read once, after the stream."""
         team(box_api, db)
         connector = await synced(box_api, db, checkpoints)
         box_api.add_file("late", "late.txt", "u-ann", parent="fold-t")
@@ -612,8 +612,10 @@ class TestOrderAndCost:
         await connector.run_sync()
 
         assert db.records["late"].record_name == "later.txt" and pending(checkpoints) == []
-        # The kept mark is read at the run's start; the rename, read after that read started, reads again.
-        assert len([r for r in box_api.requests[start:] if r.path == "/2.0/files/late"]) == 2
+        # Marks are applied once the stream is read: the kept mark and the rename are read once, after every poll.
+        reads = [i for i, r in enumerate(box_api.requests[start:]) if r.path == "/2.0/files/late"]
+        polls = [i for i, r in enumerate(box_api.requests[start:]) if r.path == "/2.0/events"]
+        assert len(reads) == 1 and polls and min(reads) > max(polls)
 
     async def test_t11_a_known_folder_renamed_costs_at_most_three_calls_and_reads_nothing_below(self, box_api, db, checkpoints) -> None:
         team(box_api, db)
@@ -1077,3 +1079,199 @@ class TestRepairMarker:
         await connector.run_sync()
 
         assert walks(box_api) == before + 1 and {u: db.readable(mail(u)) for u in PEOPLE} == reads
+
+
+class TestRemovalsUnderFaults:
+    """A removal, provisional or confirmed, is never lost or held back by an unrelated fault; what narrows access goes
+    first and what widens it waits."""
+
+    @pytest.mark.parametrize("fault", ["remove_principal_grant", "get_user_by_source_id"])
+    async def test_a_removal_survives_one_graph_fault_and_is_retried(self, box_api, db, checkpoints, fault) -> None:
+        """bob's share of Team is removed; the graph fails once as the event is read (the removal's write, or the
+        grantee's lookup, which raises instead of reading as "not held"), and Box answers 503 for Team for three runs.
+        bob reads nothing of Team from the run after the fault on, and the removal is kept until it is applied."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        connector = await synced(box_api, db, checkpoints)
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+        box_api.fail("GET", "/2.0/folders/fold-t", 503, times=15)
+        db.failing.add(fault)
+
+        await connector.run_sync()
+
+        db.failing.discard(fault)
+        marks = (checkpoints.kv.get(MARKS) or {}).get("marks") or []
+        assert [m["revocations"] for m in marks if m["id"] == "fold-t"] == [[["USER", "u-bob"]]]
+        while box_api.faults and box_api.faults[0].remaining:
+            await connector.run_sync()
+            assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
+        await connector.run_sync()
+        assert differences(box_api, db, PEOPLE) == {} and pending(checkpoints) == []
+
+    async def test_a_grantee_lookup_that_comes_back_empty_is_not_taken_as_done(self, box_api, db, checkpoints) -> None:
+        """bob's share of Team is removed while the grantee lookup comes back empty and Box answers 503 for Team: the
+        removal stays on its mark, and the next run, whose lookup finds bob, takes his read though Box still refuses."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        connector = await synced(box_api, db, checkpoints)
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+        box_api.fail("GET", "/2.0/folders/fold-t", 503, times=15)
+        db.answers_empty.add("get_user_by_source_id")
+
+        await connector.run_sync()
+
+        db.answers_empty.clear()
+        marks = (checkpoints.kv.get(MARKS) or {}).get("marks") or []
+        assert [m["revocations"] for m in marks if m["id"] == "fold-t"] == [[["USER", "u-bob"]]]
+        await connector.run_sync()
+        assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
+        box_api.faults.clear()
+        await connector.run_sync()
+        assert differences(box_api, db, PEOPLE) == {} and pending(checkpoints) == []
+
+    async def test_a_kept_removal_is_applied_while_a_walk_is_owed_and_box_refuses_the_app(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """bob's share of Team is removed while the graph refuses the removal and Team (its collaborators too) answers
+        503; then a gap walk is cut short by an unrelated folder, and Box refuses the app altogether, so no walk and no
+        Box read can run. The kept removal is still applied in that run: it needs the graph alone."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        box_api.add_folder("fold-x", "Elsewhere", "u-dee")
+        box_api.add_file("x", "x.txt", "u-dee", parent="fold-x")
+        connector = await synced(box_api, db, checkpoints)
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+        box_api.fail("GET", "/2.0/folders/fold-t", 503, times=10_000)
+        box_api.fail("GET", "/2.0/folders/fold-t/collaborations", 503, times=10_000)
+        db.failing.add("remove_principal_grant")
+        await connector.run_sync()
+        box_api.rejected_positions.add((v2(checkpoints) or {}).get("position") or checkpoints.cursor()["cursor"])
+        item_event(box_api, "DOWNLOAD", "doc")
+        box_api.fail("GET", "/2.0/folders/fold-x/items", 503, times=10_000)
+        await connector.run_sync()                                  # the gap walk, cut short
+        assert "fold-t" in db.readable(mail("u-bob")) and (v2(checkpoints) or {}).get("reasons")
+        db.failing.discard("remove_principal_grant")
+        box_api.refuse_tokens = True                                # every token held or issued is refused
+        box_api.valid_tokens.clear()
+        start = len(box_api.requests)
+
+        await connector.run_sync()
+
+        assert not [r for r in box_api.requests[start:] if r.path.startswith("/2.0/folders/")]   # nothing read or walked
+        assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
+        assert {"fold-t", "doc"} <= db.readable(mail("u-ann"))
+        box_api.refuse_tokens = False
+        box_api.faults.clear()
+        for _ in range(3):
+            await connector.run_sync()
+        assert differences(box_api, db, PEOPLE) == {}
+
+    async def test_a_refused_removal_is_kept_though_box_answers_404_for_the_item(self, box_api, db, checkpoints) -> None:
+        """bob's share of Team is removed while the graph refuses the removal for a whole run, and every identity reads
+        Team as 404 (a read that settles without writing anything). The removal is not dropped with that read: the
+        next run applies it."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        connector = await synced(box_api, db, checkpoints)
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+        box_api.fail("GET", "/2.0/folders/fold-t", 404, times=10_000)
+        db.failing.add("remove_principal_grant")
+
+        await connector.run_sync()
+
+        db.failing.discard("remove_principal_grant")
+        await connector.run_sync()
+        assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
+
+    @pytest.mark.parametrize("unrelated_fault_runs", [0, 1, 4])
+    async def test_a_removal_during_an_owed_walk_is_applied_within_one_poll(
+        self, box_api, db, checkpoints, unrelated_fault_runs,
+    ) -> None:
+        """A gap walk is cut short by dee's unrelated folder answering 503 for some runs; meanwhile bob's role on Team
+        goes to uploader. bob loses read in the first run after the event, whatever the unrelated fault does."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        box_api.add_folder("fold-x", "Elsewhere", "u-dee")
+        box_api.add_file("x", "x.txt", "u-dee", parent="fold-x")
+        connector = await synced(box_api, db, checkpoints)
+        box_api.rejected_positions.add(checkpoints.cursor()["cursor"])
+        item_event(box_api, "DOWNLOAD", "doc")
+        box_api.fail("GET", "/2.0/folders/fold-x/items", 503, times=5 * (unrelated_fault_runs + 1))
+        await connector.run_sync()                                  # the gap walk, cut short
+        assert v2(checkpoints) is not None
+        set_role(box_api, "fold-t", "u-bob", "uploader")
+        collab_event(box_api, "COLLABORATION_ROLE_CHANGE", "fold-t", user="u-bob", role="Uploader")
+
+        await connector.run_sync()
+
+        assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
+        for _ in range(unrelated_fault_runs + 1):
+            await connector.run_sync()
+        assert differences(box_api, db, PEOPLE) == {}
+
+    async def test_a_move_across_owners_during_an_owed_walk_takes_the_old_owners_read(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Seed 300381's shape: while the walk is owed, Team moves into dee's Dest. ann reads nothing of it after the
+        next run, though the walk is still not finished."""
+        TestMoves().world(box_api, db)
+        box_api.add_folder("fold-x", "Elsewhere", "u-dee")
+        connector = await synced(box_api, db, checkpoints)
+        box_api.rejected_positions.add(checkpoints.cursor()["cursor"])
+        item_event(box_api, "DOWNLOAD", "doc")
+        box_api.fail("GET", "/2.0/folders/fold-x/items", 503, times=10)
+        await connector.run_sync()
+        for item_id in ("fold-t", "doc", "fold-s", "deep"):
+            box_api.items[item_id]["owner"] = "u-dee"
+        box_api.items["fold-t"]["parent"] = "fold-d"
+        item_event(box_api, "MOVE", "fold-t")
+
+        await connector.run_sync()
+
+        assert not {"fold-t", "doc", "fold-s", "deep"} & db.readable(mail("u-ann"))
+
+    @pytest.mark.parametrize("pages", [1, 8])
+    async def test_attempts_count_runs_not_pages(self, box_api, db, checkpoints, pages) -> None:
+        """An access-only share of plan, its INVITE on the first of ``pages`` pages, plan's read failing for that run
+        only: the mark is kept (one attempt), and applied once Box answers."""
+        team(box_api, db)
+        connector = await synced(box_api, db, checkpoints)
+        box_api.page_cap["/2.0/events"] = 1
+        box_api.collaborate("plan", "u-bob", access_only=True)
+        collab_event(box_api, "COLLABORATION_INVITE", "plan", user="u-bob", role="Viewer")
+        for _ in range(pages - 1):
+            item_event(box_api, "EDIT", "doc")                  # pages the reconciler acts on
+        box_api.fail("GET", "/2.0/files/plan", 503, times=5)
+
+        await connector.run_sync()
+
+        marks = (checkpoints.kv.get(MARKS) or {}).get("marks") or []
+        assert [(m["id"], m["attempts"]) for m in marks] == [("plan", 1)]
+        await connector.run_sync()
+        assert "plan" in db.readable(mail("u-bob")) and pending(checkpoints) == []
+
+    async def test_stuck_marks_are_read_once_a_run(self, box_api, db, checkpoints) -> None:
+        """Ten narrowing marks stuck at 503 and thirty pages of events: each is read once in the run (the rate
+        governor's tries of one read), not once a page."""
+        team(box_api, db)
+        for n in range(10):
+            box_api.add_file(f"s-{n}", f"{n}.txt", "u-ann")
+        connector = await synced(box_api, db, checkpoints)
+        box_api.page_cap["/2.0/events"] = 1
+        for n in range(10):
+            item_event(box_api, "UNSHARE", f"s-{n}")
+            box_api.fail("GET", f"/2.0/files/s-{n}", 503, times=10_000)
+        for _ in range(20):
+            item_event(box_api, "DOWNLOAD", "doc")
+        start = len(box_api.requests)
+
+        await connector.run_sync()
+
+        reads = [r for r in box_api.requests[start:] if r.path.startswith("/2.0/files/s-")]
+        tries = len(governor.SERVER_BACKOFF) + 1
+        assert len(reads) == 10 * tries, len(reads)
+        assert {r.path for r in reads} == {f"/2.0/files/s-{n}" for n in range(10)}
