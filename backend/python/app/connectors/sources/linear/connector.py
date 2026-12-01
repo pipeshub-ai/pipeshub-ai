@@ -823,12 +823,13 @@ class LinearConnector(BaseConnector):
                 return
 
             # Step 2: Fetch and sync Linear users
-            linear_users = await self._fetch_users()
-            if linear_users:
-                await self.data_entities_processor.on_new_app_users(linear_users)
-                self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
-            # Also when nobody is eligible: everyone stored then loses the connector.
-            await self._withdraw_absent_app_users(linear_users)
+            async with self.removing_listed_authenticator_link_on_failure():
+                linear_users = await self._fetch_users()
+                if linear_users:
+                    await self.data_entities_processor.on_new_app_users(linear_users)
+                    self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
+                # Also when nobody is eligible: everyone stored then loses the connector.
+                await self._withdraw_absent_app_users(linear_users)
             await self._register_authenticated_identity()
 
             # Step 3: Get team_ids filter and fetch teams

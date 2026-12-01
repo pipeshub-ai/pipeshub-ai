@@ -167,6 +167,69 @@ class TestLinkAuthenticatorToSourceUser:
         tx.upsert_authenticated_as.assert_not_called()
 
 
+class TestTheListingIsReadForTheAuthenticatorItResolves:
+    """The caller's presence may be about nobody (its read of the authenticator failed) or about a user who no
+    longer authenticates the connector: given the listing, the processor reads it for the user it resolves."""
+
+    @staticmethod
+    def _listing(*emails: str) -> SourceUserListing:
+        listing = SourceUserListing(includes_inactive=True)
+        for email in emails:
+            listing.add_row(email)
+        listing.finish()
+        return listing
+
+    async def test_a_listed_authenticator_is_not_linked_when_the_caller_could_not_read_them(self) -> None:
+        tx = _tx_store(source_user=SOURCE)
+        proc = _processor(tx)
+
+        result = await proc.link_authenticator_to_source_user(
+            CONNECTOR, CREATED_BY, "darshan@pipeshub.com", "acct-123", Connectors.JIRA,
+            presence=U, listing=self._listing("someone@corp.com", "Dash@Gmail.com"),
+        )
+
+        tx.upsert_authenticated_as.assert_not_called()
+        tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
+        proc.config_service.set_config.assert_awaited_once_with(LISTED_KEY, ["creator-key"])
+        assert result.outcome is not AuthenticatorLink.LINKED
+
+    async def test_an_unlisted_authenticator_is_linked_whatever_the_callers_presence(self) -> None:
+        tx = _tx_store(source_user=SOURCE)
+
+        result = await _processor(tx).link_authenticator_to_source_user(
+            CONNECTOR, CREATED_BY, "darshan@pipeshub.com", "acct-123", Connectors.JIRA,
+            presence=P, listing=self._listing("someone@corp.com"),
+        )
+
+        tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
+        assert result.outcome is AuthenticatorLink.LINKED
+
+
+class TestTheAuthenticatorsOwnAccountWithoutItsId:
+    async def test_a_link_to_another_account_goes_when_the_source_names_the_authenticators_own_email(self) -> None:
+        tx = _tx_store(creator_email="dash@gmail.com", links=[OWN_LINK])
+        tx.remove_authenticated_as = AsyncMock(return_value=True)
+
+        result = await _link(_processor(tx), "Dash@Gmail.com", None, presence=U)
+
+        tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
+        tx.upsert_authenticated_as.assert_not_called()
+        assert result.outcome is AuthenticatorLink.UNLINKED
+
+
+async def test_a_failed_source_user_read_creates_no_second_user() -> None:
+    tx = _tx_store()
+    tx.get_user_by_email = AsyncMock(side_effect=RuntimeError("graph down"))
+
+    with pytest.raises(RuntimeError):
+        await _link(_processor(tx))
+
+    tx.get_user_by_email.assert_awaited_once()
+    assert tx.get_user_by_email.await_args.kwargs.get("raise_on_error") is True
+    tx.batch_upsert_app_users.assert_not_called()
+    tx.upsert_authenticated_as.assert_not_called()
+
+
 class TestPresenceAndMarker:
     """Every Presence against every marker state: present in it, absent from it, unreadable."""
 
@@ -583,10 +646,11 @@ class TestRegisterAuthenticatedSourceUser:
     async def test_delegates_email_source_id_and_the_authenticators_presence(self) -> None:
         conn = self._connector()
 
-        await self._register(conn, listing=_listing("a@corp.com"))
+        listing = _listing("a@corp.com")
+        await self._register(conn, listing=listing)
 
         self._processor_call(conn).assert_awaited_once_with(
-            CONNECTOR, CREATED_BY, "darshan@pipeshub.com", "acct-123", Connectors.JIRA, presence=A,
+            CONNECTOR, CREATED_BY, "darshan@pipeshub.com", "acct-123", Connectors.JIRA, presence=A, listing=listing,
         )
 
     @pytest.mark.parametrize(("listing", "expected"), [
@@ -783,6 +847,15 @@ class TestAuthenticatorGetsTokenView:
 
         assert await self._gets(conn, _listing("a@corp.com")) is True
 
+    async def test_an_authenticator_changed_between_the_two_reads_gets_nothing(self) -> None:
+        # Re-authenticated mid-sync: the marker was checked for someone else, so it says nothing about them.
+        conn = self._connector(marker=["creator-key"])
+        conn.data_entities_processor.get_app_authenticator_user = AsyncMock(side_effect=[
+            {"_key": "creator-key", "email": "admin@corp.com"}, {"_key": "new-key", "email": "new@corp.com"},
+        ])
+
+        assert await self._gets(conn, _listing("a@corp.com")) is False
+
     @pytest.mark.parametrize("unreadable", [
         {"marker_error": RuntimeError("kv down")},
         {"marker": [None]},
@@ -909,3 +982,39 @@ class TestUnlinkAuthenticator:
         await proc.unlink_authenticator(CONNECTOR)
 
         notify.assert_not_called()
+
+
+class TestRemovingAListedAuthenticatorsLinkWhenTheUserStepFails:
+    """A page read before the failure may have shown the authenticator: their link goes now, not on the next
+    successful sync."""
+
+    @staticmethod
+    def _connector(listing: SourceUserListing | None) -> MagicMock:
+        from app.connectors.core.base.connector.connector_service import BaseConnector
+
+        conn = MagicMock(spec=BaseConnector)
+        conn._user_listing = listing
+        conn.drop_authenticator_link_if_listed = AsyncMock()
+        conn.removing_listed_authenticator_link_on_failure = partial(
+            BaseConnector.removing_listed_authenticator_link_on_failure, conn,
+        )
+        return conn
+
+    async def test_a_failing_step_removes_with_what_it_listed_and_still_fails(self) -> None:
+        listing = _listing("admin@corp.com", complete=False)
+        conn = self._connector(None)
+
+        with pytest.raises(RuntimeError, match="page 2"):
+            async with conn.removing_listed_authenticator_link_on_failure():
+                conn._user_listing = listing
+                raise RuntimeError("page 2 failed")
+
+        conn.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
+
+    async def test_a_step_that_finishes_leaves_it_to_the_registration(self) -> None:
+        conn = self._connector(_listing("admin@corp.com"))
+
+        async with conn.removing_listed_authenticator_link_on_failure():
+            pass
+
+        conn.drop_authenticator_link_if_listed.assert_not_awaited()

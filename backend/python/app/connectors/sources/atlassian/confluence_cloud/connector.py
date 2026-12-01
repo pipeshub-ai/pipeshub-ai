@@ -971,7 +971,8 @@ class ConfluenceConnector(BaseConnector):
             await self._open_audit_window()
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
             # The group sync can stop the run on Atlassian's quota: what the user search showed removes
             # a link first.
             await self.drop_authenticator_link_if_listed(self._user_listing)

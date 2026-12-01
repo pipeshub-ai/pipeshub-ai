@@ -35,7 +35,7 @@ from app.connectors.core.base.connector.listed_authenticators import (
     read_listed_authenticators,
     write_listed_authenticators,
 )
-from app.connectors.core.base.connector.source_user_listing import Presence
+from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
@@ -6004,10 +6004,12 @@ class DataSourceEntitiesProcessor:
         app_name: Connectors | None,
         *,
         presence: Presence,
+        listing: SourceUserListing | None = None,
     ) -> AuthenticatorLinkResult:
         """Keep the link from the user who authenticated this connector to the source account it
         is authenticated as. ``presence`` is what this sync's user listing proves about that user
-        (``SourceUserListing.presence``).
+        (``SourceUserListing.presence``). Given ``listing``, the presence is read from it for the
+        authenticator this call resolves, so the decision and the write are about the same user.
 
         A user the listing shows (PRESENT) has their own account there, and the account the
         credentials act as belongs to someone else: they are recorded in the listed-authenticators
@@ -6038,7 +6040,7 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             result = await self._decide_authenticator_link(
                 tx_store, connector_id, created_by, email, source_user_id, app_name,
-                presence=presence, marker=marker, may_create=marker_read,
+                presence=presence, listing=listing, marker=marker, may_create=marker_read,
                 # An unreadable marker is not rewritten: its other entries would be lost.
                 record_listed=record_listed if marker_read else None,
             )
@@ -6060,6 +6062,7 @@ class DataSourceEntitiesProcessor:
         app_name: Connectors | None,
         *,
         presence: Presence,
+        listing: SourceUserListing | None = None,
         marker: list[str],
         may_create: bool,
         record_listed: "Callable[[str], Awaitable[None]] | None",
@@ -6076,6 +6079,10 @@ class DataSourceEntitiesProcessor:
             # connector belongs to whoever authenticated it before. A failed read raised above.
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+        if listing is not None:
+            # The authenticator the caller asked about may not be this one (an earlier read failed, or the
+            # connector was authenticated again since): what the listing shows about this one decides.
+            presence = listing.presence(authenticator.get("email"))
 
         async def authenticator_links() -> list[dict]:
             return await tx_store.get_edges_from_node(
@@ -6097,18 +6104,20 @@ class DataSourceEntitiesProcessor:
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
 
-        if not email or not source_user_id:
-            return await drop_another_users_link()
-
         authenticator_email = (authenticator.get("email") or "").strip().lower()
-        if authenticator_email == email.strip().lower():
+        if email and authenticator_email == email.strip().lower():
+            # The account is the authenticator's own, even when its id could not be read.
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        if not email or not source_user_id:
+            return await drop_another_users_link()
 
         if not may_create:
             return await drop_another_users_link()
 
-        source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
+        # A failed read raises: read as "no such user", it would create a second user for the address.
+        source_user = await tx_store.get_user_by_email(email, org_id=self.org_id, raise_on_error=True)
         if source_user is None:
             # Same inactive stub + userAppRelation the user sync would create for this email
             await tx_store.batch_upsert_app_users([AppUser(

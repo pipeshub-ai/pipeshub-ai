@@ -345,9 +345,8 @@ class UsersSync:
         if all_failed:
             self.logger.warning(
                 "GitLab user sync: every configured group/project failed to enumerate members; "
-                "the creator (%s) is the only user listed this run. The listing is incomplete, so "
-                "they get creator-only access only as the token's own account.",
-                c.creator_email,
+                "the creator is the only user listed this run, so they get the token's view unless an "
+                "earlier sync listed them."
             )
 
         avg_rows_per_project = (
@@ -446,9 +445,9 @@ class UsersSync:
         if groups_failed and projects_failed:
             self.logger.warning(
                 "GitLab user sync (unscoped): both list_groups (%s) and list_projects (%s) "
-                "failed; the creator (%s) is the only user listed this run. The listing is incomplete, so "
-                "they get creator-only access only as the token's own account.",
-                groups_res.error, projects_res.error, c.creator_email,
+                "failed; the creator is the only user listed this run, so they get the token's view unless "
+                "an earlier sync listed them.",
+                groups_res.error, projects_res.error,
             )
 
         if projects_res.data:

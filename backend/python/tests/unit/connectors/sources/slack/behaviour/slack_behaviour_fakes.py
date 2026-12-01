@@ -474,10 +474,13 @@ class FakeSlackStore:
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: object,
-        *, presence: Presence,
+        *, presence: Presence, listing: object = None,
     ) -> AuthenticatorLinkResult:
         """The real processor's rule: an authenticator the listing shows PRESENT is never linked and loses an
         existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_email)
         creator = (self.authenticator_email or "").strip().lower()
         if creator and presence is Presence.PRESENT:
             had, self.stored_link = self.stored_link, None

@@ -686,6 +686,22 @@ def _row(email: str, uid: str, aliases: list[str] | None = None, hidden: list[st
     return {"id": uid, "primaryEmail": email, "aliases": aliases or [], "nonEditableAliases": hidden or []}
 
 
+class TestGoogleWorkspaceAliasesThatAreNotAddresses:
+    @pytest.mark.parametrize("connector_cls", [GoogleGmailTeamConnector, GoogleDriveTeamConnector])
+    async def test_the_user_is_kept_and_the_listing_proves_no_absence(self, connector_cls: type) -> None:
+        conn = _directory_conn(connector_cls, [{"users": [
+            _row("alice@corp.com", "1"), _row("bob@corp.com", "2", aliases=[42, "bob.alias@corp.com"]),
+        ]}])
+        conn._listing_cut = False
+
+        await connector_cls._sync_users(conn)
+
+        saved = {u.email for call in conn.data_entities_processor.on_new_app_users.await_args_list for u in call.args[0]}
+        assert "bob@corp.com" in saved, "a malformed alias must not drop its user, who would then read as departed"
+        assert conn._user_listing.presence("bob.alias@corp.com") is Presence.PRESENT
+        assert _nobody(conn) is Presence.UNKNOWN
+
+
 class TestGoogleWorkspaceListing:
     async def test_an_empty_page_with_a_next_token_is_an_incomplete_listing(self) -> None:
         conn = _directory_conn(GoogleGmailTeamConnector, [{"users": [], "nextPageToken": "more"}])
@@ -2129,7 +2145,8 @@ class TestSlackUserListing:
         failed = self._conn([
             self._page([_slack_member("U1", "a@corp.com")], "c1"), SimpleNamespace(success=False, error="ratelimited"),
         ])
-        empty_with_more = self._conn([self._page([_slack_member("U1", "a@corp.com")], "c1"), self._page([], "c2")])
+        # An empty page that points further is read past; one that points back to itself ends the read short.
+        empty_with_more = self._conn([self._page([_slack_member("U1", "a@corp.com")], "c1"), self._page([], "c1")])
         nothing = self._conn([self._page([])])
         bad_row = self._conn([self._page([_slack_member("U1", "a@corp.com")])])
         bad_row._to_app_user = MagicMock(return_value=None)
@@ -2551,7 +2568,9 @@ class TestAnUnreadableAccountStillRemovesALinkTheListingRulesOut:
 
         await _hook(conn, cls, *args)
 
-        link.assert_awaited_once_with("connector-1", "creator-id", None, None, None, presence=Presence.PRESENT)
+        link.assert_awaited_once_with(
+            "connector-1", "creator-id", None, None, None, presence=Presence.PRESENT, listing=conn._user_listing,
+        )
         conn.register_authenticated_source_user.assert_not_awaited()
 
     @pytest.mark.parametrize(("cls", "conn", "args"), _unreadable_accounts())
@@ -2562,4 +2581,35 @@ class TestAnUnreadableAccountStillRemovesALinkTheListingRulesOut:
 
         await _hook(conn, cls, *args)
 
-        link.assert_awaited_once_with("connector-1", "creator-id", None, None, None, presence=Presence.UNKNOWN)
+        link.assert_awaited_once_with(
+            "connector-1", "creator-id", None, None, None, presence=Presence.UNKNOWN, listing=conn._user_listing,
+        )
+
+
+class TestJiraDataCenterLookupRowsThatShowNoAddress:
+    """The authenticator's own lookup answers rows whose email is not a string: they neither stop the sync nor
+    count as evidence of absence, and a valid match after them still shows the authenticator."""
+
+    @staticmethod
+    async def _settle(rows: list) -> SourceUserListing:
+        conn = _connector(JiraDataCenterConnector)
+        conn.authenticator_email = AsyncMock(return_value="creator@corp.com")
+        conn._safe_json_parse = partial(JiraDataCenterConnector._safe_json_parse, conn)
+        conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(get_user_search_v2=AsyncMock(
+            return_value=SimpleNamespace(status=HttpStatusCode.OK.value, json=lambda: rows, text=lambda: ""),
+        )))
+        listing = SourceUserListing(includes_inactive=False)
+        listing.add_row("someone@corp.com")
+        listing.finish()
+        await JiraDataCenterConnector._settle_authenticator(conn, listing)
+        return listing
+
+    async def test_a_match_after_such_a_row_shows_the_authenticator(self) -> None:
+        listing = await self._settle([{"emailAddress": 42}, {"emailAddress": " Creator@Corp.com "}])
+
+        assert listing.presence("creator@corp.com") is Presence.PRESENT
+
+    async def test_such_a_row_is_no_evidence_of_absence(self) -> None:
+        listing = await self._settle([{"emailAddress": ["creator@corp.com"]}, {"emailAddress": "other@corp.com"}])
+
+        assert listing.presence("creator@corp.com") is Presence.UNKNOWN

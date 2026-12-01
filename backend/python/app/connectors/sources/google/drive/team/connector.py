@@ -1018,7 +1018,8 @@ class GoogleDriveTeamConnector(BaseConnector):
 
             # Step 1: Sync users
             self.logger.info("Syncing users...")
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
             await self._register_authenticated_identity()
 
             # Step 2: Sync user groups and their members
@@ -1186,15 +1187,12 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 source_created_at=source_created_at
                             )
                             all_users.append(app_user)
-                            alias_domains[email.lower()] = {
-                                _email_domain(a) for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                            }
-
-                            row_addresses = {
-                                a.strip().lower()
-                                for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                                if a
-                            }
+                            raw_aliases = [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
+                            row_addresses = {a.strip().lower() for a in raw_aliases if isinstance(a, str) and a.strip()}
+                            alias_domains[email.lower()] = {_email_domain(a) for a in row_addresses}
+                            if any(not (isinstance(a, str) and a.strip()) for a in raw_aliases):
+                                # An alias it could not read may be the authenticator's address.
+                                listing.row_failed("a user alias that is not an address")
                             # An alias of the source account itself means the creator is that account's owner.
                             if admin_address not in {email.strip().lower(), *row_addresses}:
                                 for alias in row_addresses:

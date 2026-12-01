@@ -198,13 +198,14 @@ class TestRunOrder:
 
     @pytest.mark.asyncio
     async def test_no_full_pass_when_the_user_listing_raises(self) -> None:
+        # Only the removal pass runs again, with what the listing showed before the failure.
         order: list[str] = []
         connector = self._conn(order, fetch_error=RuntimeError("down"))
 
         with pytest.raises(RuntimeError):
             await self._run(connector)
 
-        assert order == ["drop", "active", "fetch"]
+        assert order == ["drop", "active", "fetch", "drop"]
 
     @pytest.mark.asyncio
     async def test_a_flag_left_by_an_earlier_run_is_reset_before_the_removal_pass(self) -> None:

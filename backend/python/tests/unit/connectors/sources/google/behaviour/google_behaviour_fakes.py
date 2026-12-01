@@ -467,10 +467,13 @@ class FakeEntitiesProcessor:
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str, email: str | None, source_user_id: str | None, app_name: object,
-        *, presence: Presence,
+        *, presence: Presence, listing: object = None,
     ) -> AuthenticatorLinkResult:
         """The real processor's rule: an authenticator the listing shows PRESENT, or the marker holds, is never
         linked and loses an existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_emails.get(created_by))
         creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
         # Keyed by the user, as the marker is: an email change does not make them unlisted.
         remembered = self.listed_authenticators.setdefault(connector_id, set())

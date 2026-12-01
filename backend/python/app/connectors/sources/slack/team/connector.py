@@ -180,6 +180,8 @@ PAGE_SIZE_THREADS           = 999
 PAGE_SIZE_USERS             = 999
 PAGE_SIZE_CHANNELS          = 999
 PAGE_SIZE_MEMBERS           = 999
+# users.list may answer a page with no members that points further; this many in a row ends the read as short.
+MAX_EMPTY_USER_PAGES        = 20
 
 # Slack rate-limits each Web API method by tier (per-method, not per-app).
 # https://api.slack.com/apis/rate-limits
@@ -984,6 +986,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
 
         cursor: Optional[str] = None
         synced = skipped = bots_cached = 0
+        empty_pages = 0
 
         while True:
             await self.rate_limiter.acquire(Tier.T2)
@@ -1009,12 +1012,23 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 self.logger.error("users.list returned a page with no members list")
                 break
             if not members:
-                # An empty page that points further is a listing that stopped early.
-                if (resp.data.get("response_metadata") or {}).get("next_cursor"):
-                    listing.cut("an empty user page that points further")
+                next_cursor = (resp.data.get("response_metadata") or {}).get("next_cursor")
+                empty_pages += 1
+                if next_cursor and next_cursor != cursor and empty_pages <= MAX_EMPTY_USER_PAGES:
+                    # Slack can answer a page with no members and still point further: read on.
+                    cursor = next_cursor
+                    continue
+                if next_cursor:
+                    # It keeps pointing further with nothing on the way: what was read is short, so the
+                    # workspace_member role is left as stored, as on a failed page.
+                    self._full_sync_read_failed = True
+                    self._users_read_failed = True
+                    listing.cut("empty user pages that keep pointing further")
+                    self.logger.error("users.list kept answering empty pages that point further")
                 else:
                     listing.finish()
                 break
+            empty_pages = 0
 
             batch: list[AppUser] = []
             for m in members:
@@ -1504,8 +1518,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         reads. They hold the token, so Slack already shows them whatever it fetches; a bot
         token has no Slack account to link them to, so this grant is how they reach it.
 
-        Only for an authenticator the user list proves is not in the workspace and who was never
-        listed (``authenticator_gets_token_view``): a member sees their own channels through their
+        Not for an authenticator the user list shows, or showed on an earlier sync
+        (``authenticator_gets_token_view``): a member sees their own channels through their
         membership, not the token's view."""
         email = await self.authenticator_email()
         if not email:

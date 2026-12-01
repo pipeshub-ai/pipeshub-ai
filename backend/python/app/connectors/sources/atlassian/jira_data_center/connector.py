@@ -1178,21 +1178,22 @@ class JiraDataCenterConnector(BaseConnector):
             # Fetch and sync users
             self._kept_unread_access = False
             self._kept_after_refusal = []
-            jira_users = await self._fetch_users()
-            if self._user_read_unfinished:
-                # Access already stored is kept; what has none stored yet is saved from what
-                # was read, since holding it back would leave it with no access at all.
-                self.logger.warning(
-                    "⚠️ The Jira user list could not be read in full: stored group members, roles, leads and "
-                    "project access are kept, and anything with nothing stored is saved from what was read. "
-                    "The next sync reads it again"
-                )
-            jira_users = await self._eligible_users(jira_users)
-            self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
-            if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
-                self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
-            await self._withdraw_unlisted_app_users(jira_users)
+            async with self.removing_listed_authenticator_link_on_failure():
+                jira_users = await self._fetch_users()
+                if self._user_read_unfinished:
+                    # Access already stored is kept; what has none stored yet is saved from what
+                    # was read, since holding it back would leave it with no access at all.
+                    self.logger.warning(
+                        "⚠️ The Jira user list could not be read in full: stored group members, roles, leads and "
+                        "project access are kept, and anything with nothing stored is saved from what was read. "
+                        "The next sync reads it again"
+                    )
+                jira_users = await self._eligible_users(jira_users)
+                self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
+                if jira_users:
+                    await self.data_entities_processor.on_new_app_users(jira_users)
+                    self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
+                await self._withdraw_unlisted_app_users(jira_users)
             await self.register_authenticated_source_user(
                 own_email, own_key, listing=self._user_listing,
             )
@@ -1946,10 +1947,14 @@ class JiraDataCenterConnector(BaseConnector):
             return
         if not isinstance(rows, list):
             return
-        if any(isinstance(r, dict) and (r.get("emailAddress") or "").strip().lower() == wanted for r in rows):
+        def shown(row: object) -> str:
+            address = row.get("emailAddress") if isinstance(row, dict) else None
+            return address.strip().lower() if isinstance(address, str) else ""
+
+        if any(shown(r) == wanted for r in rows):
             listing.settle(email, Presence.PRESENT)
         # A malformed row or one with its email hidden may be the authenticator, and a full page may hide the match.
-        elif all(isinstance(r, dict) and r.get("emailAddress") for r in rows) and len(rows) < 50:
+        elif all("@" in shown(r) for r in rows) and len(rows) < 50:
             listing.settle(email, Presence.ABSENT)
 
     async def _fetch_users_via_list(self) -> list[dict[str, Any]] | None:

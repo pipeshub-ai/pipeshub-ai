@@ -629,9 +629,10 @@ class GitLabConnector(BaseConnector):
         on every group, and on what GitLab gives no member list for.
 
         The creator whose email GitLab returns for the token's own account holds the token, so the
-        token's view is theirs. Anyone else gets it only when the listing proves them absent from
-        GitLab and they were never listed (``authenticator_gets_token_view``): a creator with an
-        account of their own sees what that account's memberships give.
+        token's view is theirs. Anyone else gets it unless the listing shows them, or showed them on
+        an earlier sync (``authenticator_gets_token_view``): a creator with an account of their own
+        sees what that account's memberships give. A listing that was cut or left a row unidentified
+        does not show them, so they get the view: they hold the token, and GitLab shows them the same.
         """
         creator = (self.creator_email or "").strip().lower()
         if not creator:

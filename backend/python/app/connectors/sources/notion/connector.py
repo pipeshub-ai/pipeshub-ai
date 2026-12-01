@@ -863,7 +863,8 @@ class NotionConnector(BaseConnector):
             )
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
             await self._register_authenticated_identity(datasource)
 
             # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)

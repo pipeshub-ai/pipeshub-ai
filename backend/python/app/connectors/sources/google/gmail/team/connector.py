@@ -1421,7 +1421,8 @@ class GoogleGmailTeamConnector(BaseConnector):
             )
 
             self.logger.info("Syncing users...")
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
             await self._register_authenticated_identity()
 
             self.logger.info("Syncing user groups...")
@@ -1495,11 +1496,11 @@ class GoogleGmailTeamConnector(BaseConnector):
                                 listing.add_row(None, user.get("id"))
                                 continue
                             listing.add_row(email, user.get("id"))
-                            row_addresses = {
-                                a.strip().lower()
-                                for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                                if a
-                            }
+                            raw_aliases = [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
+                            row_addresses = {a.strip().lower() for a in raw_aliases if isinstance(a, str) and a.strip()}
+                            if any(not (isinstance(a, str) and a.strip()) for a in raw_aliases):
+                                # An alias it could not read may be the authenticator's address; the user stays.
+                                listing.row_failed("a user alias that is not an address")
                             # An alias of the source account itself means the creator is that account's owner.
                             if admin_address not in {email.strip().lower(), *row_addresses}:
                                 for alias in row_addresses:

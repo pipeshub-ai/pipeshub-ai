@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
 from logging import Logger
@@ -537,8 +537,13 @@ class BaseConnector(ABC):
         # linking other source users would hand them the creator's records.
         if self.scope == ConnectorScope.PERSONAL.value:
             return
-        for step in self.user_link_steps:
-            await getattr(self, step)()
+        if not self.user_link_steps:
+            return
+        async with self.removing_listed_authenticator_link_on_failure():
+            for step in self.user_link_steps:
+                await getattr(self, step)()
+        # As a full sync does once its users are read: an authenticator these steps listed loses their link.
+        await self.drop_authenticator_link_if_listed(getattr(self, "_user_listing", None))
 
     @contextmanager
     def _keep_sync_state(self, *names: str) -> Iterator[None]:
@@ -879,7 +884,7 @@ class BaseConnector(ABC):
                 self.connector_id, email, source_user_id,
             )
         result = await self._link_authenticator(
-            email, source_user_id, presence=await self._authenticator_presence(listing),
+            email, source_user_id, presence=await self._authenticator_presence(listing), listing=listing,
         )
         if result is None or result.outcome is not AuthenticatorLink.LINKED:
             return
@@ -921,7 +926,8 @@ class BaseConnector(ABC):
             )
             return None
         if (user.get("email") or "").strip().lower() != email.strip().lower():
-            return False
+            # Authenticated again between the two reads: the marker was not checked for this user.
+            return None
         return (user.get("_key") or user.get("id")) in keys
 
     async def drop_authenticator_link_if_listed(self, listing: SourceUserListing | None = None) -> None:
@@ -934,7 +940,19 @@ class BaseConnector(ABC):
         presence = await self._authenticator_presence(listing)
         await self._link_authenticator(
             None, None, presence=Presence.PRESENT if presence is Presence.PRESENT else Presence.UNKNOWN,
+            listing=listing,
         )
+
+    @asynccontextmanager
+    async def removing_listed_authenticator_link_on_failure(self) -> AsyncIterator[None]:
+        """Around a sync's user step: when the step raises, apply what its listing showed so far before the
+        error goes on. A page read before the failure may have shown the authenticator, and only a later,
+        successful sync would otherwise remove their link. Never links."""
+        try:
+            yield
+        except Exception:
+            await self.drop_authenticator_link_if_listed(getattr(self, "_user_listing", None))
+            raise
 
     async def _authenticator_presence(self, listing: SourceUserListing | None) -> Presence:
         """What ``listing`` proves about the user who authenticated this connector."""
@@ -950,9 +968,12 @@ class BaseConnector(ABC):
         source_user_id: str | None,
         *,
         presence: Presence,
+        listing: SourceUserListing | None = None,
     ) -> AuthenticatorLinkResult | None:
         if not self.created_by:
             return None
+        if self.scope == ConnectorScope.PERSONAL.value:
+            listing = None
         try:
             app_name = (
                 None
@@ -961,8 +982,9 @@ class BaseConnector(ABC):
                 if isinstance(self.connector_name, Connectors)
                 else Connectors(self.connector_name)
             )
+            kwargs: dict[str, Any] = {"listing": listing} if listing is not None else {}
             return await self.data_entities_processor.link_authenticator_to_source_user(
-                self.connector_id, self.created_by, email, source_user_id, app_name, presence=presence,
+                self.connector_id, self.created_by, email, source_user_id, app_name, presence=presence, **kwargs,
             )
         except Exception as e:
             self.logger.warning(

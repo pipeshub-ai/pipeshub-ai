@@ -68,7 +68,7 @@ class FakeRecordsDb:
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str | None, email: str | None, source_user_id: str | None,
-        app_name: object, *, presence: object,
+        app_name: object, *, presence: object, listing: object = None,
     ) -> object:
         """The processor's link decision, reduced to what these tests read: a creator the listing shows has no
         link; any other is linked to the account the token signs in as, when its email and id are known."""
@@ -78,6 +78,9 @@ class FakeRecordsDb:
             AuthenticatorLinkResult,
         )
 
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.creators.get(created_by or ""))
         before = self.authenticated_as
         if presence is Presence.PRESENT:
             self.authenticated_as = None
