@@ -16,6 +16,9 @@ import {
   shapeHarnessFields,
 } from './pg-schema';
 import { clean } from './stored-shapes';
+
+/** Also exported here, beside the row conversions, for callers that import it from this module. */
+export { storedCitationMetadata } from './stored-shapes';
 import { sanitizeUnavailableTools } from '../../../modules/enterprise_search/utils/unavailable-tools';
 import type {
   ChatSessionDto,

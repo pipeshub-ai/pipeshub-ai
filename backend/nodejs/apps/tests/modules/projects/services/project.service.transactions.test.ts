@@ -78,9 +78,9 @@ describe('ProjectService.softDelete on a replica set', () => {
     }
   });
 
-  // The unlink takes the project's chats off it one conditional write at a time, in the same transaction.
-  const unlinkAll = (result: () => Promise<unknown> = () => Promise.resolve(null)): sinon.SinonStub =>
-    sinon.stub(ChatSession, 'findOneAndUpdate').callsFake((() => ({ lean: result })) as never);
+  // The unlink reads the project's chats a batch at a time, in the same transaction; here the first read finds none.
+  const unlinkAll = (result: () => Promise<unknown> = () => Promise.resolve([])): sinon.SinonStub =>
+    sinon.stub(ChatSession, 'find').callsFake((() => ({ limit: () => ({ lean: result }) })) as never);
   afterEach(() => sinon.restore());
 
   it('unlinks sessions and marks the project deleted inside one committed transaction', async () => {

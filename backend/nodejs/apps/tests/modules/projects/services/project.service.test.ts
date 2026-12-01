@@ -71,7 +71,9 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
 
 /** The service moves access versions with separate updates after each change; they answer here. */
 function stubAclBumps(): { project: sinon.SinonStub; chat: sinon.SinonStub } {
-  const written = () => ({ exec: () => Promise.resolve({}) });
+  // Awaited directly, a write answers how many of the ids it was given it changed (all of them); `exec` answers too.
+  const written = (filter?: { _id?: { $in?: unknown[] } }) =>
+    Object.assign(Promise.resolve({ modifiedCount: filter?._id?.$in?.length ?? 0 }), { exec: () => Promise.resolve({}) });
   return {
     project: sinon.stub(Project, 'updateMany').callsFake(written as never),
     chat: sinon.stub(ChatSession, 'updateMany').callsFake(written as never),
@@ -83,6 +85,13 @@ function stubTakeOneAtATime(model: { findOneAndUpdate: unknown }, rows: Array<{ 
   return sinon
     .stub(model as never, 'findOneAndUpdate' as never)
     .callsFake((() => ({ lean: () => Promise.resolve(left.shift() ?? null) })) as never);
+}
+/** The repository's batched unlink reads: each read takes the next batch of `batches`, then none is left. */
+function stubUnlinkReads(batches: Array<Array<{ _id: unknown }>>): sinon.SinonStub {
+  const left = [...batches];
+  return sinon
+    .stub(ChatSession, 'find')
+    .callsFake((() => ({ limit: () => ({ lean: () => Promise.resolve(left.shift() ?? []) }) })) as never);
 }
 /** The arguments of the repository's access-version update for these ids. */
 const BUMP = (...ids: Array<{ toString(): string }>) => [
@@ -891,18 +900,17 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      const unlinks = stubTakeOneAtATime(ChatSession, [{ _id: chatId }]);
+      const reads = stubUnlinkReads([[{ _id: chatId }]]);
       const bumps = stubAclBumps();
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-      // One conditional write per chat, until none is left on the project.
-      expect(unlinks.callCount).to.equal(2);
-      const unlink = unlinks.firstCall;
-      const [chatBump] = bumps.chat.getCalls();
-      expect(unlink.calledBefore(project.save.firstCall)).to.equal(true);
-      expect(unlink.args.slice(0, 2)).to.deep.equal([
-        { projectId: new mongoose.Types.ObjectId(project._id) },
+      // A batch read and one conditional write for it, until a read finds none left on the project.
+      expect(reads.callCount).to.equal(2);
+      const [unlink, chatBump] = bumps.chat.getCalls();
+      expect(unlink!.calledBefore(project.save.firstCall)).to.equal(true);
+      expect(unlink!.args.slice(0, 2)).to.deep.equal([
+        { _id: { $in: [chatId] }, projectId: new mongoose.Types.ObjectId(project._id) },
         { $unset: { projectId: '', projectVisibility: '' } },
       ]);
       // The access versions move after the change: the chats the unlink took off the project, then the project.
