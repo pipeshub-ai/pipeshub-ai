@@ -931,20 +931,23 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     return True, i
 
 
-# What may stand between an import or export declaration's keyword and its ``from``: names, ``*``, braces and commas.
-_CLAUSE_CHARS = frozenset("{}*,$_") | frozenset(" \t\r\n")
+# What may stand between an import or export declaration's keyword and its ``from``: names, ``*``, braces, commas and
+# comments. Read for at most _CLAUSE_LIMIT characters back.
+_CLAUSE = re.compile(r"(?:[\w$\s{},*]|//[^\n]*\n|/\*.*?\*/)*", re.S)
 _CLAUSE_LIMIT = 20000
 _DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
 
 
 def _declaration_start(source: str, at: int) -> int:
     """Where the declaration whose ``from`` is at ``source[at]`` starts: its ``import``/``export`` keyword, so a deletion
-    inside a multi-line clause touches the import. ``at`` itself when the clause holds anything else (a comment)."""
-    i = at
-    while i > max(at - _CLAUSE_LIMIT, 0) and (source[i - 1].isalnum() or source[i - 1] in _CLAUSE_CHARS):
-        i -= 1
-    keywords = list(_DECLARATION_KEYWORD.finditer(source, i, at))
-    return keywords[-1].start() if keywords else at
+    inside a multi-line clause touches the import. ``at`` itself when the clause holds anything else (a string, ``=``).
+    Keywords are tried nearest first; each one further back counts while the text after it is still a clause."""
+    start = at
+    for keyword in reversed(list(_DECLARATION_KEYWORD.finditer(source, max(at - _CLAUSE_LIMIT, 0), at))):
+        if not _CLAUSE.fullmatch(source, keyword.end(), at):
+            break
+        start = keyword.start()
+    return start
 
 
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:

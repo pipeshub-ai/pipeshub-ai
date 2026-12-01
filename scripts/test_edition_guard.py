@@ -630,6 +630,22 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         later = f"+++ b/{path}\n@@ -8 +7,0 @@\n-cleanup();\n"
         self.assertEqual(edition_guard.check([], later, read=lambda _p: source + "\nfinish();\n").errors, [])
 
+    def test_comments_inside_an_import_clause_are_part_of_it(self) -> None:
+        """Deleting the ``/*`` and ``*/`` around an import brings it to life; neither deletion is next to ``from``."""
+        path = "backend/nodejs/apps/src/x.ts"
+        source = ("import {\n  a,\n  // explanation\n  b, /* and c */ c,\n} from '@/ee/billing';\nrun(a);\n"
+                  "finish();\n")
+        deleted = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -9 +7,0 @@\n-*/\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_clause_with_anything_else_after_a_comment_starts_at_from(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "import {\n  a, /* c */ b: 1,\n} from '@/ee/billing';\n"
+        self.assertEqual(edition_guard._closed_script_imports(path, source), [(3, 3, False)])
+        top = f"+++ b/{path}\n@@ -1 +0,0 @@\n-// top\n"
+        self.assertEqual(edition_guard.check([], top, read=lambda _p: source).errors, [])
+
     def test_a_deletion_in_a_python_file_that_does_not_parse_is_read_line_by_line(self) -> None:
         path = "backend/python/app/x.py"
         source = "from app.ee import (\n    billing)\n\ndef broken(:\n    pass\n"
