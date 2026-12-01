@@ -323,11 +323,14 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
       }
       const status = toolStatus(part.status, 'running');
       const isRecovered = !!part.toolCallId && recovered.has(part.toolCallId);
-      const iconName = isSkillTool(part.toolName) || part.skills
-        ? 'auto_stories'
-        : isSearchLike(part.toolName)
-          ? 'travel_explore'
-          : isRecovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status];
+      // A recovered call's glyph comes first: its card shows no icon of its own on the rail.
+      const iconName = isRecovered
+        ? RECOVERED_ICON
+        : isSkillTool(part.toolName) || part.skills
+          ? 'auto_stories'
+          : isSearchLike(part.toolName)
+            ? 'travel_explore'
+            : TOOL_STATUS_ICON[status];
       return timelineIconForStatus(status, iconName, isRecovered);
     }
     case 'sub_agent':

@@ -110,6 +110,13 @@ describe('a call the agent got wrong and then made again', () => {
     expect(container.innerHTML).not.toContain('var(--red-11)');
   });
 
+  it('shows the replay glyph on its own row too, ahead of the search glyph', () => {
+    const narration: MessagePart = { type: 'text', content: 'Looking it up again with the right id.' };
+    const { container } = render(<Theme><AgentActivityTimeline parts={[failed, narration, again]} /></Theme>);
+    expect(screen.getByTestId('tool-failure').textContent).toContain('incorrectly, then again with success');
+    expect(container.textContent).toContain('replay');
+  });
+
   it('stays red, and says it can try again, while nothing has made up for it', () => {
     const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup]} /></Theme>);
     fireEvent.click(screen.getByText('Explored 2 searches'));
