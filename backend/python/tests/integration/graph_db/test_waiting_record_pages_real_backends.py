@@ -442,6 +442,30 @@ async def test_a_walk_whose_page_ends_on_a_row_at_the_bound_still_reads_the_rest
         assert await _walk_split(world, "due", QUEUED, c, float(bound), limit) == want, limit
 
 
+async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_costs_a_page(world: World) -> None:  # noqa: F811
+    """Three thousand due rows share one queue time (a bulk import). Every store returns each once, in order; on Neo4j a page deep into the tie costs what the first does:
+    the cursor starts the seek at (clock, id), so the rows already consumed are not read again and discarded."""
+    c = world.connector("ties")
+    bound = int(time.time() * 1000) - 3_600_000
+    clock = bound - 1_000
+    keys = [world.key(f"t{i:05d}") for i in range(3000)]
+    await world.seed([record_doc(k, world.org, c, QUEUED, queuedAtTimestamp=clock) for k in keys])
+    assert await _walk_split(world, "due", QUEUED, c, float(bound), 100) == sorted(keys)
+    if world.store != "neo4j":
+        return
+    from app.services.graph_db.neo4j.neo4j_provider import waiting_split_query
+
+    async def hits(after: str) -> int:
+        n, _ops = await neo4j_profile(
+            world, waiting_split_query("due", hinted=True, branch="at_clock"),
+            connector_id=c, status=QUEUED, bound=float(bound), clock=float(clock), after=after, org_id=world.org, limit=100,
+        )
+        return n
+
+    first, deep = await hits(""), await hits(keys[2850])
+    assert deep <= first * 1.5 + 50, f"a page 2,850 rows into the tie read {deep} db hits, the first page {first}"
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""
