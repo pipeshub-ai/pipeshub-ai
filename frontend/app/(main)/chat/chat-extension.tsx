@@ -14,7 +14,7 @@ import type { ShareAdapter, SharedMember } from '@/app/components/share/types';
 import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
 import { selectAgentHarnessEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,

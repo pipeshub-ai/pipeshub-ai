@@ -163,7 +163,7 @@ describe('default chat slots', () => {
   });
 
   it("in a chat shared for editing, the viewer's own answers are theirs and the others' are not", async () => {
-    const { useAuthStore } = await import('@/lib/store/auth-store');
+    const { useAuthStore } = await import('@/config');
     const before = useAuthStore.getState().user;
     useAuthStore.setState({ user: { id: 'editor-a', email: 'editor-a@example.com' } as never });
     const editing = useChatStore.getState().createSlot('c-write');
