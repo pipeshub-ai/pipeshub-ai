@@ -641,7 +641,10 @@ export function isReadableStreamLike(value: unknown): value is NodeJS.ReadableSt
   return typeof candidate.on === "function";
 }
 
-export function readMessageFromTextPayload(payload: string, allowPlainText = true): string | null {
+export function readMessageFromTextPayload(
+  payload: string,
+  allowPlainText = true,
+): string | null {
   const normalizedPayload = payload.trim();
   if (!normalizedPayload) {
     return null;
