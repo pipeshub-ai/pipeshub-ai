@@ -1,4 +1,4 @@
-"""TC-10 (G-43 S0): the ratio harness's verdict, with its negative control, and S1's counters on a real bounded build."""
+"""The ratio harness's verdict, with its negative control, and the store counters on a real bounded build."""
 import random
 
 import pytest
@@ -60,7 +60,7 @@ async def _bounded(files: dict, directory: str, unit: int, *, budgeted: bool = T
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family", sorted(set(GENERATORS) - {"govote"}))
 async def test_no_row_is_written_after_the_scan(family, tmp_path) -> None:
-    """S1: the unit's facts sit beside the rows (pinned), so the rows table is write-once after the scan."""
+    """The unit's facts sit beside the rows (pinned), so the rows table is write-once after the scan."""
     result = await _bounded(GENERATORS[family](random.Random(8810)), str(tmp_path), 2)
     assert result.store["rows_late_sets"] == 0
     assert result.store["reads"] > 0
@@ -78,7 +78,7 @@ def _c_world(n: int) -> dict[str, str]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unit", [200, 16, 1])
 async def test_passes_over_the_file_table_do_not_grow_with_the_number_of_units(unit, tmp_path) -> None:
-    """R1-6: repo-wide memos live for the build, so the passes over the file table are a few per build, not one per unit."""
+    """Repo-wide memos live for the build, so the passes over the file table are a few per build, not one per unit."""
     files = _c_world(48)
     before = _UnionSet.steps
     await _bounded(files, str(tmp_path), unit)
@@ -95,7 +95,7 @@ def test_the_headroom_follows_the_products_rule_and_is_recorded() -> None:
 
 @pytest.mark.asyncio
 async def test_the_distinct_key_count_is_per_unit_and_resets_between_units(tmp_path, monkeypatch) -> None:
-    """S2 item 5: the partition working set (distinct keys each unit asked for) is counted, not the reads."""
+    """The partition working set (distinct keys each unit asked for) is counted, not the reads."""
     monkeypatch.setenv("CODE_GRAPH_TRACK_DISTINCT", "1")
     files = _c_world(40)
     one = await _bounded(files, str(tmp_path), 200, budgeted=False)       # one unit
@@ -109,7 +109,7 @@ async def test_the_distinct_key_count_is_per_unit_and_resets_between_units(tmp_p
 
 @pytest.mark.asyncio
 async def test_a_unit_collects_the_young_generations_only_until_the_ceiling_is_near(tmp_path, monkeypatch) -> None:
-    """S2 item 4: a full collection per unit walked the whole repo-sized heap (18 % of a 400k build)."""
+    """A full collection per unit walked the whole repo-sized heap (18 % of a 400k build)."""
     import gc
 
     from app.modules.code_graph import partitioned_build
@@ -146,7 +146,7 @@ def _mixed_world() -> dict[str, str]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unit", [400, 16, 1])
 async def test_passes_over_the_file_table_stay_within_two_per_file_in_a_mixed_language_repo(unit, tmp_path) -> None:
-    """QA-G43-26: the memo split was tested with C only; Python's top-level names, Rust's crates, C#'s and PHP's namespaces and
+    """The memo split was tested with C only; Python's top-level names, Rust's crates, C#'s and PHP's namespaces and
     Go's packages each read the file table too, and none may read it again per unit."""
     files = _mixed_world()
     before = _UnionSet.steps
@@ -168,7 +168,7 @@ def _static_call_world(files: int = 20, functions: int = 40) -> dict[str, str]:
 
 @pytest.mark.asyncio
 async def test_a_receiver_looked_up_among_a_files_blocks_does_not_read_a_row_per_block(tmp_path) -> None:
-    """S2 item 2: the type test of the file's blocks ran on every block (a lookup of the row each), a read per block per call.
+    """The type test of the file's blocks ran on every block (a lookup of the row each), a read per block per call.
     Gate: type tests that had to read a row stay within two per block of the build (one per matching call), not one per block per call (36,000 here before)."""
     from app.modules.code_graph.symbol_index import KindFlag
     files = _static_call_world()
@@ -189,7 +189,7 @@ def test_the_tier_gates_fail_what_they_are_meant_to_fail() -> None:
 
 
 def test_the_verdict_gates_the_ratio_without_the_control_and_gates_the_unbounded_cache() -> None:
-    """QA-G43-33: a run without the one-entry-cache control used to pass at any ratio, and nothing held the unbounded-cache run."""
+    """A run without the one-entry-cache control used to pass at any ratio, and nothing held the unbounded-cache run."""
     assert any("2.87" in p for p in verdict({"cpu_ratio": 2.87, "rows_writes_after_scan": 0}, None, 2.0))
     assert verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0) == []
     assert any("unbounded-cache" in p for p in verdict({"cpu_ratio": 1.9, "rows_writes_after_scan": 0}, None, 2.0, perfect_cache=2.05))
@@ -200,3 +200,34 @@ def test_a_small_corpus_is_given_the_least_headroom_a_build_is_admitted_with() -
     from tests.perf.code_graph_build.ratio import headroom_mb
     assert headroom_mb(10_194, 0.8) == 128, "567 Go files asked for 98 MB and were refused (admission wants twice the 64 MiB floor)"
     assert headroom_mb(400_006, 0.8) == 3663
+
+
+@pytest.mark.asyncio
+async def test_a_build_ending_does_not_thaw_the_collector_for_one_still_running() -> None:
+    """Two builds in one process share gc.freeze: the first to end used to unfreeze what the second's units still depend on."""
+    import asyncio
+    import gc
+
+    from app.modules.code_graph import partitioned_build as pb
+    gc.unfreeze()
+    one_in, two_in, release_one, release_two = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def build(entered: asyncio.Event, release: asyncio.Event) -> None:
+        try:
+            pb._freeze()
+            entered.set()
+            await release.wait()
+        finally:
+            pb._thaw()
+
+    first = asyncio.create_task(build(one_in, release_one))
+    second = asyncio.create_task(build(two_in, release_two))
+    await one_in.wait()
+    await two_in.wait()
+    assert gc.get_freeze_count() > 0
+    release_one.set()
+    await first
+    assert gc.get_freeze_count() > 0, "the first build's end thawed the second's freeze"
+    release_two.set()
+    await second
+    assert gc.get_freeze_count() == 0

@@ -1,4 +1,4 @@
-"""The code graph build the edge-build runner runs: memory and scratch disk come from what the host has (G-43).
+"""The code graph build the edge-build runner runs: memory and scratch disk come from what the host has.
 
 Admission reads the container's headroom (``BuildBudget``) and the scratch volume's free space; with neither it waits
 and the repo stays owed (``WaitingOnMemory``, ``ScratchDiskUnavailable``), it never fails and it never refuses a repo
@@ -9,7 +9,7 @@ from __future__ import annotations
 import errno
 import shutil
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_budget import BuildBudget
@@ -25,6 +25,7 @@ from app.modules.code_graph.symbol_store import (
     ScratchStore,
     reserve_disk,
     scratch_dir,
+    scratch_limit,
     sweep_stale,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001
@@ -60,7 +61,16 @@ class WorkingSetExceeded(RuntimeError):
     """The in-process build grew past its reservation before it wrote anything."""
 
 
-async def build_repo_edges(
+async def build_repo_edges(**kwargs: Any) -> eb.EdgeBuildResult:  # noqa: ANN401
+    """Build a repository's edges (see ``_build_repo_edges``); the reservation is given back when the build ends, however it ends."""
+    budget = kwargs["budget"] = kwargs.get("budget") or BuildBudget()
+    try:
+        return await _build_repo_edges(**kwargs)
+    finally:
+        budget.release()
+
+
+async def _build_repo_edges(
     *,
     graph_provider: IGraphDBProvider,
     org_id: str,
@@ -131,7 +141,10 @@ async def build_repo_edges(
     sweep_stale(folder)
     need = int(blocks * _SCRATCH_PER_BLOCK * _DISK_HEADROOM)
     # Free space is shared by every build writing to this directory: claim ours against what the running ones claimed.
-    claim = reserve_disk(folder, need, shutil.disk_usage(folder).free)
+    # The volume's own limit where there is one (a Helm emptyDir: the node evicts the pod at its limit, whatever the node's disk has free).
+    limit = scratch_limit()
+    free_disk = shutil.disk_usage(folder).free
+    claim = reserve_disk(folder, need, free_disk if limit is None else min(free_disk, limit))
     try:
         store = ScratchStore(folder, int(reservation * _CACHE_FRACTION), reservation=claim)
     except BaseException:

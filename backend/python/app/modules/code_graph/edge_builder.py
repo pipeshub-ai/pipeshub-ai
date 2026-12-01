@@ -248,6 +248,8 @@ class EdgeBuildResult:
 async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
     """``asyncio.to_thread`` that leaves nothing of the call behind in the pool.
 
+    Cancelling the caller waits for the thread to finish before the cancellation goes on (see below).
+
     The thread that runs a call wakes the event loop before it drops its work item, and the work item holds the arguments and (through
     its future) the result. Here both travel in one-slot boxes that are emptied as they are used, so what the thread still holds for a
     moment is two empty boxes: an in-process build that trips its memory guard right after a call can release the builder and the index
@@ -261,7 +263,20 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  
         answer.append(func(*arguments, **keywords))
         return answer
 
-    await asyncio.to_thread(run)
+    work = asyncio.ensure_future(asyncio.to_thread(run))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        # Cancelling a task does not stop the thread it waits on. The caller owns what the thread uses (the scratch store, the disk claim, the
+        # process's gc freeze) and releases it as it unwinds, so it waits here for the thread to finish before it does.
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled():
+            work.exception()          # the thread's own error, if any, is not lost as "never retrieved"
+        raise
     return answer.pop()
 
 
@@ -277,7 +292,7 @@ class _RepoFiles:
     def __init__(self, graph_provider: IGraphDBProvider, org_id: str, store: Any = None) -> None:  # noqa: ANN401
         self._graph_provider = graph_provider
         self._org_id = org_id
-        # With a scratch store the per-file tables live in it (G-43); without one they are plain dicts.
+        # With a scratch store the per-file tables live in it; without one they are plain dicts.
         self.paths: dict[str, str] = store.dict(.3) if store is not None else Table()
         self.referenced: dict[str, tuple[str, ...]] = store.dict(.3) if store is not None else Table()
         self._asked: set[str] = store.set(.1) if store is not None else set()
@@ -522,7 +537,7 @@ class _BindingMap(dict[str, Any]):
         self.bound: set[str] | None = None
         self._misses = misses
         self._reader = reader
-        # Bindings of files this unit does not resolve, kept in the build's scratch store (G-43).
+        # Bindings of files this unit does not resolve, kept in the build's scratch store.
         self.backing: Any = None
 
     def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401 -- a dict's own get

@@ -1,4 +1,4 @@
-"""Resolve a repo in path-ordered units instead of all at once (G-43).
+"""Resolve a repo in path-ordered units instead of all at once.
 
 Phase 3 (bindings pre-pass): batches of files; per batch the file's own import bindings are computed and kept in a
 ``BindingStore``. Phase 4 (partitions): per partition the files' facts are resolved reading every file's stored bindings,
@@ -8,14 +8,15 @@ resolved records are deleted once, at the end (write-all-then-delete-all, as ``b
 The repo-wide inputs (the Go module vote) are taken once (``RepoGlobals``) and pinned for every unit.
 
 ``IndexSource`` and ``BindingStore`` are the seams the bounded store implements; the defaults here are in memory, so
-this module proves the resolution semantics (TC-3) and does not yet bound memory.
+this module proves the resolution semantics and does not yet bound memory.
 """
 from __future__ import annotations
 
-import asyncio
+import contextvars
 import gc
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -76,7 +77,7 @@ async def _in_thread(fn, *args):  # noqa: ANN001, ANN002, ANN202
     """Run CPU work off the event loop; inline under CODE_GRAPH_SYNC_THREADS so a profiler sees it."""
     if os.environ.get("CODE_GRAPH_SYNC_THREADS"):
         return fn(*args)
-    return await asyncio.to_thread(fn, *args)
+    return await eb._off_loop(fn, *args)       # a cancelled build waits for the thread before it closes the store the thread uses
 
 
 def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
@@ -592,7 +593,7 @@ async def _build_partitioned_edges(
     # What the scan and the pre-pass built lives until the build ends: out of the collector's view, so a unit's collection
     # costs the unit's own garbage, not the repo's.
     gc.collect()
-    gc.freeze()
+    _freeze()
     if scratch is not None:
         scratch.end_unit()
         for table in scratch.tables:
@@ -658,13 +659,39 @@ async def _build_partitioned_edges(
     return result
 
 
+_FROZEN = [0]                                   # builds in this process holding the collector's freeze
+_FROZEN_LOCK = threading.Lock()
+_FROZE_HERE: contextvars.ContextVar[bool] = contextvars.ContextVar("code_graph_froze", default=False)
+
+
+def _freeze() -> None:
+    """Take this build's hold on the collector's freeze (the first holder freezes). Two builds in one process share the freeze: one
+    finishing must not thaw what the other still depends on."""
+    with _FROZEN_LOCK:
+        if not _FROZE_HERE.get():
+            _FROZE_HERE.set(True)
+            if _FROZEN[0] == 0:
+                gc.freeze()
+            _FROZEN[0] += 1
+
+
+def _thaw() -> None:
+    """Give the hold back, however the build ended (the last holder thaws)."""
+    with _FROZEN_LOCK:
+        if _FROZE_HERE.get():
+            _FROZE_HERE.set(False)
+            _FROZEN[0] -= 1
+            if _FROZEN[0] == 0:
+                gc.unfreeze()
+
+
 async def build_partitioned_edges(**kwargs: Any) -> EdgeBuildResult:  # noqa: ANN401
     """Full build when ``selection`` is None, else the given records (see ``_build_partitioned_edges``). The collector's
     view is restored when the build ends, however it ends: objects frozen out of it for the units would never be freed."""
     try:
         return await _build_partitioned_edges(**kwargs)
     finally:
-        gc.unfreeze()
+        _thaw()
 
 
 async def _delete_stale(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str, index: SymbolIndex,

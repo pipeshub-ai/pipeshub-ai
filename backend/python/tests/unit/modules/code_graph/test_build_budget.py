@@ -1,4 +1,4 @@
-"""BuildBudget (G-43 TC-1): headroom is re-read per unit and the reservation is a ceiling."""
+"""BuildBudget: headroom is re-read per unit and the reservation is a ceiling."""
 import pytest
 
 from app.modules.code_graph.build_budget import (
@@ -101,3 +101,35 @@ def test_admission_at_exactly_twice_the_floor_runs() -> None:
     assert BuildBudget(source=Scripted(128 * MIB)).admit(10 * MIB) == 64 * MIB
     with pytest.raises(WaitingOnMemory):
         BuildBudget(source=Scripted(128 * MIB - 1)).admit(10 * MIB)
+
+
+def test_two_builds_of_one_process_never_reserve_the_same_bytes() -> None:
+    """A second build is admitted against what the first's reservation leaves, not against the host's free memory (which the first has
+    not touched yet): three builds started together used to take half of the headroom each."""
+    source = Scripted(1000 * MIB)
+    first, second, third = (BuildBudget(source=source, floor_bytes=64 * MIB) for _ in range(3))
+    try:
+        assert first.admit(10_000 * MIB) == 500 * MIB
+        assert second.admit(10_000 * MIB) == 250 * MIB            # half of what is left
+        assert third.admit(10_000 * MIB) == 125 * MIB
+        assert first.reservation + second.reservation + third.reservation <= 1000 * MIB
+        first.release()
+        assert BuildBudget(source=source, floor_bytes=64 * MIB).admit(10_000 * MIB) > 0
+    finally:
+        for b in (first, second, third):
+            b.release()
+
+
+def test_a_build_that_ends_gives_its_reservation_back_and_one_that_waits_holds_none() -> None:
+    from app.modules.code_graph import build_budget
+    source = Scripted(200 * MIB)
+    held, waiting = BuildBudget(source=source), BuildBudget(source=source)
+    try:
+        assert held.admit(10_000 * MIB) == 100 * MIB
+        with pytest.raises(WaitingOnMemory):
+            waiting.admit(10_000 * MIB)                            # 100 MiB left, half of it under the floor
+        assert id(waiting) not in build_budget._LEDGER
+        held.release()
+        assert BuildBudget(source=source).admit(10_000 * MIB) == 100 * MIB
+    finally:
+        held.release()

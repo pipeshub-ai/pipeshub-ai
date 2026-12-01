@@ -1,4 +1,4 @@
-"""How much memory a code-graph build may use, and how big its next unit is (G-43).
+"""How much memory a code-graph build may use, and how big its next unit is.
 
 The reservation is a ceiling, not a grant: before every pre-pass batch and every partition the build re-reads what the
 container can still give and sizes the unit as ``min(what is left of its reservation, a share of current headroom)``.
@@ -7,7 +7,7 @@ Below the floor it waits (``WaitingOnMemory``), it never runs on a guess.
 Where headroom comes from, in order: the cgroup (limit minus usage, plus reclaimable file cache), else the pod's memory
 request minus usage when there is no limit, else what the OS reports as available (psutil: Linux, macOS, Windows),
 never total memory. ``PIPESHUB_MEMORY_BUDGET`` caps it. Under ``PIPESHUB_CAPACITY_PROFILE=legacy`` other services in
-the container are not ledger members, so this is best effort against co-tenants that do not cooperate; only a ledger
+the container are not ledger members, so this is best effort against other processes that do not cooperate; only a ledger
 reservation makes it a guarantee.
 """
 from __future__ import annotations
@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import threading
+import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
@@ -95,6 +97,11 @@ class UnitSizer:
         return max(1, int(budget_bytes // self.bytes_per_file))
 
 
+# What the builds of this process have reserved, by budget: the headroom a build is admitted against is what the others have left.
+_LEDGER: dict[int, int] = {}
+_LEDGER_LOCK = threading.Lock()
+
+
 @dataclass
 class BuildBudget:
     source: MemorySource = field(default_factory=CgroupMemory)
@@ -118,14 +125,27 @@ class BuildBudget:
 
     def admit(self, needed: int) -> int:
         """Set the reservation (a ceiling) for a build that wants ``needed`` bytes."""
-        free = self.headroom()
-        self.reservation = int(min(max(needed, self.floor_bytes), free * self.share))
-        if self.reservation < self.floor_bytes:
-            share = int(free * self.share)
-            raise WaitingOnMemory(
-                f"{free} bytes free, of which a build may take {self.share:.0%} ({share}): below the {self.floor_bytes} it needs, "
-                f"so it waits for {int(self.floor_bytes / self.share)} free")
+        with _LEDGER_LOCK:
+            # Another build of this process has reserved memory it may not have touched yet, which the host's free memory still shows:
+            # a build is admitted against what the others' reservations leave, so two builds never reserve the same bytes.
+            others = sum(held for owner, held in _LEDGER.items() if owner != id(self))
+            free = max(0, self.headroom() - others)
+            self.reservation = int(min(max(needed, self.floor_bytes), free * self.share))
+            if self.reservation < self.floor_bytes:
+                _LEDGER.pop(id(self), None)
+                share = int(free * self.share)
+                raise WaitingOnMemory(
+                    f"{free} bytes free of the host's headroom after the {others} other builds of this process reserved, of which a build may "
+                    f"take {self.share:.0%} ({share}): below the {self.floor_bytes} it needs, so it waits for {int(self.floor_bytes / self.share)} free")
+            if id(self) not in _LEDGER:
+                weakref.finalize(self, _LEDGER.pop, id(self), None)     # a budget that is dropped without ``release`` holds nothing
+            _LEDGER[id(self)] = self.reservation
         return self.reservation
+
+    def release(self) -> None:
+        """The build is over (however it ended): its reservation is free for the next one."""
+        with _LEDGER_LOCK:
+            _LEDGER.pop(id(self), None)
 
     async def unit_bytes(self) -> int:
         """Bytes the next unit may use: re-read now, capped by the reservation. Waits while headroom is below the floor."""
