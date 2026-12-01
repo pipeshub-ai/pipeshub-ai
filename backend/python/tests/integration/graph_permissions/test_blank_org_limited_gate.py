@@ -89,3 +89,34 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
                 grants_by_connector=access["by_connector"], limit=50, flatten=False, sort_field="name", sort_dir="ASC",
                 include_total=True)
             assert {row["id"] for row in page["rows"]} == {f"g-{app_id}"}, (who, app_id)
+
+
+async def test_a_wide_connector_without_an_org_id_lists_its_children_in_every_order(
+    neo4j_provider, neo4j_settings, monkeypatch,
+) -> None:
+    """A connector with more children than the split browse reads up front lists the rest from a window over its edges; a
+    connector without an orgId that the org links is the start of that window too, in any order (Neo4j's split browse)."""
+    suffix = uuid.uuid4().hex[:8]
+    org, creator = f"org-w-{suffix}", f"c-{suffix}"
+    wide, user = f"wide-{suffix}", f"u-{suffix}"
+    groups = [f"g{i}-{suffix}" for i in range(4)]
+    nodes = [
+        _node("User", user, orgId=org, userId=creator, email=f"w-{suffix}@example.com", fullName="Creator"),
+        _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
+        app(wide, wide, connector="JIRA", app_group="Test", permissionModel="APP_LEVEL", accessLimit="CREATOR",
+            createdBy=creator, vectorMembershipBackfilled=True, with_org=False),
+        *(rg(g, g, group_type="PROJECT", connector="JIRA", connectorId=wide, orgId=org) for g in groups),
+    ]
+    edges = [bt(user, org, entity_type="ORGANIZATION"),
+             {"type": "ORG_APP_RELATION", "from": org, "to": wide, "props": {"createdAtTimestamp": TS}},
+             *(e for g in groups for e in (nr(wide, g), bt(g, wide), ip(g, wide)))]
+    await load_into_neo4j(neo4j_settings, nodes, edges)
+    monkeypatch.setattr(neo4j_provider, "_KH_SPLIT_START_MAX", 1)      # every start with two children is wide
+    access = await neo4j_provider.get_knowledge_hub_access_v3(user, org)
+    assert wide in access["gated_app_ids"]
+    for sort_dir in ("ASC", "DESC"):
+        page = await neo4j_provider.get_knowledge_hub_connector_page_v3(
+            app_id=wide, org_id=org, grantee_ids=access["grantee_ids"], gated_app_ids=access["gated_app_ids"],
+            grants_by_connector=access["by_connector"], limit=50, flatten=False, sort_field="name", sort_dir=sort_dir,
+            include_total=True)
+        assert {row["id"] for row in page["rows"]} == set(groups), sort_dir
