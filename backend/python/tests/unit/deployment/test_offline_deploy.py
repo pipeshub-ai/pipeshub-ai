@@ -15,8 +15,8 @@ PASSTHROUGH = "- PIPESHUB_OFFLINE=${PIPESHUB_OFFLINE:-}"
 APP_COMPOSE = [
     "docker-compose.yml",
     "docker-compose.build.neo4j.yml",
-    "docker-compose.integration.arango.yml",
-    "docker-compose.integration.neo4j.yml",
+    "integration/docker-compose.integration.arango.yml",
+    "integration/docker-compose.integration.neo4j.yml",
     "docker-compose.prod-legacy.yml",
     "docker-compose.parsing.yml",
     "hot-reload/docker-compose.dev.arango.yml",
