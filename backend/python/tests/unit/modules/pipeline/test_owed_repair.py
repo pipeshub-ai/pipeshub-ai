@@ -35,6 +35,9 @@ class _Graph:
         self.gate = gate
         self.pages = 0
         self.after_keys: list[str] = []
+        self.taxonomy: set[str] = set()  # records holding a taxonomy edge
+        self.mentions: set[str] = set()  # records holding a named-entity mention
+        self.probes = 0
 
     def has_owed_copy_schema_gate(self) -> bool:
         return self.gate
@@ -61,6 +64,13 @@ class _Graph:
     async def get_document(self, key: str, collection: str, raise_on_error: bool = False) -> dict | None:
         row = self.rows.get(key)
         return dict(row) if row else None
+
+    async def get_record_taxonomy_links(self, record_ids: list[str], include_departments: bool = False) -> list[dict]:
+        self.probes += 1
+        return [{"recordId": key} for key in record_ids if key in self.taxonomy]
+
+    async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict]:
+        return [{"recordId": key} for key in record_ids if key in self.mentions and self.rows[key]["orgId"] == org_id]
 
     async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict) -> bool:
         row = self.rows.get(key)
@@ -118,10 +128,9 @@ async def test_a_second_pass_marks_nothing_and_reads_nothing() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "twin",
-    [{"extractionStatus": "QUEUED"}, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 7}, {"extractionStatus": "SKIPPED"},
-     {"extractionStatus": "FAILED"}, {"indexingStatus": "IN_PROGRESS", "extractionStatus": "NOT_STARTED"},
-     {"extractionStatus": "NOT_STARTED", "extractionDeferred": True}],
-    ids=["queued", "finished", "skipped", "failed", "indexing", "deferred"],
+    [{"extractionStatus": "QUEUED"}, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 7},
+     {"indexingStatus": "IN_PROGRESS", "extractionStatus": "NOT_STARTED"}, {"extractionStatus": "NOT_STARTED", "extractionDeferred": True}],
+    ids=["queued", "finished", "indexing", "deferred"],
 )
 async def test_a_copy_is_marked_beside_a_sibling_that_has_an_enrichment_to_give(twin: dict[str, Any]) -> None:
     graph, places = _Graph(), _Places()
@@ -134,8 +143,10 @@ async def test_a_copy_is_marked_beside_a_sibling_that_has_an_enrichment_to_give(
 @pytest.mark.parametrize(
     "others",
     [{}, {"twin": {"contentRev": "rev-other", "extractionStatus": "QUEUED"}}, {"twin": {"orgId": "other", "extractionStatus": "QUEUED"}},
-     {"twin": {"extractionStatus": "COMPLETED"}}, {"twin": {"extractionStatus": "QUEUED", "classifyOwed": True}}],
-    ids=["no-sibling", "other-revision", "other-org", "unstamped-completed-is-a-copy-too", "owing-sibling"],
+     {"twin": {"extractionStatus": "COMPLETED"}}, {"twin": {"extractionStatus": "QUEUED", "classifyOwed": True}},
+     {"twin": {"extractionStatus": "SKIPPED"}}, {"twin": {"extractionStatus": "FAILED"}}],
+    ids=["no-sibling", "other-revision", "other-org", "unstamped-completed-is-a-copy-too", "owing-sibling", "skipped-sibling",
+         "failed-sibling"],
 )
 async def test_a_record_with_nothing_to_take_from_is_left_alone(others: dict[str, dict[str, Any]]) -> None:
     graph, places = _Graph(), _Places()
@@ -236,3 +247,42 @@ async def test_copies_of_one_content_that_look_alike_are_marked_in_one_step_what
     await _repair(graph, places, page=1, seconds=0.0)
     assert graph.pages == 1
     assert sorted(k for k, r in graph.rows.items() if r.get("classifyOwed")) == ["copy-a", "copy-b", "copy-c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", ["SKIPPED", "QUEUED", "FAILED"])
+@pytest.mark.parametrize("edge", ["taxonomy", "mention"])
+async def test_a_duplicate_promoted_by_an_earlier_release_that_holds_its_edges_is_left_untouched(sibling: str, edge: str) -> None:
+    """Earlier releases promoted a duplicate COMPLETED without a stamp and copied the twin's edges onto it: it is classified, so the repair
+    neither marks it (no status regression, no edge re-copy) nor lets a settle finalise it on a SKIPPED or FAILED sibling."""
+    graph, places = _Graph(), _Places()
+    graph.add("twin", extractionStatus=sibling)
+    graph.window_copy("copy")
+    (graph.taxonomy if edge == "taxonomy" else graph.mentions).add("copy")
+    before = dict(graph.rows["copy"])
+    outcome = await _repair(graph, places)
+    assert outcome.marked == 0 and outcome.done
+    assert graph.rows["copy"] == before
+
+
+@pytest.mark.asyncio
+async def test_a_look_alike_that_holds_its_edges_is_not_marked_with_the_copies_that_do_not() -> None:
+    graph, places = _Graph(), _Places()
+    graph.add("twin", extractionStatus="QUEUED")
+    for key in ("copy-a", "copy-b", "copy-c"):
+        graph.window_copy(key)
+    graph.taxonomy.add("copy-b")
+    outcome = await _repair(graph, places, page=1, seconds=0.0)
+    assert sorted(k for k, r in graph.rows.items() if r.get("classifyOwed")) == ["copy-a", "copy-c"]
+    assert outcome.marked == 2
+
+
+@pytest.mark.asyncio
+async def test_the_edges_of_a_page_are_probed_in_one_batch() -> None:
+    graph, places = _Graph(), _Places()
+    graph.add("twin", extractionStatus="QUEUED")
+    for index in range(6):
+        graph.window_copy(f"copy-{index}")
+        graph.taxonomy.add(f"copy-{index}")
+    await _repair(graph, places, page=10)
+    assert graph.probes == 1, "one taxonomy read for the page's candidates, not one per row"

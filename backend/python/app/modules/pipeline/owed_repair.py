@@ -7,9 +7,11 @@ owed; the normal follower flow (the legacy settle, which waits for a twin whose 
 its outcome) fills them.
 
 A copy of that shape is a COMPLETED record whose classification is COMPLETED without ``lastExtractionTimestamp`` (every real classification
-stamps it, and so does the settle), with a revision, a virtual record and no marker. It is marked only while a sibling of the same content
-has an enrichment to give: one still to finish, one that finished with its stamp, or one that ended SKIPPED or FAILED. Copies of the
-same content that look the same are marked together, so none settles from another.
+stamps it, and so does the settle), with a revision, a virtual record, no marker and no enrichment edge (a duplicate an earlier release
+promoted has the same fields but holds the edges copied onto it: it is classified and left alone). It is marked only while a sibling of the
+same content has an enrichment to give: one still to finish, or one that finished with its stamp; never beside one that ended SKIPPED or
+FAILED, which a COMPLETED copy would be finalised on. Copies of the same content that look the same are marked together, so none settles
+from another.
 
 The pass is idempotent (marking is a compare-and-set on the shape; a marked copy no longer has it), resumable (its place is kept per
 organisation and a failed save only repeats a page) and bounded (a page at a time, until the time given is spent). When it has read to
@@ -29,6 +31,7 @@ from app.modules.pipeline.followers import (
     _IN_FLIGHT_EXTRACTION,
     _INDEXING_AHEAD,
     _parked_while_connector_off,
+    records_holding_enrichment_edges,
 )
 from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.services.graph_db.interface.graph_db_provider import (
@@ -105,8 +108,9 @@ def has_the_shape_of_an_unmarked_copy(row: Mapping[str, Any]) -> bool:
 
 
 def _gives_enrichment(document: Mapping[str, Any]) -> bool:
-    """A sibling the copy can take an outcome from now or later: one still to finish, one that finished with its stamp, or one that ended
-    without enrichment to copy."""
+    """A sibling the copy can take an enrichment from now or later: one still to finish, or one that finished with its stamp. One that ended
+    SKIPPED or FAILED is not: a copy marked beside it would be finalised on that outcome, and a COMPLETED classification is never taken
+    down to one."""
     if document.get("indexingStatus") in _INDEXING_AHEAD or _parked_while_connector_off(document):
         return True
     if document.get("indexingStatus") != ProgressStatus.COMPLETED.value or any(document.get(m) for m, _ in OWED_FIELDS.values()):
@@ -114,7 +118,7 @@ def _gives_enrichment(document: Mapping[str, Any]) -> bool:
     status = document.get("extractionStatus")
     if status == ProgressStatus.COMPLETED.value:
         return document.get(_LAST_EXTRACTION) is not None
-    return status in _IN_FLIGHT_EXTRACTION or status in (ProgressStatus.SKIPPED.value, ProgressStatus.FAILED.value) or (
+    return status in _IN_FLIGHT_EXTRACTION or (
         status == ProgressStatus.NOT_STARTED.value and bool(document.get("extractionDeferred"))
     )
 
@@ -129,7 +133,8 @@ async def _mark(graph: IGraphDBProvider, row: Mapping[str, Any], updates: Mappin
 
 
 async def _mark_group(graph: IGraphDBProvider, row: Mapping[str, Any], *, entities_owed: bool, due_ms: int) -> int:
-    """Mark ``row`` and every sibling of the same content that has its shape, when some sibling has an enrichment to give."""
+    """Mark ``row`` and every sibling of the same content that has its shape and holds no enrichment edge, when some sibling has an
+    enrichment to give. ``row`` is known to hold none."""
     key = str(row.get("id") or row.get("_key") or "")
     rev = str(row.get("contentRev") or "")
     org = org_of(row)
@@ -147,6 +152,9 @@ async def _mark_group(graph: IGraphDBProvider, row: Mapping[str, Any], *, entiti
             giver = document
     if giver is None:
         return 0
+    if len(members) > 1:
+        classified = await records_holding_enrichment_edges(graph, [str(m.get("id") or m.get("_key") or "") for m in members[1:]], org)
+        members = [m for m in members if str(m.get("id") or m.get("_key") or "") not in classified]
     # What the attach would have written beside this twin: no classification marker while the twin's classification waits for first use.
     fields = copy_enrichment_fields(ProgressStatus.COMPLETED.value, giver, due_ms - DUPLICATE_RECONCILE_GRACE_MS, entities_owed=entities_owed)
     updates = {name: value for name, value in fields.items() if name != "contentRev"}
@@ -190,9 +198,12 @@ async def repair_unmarked_copies(
             filters={"orgId": org_id, "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value},
             sort_field="_key", raise_on_error=True, after_key=place.after,
         )
-        for row in rows:
-            result.scanned += 1
-            if has_the_shape_of_an_unmarked_copy(row):
+        result.scanned += len(rows)
+        candidates = [row for row in rows if has_the_shape_of_an_unmarked_copy(row)]
+        # A duplicate an earlier release promoted is unstamped too, but holds the edges copied onto it: it is classified, not owed.
+        classified = await records_holding_enrichment_edges(graph, [str(row.get("id") or row.get("_key") or "") for row in candidates], org_id)
+        for row in candidates:
+            if str(row.get("id") or row.get("_key") or "") not in classified:
                 result.marked += await _mark_group(graph, row, entities_owed=entities_owed, due_ms=due_ms)
         if len(rows) < page:
             place = RepairPlace(after=place.after, done=True)

@@ -223,6 +223,19 @@ class LegacyGroup:
     holds_edges: dict[str, bool] = field(default_factory=dict)
 
 
+async def records_holding_enrichment_edges(graph: IGraphDBProvider, record_ids: Sequence[str], org_id: str) -> set[str]:
+    """The records of ``record_ids`` that hold an enrichment edge: two reads for the whole list (taxonomy, then mentions of the rest)."""
+    if not record_ids:
+        return set()
+    links = await graph.get_record_taxonomy_links(list(record_ids), include_departments=True)
+    found = {str(link.get("recordId") or "") for link in links or []}
+    rest = [key for key in record_ids if key not in found]
+    if rest:
+        mentions = await graph.get_named_entity_mentions_from_records(org_id, rest)
+        found |= {str(mention.get("recordId") or "") for mention in mentions or []}
+    return found & set(record_ids)
+
+
 class FollowerEnrichment:
     """Settles one copy from the state of its content revision."""
 
@@ -567,14 +580,7 @@ class FollowerEnrichment:
         return bool(links) or bool(await self._graph.get_named_entities_for_record(record_id))
 
     async def _probe_enrichment_edges(self, record_ids: Sequence[str], org_id: str) -> set[str]:
-        """The records of ``record_ids`` that hold an enrichment edge: two reads for the whole list (taxonomy, then mentions of the rest)."""
-        links = await self._graph.get_record_taxonomy_links(list(record_ids), include_departments=True)
-        found = {str(link.get("recordId") or "") for link in links or []}
-        rest = [key for key in record_ids if key not in found]
-        if rest:
-            mentions = await self._graph.get_named_entity_mentions_from_records(org_id, rest)
-            found |= {str(mention.get("recordId") or "") for mention in mentions or []}
-        return found & set(record_ids)
+        return await records_holding_enrichment_edges(self._graph, record_ids, org_id)
 
     async def _holds_an_enrichment_edge(self, record_id: str, group: LegacyGroup) -> bool:
         if record_id not in group.holds_edges:
