@@ -382,8 +382,10 @@ def _literal_name(node: ast.expr | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
-# Language builtins (``str``, ``bytes``, ``slice``, ``chr``, ...): a reference to one is not a run-time value.
-_PYTHON_BUILTINS = frozenset(name for name in dir(builtins) if not name.startswith("_"))
+# Language builtins (``str``, ``bytes``, ``slice``, ``chr``, ``__import__``, ``__builtins__`` ...): a reference to one is
+# not a run-time value. A module's own dunders (``__name__``, ``__package__`` ...) are: each module has its own.
+_MODULE_DUNDERS = frozenset({"__name__", "__doc__", "__package__", "__loader__", "__spec__", "__file__", "__path__"})
+_PYTHON_BUILTINS = frozenset(set(dir(builtins)) - _MODULE_DUNDERS) | {"__builtins__"}
 
 
 def _constant_only(node: ast.expr | None) -> bool:
@@ -845,7 +847,7 @@ _SCRIPT_KEYWORDS = frozenset({"void", "typeof", "new", "delete", "in", "instance
 _SCRIPT_GLOBALS = frozenset({
     "String", "Number", "Array", "Object", "JSON", "Math", "decodeURIComponent", "encodeURIComponent", "decodeURI",
     "encodeURI", "escape", "unescape", "atob", "btoa", "Buffer", "RegExp", "Boolean", "parseInt", "parseFloat",
-    "isNaN", "isFinite",
+    "isNaN", "isFinite", "globalThis", "global", "eval", "Function",
 })
 _SCRIPT_CLOSERS = {"(": ")", "[": "]", "{": "}"}
 _SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[A-Za-z]*")
