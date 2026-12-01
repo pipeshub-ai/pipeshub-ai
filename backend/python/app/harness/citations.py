@@ -47,11 +47,14 @@ TELEMETRY_EVENT = "x.pipeshub.telemetry.recorded"
 # One delta as journaled. Tool output fills it (a page's blocks, a tool's records), and a journal write over the content
 # store's 8 MiB is refused (WP-62); past this the newest blocks are not recorded, and cannot be cited after a resume.
 DELTA_MAX_BYTES = 4 * 1024 * 1024
-_BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks")
+# Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
+# the citation refs, which nothing upstream bounds either.
+_BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
 
 
 def _bound(data: dict[str, Any]) -> int:
-    """Drops the last blocks of ``data``'s block lists until it fits ``DELTA_MAX_BYTES``; how many were dropped."""
+    """Drops the newest entries of ``data``'s bounded fields until it fits ``DELTA_MAX_BYTES``; how many were
+    dropped."""
     from harness_core.contracts import canonical_json
 
     size = len(canonical_json(data))
@@ -60,8 +63,12 @@ def _bound(data: dict[str, Any]) -> int:
     dropped = 0
     for field in _BOUNDED_FIELDS:
         items = data.get(field)
-        while isinstance(items, list) and items and size > DELTA_MAX_BYTES:
-            size -= len(canonical_json(items.pop()))
+        while isinstance(items, list | dict) and items and size > DELTA_MAX_BYTES:
+            if isinstance(items, list):
+                size -= len(canonical_json(items.pop()))
+            else:
+                key = next(reversed(items))
+                size -= len(canonical_json(key)) + len(canonical_json(items.pop(key)))
             dropped += 1
     return dropped
 

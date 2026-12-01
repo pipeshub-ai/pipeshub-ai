@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
@@ -487,6 +488,12 @@ class _Read:
 @dataclass(frozen=True)
 class _Ends(CommitUnit):
     """A read whose result ends the run (a question, a terminal answer): it commits with the completion."""
+
+
+def _closed(batch: Sequence[NewEvent | CommitUnit]) -> list[NewEvent]:
+    """``batch`` as the events one commit journals: its units' slots are saved right after them, wherever the
+    commit's other events go."""
+    return [event for part in pack(batch, sys.maxsize, sys.maxsize) for event in part]
 
 
 @dataclass
@@ -3089,23 +3096,29 @@ class _ClaimedRun:
 
     async def _landed(
         self, events: Sequence[NewEvent | CommitUnit], ending: Sequence[NewEvent]
-    ) -> list[NewEvent | CommitUnit]:
+    ) -> list[NewEvent]:
         """``events`` when one commit holds them with the run's ``ending``; otherwise the rest are
         committed first and the reads that end the run (``_Ends``) go with the ending. A completion Node
         refuses (input was queued) is then never half journaled, so what follows it commits no outcome
         twice; and a question's read is never journaled without its completion, which no slot records
         for a resumed attempt."""
-        together = [*self._riding, *events, CommitUnit(tuple(ending))]
-        if len(pack(together, self.k.max_commit_events, self.k.max_commit_bytes)) <= 1:
-            return list(events)
-        first = [e for e in events if not isinstance(e, _Ends)]
-        if first:
-            _ = await self._commit("reads", first)
-        ends = [e for e in events if isinstance(e, _Ends)]
-        if len(pack([*self._riding, *ends, CommitUnit(tuple(ending))], self.k.max_commit_events, self.k.max_commit_bytes)) > 1:
-            # Split from the completion, a crash between the parts would journal them without it: refuse instead.
-            raise CommitRejected(f"{len(ends)} reads that end the run do not fit one commit with its completion")
-        return ends
+        try:
+            together = [*self._riding, *events, CommitUnit(tuple(ending))]
+            if len(pack(together, self.k.max_commit_events, self.k.max_commit_bytes)) <= 1:
+                return _closed(events)
+            first = [e for e in events if not isinstance(e, _Ends)]
+            if first:
+                _ = await self._commit("reads", first)
+            ends = [e for e in events if isinstance(e, _Ends)]
+            with_ending = [*self._riding, *ends, CommitUnit(tuple(ending))]
+            if ends and len(pack(with_ending, self.k.max_commit_events, self.k.max_commit_bytes)) > 1:
+                # Split from the completion, a crash between the parts would journal them without it: refuse instead.
+                raise CommitRejected(f"{len(ends)} reads that end the run do not fit one commit with its completion")
+            return _closed(ends)
+        except BaseException:
+            # The ending will not land: what was prepared to follow it is undone, as ``_completes`` does.
+            await self._after_committed(landed=False)
+            raise
 
     async def _complete_needs_input(
         self, turn: int, events: Sequence[NewEvent | CommitUnit]
@@ -3171,7 +3184,7 @@ class _ClaimedRun:
         """Takes every queued input into the transcript (REPORT 6.2.2, D19);
         ``keep``: the outcomes the turn settled, committed with it."""
         pending = list(self.run.queued_inputs)
-        events: list[NewEvent | CommitUnit] = list(keep)
+        events: list[NewEvent | CommitUnit] = list(_closed(keep))
         if end_turn and self.run.turn_completed < turn:
             events.append(NewEvent("turn.completed", {"turn": turn}))
         rendered: list[NewEvent] = []

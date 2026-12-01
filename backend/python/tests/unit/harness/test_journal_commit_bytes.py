@@ -170,7 +170,7 @@ CITATIONS = "x.test.citations.recorded"
 CITATION_BYTES = 3 * MIB
 
 
-def searching_world(citation_bytes: int = CITATION_BYTES, *also: str) -> World:
+def searching_world(citation_bytes: int = CITATION_BYTES, *also: str, max_turns: int = 8) -> World:
     writers = {CONTEXT_COMPACTED_EVENT: frozenset({"worker"}), CITATIONS: frozenset({"worker"})}
     world = World(extension_writers={**writers, **{name: frozenset({"worker"}) for name in also}})
     world.ran: Counter[str] = Counter()  # type: ignore[attr-defined]
@@ -190,7 +190,7 @@ def searching_world(citation_bytes: int = CITATION_BYTES, *also: str) -> World:
     world.tools.add("search", search, tags=[("category", "read")])
     world.tools.add("final", final, tags=[("effect", "read")])
     world.tools.add("ask", ask, tags=[("effect", "read")])
-    world.admit()
+    world.admit(max_turns=max_turns)
     return world
 
 
@@ -257,6 +257,24 @@ async def test_a_question_commits_with_its_completion_when_its_reads_fill_a_comm
     assert_reads_commit_whole(world, 3)
 
 
+class _Followup:
+    """An after-run step that records what it prepared and what it undid."""
+
+    key = "followup"
+
+    def __init__(self) -> None:
+        self.discarded: list[str] = []
+
+    async def prepare(self, ending: RunEnding) -> object | None:
+        return ending.outcome
+
+    async def run(self, prepared: object) -> None:
+        return None
+
+    async def discard(self, prepared: object) -> None:
+        self.discarded.append(str(prepared))
+
+
 async def test_questions_larger_together_than_a_commits_room_all_commit_with_their_completion() -> None:
     """Two questions whose reads together pass the room a commit keeps beside the completion: neither is committed
     before it, or a crash between the two commits would resume a turn whose question nothing records."""
@@ -281,9 +299,11 @@ async def test_questions_too_large_for_one_commit_with_their_completion_fail_the
     calls = [("ask", {"q": f"q{i}", "question": "Which?"}) for i in range(4)]
     world = searching_world()
     _, port = scripted(reply("", *calls), reply("never"))
-    done = await world.run(world.kernel(port))
+    step = _Followup()
+    done = await world.run(world.kernel(port, after_run=[step]))
     assert (done.status, done.reason) == ("failed", "commit_rejected"), done
     assert not world.events(CITATIONS), "no question's read is journaled"
+    assert step.discarded == ["needs_input"], "what was prepared to follow the ending is undone"
     assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
 
 
@@ -322,6 +342,17 @@ async def test_a_question_stays_with_its_completion_when_the_ending_is_larger_th
     assert {e.data["invocationId"] for e in completion if e.type == "tool.outcome"} == {"t1.3"}
     assert sorted(e.data["invocationId"] for e in world.events("tool.outcome")) == [f"t1.{i}" for i in range(4)]
     assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
+
+
+async def test_an_ending_larger_than_a_commit_with_no_read_that_ends_the_run_still_completes() -> None:
+    """Only reads that end the run are refused a split from their completion: a run cut short by its turns has none,
+    so its finalizer's events are cut by size and the run completes."""
+    world = searching_world(1024, ENDING_SHOWN, max_turns=1)
+    _, port = scripted(reply("Twelve.", ("search", {"q": "q0"})), reply("never"))
+    done = await world.run(world.kernel(port, presenter=_LargeEnding(), max_commit_bytes=MIB))
+    assert done.status == "completed", done
+    assert len(world.events(ENDING_SHOWN)) == 1
+    assert world.events()[-1].type == "run.completed"
 
 
 async def test_a_reads_journaled_payload_fits_one_commit_beside_the_ending_reserve() -> None:
