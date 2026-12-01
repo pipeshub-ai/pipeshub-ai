@@ -4,6 +4,8 @@ export const org: CollectionMapping = {
   collection: 'org',
   repository: 'org',
   table: 'identity.orgs',
+  // the chosen slugs, claimed by the importer in the unit that writes each organisation (importOrgDocs)
+  sideTables: ['identity.org_slugs'],
   idCol: 'org_id',
   orgPath: '_id',
   orgCol: 'org_id',
@@ -32,6 +34,11 @@ export const org: CollectionMapping = {
   ],
   derived: [],
   dropped: [
+    {
+      path: 'pendingCreate',
+      reason:
+        'marks an organisation whose create failed partway; preflight refuses the move while any document holds it, so no such row is copied',
+    },
     {
       path: 'adminRoleLease',
       reason:

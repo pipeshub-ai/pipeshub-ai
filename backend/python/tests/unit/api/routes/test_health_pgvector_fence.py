@@ -17,10 +17,14 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.models import VectorDBCapabilities
 
 
-def _service(spaces_per_org: bool = True, holds_points: bool = False, accepts: bool = False) -> MagicMock:
+def _service(spaces_per_org: bool = True, holds_points: bool = False, accepts: bool = False, entity_points_only: bool = False) -> MagicMock:
     svc = MagicMock()
     svc.vector_db_service.get_capabilities.return_value = VectorDBCapabilities(spaces_per_org=spaces_per_org)
-    svc.vector_db_service.org_holds_points = AsyncMock(return_value=holds_points)
+
+    async def org_holds_points(except_collection: str | None = None) -> bool:
+        return holds_points and not (entity_points_only and except_collection == CollectionType.ENTITIES.value)
+
+    svc.vector_db_service.org_holds_points = AsyncMock(side_effect=org_holds_points)
     svc.vector_db_service.org_space_accepts = AsyncMock(return_value=accepts)
     return svc
 
@@ -35,7 +39,7 @@ async def test_an_org_that_holds_no_point_may_change_model_and_nothing_is_writte
 async def test_an_org_that_holds_a_point_is_refused_with_the_stores_own_text() -> None:
     svc = _service(holds_points=True)
     with pytest.raises(HTTPException) as exc:
-        await handle_model_change(svc, "m1", "m2", 768, 0, 512, MagicMock())      # no record point left, an entity point still there
+        await handle_model_change(svc, "m1", "m2", 768, 0, 512, MagicMock())      # a record point (of any managed collection or none)
     assert exc.value.status_code == 400
     assert exc.value.detail["code"] == EMBEDDING_CHANGE_UNSUPPORTED_CODE and exc.value.detail["status"] == "not healthy"
     assert "pgvector" in exc.value.detail["error"]
@@ -132,8 +136,19 @@ async def test_a_database_error_reading_the_org_space_fails_closed(failing: str)
         await handle_model_change(svc, "m1", "m2", 768, 40, 512, MagicMock())
 
 
-async def test_an_org_with_entity_points_and_no_records_collection_is_refused_a_model_change() -> None:
-    """No managed records collection means no dimension from the survey, but the org's entity points still pin its space."""
+async def test_entity_points_alone_do_not_stop_a_model_change_and_nothing_is_written() -> None:
+    """The entity index embedded at the org's creation (built-in model) pinned the space; the admin then picks a model of
+    another dimension. The entity index rebuild drops and re-embeds those points, so they must not refuse the change."""
+    svc = _service(holds_points=True, entity_points_only=True)
+    await handle_model_change(svc, "bge-large", "small-384", 0, 0, 384, MagicMock(),
+                              current_identity=None, new_identity="openai:small-384")
+    svc.vector_db_service.org_holds_points.assert_awaited_once_with(except_collection=CollectionType.ENTITIES.value)
+    svc.vector_db_service.org_space_accepts.assert_not_awaited()
+    assert not [c for c in svc.vector_db_service.method_calls if "replace" in c[0] or "create" in c[0] or "delete" in c[0]]
+
+
+async def test_an_org_with_record_points_and_no_records_collection_is_refused_a_model_change() -> None:
+    """No managed records collection means no dimension from the survey, but the org's other points still pin its space."""
     with pytest.raises(HTTPException) as exc:
         await handle_model_change(_service(holds_points=True), "m1", "m2", 0, 0, 512, MagicMock())
     assert exc.value.status_code == 400 and exc.value.detail["code"] == EMBEDDING_CHANGE_UNSUPPORTED_CODE
@@ -144,7 +159,7 @@ async def test_an_org_with_nothing_at_all_may_change_model_without_a_records_col
 
 
 async def test_a_dimension_change_is_refused_when_the_records_survey_sees_no_dimension() -> None:
-    """Same model name, no records collection (dimension 0), entity points at another dimension: the space refuses."""
+    """Same model name, no records collection (dimension 0), points at another dimension: the space refuses."""
     svc = _service(holds_points=True, accepts=False)
     with pytest.raises(HTTPException) as exc:
         await handle_model_change(svc, "m1", "m1", 0, 0, 512, MagicMock(), current_identity="p:m1", new_identity="p:m1")
