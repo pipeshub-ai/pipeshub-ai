@@ -3883,6 +3883,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -3920,6 +3921,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4141,6 +4143,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     return False
             # Published again: a failed commit or a revoked partition says so on index.end, not "requeued".
             await self.__settle_noted(message, in_flight)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1)
             return False
         except Exception as e:
             timing.note(exc=e)  # index.end writes it once, after the decision below

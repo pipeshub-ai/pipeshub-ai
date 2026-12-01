@@ -21,6 +21,16 @@ from app.services.resource_governor.policy import (
     INDEX_LIGHT_WORKING_SET_GB,
     HeavyWorkingSet,
 )
+from app.services.resource_governor.shape_estimate import (
+    EXCLUSIVE_SHARE,
+    Basis,
+    Column,
+    Estimate,
+    RecordNeedsMoreMemory,
+    RecordShape,
+    estimate,
+)
+from app.utils.spool import spool_threshold_bytes
 
 # A record's own peak as a multiple of its size. A web page of inline photos,
 # the worst case measured, peaks at 2.5x (its bytes and text while its images
@@ -31,6 +41,12 @@ _GIB = 1024 ** 3
 # Between re-checks of a waiter nobody woke; a new limit is set from another
 # thread and does not wake anyone.
 _RECHECK_SECONDS = 1.0
+# Most estimates a stats() call lists (a busy node holds few big reservations).
+_MAX_TRACKED_SHOWN = 50
+
+
+def _assumed_bytes(tier: ParseTier) -> float:
+    return (INDEX_HEAVY_WORKING_SET_GB if tier is ParseTier.HEAVY else INDEX_LIGHT_WORKING_SET_GB) * _GIB
 
 
 def record_memory_cost(tier: ParseTier, size_bytes: int | None) -> int:
@@ -41,6 +57,49 @@ def record_memory_cost(tier: ParseTier, size_bytes: int | None) -> int:
     estimate = size_bytes * RECORD_MEMORY_FACTOR
     assumed = (INDEX_HEAVY_WORKING_SET_GB if tier is ParseTier.HEAVY else INDEX_LIGHT_WORKING_SET_GB) * _GIB
     return estimate if estimate > assumed else 0
+
+
+def shaped_cost(
+    tier: ParseTier,
+    size_bytes: int | None,
+    base_cost: int,
+    shape: RecordShape,
+    *,
+    workers_charged: bool,
+    budget_limit: int | None,
+    refusal_memory: tuple[int, int] | None,
+) -> tuple[int, Estimate | None]:
+    """A spooled record's reservation from the measured relation (``shape_estimate``), and the estimate it came
+    from; ``(base_cost, None)`` when the record is not spooled, below the spool threshold, or of a reader the
+    table does not cover (shown as ``unshaped``).
+
+    Never below *base_cost* (the flat rule). At the parse stage a scanned text record whose unmargined estimate
+    plus idle baseline is above its reader's fraction of the memory limit raises ``RecordNeedsMoreMemory``.
+    A reservation above half the budget takes all of it, so nothing else reserves beside it.
+    """
+    if not size_bytes or size_bytes <= 0:
+        return base_cost, None
+    if shape.stage == "download":
+        if size_bytes < spool_threshold_bytes():
+            return base_cost, None
+        basis = Basis.SIZE_ONLY
+    elif not shape.spooled:
+        return base_cost, None
+    else:
+        basis = Basis.SCANNED if shape.density is not None else Basis.DENSE_END
+    column = Column.PARENT if workers_charged else Column.TREE
+    est = estimate(shape.reader, size_bytes, shape.density, basis=basis, column=column)
+    if est is None:
+        return base_cost, None
+    if shape.stage == "parse" and refusal_memory is not None:
+        limit, idle = refusal_memory
+        refusal = est.refusal(size_bytes, idle, limit)
+        if refusal is not None:
+            raise RecordNeedsMoreMemory(refusal)
+    cost = max(base_cost, int(max(0.0, est.reservation_bytes - _assumed_bytes(tier))))
+    if budget_limit and cost > EXCLUSIVE_SHARE * budget_limit:
+        cost = max(cost, budget_limit)
+    return cost, est
 
 
 def kind_reservation_cost(
@@ -102,6 +161,14 @@ class MemoryBudget:
         # Waiters queued with ``ahead``: served after those holding content, before the rest, in arrival order.
         self._ahead: set[_Waiter] = set()
         self._held = 0
+        # What each reserving record is estimated to need, for stats(): token -> a few scalars, no identifiers.
+        self._tracked: dict[int, dict[str, object]] = {}
+
+    def track(self, token: int, info: dict[str, object]) -> None:
+        self._tracked[token] = info
+
+    def untrack(self, token: int) -> None:
+        self._tracked.pop(token, None)
 
     def _fits(self, nbytes: int, held: int) -> bool:
         if self.limit is None or self._reserved == 0:
@@ -160,6 +227,13 @@ class MemoryBudget:
                 self._waiters.remove(waiter)
             self._wake_head()
 
+    def try_reserve(self, nbytes: int) -> bool:
+        """Reserve *nbytes* now or not at all: never waits, and never passes a queued waiter."""
+        if not self._waiters and self._fits(nbytes, 0):
+            self._reserved += nbytes
+            return True
+        return False
+
     def release(self, nbytes: int) -> None:
         self._reserved = max(0, self._reserved - nbytes)
         self._wake_head()
@@ -168,10 +242,13 @@ class MemoryBudget:
         if self._waiters:
             self._waiters[0].wake()
 
-    def stats(self) -> dict[str, int | None]:
-        return {
+    def stats(self) -> dict[str, object]:
+        stats: dict[str, object] = {
             "limit_bytes": self.limit,
             "reserved_bytes": self._reserved,
             "waiting": len(self._waiters),
             "waiting_held_bytes": self._held,
         }
+        if self._tracked:  # absent while nothing is reserved, so an idle governor reports what it always did
+            stats["estimates"] = list(self._tracked.values())[:_MAX_TRACKED_SHOWN]
+        return stats
