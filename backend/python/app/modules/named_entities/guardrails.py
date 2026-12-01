@@ -102,10 +102,25 @@ _FILE_NAME = re.compile(
 # designations such as "I-95" or "US-101" are kept only for EntityKind.LOCATION.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$")
 _LOCATION_ROUTE = re.compile(r"^(?:[A-Z]{1,2}|HWY|RTE?)-\d{1,4}[A-Z]?$")
-_TICKET_CONTEXT = re.compile(
-    r"\b(?:ticket|tickets|issue|issues|jira|linear|asana|shortcut|story|stories|"
-    r"user\s+story|epic|epics|bug|bugs|task|tasks|subtask|sprint|backlog|kanban|"
-    r"pull\s+request|merge\s+request|work\s*item|incident)\b",
+_TICKET_CUE_NOUNS = (
+    r"(?:ticket|tickets|issue|issues|jira|linear|asana|shortcut|story|stories|"
+    r"user\s+story|epic|epics|bug|bugs|task|tasks|subtask|pull\s+request|"
+    r"merge\s+request|work\s*item|incident|incidents)"
+)
+_SIBLING_KEY_PREFIX = r"(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:\s*(?:,|/|&|\band\b|\bor\b)\s*)+)*"
+_TICKET_BEFORE_RE = re.compile(
+    rf"\b{_TICKET_CUE_NOUNS}(?:\s+(?:id|key|number|num|no\.?))?\s*(?::|#|-|\(|\[|at)?\s*{_SIBLING_KEY_PREFIX}#?$",
+    re.IGNORECASE,
+)
+_TICKET_AFTER_NOUNS = (
+    r"(?:ticket|tickets|issue|issues|jira|linear|asana|shortcut|story|stories|"
+    r"user\s+story|epic|epics|bug|bugs|task|tasks|subtask|pull\s+request|"
+    r"merge\s+request|work\s*item)"
+)
+_TICKET_AFTER_RE = re.compile(
+    rf"^\s*(?:\)?\s*(?:-|–|:)?\s*{_TICKET_AFTER_NOUNS}\b"
+    r"|\([^)]*\b(?:ticket|issue|jira|linear|asana|shortcut|bug|task|story|epic|sprint|backlog)\b[^)]*\)"
+    r"|(?:in|on|under)\s+(?:the\s+)?(?:jira|linear|asana|shortcut|sprint|backlog|kanban)\b)",
     re.IGNORECASE,
 )
 _ROUTE_CONTEXT = re.compile(
@@ -140,6 +155,12 @@ def extract_clause_with_position(text: str, start: int, end: int) -> tuple[str, 
     return clause, rel_start
 
 
+def _ticket_refers_to_match(clause: str, pos: int, length: int) -> bool:
+    before = clause[:pos]
+    after = clause[pos + length:]
+    return bool(_TICKET_BEFORE_RE.search(before) or _TICKET_AFTER_RE.search(after))
+
+
 def _is_route_in_context(text: str, context: str, position: int | None = None) -> bool:
     if not context or not _LOCATION_ROUTE.match(text):
         return False
@@ -150,21 +171,21 @@ def _is_route_in_context(text: str, context: str, position: int | None = None) -
             context, position, min(len(context), position + len(text)),
         )
     else:
+        pattern = rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])"
         clauses = re.split(r"[.;\n]+", context)
-        local = next(
-            (c for c in clauses if re.search(rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])", c)),
-            context,
-        )
-        local_pos = None
-    if _TICKET_CONTEXT.search(local):
-        if local_pos is None:
+        local = next((c for c in clauses if re.search(pattern, c)), context)
+        match = re.search(pattern, local)
+        local_pos = match.start() if match is not None else None
+    if local_pos is not None:
+        if _ticket_refers_to_match(local, local_pos, len(text)):
             return False
         comma_left = local.rfind(",", 0, local_pos)
         sub_left = comma_left + 1 if comma_left >= 0 else 0
         comma_right = local.find(",", min(len(local), local_pos + len(text)))
         sub_right = comma_right if comma_right != -1 else len(local)
         sub = local[sub_left:sub_right]
-        if _TICKET_CONTEXT.search(sub):
+        sub_pos = local_pos - sub_left
+        if _ticket_refers_to_match(sub, sub_pos, len(text)):
             return False
         return bool(_ROUTE_CONTEXT.search(sub))
     return bool(_ROUTE_CONTEXT.search(local))

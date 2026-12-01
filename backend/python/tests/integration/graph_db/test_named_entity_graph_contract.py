@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.config.constants.neo4j import collection_to_label
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.domain.models import (
@@ -93,8 +94,10 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 async def _cleanup(provider: IGraphDBProvider, org_id: str, backend: str) -> None:
     if backend == "neo4j":
+        org_label = collection_to_label(CollectionNames.ORGS.value)
         await provider.execute_query(
-            "MATCH (n) WHERE n.orgId = $org DETACH DELETE n", {"org": org_id},
+            f"MATCH (n) WHERE n.orgId = $org OR (n:{org_label} AND n.parentOrgId STARTS WITH $org) DETACH DELETE n",
+            {"org": org_id},
         )
         return
     for edge_coll in (EDGES, CollectionNames.SAME_AS.value):

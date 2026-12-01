@@ -95,12 +95,49 @@ async def test_consolidate_defaults_to_dry_run_and_apply_writes() -> None:
 async def test_merge_unmerge_and_sweep_stray_commands() -> None:
     code, lines, _ = await _run(["merge", "--org", ORG, "--winner", "w", "--loser", "l", "--apply"])
     assert code == 0 and lines[0] == {
-        "action": "merge", "winner": "w", "loser": "l", "edges": 3, "dry_run": False, "index_refreshed": True,
+        "action": "merge",
+        "winner": "w",
+        "loser": "l",
+        "edges": 3,
+        "dry_run": False,
+        "index_refreshed": True,
+        "org_links_reconciled": True,
     }
     code, lines, _ = await _run(["unmerge", "--org", ORG, "--loser", "l"])
     assert code == 0 and lines[0]["action"] == "unmerge" and lines[0]["dry_run"] is True
+    assert lines[0]["org_links_reconciled"] is True
     code, lines, _ = await _run(["sweep-stray", "--org", ORG, "--loser", "l", "--apply"])
     assert code == 0 and lines[0]["action"] == "sweep-stray" and lines[0]["dry_run"] is False
+    assert lines[0]["org_links_reconciled"] is True
+
+
+async def test_org_link_reconcile_failure_marks_partial_across_all_commands() -> None:
+    c = _consolidator()
+    c.consolidate_org = AsyncMock(return_value=OrgConsolidationResult(
+        candidates_checked=1,
+        pairs_confirmed=1,
+        merges_applied=1,
+        edges_moved=1,
+        index_failures=0,
+        org_link_failures=1,
+        dry_run=False,
+        merges=(NamedEntityMergeResult("w", "l", 1, dry_run=False, index_refreshed=True, org_links_reconciled=False),),
+    ))
+    c.merge = AsyncMock(return_value=NamedEntityMergeResult("w", "l", 1, dry_run=False, index_refreshed=True, org_links_reconciled=False))
+    c.unmerge = AsyncMock(return_value=NamedEntityMergeResult("w", "l", 1, dry_run=False, index_refreshed=True, org_links_reconciled=False))
+    c.sweep_stray = AsyncMock(return_value=NamedEntityMergeResult("w", "l", 1, dry_run=False, index_refreshed=True, org_links_reconciled=False))
+
+    for argv in (
+        ["consolidate", "--org", ORG, "--apply"],
+        ["merge", "--org", ORG, "--winner", "w", "--loser", "l", "--apply"],
+        ["unmerge", "--org", ORG, "--loser", "l", "--apply"],
+        ["sweep-stray", "--org", ORG, "--loser", "l", "--apply"],
+    ):
+        code, lines, _ = await _run(argv, consolidator=c)
+        assert code == EXIT_PARTIAL
+        assert len(lines) == 1
+        assert lines[0]["index_refreshed"] is True
+        assert lines[0]["org_links_reconciled"] is False
 
 
 async def test_link_orgs_invokes_reconcile(monkeypatch: pytest.MonkeyPatch) -> None:

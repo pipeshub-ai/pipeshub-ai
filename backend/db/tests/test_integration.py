@@ -1109,6 +1109,10 @@ KV_MATRIX = [
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
     ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
     ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
+    ("indexing", "/services/namedEntities/consolidationCursor/o1/organization", True, True),  # consolidation cursors (platform_0017)
+    ("indexing", "/services/namedEntities/consolidationCursor", False, False),
+    ("indexing", "/services/namedEntities/consolidationCursorx", False, False),
+    ("kv", "/services/namedEntities/consolidationCursor/o1/organization", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],

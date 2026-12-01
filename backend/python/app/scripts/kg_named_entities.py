@@ -115,8 +115,9 @@ async def run(
     elif args.command == "consolidate":
         kinds = validate_consolidation_kinds(getattr(args, "kinds", None) or DEFAULT_CONSOLIDATION_KINDS)
         summary = await consolidator.consolidate_org(org, kinds, dry_run=dry_run, max_pairs=args.max_pairs)
-        failures += summary.index_failures
         for item in summary.merges:
+            if not item.index_refreshed or not item.org_links_reconciled:
+                failures += 1
             emit(
                 action="merge",
                 winner=item.winner_key,
@@ -124,10 +125,11 @@ async def run(
                 edges=item.edges_moved,
                 dry_run=item.dry_run,
                 index_refreshed=item.index_refreshed,
+                org_links_reconciled=item.org_links_reconciled,
             )
     elif args.command == "merge":
         res = await consolidator.merge(org, args.winner, args.loser, dry_run=dry_run)
-        if not res.index_refreshed:
+        if not res.index_refreshed or not res.org_links_reconciled:
             failures += 1
         emit(
             action="merge",
@@ -136,10 +138,11 @@ async def run(
             edges=res.edges_moved,
             dry_run=res.dry_run,
             index_refreshed=res.index_refreshed,
+            org_links_reconciled=res.org_links_reconciled,
         )
     elif args.command == "unmerge":
         res = await consolidator.unmerge(org, args.loser, dry_run=dry_run)
-        if not res.index_refreshed:
+        if not res.index_refreshed or not res.org_links_reconciled:
             failures += 1
         emit(
             action="unmerge",
@@ -148,10 +151,11 @@ async def run(
             edges=res.edges_moved,
             dry_run=res.dry_run,
             index_refreshed=res.index_refreshed,
+            org_links_reconciled=res.org_links_reconciled,
         )
     elif args.command == "sweep-stray":
         res = await consolidator.sweep_stray(org, args.loser, dry_run=dry_run)
-        if not res.index_refreshed:
+        if not res.index_refreshed or not res.org_links_reconciled:
             failures += 1
         emit(
             action="sweep-stray",
@@ -160,6 +164,7 @@ async def run(
             edges=res.edges_moved,
             dry_run=res.dry_run,
             index_refreshed=res.index_refreshed,
+            org_links_reconciled=res.org_links_reconciled,
         )
     elif args.command == "link-orgs":
         linked = await reconcile_named_entity_org_links(
