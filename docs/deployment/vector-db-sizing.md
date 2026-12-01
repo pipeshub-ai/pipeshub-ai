@@ -183,6 +183,34 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
 (1 while short), each labelled with the `store`.
 
+## Write-ahead log
+
+Qdrant keeps a write-ahead log (WAL) on disk for every shard of every
+collection, in segments of a fixed size: the segment it is writing, the next
+one, and the last closed one. The files are sparse, so a shard that has taken
+few writes uses little. Once it has taken a few segments of writes it keeps
+about 1.2 to 1.6 times the segment size for as long as it exists. A collection
+uses that once per shard, and once per replica on a cluster.
+
+| Segment size | Shards | WAL on disk after 600 MB of writes (Qdrant 1.20.2) |
+| --- | --- | --- |
+| 256 MB | 1 | 322 MB |
+| 32 MB | 1 | 38 MB |
+| 32 MB | 2 | 101 MB (49 + 52) |
+
+PipesHub creates every collection with 32 MB segments (Qdrant's own default).
+Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to 32 with a
+warning) on the PipesHub services to change it: in the Compose `.env`, or
+`vectorDb.qdrantWalCapacityMb` in Helm. It replaces the Qdrant server's
+`QDRANT__STORAGE__WAL__WAL_CAPACITY_MB`, which no longer applies to collections
+PipesHub creates.
+
+Qdrant fixes a collection's WAL size when it creates the collection, and has no
+API to change it: an update that sets it answers `ok` and changes nothing, also
+after a restart. Collections created before this setting keep their old size
+(256 MB segments on earlier installs) until they are created again, for example
+by a new embedding model or a rebuild of the vector store.
+
 ## Disk and io_uring
 
 Memory decides speed while the working set fits. A query that rescores reads the
