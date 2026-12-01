@@ -107,6 +107,11 @@ async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its
         return [r["_key"] for r in rows]
     assert await keys("uid-me") == ["mineBlank", "mineEmpty"]
     assert await keys("uid-you") == []
+    for user_id, reached in (("uid-me", {"mineBlank", "mineEmpty"}), ("uid-you", set())):      # the lists that apply the limit agree
+        mine = await w.p.get_user_connector_instances("apps", user_id, w.org, "team", "personal", apply_access_limit=True)
+        page, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, limit=100, apply_access_limit=True)
+        ours = {"mineBlank", "mineEmpty", "orgBlank"}
+        assert {r["_key"] for r in mine} & ours == reached and {r["_key"] for r in page} & ours == reached, user_id
 
 
 async def test_a_limited_team_connector_follows_the_membership_edge_not_the_users_own_org_id(w: World) -> None:

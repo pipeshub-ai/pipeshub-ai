@@ -81,9 +81,10 @@ def _stub_app(connector_id: str, app_type: Any = None) -> dict:  # noqa: ANN401
 
 def _limit_keeps(user_id: str) -> str:
     """Whether app ``n`` is kept for the user whose userId is ``user_id``: it is not limited, or it is of the request's org and its limit
-    admits the user, as the team list's limited arm in ``get_filtered_connector_instances`` weighs it."""
+    admits the user, as the team list's limited arm in ``get_filtered_connector_instances`` weighs it. Both lists already require the org's
+    edge to ``n``, so an orgId the backfill left blank is the org's here; one naming another org is not."""
     user_key = f"(SELECT u.id FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = {user_id} LIMIT 1)"
-    return f"(n.doc->>'accessLimit' IS NULL OR (n.doc->>'orgId' = n.org_id AND {access_sql.limit_admits('n', 'n.org_id', user_id, user_key)}))"
+    return f"(n.doc->>'accessLimit' IS NULL OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND {access_sql.limit_admits('n', 'n.org_id', user_id, user_key)}))"
 
 
 def _soft(default: Any, *, flag: bool = False) -> Any:  # noqa: ANN401
