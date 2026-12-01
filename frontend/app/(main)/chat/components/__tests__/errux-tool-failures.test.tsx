@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
-import type { DurableAgentRunHandle } from '@/chat/types';
+import type { DurableAgentRunHandle, MessagePart } from '@/chat/types';
 import { toActivityView } from '@/chat/activity';
 
 vi.mock('@/lib/api', () => ({
@@ -16,7 +16,8 @@ vi.mock('@/lib/api', () => ({
 }));
 
 import { ActivityPanelView } from '../activity-panel/activity-panel';
-import { ToolCallCard } from '../message-area/agent-activity';
+import { recoveredFailures } from '../../harness-errors';
+import { AgentActivityTimeline, ToolCallCard } from '../message-area/agent-activity';
 
 const RUN: DurableAgentRunHandle = { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' };
 const DETAIL = 'ConnectError: All connection attempts failed (bolt://10.0.0.7:7687)';
@@ -80,5 +81,34 @@ describe('EU-7: the owner\'s activity panel', () => {
     expect(screen.queryByTestId('activity-tool-detail')).toBeNull();
     fireEvent.click(screen.getByTestId('activity-tool-toggle'));
     expect(screen.getByTestId('activity-tool-detail').textContent).toContain('All connection attempts failed');
+  });
+});
+
+describe('a call the agent got wrong and then made again', () => {
+  const failed: MessagePart = {
+    type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search_timeline', status: 'failed', errorCode: 'invalid_call',
+  };
+  const lookup: MessagePart = { type: 'tool_call', toolCallId: 'c2', toolName: 'knowledgegraph__search_entities', status: 'completed' };
+  const again: MessagePart = { type: 'tool_call', toolCallId: 'c3', toolName: 'knowledgegraph__search_timeline', status: 'completed' };
+
+  it('counts as recovered only for invalid_call followed by a success of the same tool', () => {
+    expect([...recoveredFailures([failed, lookup, again])]).toEqual(['c1']);
+    expect(recoveredFailures([failed, lookup]).size).toBe(0);
+    expect(recoveredFailures([again, failed]).size).toBe(0);
+    expect(recoveredFailures([{ ...failed, errorCode: 'failed' }, again]).size).toBe(0);
+    expect(recoveredFailures([failed, { ...again, toolName: 'knowledgegraph__search' }]).size).toBe(0);
+  });
+
+  it('keeps its words but not in red, and the step is not drawn as failed', () => {
+    const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup, again]} /></Theme>);
+    fireEvent.click(screen.getByText('Explored 3 searches'));
+    const line = screen.getByTestId('tool-failure');
+    expect(line.textContent).toContain('incorrectly; it can try again');
+    expect(container.innerHTML).not.toContain('var(--red-11)');
+  });
+
+  it('stays red while nothing has made up for it', () => {
+    const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup]} /></Theme>);
+    expect(container.innerHTML).toContain('var(--red-11)');
   });
 });

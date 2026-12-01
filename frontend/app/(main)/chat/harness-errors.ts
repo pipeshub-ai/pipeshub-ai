@@ -326,6 +326,24 @@ export function toolFailureText(
   return failure.nothingSent === true ? `${text} ${i18n.t('chatStream.toolFailure.nothingSent')}` : text;
 }
 
+type CallOutcome = { type?: string; toolCallId?: string; toolName?: string; status?: string; errorCode?: string | null };
+
+/**
+ * The calls the agent made incorrectly (`invalid_call`) and then made again with success, by id. They keep their
+ * words, but nothing went wrong for the person, so they are not drawn as a failure.
+ */
+export function recoveredFailures(parts: readonly CallOutcome[]): ReadonlySet<string> {
+  const recovered = new Set<string>();
+  parts.forEach((part, index) => {
+    if (part.type !== 'tool_call' || part.status !== 'failed' || part.errorCode !== 'invalid_call' || !part.toolCallId) return;
+    const later = parts.slice(index + 1);
+    if (later.some((next) => next.type === 'tool_call' && next.toolName === part.toolName && next.status === 'completed')) {
+      recovered.add(part.toolCallId);
+    }
+  });
+  return recovered;
+}
+
 /** An error answer's words (QA17-O2), so neither the worker's English nor a provider's message reaches the reader. */
 // This build's own codes; an edition's are `approvalAskRules.answerErrors`.
 const ANSWER_ERRORS: Readonly<Partial<Record<AnswerErrorCode, () => string>>> = {
