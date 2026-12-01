@@ -98,8 +98,10 @@ _FILE_NAME = re.compile(
 )
 # Ticket keys and document numbers end in one or more digits ("ABC-16",
 # "PA-2404", "LMS-MSA-2025-006"); model names such as "GPT-4" or "F-35" stay
-# kept as products because product is outside _IDENTIFIER_KINDS.
+# kept as products because product is outside _IDENTIFIER_KINDS. Route
+# designations such as "I-95" or "US-101" are kept only for EntityKind.LOCATION.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$")
+_LOCATION_ROUTE = re.compile(r"^(?:[ABCEIMNRS]|US|SR|SH|FM|RM|CR|HWY)-\d+$")
 
 
 def _is_file_name(text: str) -> bool:
@@ -125,7 +127,9 @@ def name_rejection(kind: EntityKind, surface: str) -> str | None:
         return "too_long"
     if _URL.match(text) or is_email_shaped(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
         return "identifier"
-    if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text):
+    if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text) and not (
+        kind is EntityKind.LOCATION and _LOCATION_ROUTE.match(text)
+    ):
         return "identifier"
     if kind not in _PROPER_NAME_KINDS:
         return None

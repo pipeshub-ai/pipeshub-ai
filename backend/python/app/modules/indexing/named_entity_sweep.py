@@ -98,6 +98,7 @@ async def run_named_entity_sweep_loop(
                     consolidator = NamedEntityConsolidator(
                         graph_provider=graph_provider,
                         entity_store=store,
+                        config_service=config_service,
                         llm_factory=lambda oid, cfg=config_service: _resolve_consolidation_llm(cfg, oid, logger),
                         logger_=logger,
                     )

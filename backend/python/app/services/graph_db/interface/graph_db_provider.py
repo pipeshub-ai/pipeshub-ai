@@ -9775,6 +9775,13 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def remove_named_entity_aliases(
+        self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]
+    ) -> None:
+        """Remove ``normalized`` (and matching ``aliases``) from ``key`` within ``org_id`` and ``kind``."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def query_named_entities(self, org_id: str, query) -> dict:
         raise NotImplementedError
 
@@ -9903,7 +9910,12 @@ class IGraphDBProvider(ABC):
         max_bridge_degree: int = 500,
         transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs."""
+        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs.
+
+        ``max_bridge_degree`` caps the total stored incoming ``mentionsEntity`` edges on a
+        co-mentioned bridge entity across all three stores (fast degree cutoff), while
+        shared-record and sampled record lookups exclude deleted records.
+        """
         raise NotImplementedError
 
     @abstractmethod

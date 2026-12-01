@@ -463,7 +463,12 @@ class EntityReadsMixin(PgBase):
         max_bridge_degree: int = 500,
         transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs."""
+        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs.
+
+        ``max_bridge_degree`` caps total stored incoming ``mentionsEntity`` edges on each
+        co-mentioned entity (a fast index-only degree cutoff matching ArangoDB and Neo4j),
+        while shared-record and sampled record lookups apply the live ``isDeleted`` filter.
+        """
         org = current_org_id()
         clean = [(str(left), str(right)) for left, right in dict.fromkeys(pairs) if left and right and left != right]
         if not org_id or not clean:

@@ -552,6 +552,7 @@ class TestAbstractMethodInventory:
         "get_named_entity_values_in_records",
         "get_named_entity_mentions_from_records",
         "add_named_entity_aliases",
+        "remove_named_entity_aliases",
         "query_named_entities",
         "get_records_for_named_entities",
         "get_named_entities_for_record",

@@ -413,14 +413,12 @@ async def test_the_neighbors_answer_matches_the_published_schema_and_dates_a_rec
 
 async def _search_answer(
     hits: list, *, named: bool = False, wider: list | None = None, matching: set[str] | None = None,
-    graph: MagicMock | None = None, **body,
+    graph: MagicMock | None = None, context: EntityAccessContext | None = None, **body,
 ) -> tuple[dict, AsyncMock]:
     """What the route answers for ``hits`` (as the access check kept them), with named-entity extraction ``named``, and the search it ran.
 
     The route's own state and access context are built for real, so whatever the route leaves out of them (a turn's
     selection or bound) is left out here too; only the graph's answer about the caller's access is stubbed."""
-    from app.modules.retrieval.selection_scope import SelectionScope
-
     ed = "app.agents.actions.knowledge_graph.ops.entity_discovery"
     ep = "app.modules.retrieval.entity_permissions"
     # ``wider``: what a search of every type finds when a type filter matched no name. A name
@@ -430,9 +428,10 @@ async def _search_answer(
     store.dense_similarities = AsyncMock(side_effect=lambda query, names: [
         0.9 if matching is None or n in matching else 0.2 for n in names
     ])
+    ctx = context or _context()
     with patch("app.api.routes.chatbot.load_entity_vector_store", AsyncMock(return_value=store)), \
-         patch(f"{ep}._load_access_context", AsyncMock(return_value=_context())), \
-         patch(f"{ep}._row_scopes", AsyncMock(return_value=(SelectionScope(),))), \
+         patch(f"{ep}._load_access_context", AsyncMock(return_value=ctx)), \
+         patch(f"{ep}._row_scopes", AsyncMock(return_value=ctx.row_scopes)), \
          patch(f"{ed}.search_entities_for_user", search), \
          patch(f"{ed}._named_entities_enabled", AsyncMock(return_value=named)):
         response = await ks.search_entities(_request(), ks.EntitySearchQuery(query="acme", **body), graph or MagicMock())
@@ -454,6 +453,9 @@ async def test_the_search_answer_is_exactly_what_the_published_schema_documents(
     ])
     linked_graph.get_named_entities_for_organizations = AsyncMock(return_value=[
         {"organizationId": "o1", "entityId": "ne1", "kind": "organization", "name": "Acme", "normKey": "name:organization:acme"},
+    ])
+    linked_graph.get_named_entity_mentions_in_records = AsyncMock(return_value=[
+        {"recordId": RID, "entityId": "ne1", "extractedNames": ["Acme"]},
     ])
     ep = "app.modules.retrieval.entity_permissions"
 

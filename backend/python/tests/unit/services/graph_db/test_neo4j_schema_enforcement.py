@@ -222,7 +222,7 @@ CLASSIFICATION: dict[str, str] = {
     "update_node_fields_if": _U, "update_nodes_fields_if_match": _U, "set_record_properties": _U,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
     "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "add_taxonomy_aliases": _U,
-    "add_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,
+    "add_named_entity_aliases": _U, "remove_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,
     # ---- node replace (SET n = $node, full validation)
     "update_node_if_match": _R,
     # ---- targeted raw writes of one schema'd field
@@ -1045,7 +1045,7 @@ COVERAGE_GAPS: dict[str, str] = {
          "multi-statement, permission-checked; delegates to update_node / ensure_nodes"),
         (("stage_state_create", "stage_state_compare_and_set"), "stage-state fixture; own schema"),
         (("create_taxonomy_node_if_absent", "create_named_entities_if_absent", "add_taxonomy_aliases",
-          "add_named_entity_aliases", "replace_named_entity_values", "apply_verified_user_email"),
+          "add_named_entity_aliases", "remove_named_entity_aliases", "replace_named_entity_values", "apply_verified_user_email"),
          "taxonomy / entity helpers, multi-statement"),
         (("update_queued_duplicates_status", "claim_push_record", "retag_push_record", "record_purge_failure",
           "increment_node_field", "take_back_kept_record_group"), "values are computed by the provider, not supplied"),

@@ -188,7 +188,7 @@ async def execute_find_co_mentioned_entities(
         return False, LOOKUP_FAILED_MSG
     names = {i: n for i in ids if (n := (remembered.get(i) or {}).get("name"))}
     names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))
-    linked_self_ids = await _linked_subject_ids(graph, context, ids, readable)
+    linked_self_ids = await _linked_subject_ids(graph, context, ids, readable, deadline=deadline)
     return True, await _render(
         state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
         [names[i] for i in ids if i in names],
@@ -201,13 +201,24 @@ async def _linked_subject_ids(
     context: EntityAccessContext,
     ids: list[str],
     readable: _Readable,
+    *,
+    deadline: float,
 ) -> set[str]:
-    """Permitted ``sameAs`` named-entity ids of any organisation subject, so it does not appear as its own co-mention."""
+    """Permitted ``sameAs`` named-entity ids of any organisation subject, bounded by the request deadline."""
     org_ids = [i for i in ids if readable.types.get(i) == ORGANIZATION_ENTITY_TYPE]
     if not org_ids or not inspect.iscoroutinefunction(getattr(graph, "get_named_entities_for_organizations", None)):
         return set()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return set()
     try:
-        linked = await readable_linked_named_entities(graph, context, org_ids, verify_sources=False)
+        linked = await asyncio.wait_for(
+            readable_linked_named_entities(graph, context, org_ids, verify_sources=False),
+            remaining,
+        )
+    except TimeoutError:
+        logger.warning("co_mentions linked named-entity lookup timed out", exc_info=True)
+        return set()
     except EntityAccessError:
         logger.warning("co_mentions linked named-entity lookup failed", exc_info=True)
         return set()

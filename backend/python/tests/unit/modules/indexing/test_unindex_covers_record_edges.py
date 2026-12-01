@@ -21,6 +21,7 @@ COVERED = {
     "reconcile:CollectionNames.BELONGS_TO_LANGUAGE.value": "BELONGS_TO_LANGUAGE",
     "reconcile:CollectionNames.BELONGS_TO_TOPIC.value": "BELONGS_TO_TOPIC",
     "reconcile:_EDGE": "clear_for_record",
+    "edges:CollectionNames.MENTIONS_ENTITY.value": "clear_for_record",
     "entity_relations:CollectionNames.ORGS.value:EntityOrigin.EXTRACTED.value": "CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value",
 }
 EXCLUDED = {

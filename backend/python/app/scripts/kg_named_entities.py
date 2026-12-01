@@ -189,12 +189,19 @@ async def execute(
     """Run ``args`` against an open graph and disconnect it cleanly."""
     try:
         if getattr(args, "apply", False) and await graph_provider.ensure_schema() is False:
-            err.write(json.dumps({"error": "graph schema could not be applied; nothing was written"}) + "\n")
+            err.write(json.dumps({"error": "graph schema setup did not complete; requested command did not run"}) + "\n")
             return EXIT_FAILED
+        store_required = getattr(args, "apply", False) and args.command in {
+            "consolidate", "merge", "unmerge", "sweep-stray",
+        }
         try:
             entity_store = await open_store()
-        except Exception:
-            logger.warning("kg_named_entities: entity store unavailable; index updates skipped")
+        except Exception as exc:
+            if store_required:
+                logger.warning("kg_named_entities: entity store unavailable error=%s", type(exc).__name__)
+                err.write(json.dumps({"error": "entity vector store unavailable; requested command did not run"}) + "\n")
+                return EXIT_FAILED
+            logger.warning("kg_named_entities: entity store unavailable; continuing without index updates")
             entity_store = None
         return await run(args, make_consolidator(entity_store), out)
     except ValueError as exc:

@@ -33,13 +33,18 @@ from app.modules.named_entities.graph_ops import (
     MOVE_MENTIONS_FIND_AQL,
     MOVE_MENTIONS_FIND_CYPHER,
     MOVE_MENTIONS_FOLD_AQL,
+    MOVE_MENTIONS_FOLD_REMOVE_AQL,
     MOVE_MENTIONS_REPOINT_AQL,
     MOVE_SAME_AS_CYPHER,
     PAGE_CONSOLIDATION_AQL,
     PAGE_CONSOLIDATION_CYPHER,
     PRUNE_SAME_AS_AQL,
     PRUNE_SAME_AS_CYPHER,
+    REMOVE_ALIAS_AQL,
+    REMOVE_ALIAS_CYPHER,
     REPOINT_MOVE_SAME_AS_AQL,
+    SCAN_DANGLING_SAME_AS_AQL,
+    SHARED_RECORDS_AQL,
     SYNC_SAME_AS_AQL,
     SYNC_SAME_AS_CYPHER,
     assemble_pair_evidence,
@@ -277,6 +282,36 @@ class TestPairEvidence:
         assert pair["sharedRecords"][0]["recordId"] == "r1"
         assert [c["id"] for c in pair["sharedCoMentions"]] == ["p1", "p2"]
 
+        # Shared rows where either endpoint lacks live entity validation are excluded.
+        merged_or_missing = assemble_pair_evidence(
+            [("a", "b"), ("a", "ghost")],
+            [
+                *shared,
+                {"leftId": "a", "rightId": "ghost", "recordId": "r5", "recordName": "Leaky", "leftNames": ["Acme"], "rightNames": ["Ghost"]},
+            ],
+            samples,
+            comentions,
+            max_shared_records=5,
+            max_shared_comentions=5,
+            valid_entity_ids={"a", "b"},
+        )
+        assert [(row["leftId"], row["rightId"]) for row in merged_or_missing] == [("a", "b")]
+        # When valid_entity_ids is omitted, endpoints absent from sample_rows fail endpoint validation too.
+        inferred = assemble_pair_evidence(
+            [("a", "b"), ("a", "ghost")],
+            [
+                *shared,
+                {"leftId": "a", "rightId": "ghost", "recordId": "r5", "recordName": "Leaky", "leftNames": ["Acme"], "rightNames": ["Ghost"]},
+            ],
+            samples,
+            comentions,
+            max_shared_records=5,
+            max_shared_comentions=5,
+        )
+        assert [(row["leftId"], row["rightId"]) for row in inferred] == [("a", "b")]
+        assert "leftNode" in SHARED_RECORDS_AQL and "rightNode" in SHARED_RECORDS_AQL
+        assert "leftNode.orgId == @orgId" in SHARED_RECORDS_AQL and "rightNode.mergedInto == null" in SHARED_RECORDS_AQL
+
     async def test_pair_evidence_executes_bridge_cap_and_live_record_filters(self) -> None:
         async def answer(statement: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
             if "SHARED_RECORDS" in statement or "e2" in statement:
@@ -352,6 +387,7 @@ class TestMoveNamedEntityMentions:
 
     async def test_arango_move_folds_repoints_and_transfers_same_as(self) -> None:
         left = ["k1", "k2"]
+        seen_repoint_keys: list[list[str]] = []
 
         async def answer(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
             if "LET t = DOCUMENT(@toId)" in stmt:
@@ -359,20 +395,97 @@ class TestMoveNamedEntityMentions:
             if stmt == MOVE_MENTIONS_FIND_AQL:
                 return list(left[: binds["batch"]])
             if stmt == MOVE_MENTIONS_FOLD_AQL:
-                left.remove("k1")
+                return ["k1"] if "k1" in binds["keys"] else []
+            if stmt == MOVE_MENTIONS_FOLD_REMOVE_AQL:
+                for k in binds["foldedKeys"]:
+                    left.remove(k)
                 return [1]
             if stmt == MOVE_MENTIONS_REPOINT_AQL:
-                left.remove("k2")
+                seen_repoint_keys.append(list(binds["keys"]))
+                for k in binds["keys"]:
+                    left.remove(k)
                 return [1]
             return []
 
         p = _arango()
+        p.begin_transaction = AsyncMock(return_value="txn-1")
+        p.commit_transaction = AsyncMock()
+        p.rollback_transaction = AsyncMock()
         p.execute_query = AsyncMock(side_effect=answer)
         moved = await p.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
         assert moved == 2
+        assert seen_repoint_keys == [["k2"]]
         stmts = [c.args[0] for c in p.execute_query.await_args_list]
+        assert MOVE_MENTIONS_FOLD_AQL in stmts and MOVE_MENTIONS_FOLD_REMOVE_AQL in stmts
         assert DEDUPE_MOVE_SAME_AS_AQL in stmts and REPOINT_MOVE_SAME_AS_AQL in stmts
+        assert f"REMOVE e IN {CollectionNames.MENTIONS_ENTITY.value}" not in MOVE_MENTIONS_FOLD_AQL
         assert "existing.maxEvidence != null OR e.maxEvidence != null" in MOVE_MENTIONS_FOLD_AQL
+        assert p.commit_transaction.await_count >= 2
+        p.rollback_transaction.assert_not_awaited()
+
+        # Partial failure between fold update and fold remove aborts the stream transaction cleanly.
+        failing = _arango()
+        failing.begin_transaction = AsyncMock(return_value="txn-fail")
+        failing.commit_transaction = AsyncMock()
+        failing.rollback_transaction = AsyncMock()
+
+        async def fail_remove(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
+            if "LET t = DOCUMENT(@toId)" in stmt:
+                return [{"orgId": ORG, "mergedInto": None}]
+            if stmt == MOVE_MENTIONS_FIND_AQL:
+                return ["k1"]
+            if stmt == MOVE_MENTIONS_FOLD_AQL:
+                return ["k1"]
+            if stmt == MOVE_MENTIONS_FOLD_REMOVE_AQL:
+                raise RuntimeError("fold remove boom")
+            return []
+
+        failing.execute_query = AsyncMock(side_effect=fail_remove)
+        with pytest.raises(RuntimeError, match="fold remove boom"):
+            await failing.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+        failing.rollback_transaction.assert_awaited_once_with("txn-fail")
+        failing.commit_transaction.assert_not_awaited()
+
+    async def test_postgres_move_sql_separates_target_locks_and_matches_collate(self) -> None:
+        pg, tx = _pg(AsyncMock(return_value=0))
+        with _in_org():
+            async def one_batch(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+                if kind == "fetchrow":
+                    return {"v": {"orgId": ORG, "mergedInto": None}}
+                if kind == "fetchval":
+                    return 0
+                return []
+
+            pg_real, tx_real = _pg(one_batch)
+            await pg_real.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+        move_sql = tx_real.calls[1][1]
+        assert "target_locks AS" in move_sql and "FOR UPDATE OF d" in move_sql
+        assert 'DISTINCT ON (d.from_coll COLLATE "C", d.from_id COLLATE "C")' in move_sql
+        assert 'DISTINCT ON (b.from_coll COLLATE "C", b.from_id COLLATE "C", t.ekey COLLATE "C")' in move_sql
+        assert 'ORDER BY b.from_coll COLLATE "C", b.from_id COLLATE "C", t.ekey COLLATE "C", b.ekey COLLATE "C"' in move_sql
+
+    async def test_remove_named_entity_aliases_across_backends(self) -> None:
+        arango = _arango([])
+        await arango.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
+        assert arango.execute_query.await_args.args[0] == REMOVE_ALIAS_AQL
+        assert "INTERSECTION" in REMOVE_ALIAS_AQL
+
+        neo = _neo4j([{"removed": 1}])
+        await neo.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
+        assert neo.execute_query.await_args.args[0] == REMOVE_ALIAS_CYPHER
+        assert "ALIAS_OF" in REMOVE_ALIAS_CYPHER
+
+        async def pg_handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+            if kind == "fetchrow":
+                return {"doc": {"aliases": ["Native", "Acme Co"], "normalizedAliases": ["native", "acme co"]}}
+            return "UPDATE 1"
+
+        pg, tx = _pg(pg_handler)
+        with _in_org():
+            await pg.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
+        assert "remove_named_entity_aliases_lock" in tx.calls[0][1]
+        assert "remove_named_entity_aliases" in tx.calls[1][1]
+        assert '"native"' in tx.calls[1][2][2] and "acme co" not in tx.calls[1][2][2]
 
     async def test_neo4j_move_and_unmerge_skip_same_as_on_only_merged_from(self) -> None:
         batches = [[{"id": "e1"}], []]
@@ -477,22 +590,42 @@ class TestOrgLinksAndOrphanCleanup:
             {"entityId": "e1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"},
         ]
 
-        arango = _arango([1])
+        arango = _arango(["e1\x1fo1"])
         assert await arango.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1", "e2"]) == 1
         assert [c.args[0] for c in arango.execute_query.await_args_list] == [SYNC_SAME_AS_AQL, PRUNE_SAME_AS_AQL]
 
-        neo = _neo4j([{"linked": 1}])
+        neo = _neo4j([{"keepPairs": ["e1\x1fo1"]}])
         assert await neo.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 1
         assert [c.args[0] for c in neo.execute_query.await_args_list] == [SYNC_SAME_AS_CYPHER, PRUNE_SAME_AS_CYPHER]
 
-        pg, tx = _pg(AsyncMock(return_value=1))
+        async def pg_handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+            if "pipeshub:graph.sync_named_entity_org_links_lock" in sql:
+                return [{"id": "e1"}]
+            if "pipeshub:graph.sync_named_entity_org_links" in sql:
+                return [{"from_id": "e1", "to_id": "o1"}]
+            return "DELETE 0"
+
+        pg, tx = _pg(pg_handler)
         with pytest.raises(MissingOrgContext):
             await pg.sync_named_entity_org_links(ORG, links)
         with _in_org():
             assert await pg.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 1
-        assert [c[0] for c in tx.calls] == ["fetchval", "execute"]
-        assert "pipeshub:graph.sync_named_entity_org_links" in tx.calls[0][1]
-        assert "pipeshub:graph.prune_named_entity_org_links" in tx.calls[1][1]
+        assert [c[0] for c in tx.calls] == ["fetch", "fetch", "execute"]
+        assert "FOR KEY SHARE OF n" in tx.calls[0][1]
+        assert "pipeshub:graph.sync_named_entity_org_links" in tx.calls[1][1]
+        assert "pipeshub:graph.prune_named_entity_org_links" in tx.calls[2][1]
+        assert tx.calls[2][2][3:] == (["e1"], ["o1"])
+
+        # Rejected links (missing from upserted CTE) are excluded from keep arrays when pruning.
+        async def reject_all(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+            if kind == "fetch":
+                return []
+            return "DELETE 1"
+
+        pg_rej, tx_rej = _pg(reject_all)
+        with _in_org():
+            assert await pg_rej.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 0
+        assert tx_rej.calls[-1][2][3:] == ([], [])
 
     async def test_read_linked_organizations_and_named_entities(self) -> None:
         org_row = {"entityId": "e1", "organizationId": "o1", "name": "Acme", "normalizedName": "acme"}
@@ -526,10 +659,21 @@ class TestOrgLinksAndOrphanCleanup:
 
     async def test_orphan_cleanup_removes_dangling_same_as_edges(self) -> None:
         arango = _arango(["e1"])
+        arango.begin_transaction = AsyncMock(return_value="txn-orph")
+        arango.commit_transaction = AsyncMock()
+        arango.rollback_transaction = AsyncMock()
         deleted = await arango.delete_orphan_named_entities(ORG)
         assert deleted == ["e1"]
         stmts = [c.args[0] for c in arango.execute_query.await_args_list]
         assert DANGLING_SAME_AS_AQL in stmts
+        assert SCAN_DANGLING_SAME_AS_AQL in stmts
+        assert "DOCUMENT(e._from) == null" in DANGLING_SAME_AS_AQL
+        arango.commit_transaction.assert_awaited_once_with("txn-orph")
+
+        # Subsequent sweep cleans lingering dangling sameAs edges even when ORPHAN_AQL returns no new keys.
+        arango_retry = _arango([])
+        await arango_retry.delete_orphan_named_entities(ORG, entity_ids=["e1"])
+        assert SCAN_DANGLING_SAME_AS_AQL in [c.args[0] for c in arango_retry.execute_query.await_args_list]
 
         pg, tx = _pg(AsyncMock(return_value=[{"id": "e1"}]))
         with _in_org():

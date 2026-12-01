@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
@@ -24,7 +26,11 @@ from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Collection
+
     from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+
+_T = TypeVar("_T")
 
 _COLLECTION = CollectionNames.NAMED_ENTITIES.value
 _EDGE = CollectionNames.MENTIONS_ENTITY.value
@@ -145,6 +151,56 @@ UNWIND [normalized IN $normalized WHERE normalized IN n.normalizedAliases] AS no
 MERGE (a:TaxonomyAlias {{orgId: n.orgId, collection: $partition, normalized: normalized}})
 MERGE (a)-[:ALIAS_OF]->(n)
 RETURN count(a) AS aliases
+"""
+
+REMOVE_ALIAS_AQL = f"""
+FOR n IN {_COLLECTION}
+  FILTER n._key == @key AND n.orgId == @orgId AND n.kind == @kind
+  LET curAliases = NOT_NULL(n.aliases, [])
+  LET curNorms = NOT_NULL(n.normalizedAliases, [])
+  FILTER LENGTH(INTERSECTION(curNorms, @normalized)) > 0 OR LENGTH(INTERSECTION(curAliases, @aliases)) > 0
+  LET nextAliases = LENGTH(curAliases) == 0 ? [] : (
+    FOR idx IN 0..(LENGTH(curAliases) - 1)
+      LET alias = curAliases[idx]
+      LET norm = idx < LENGTH(curNorms) ? curNorms[idx] : null
+      FILTER (norm == null OR norm NOT IN @normalized) AND alias NOT IN @aliases
+      RETURN alias
+  )
+  LET nextNorms = (
+    FOR norm IN curNorms
+      FILTER norm NOT IN @normalized
+      RETURN norm
+  )
+  UPDATE n WITH {{
+    aliases: nextAliases,
+    normalizedAliases: nextNorms,
+    updatedAtTimestamp: @now
+  }} IN {_COLLECTION}
+"""
+
+REMOVE_ALIAS_CYPHER = f"""
+MATCH (n:{_LABEL} {{id: $key, orgId: $orgId, kind: $kind}})
+WHERE any(norm IN coalesce(n.normalizedAliases, []) WHERE norm IN $normalized)
+   OR any(alias IN coalesce(n.aliases, []) WHERE alias IN $aliases)
+SET n._aliasLock = true
+WITH n, coalesce(n.aliases, []) AS curAliases, coalesce(n.normalizedAliases, []) AS curNorms
+SET n.aliases = [i IN range(0, size(curAliases) - 1)
+                 WHERE (i >= size(curNorms) OR NOT curNorms[i] IN $normalized)
+                   AND NOT curAliases[i] IN $aliases | curAliases[i]],
+    n.normalizedAliases = [norm IN curNorms WHERE NOT norm IN $normalized],
+    n.updatedAtTimestamp = $now
+REMOVE n._aliasLock
+WITH n
+OPTIONAL MATCH (a:TaxonomyAlias {{orgId: n.orgId, collection: $partition}})-[link:ALIAS_OF]->(n)
+WHERE a.normalized IN $normalized
+WITH collect(link) AS links, collect(a) AS aliases
+FOREACH (link IN links | DELETE link)
+WITH aliases
+UNWIND aliases AS alias
+WITH DISTINCT alias
+WHERE alias IS NOT NULL AND NOT (alias)-[:ALIAS_OF]->()
+DETACH DELETE alias
+RETURN count(alias) AS removed
 """
 
 QUERY_AQL = f"""
@@ -599,7 +655,17 @@ FOR e IN {_EDGE}
 
 DANGLING_SAME_AS_AQL = f"""
 FOR e IN {_SAME_AS}
-  FILTER e._from IN @sources
+  FILTER e._from IN @sources AND e.orgId == @orgId
+  FILTER DOCUMENT(e._from) == null
+  REMOVE e IN {_SAME_AS}
+  RETURN 1
+"""
+
+SCAN_DANGLING_SAME_AS_AQL = f"""
+FOR e IN {_SAME_AS}
+  FILTER e.orgId == @orgId
+  FILTER DOCUMENT(e._from) == null
+  LIMIT @batch
   REMOVE e IN {_SAME_AS}
   RETURN 1
 """
@@ -790,7 +856,13 @@ LIMIT $limit
 
 SHARED_RECORDS_AQL = f"""
 FOR p IN @pairs
+  LET leftNode = DOCUMENT("{_COLLECTION}", p.left)
+  LET rightNode = DOCUMENT("{_COLLECTION}", p.right)
   LET rows = (
+    leftNode != null AND rightNode != null
+    AND leftNode.orgId == @orgId AND rightNode.orgId == @orgId
+    AND leftNode.{MERGED_INTO_FIELD} == null AND rightNode.{MERGED_INTO_FIELD} == null
+  ) ? (
     FOR e1 IN {_EDGE}
       FILTER e1._to == CONCAT("{_COLLECTION}/", p.left) AND e1.orgId == @orgId
       FOR e2 IN {_EDGE}
@@ -805,7 +877,7 @@ FOR p IN @pairs
           leftNames: NOT_NULL(e1.extractedNames, []),
           rightNames: NOT_NULL(e2.extractedNames, [])
         }}
-  )
+  ) : []
   FOR row IN rows
     RETURN MERGE(row, {{ leftId: p.left, rightId: p.right }})
 """
@@ -952,7 +1024,7 @@ FOR link IN @links
   }}
   UPDATE {{ normalizedName: link.normalizedName, linkSource: link.linkSource, updatedAtTimestamp: @now }}
   IN {_SAME_AS}
-  RETURN 1
+  RETURN CONCAT(ne._key, "\x1f", org._key)
 """
 
 PRUNE_SAME_AS_AQL = f"""
@@ -974,7 +1046,7 @@ MERGE (ne)-[r:{_SAME_AS_REL}]->(org)
 ON CREATE SET r.orgId = $orgId, r.normalizedName = link.normalizedName,
               r.linkSource = link.linkSource, r.createdAtTimestamp = $now, r.updatedAtTimestamp = $now
 ON MATCH SET r.normalizedName = link.normalizedName, r.linkSource = link.linkSource, r.updatedAtTimestamp = $now
-RETURN count(r) AS linked
+RETURN collect(DISTINCT ne.id + "\x1f" + org.id) AS keepPairs
 """
 
 PRUNE_SAME_AS_CYPHER = f"""
@@ -1097,6 +1169,12 @@ FOR e IN {_EDGE}
       : {{}}
   )
   UPDATE existing WITH updated IN {_EDGE}
+  RETURN e._key
+"""
+
+MOVE_MENTIONS_FOLD_REMOVE_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._key IN @foldedKeys AND e._to == @fromId
   REMOVE e IN {_EDGE}
   RETURN 1
 """
@@ -1211,20 +1289,10 @@ def assemble_pair_evidence(
     comention_rows: list[dict[str, Any]],
     max_shared_records: int,
     max_shared_comentions: int,
+    *,
+    valid_entity_ids: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Combine direct shared-record hits and sampled co-mentions per candidate pair."""
-    shared_by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in shared_rows or []:
-        pair_key = (str(row.get("leftId") or ""), str(row.get("rightId") or ""))
-        bucket = shared_by_pair.setdefault(pair_key, [])
-        if len(bucket) < max_shared_records:
-            bucket.append({
-                "recordId": str(row.get("recordId") or ""),
-                "recordName": str(row.get("recordName") or ""),
-                "leftNames": [str(n) for n in row.get("leftNames") or [] if n],
-                "rightNames": [str(n) for n in row.get("rightNames") or [] if n],
-            })
-
     samples_by_entity: dict[str, list[dict[str, Any]]] = {}
     for row in sample_rows or []:
         eid = str(row.get("entityId") or "")
@@ -1233,6 +1301,24 @@ def assemble_pair_evidence(
                 "recordId": str(row.get("recordId") or ""),
                 "recordName": str(row.get("recordName") or ""),
                 "names": [str(n) for n in row.get("names") or [] if n],
+            })
+
+    valid_ids = set(valid_entity_ids) if valid_entity_ids is not None else set(samples_by_entity)
+
+    shared_by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in shared_rows or []:
+        left_id = str(row.get("leftId") or "")
+        right_id = str(row.get("rightId") or "")
+        if left_id not in valid_ids or right_id not in valid_ids:
+            continue
+        pair_key = (left_id, right_id)
+        bucket = shared_by_pair.setdefault(pair_key, [])
+        if len(bucket) < max_shared_records:
+            bucket.append({
+                "recordId": str(row.get("recordId") or ""),
+                "recordName": str(row.get("recordName") or ""),
+                "leftNames": [str(n) for n in row.get("leftNames") or [] if n],
+                "rightNames": [str(n) for n in row.get("rightNames") or [] if n],
             })
 
     comentions_by_record: dict[str, list[dict[str, Any]]] = {}
@@ -1249,6 +1335,8 @@ def assemble_pair_evidence(
     out: list[dict[str, Any]] = []
     for left_id, right_id in dict.fromkeys(pairs):
         if not left_id or not right_id or left_id == right_id:
+            continue
+        if left_id not in valid_ids or right_id not in valid_ids:
             continue
         shared = shared_by_pair.get((left_id, right_id), [])
         left_recs = samples_by_entity.get(left_id, [])
@@ -1418,11 +1506,49 @@ _AQL_BIND = re.compile(r"@(\w+)")
 
 
 class NamedEntityGraph:
-    def __init__(self, execute, dialect: str, retry=None) -> None:
+    def __init__(
+        self,
+        execute,  # noqa: ANN001
+        dialect: str,
+        retry=None,  # noqa: ANN001
+        *,
+        begin_txn: Callable[[list[str], list[str]], Awaitable[str]] | None = None,
+        commit_txn: Callable[[str], Awaitable[None]] | None = None,
+        rollback_txn: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self._raw_execute = execute
         self._dialect = dialect
         # ArangoDB fails concurrent writes to one key with errorNum 1200 instead of waiting.
         self._retry = retry or _no_retry
+        self._begin_txn = begin_txn
+        self._commit_txn = commit_txn
+        self._rollback_txn = rollback_txn
+
+    async def _in_arango_txn(
+        self,
+        read: list[str],
+        write: list[str],
+        fn: Callable[[str | None], Awaitable[_T]],
+        transaction: str | None = None,
+    ) -> _T:
+        if transaction is not None or self._begin_txn is None:
+            return await fn(transaction)
+
+        async def _attempt() -> _T:
+            txn = await self._begin_txn(read, write)
+            committed = False
+            try:
+                result = await fn(txn)
+                if self._commit_txn is not None:
+                    await self._commit_txn(txn)
+                committed = True
+                return result
+            finally:
+                if not committed and self._rollback_txn is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(self._rollback_txn(txn))
+
+        return await self._retry(_attempt)
 
     async def _execute(self, statement: str, binds: dict[str, Any], transaction: str | None = None):
         if self._dialect == "arango":
@@ -1561,6 +1687,32 @@ class NamedEntityGraph:
             "partition": alias_partition(kind),
         }
         query = ALIAS_AQL if self._dialect == "arango" else ALIAS_CYPHER
+        await self._write(query, binds)
+
+    async def remove_aliases(
+        self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str], now: int
+    ) -> None:
+        raw_aliases = list(aliases or ())[:_ALIAS_CAP]
+        raw_norm = list(normalized or ())[:_ALIAS_CAP]
+        _validator.validate_node_update(_COLLECTION, {
+            "aliases": raw_aliases,
+            "normalizedAliases": raw_norm,
+            "updatedAtTimestamp": now,
+        })
+        clean_aliases = [str(a) for a in aliases or [] if a]
+        clean_norm = [str(n) for n in normalized or [] if n]
+        if not clean_aliases and not clean_norm:
+            return
+        binds = {
+            "orgId": org_id,
+            "kind": kind,
+            "key": key,
+            "aliases": clean_aliases,
+            "normalized": clean_norm,
+            "now": now,
+            "partition": alias_partition(kind),
+        }
+        query = REMOVE_ALIAS_AQL if self._dialect == "arango" else REMOVE_ALIAS_CYPHER
         await self._write(query, binds)
 
     async def query(self, org_id: str, query: NamedEntityQueryLike) -> dict[str, Any]:
@@ -1787,24 +1939,44 @@ class NamedEntityGraph:
                 ) or []
                 if not keys:
                     break
+                batch_keys = list(keys)
 
-                async def apply_batch(batch_keys: list[str]) -> int:
-                    folded = await self._write(
-                        MOVE_MENTIONS_FOLD_AQL, {**base_binds, "keys": batch_keys}, transaction,
+                async def apply_batch(txn: str | None, batch: list[str] = batch_keys) -> int:
+                    folded_keys = await self._write(
+                        MOVE_MENTIONS_FOLD_AQL, {**base_binds, "keys": batch}, txn,
                     ) or []
-                    repointed = await self._write(
-                        MOVE_MENTIONS_REPOINT_AQL, {**base_binds, "keys": batch_keys}, transaction,
-                    ) or []
-                    return len(folded) + len(repointed)
+                    clean_folded = [str(k) for k in folded_keys if k]
+                    if clean_folded:
+                        await self._write(
+                            MOVE_MENTIONS_FOLD_REMOVE_AQL,
+                            {**base_binds, "foldedKeys": clean_folded},
+                            txn,
+                        )
+                    folded_set = set(clean_folded)
+                    remaining = [k for k in batch if k not in folded_set]
+                    repointed = (
+                        await self._write(
+                            MOVE_MENTIONS_REPOINT_AQL, {**base_binds, "keys": remaining}, txn,
+                        ) or []
+                        if remaining
+                        else []
+                    )
+                    return len(clean_folded) + len(repointed)
 
-                moved = await apply_batch(list(keys))
+                moved = await self._in_arango_txn(
+                    [_COLLECTION, _RECORDS], [_EDGE], apply_batch, transaction,
+                )
                 total += moved
                 if not moved:
                     break
             if only_merged_from is None:
                 now = get_epoch_timestamp_in_ms()
-                await self._write(DEDUPE_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, transaction)
-                await self._write(REPOINT_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, transaction)
+
+                async def move_same_as(txn: str | None) -> None:
+                    await self._write(DEDUPE_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, txn)
+                    await self._write(REPOINT_MOVE_SAME_AS_AQL, {**base_binds, "now": now}, txn)
+
+                await self._in_arango_txn([], [_SAME_AS], move_same_as, transaction)
             return total
 
         found = await self._execute(MOVE_MENTIONS_TARGET_CYPHER, {"toKey": to_key}, transaction) or []
@@ -1912,22 +2084,28 @@ class NamedEntityGraph:
                 "linkSource": link_source,
             })
 
+        keep_pairs: list[str] = []
         written = 0
         if clean_links:
             if self._dialect == "arango":
-                written = len(
-                    await self._write(SYNC_SAME_AS_AQL, {"orgId": org_id, "links": clean_links, "now": now}, transaction)
-                    or []
-                )
+                rows = await self._write(
+                    SYNC_SAME_AS_AQL, {"orgId": org_id, "links": clean_links, "now": now}, transaction,
+                ) or []
+                keep_pairs = [str(row) for row in rows if isinstance(row, str) and "\x1f" in row]
+                written = len(keep_pairs) if keep_pairs else len(rows)
             else:
                 rows = await self._write(
                     SYNC_SAME_AS_CYPHER, {"orgId": org_id, "links": clean_links, "now": now}, transaction,
                 ) or []
-                written = int((rows[0] or {}).get("linked") or 0) if rows else 0
+                first = rows[0] if rows else {}
+                if isinstance(first, dict) and isinstance(first.get("keepPairs"), list):
+                    keep_pairs = [str(pair) for pair in first["keepPairs"] if pair]
+                    written = len(keep_pairs)
+                else:
+                    written = int((first or {}).get("linked") or 0) if isinstance(first, dict) else 0
 
         prune_ids = list(dict.fromkeys(str(i) for i in prune_entity_ids or [] if i))
         if prune_ids:
-            keep_pairs = [f"{link['entityId']}\x1f{link['organizationId']}" for link in clean_links]
             if self._dialect == "arango":
                 sources = [f"{_COLLECTION}/{eid}" for eid in prune_ids]
                 await self._write(
@@ -2173,12 +2351,20 @@ class NamedEntityGraph:
             return []
         binds = self._orphan_binds(org_id, batch_size, marked_before_ms, entity_ids)
         if self._dialect == "arango":
-            rows = await self._write(ORPHAN_AQL, binds) or []
-            removed = [row if isinstance(row, str) else str(row) for row in rows]
-            if removed:
-                sources = [f"{_COLLECTION}/{key}" for key in removed]
-                await self._write(DANGLING_SAME_AS_AQL, {"orgId": org_id, "sources": sources})
-            return removed
+            async def _delete_arango(txn: str | None) -> list[str]:
+                rows = await self._write(ORPHAN_AQL, binds, txn) or []
+                removed = [row if isinstance(row, str) else str(row) for row in rows]
+                if removed:
+                    sources = [f"{_COLLECTION}/{key}" for key in removed]
+                    await self._write(DANGLING_SAME_AS_AQL, {"orgId": org_id, "sources": sources}, txn)
+                await self._write(
+                    SCAN_DANGLING_SAME_AS_AQL,
+                    {"orgId": org_id, "batch": max(1, batch_size)},
+                    txn,
+                )
+                return removed
+
+            return await self._in_arango_txn([], [_COLLECTION, _SAME_AS], _delete_arango)
         rows = await self._write(ORPHAN_CYPHER, binds) or []
         return [row if isinstance(row, str) else str(row.get("id") or "") for row in rows]
 
@@ -2215,7 +2401,14 @@ class NamedEntityGraphMixin:
         execute = self.execute_query  # type: ignore[attr-defined]
         retry_conflicts = getattr(self, "_retry_write_conflicts", None)
         retry = (lambda write: retry_conflicts(write, None)) if retry_conflicts else None
-        return NamedEntityGraph(execute, self._ner_dialect, retry)
+        return NamedEntityGraph(
+            execute,
+            self._ner_dialect,
+            retry,
+            begin_txn=getattr(self, "begin_transaction", None),
+            commit_txn=getattr(self, "commit_transaction", None),
+            rollback_txn=getattr(self, "rollback_transaction", None),
+        )
 
     def is_named_entity_write_retryable(self, error: BaseException) -> bool:
         """A deadlock, lock timeout or write conflict; on ArangoDB a unique-index
@@ -2270,6 +2463,15 @@ class NamedEntityGraphMixin:
         from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
         await self._named_entity_graph().add_aliases(
+            org_id, kind, key, aliases, normalized, get_epoch_timestamp_in_ms()
+        )
+
+    async def remove_named_entity_aliases(
+        self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]
+    ) -> None:
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        await self._named_entity_graph().remove_aliases(
             org_id, kind, key, aliases, normalized, get_epoch_timestamp_in_ms()
         )
 

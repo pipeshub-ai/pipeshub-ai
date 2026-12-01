@@ -57,6 +57,8 @@ def _linked_graph(
     *,
     permitted_records: set[str],
     stall: frozenset[str] = frozenset(),
+    stored_ne_name: str = "Acme Traders",
+    secret_spellings: list[str] | None = None,
 ) -> MagicMock:
     records_by_entity: dict[tuple[str, str], list[dict[str, Any]]] = {
         ("organization", CRM_ACME): [
@@ -84,6 +86,13 @@ def _linked_graph(
             for ref in refs
         }
 
+    spellings = ["Acme Traders"] if secret_spellings is None else list(secret_spellings)
+
+    async def mentions_in_records(org_id: str, entity_ids: list[str], record_ids: list[str]) -> list[dict[str, Any]]:
+        if org_id != ORG or NE_ACME not in entity_ids or REC_SECRET not in record_ids or not spellings:
+            return []
+        return [{"recordId": REC_SECRET, "entityId": NE_ACME, "extractedNames": list(spellings)}]
+
     graph = entity_graph(build, permitted=permitted_records)
     graph.get_linked_organizations_for_named_entities = AsyncMock(
         side_effect=lambda org_id, eids: (
@@ -94,11 +103,12 @@ def _linked_graph(
     )
     graph.get_named_entities_for_organizations = AsyncMock(
         side_effect=lambda org_id, oids: (
-            [{"organizationId": CRM_ACME, "entityId": NE_ACME, "kind": "organization", "name": "Acme Traders", "normKey": "name:organization:acme traders"}]
+            [{"organizationId": CRM_ACME, "entityId": NE_ACME, "kind": "organization", "name": stored_ne_name, "normKey": "name:organization:acme traders"}]
             if org_id == ORG and CRM_ACME in oids
             else []
         ),
     )
+    graph.get_named_entity_mentions_in_records = AsyncMock(side_effect=mentions_in_records)
     return graph
 
 
@@ -163,6 +173,32 @@ class TestSameAsPermissionIsolation:
         broken_graph.get_linked_organizations_for_named_entities = AsyncMock(side_effect=RuntimeError("db down"))
         with pytest.raises(EntityAccessError):
             await readable_linked_organizations(broken_graph, ctx, [NE_ACME])
+
+    async def test_linked_named_entity_uses_readable_spelling_never_private_stored_name(self) -> None:
+        ctx = _context()
+        # Stored entity name came from a private/another record, while caller's readable record says "Acme Public".
+        graph = _linked_graph(
+            permitted_records={REC_CRM, REC_SECRET},
+            stored_ne_name="Private Holding Co",
+            secret_spellings=["Acme Public"],
+        )
+        linked = await readable_linked_named_entities(graph, ctx, [CRM_ACME])
+        assert linked == {
+            CRM_ACME: [{
+                "entityId": NE_ACME,
+                "entityType": "named_entity",
+                "kind": "organization",
+                "name": "Acme Public",
+            }],
+        }
+
+        # No readable record supplies a spelling -> link is omitted rather than leaking stored name.
+        unspelled_graph = _linked_graph(
+            permitted_records={REC_CRM, REC_SECRET},
+            stored_ne_name="Private Holding Co",
+            secret_spellings=[],
+        )
+        assert await readable_linked_named_entities(unspelled_graph, ctx, [CRM_ACME]) == {}
 
 
 class TestEntityDiscoveryAndCoMentionsWithSameAs:
@@ -273,10 +309,49 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
         assert NE_ACME not in body
         assert "Jane Doe" in body
 
+    async def test_co_mentions_linked_subject_lookup_respects_deadline_without_exposing_unreadable(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=_context()))
+        monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            co_mentions,
+            "list_accessible_entity_records",
+            AsyncMock(return_value=EntityRecordPage(
+                records=[{"_key": REC_SECRET, "virtualRecordId": "v-sec", "recordName": "Memo", "recordType": "FILE"}],
+                next_cursor=None,
+            )),
+        )
+        monkeypatch.setattr(co_mentions, "record_line", lambda row, *_: f"- {row['_key']}")
+
+        async def slow_links(*_a: object, **_kw: object) -> dict[str, list[dict[str, str]]]:
+            await asyncio.sleep(0.5)
+            return {}
+
+        monkeypatch.setattr(co_mentions, "readable_linked_named_entities", slow_links)
+        monkeypatch.setattr(co_mentions, "DEADLINE_SECONDS", 0.05)
+
+        graph = _linked_graph(permitted_records={REC_CRM, REC_SECRET})
+        graph.get_record_organizations = AsyncMock(return_value=[{"id": CRM_ACME, "name": "Legacy Holdings"}])
+        graph.resolve_named_entity_redirects = AsyncMock(return_value={})
+        graph.get_named_entity_mentions_from_records = AsyncMock(return_value=[
+            {"recordId": REC_SECRET, "entityId": "p-jane", "kind": "person", "extractedNames": ["Jane Doe"]},
+        ])
+        state = {"graph_provider": graph, "org_id": ORG}
+        remember_entities(
+            state,
+            [{"entityId": CRM_ACME, "entityType": "organization", "name": "Legacy Holdings"}],
+        )
+        ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[CRM_ACME])
+        assert ok
+        assert "Jane Doe" in body
+
     async def test_search_route_never_returns_unpermitted_linked_entity_in_response(self) -> None:
         from app.core.org_context import OrgContext, bind
         from tests.unit.api.routes.test_knowledge_search import _search_answer
 
+        ctx = _context()
         crm_only_graph = _linked_graph(permitted_records={REC_CRM})
         crm_row = {"_key": REC_CRM, "recordName": "Acme Account", "recordType": "FILE", "connectorId": CONN_CRM}
         with bind(OrgContext(ORG, "u-1", "user", "jwt", "req-1")):
@@ -284,6 +359,22 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
                 [EntityHit(CRM_ACME, "organization", "Acme Corp.", 0.9, [crm_row], False)],
                 named=True,
                 graph=crm_only_graph,
+                context=ctx,
             )
         assert len(payload["results"]) == 1
         assert "linkedNamedEntities" not in payload["results"][0]
+
+        # Control: when record-level permissions grant both salesforce-1 and gdrive-1 records, NE_ACME appears.
+        both_graph = _linked_graph(permitted_records={REC_CRM, REC_SECRET})
+        with bind(OrgContext(ORG, "u-1", "user", "jwt", "req-1")):
+            payload_both, _ = await _search_answer(
+                [EntityHit(CRM_ACME, "organization", "Acme Corp.", 0.9, [crm_row], False)],
+                named=True,
+                graph=both_graph,
+                context=ctx,
+            )
+        assert payload_both["results"][0]["linkedNamedEntities"] == [{
+            "entityId": NE_ACME,
+            "kind": "organization",
+            "name": "Acme Traders",
+        }]

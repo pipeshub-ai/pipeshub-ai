@@ -109,6 +109,42 @@ class EntityMixin(PgBase):
                              org, key, _j(change))      # the row is the one just locked, of this org and kind
         await self._q(go, None, write=True)
 
+    async def remove_named_entity_aliases(self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]) -> None:
+        """Remove ``normalized`` (and paired ``aliases``) from the node's alias lists under a row lock."""
+        org = current_org_id()
+        now = get_epoch_timestamp_in_ms()
+        raw_aliases = list(aliases or ())[:_ALIAS_CAP]
+        raw_norm = list(normalized or ())[:_ALIAS_CAP]
+        _VALIDATOR.validate_node_update(_NE, {"aliases": raw_aliases, "normalizedAliases": raw_norm, "updatedAtTimestamp": now})
+        drop_norms = {str(n) for n in normalized or () if n}
+        drop_displays = {str(a) for a in aliases or () if a}
+        if not drop_norms and not drop_displays:
+            return
+
+        async def go(tx: Tx) -> None:
+            r = await tx.fetchrow("""/* pipeshub:graph.remove_named_entity_aliases_lock */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'namedEntities'
+                AND id = $2 AND doc->>'orgId' = $3 AND doc->>'kind' = $4 FOR UPDATE""", org, key, org_id, kind)
+            if not r:
+                return
+            doc = _doc(r["doc"])
+            shown, forms = list(doc.get("aliases") or []), list(doc.get("normalizedAliases") or [])
+            if len(shown) == len(forms):
+                kept_pairs = [
+                    (a, n) for a, n in zip(shown, forms, strict=True)
+                    if n not in drop_norms and a not in drop_displays
+                ]
+                new_shown = [a for a, _ in kept_pairs]
+                new_forms = [n for _, n in kept_pairs]
+            else:
+                new_shown = [a for a in shown if a not in drop_displays]
+                new_forms = [n for n in forms if n not in drop_norms]
+            if new_shown == shown and new_forms == forms:
+                return
+            change = {"aliases": new_shown, "normalizedAliases": new_forms, "updatedAtTimestamp": now}
+            await tx.execute("/* pipeshub:graph.remove_named_entity_aliases */ UPDATE graph.nodes SET doc = doc || $3::jsonb WHERE org_id = $1 AND coll = 'namedEntities' AND id = $2",
+                             org, key, _j(change))
+        await self._q(go, None, write=True)
+
     async def resolve_named_entity_redirects(self, org_id: str, ids: list[str]) -> dict[str, str]:
         """Each id mapped to the node it was finally merged into (itself when it was not merged). A chain stops at a cycle or after the hop cap."""
         org = current_org_id()
@@ -284,17 +320,24 @@ class EntityMixin(PgBase):
                         LIMIT $6
                         FOR UPDATE OF e
                     ),
-                    existing_targets AS (
-                        SELECT DISTINCT ON (d.from_coll, d.from_id)
-                               d.org_id, d.coll, d.from_id, d.from_coll, d.to_id, d.to_coll, d.ekey, d.doc
+                    target_locks AS (
+                        SELECT d.org_id, d.coll, d.from_id, d.from_coll, d.to_id, d.to_coll, d.ekey, d.doc
                         FROM graph.edges d
-                        JOIN batch b ON b.org_id = d.org_id AND b.coll = d.coll AND b.from_coll = d.from_coll AND b.from_id = d.from_id
-                        WHERE d.to_coll = 'namedEntities' AND d.to_id = $4
+                        JOIN (SELECT DISTINCT from_coll, from_id FROM batch) bf
+                          ON bf.from_coll = d.from_coll AND bf.from_id = d.from_id
+                        WHERE d.org_id = $1 AND d.coll = 'mentionsEntity'
+                          AND d.to_coll = 'namedEntities' AND d.to_id = $4
                         ORDER BY d.from_coll COLLATE "C", d.from_id COLLATE "C", d.ekey COLLATE "C"
                         FOR UPDATE OF d
                     ),
+                    existing_targets AS (
+                        SELECT DISTINCT ON (d.from_coll COLLATE "C", d.from_id COLLATE "C")
+                               d.org_id, d.coll, d.from_id, d.from_coll, d.to_id, d.to_coll, d.ekey, d.doc
+                        FROM target_locks d
+                        ORDER BY d.from_coll COLLATE "C", d.from_id COLLATE "C", d.ekey COLLATE "C"
+                    ),
                     fold_inputs AS (
-                        SELECT DISTINCT ON (b.from_coll, b.from_id, t.ekey)
+                        SELECT DISTINCT ON (b.from_coll COLLATE "C", b.from_id COLLATE "C", t.ekey COLLATE "C")
                                b.org_id, b.coll, b.from_id, b.from_coll, b.ekey AS src_ekey, b.doc AS src_doc,
                                t.ekey AS dst_ekey, t.doc AS dst_doc
                         FROM batch b
@@ -524,12 +567,24 @@ class EntityMixin(PgBase):
 
         async def _run(tx: Tx) -> int:
             written = 0
+            keep_eids: list[str] = []
+            keep_oids: list[str] = []
             if clean_links:
                 eids = [link["entityId"] for link in clean_links]
                 oids = [link["organizationId"] for link in clean_links]
                 norms = [link["normalizedName"] for link in clean_links]
                 srcs = [link["linkSource"] for link in clean_links]
-                cnt = await tx.fetchval(
+                await tx.fetch(
+                    """/* pipeshub:graph.sync_named_entity_org_links_lock */
+                    SELECT n.id
+                    FROM graph.nodes n
+                    WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = ANY($3::text[])
+                      AND n.doc->>'orgId' = $2 AND n.doc->>'mergedInto' IS NULL
+                    ORDER BY n.id COLLATE "C"
+                    FOR KEY SHARE OF n""",
+                    org, org_id, sorted(set(eids)),
+                )
+                rows = await tx.fetch(
                     """/* pipeshub:graph.sync_named_entity_org_links */
                     WITH upserted AS (
                         INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
@@ -554,15 +609,15 @@ class EntityMixin(PgBase):
                             'linkSource', EXCLUDED.doc->'linkSource',
                             'updatedAtTimestamp', EXCLUDED.doc->'updatedAtTimestamp'
                         )
-                        RETURNING 1
+                        RETURNING from_id, to_id
                     )
-                    SELECT count(*) FROM upserted""",
+                    SELECT from_id, to_id FROM upserted""",
                     org, org_id, eids, oids, norms, srcs, now,
                 )
-                written = int(cnt or 0)
+                written = len(rows)
+                keep_eids = [str(r["from_id"]) for r in rows]
+                keep_oids = [str(r["to_id"]) for r in rows]
             if prune_ids:
-                keep_eids = [link["entityId"] for link in clean_links]
-                keep_oids = [link["organizationId"] for link in clean_links]
                 await tx.execute(
                     """/* pipeshub:graph.prune_named_entity_org_links */
                     DELETE FROM graph.edges e

@@ -124,7 +124,52 @@ async def test_execute_returns_exit_codes_and_disconnects() -> None:
         err,
     )
     assert code == EXIT_FAILED
+    assert "schema setup did not complete" in err.getvalue()
+    assert "nothing was written" not in err.getvalue()
     graph.disconnect.assert_awaited_once()
+
+    # Applying mutations must fail closed BEFORE touching the graph if opening a vector store errors.
+    uncalled = _consolidator()
+    err_store = io.StringIO()
+    graph.ensure_schema = AsyncMock(return_value=True)
+    code_store_err = await execute(
+        build_parser().parse_args(["consolidate", "--org", ORG, "--apply"]),
+        graph,
+        lambda store: uncalled,
+        AsyncMock(side_effect=RuntimeError("qdrant unavailable")),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        err_store,
+    )
+    assert code_store_err == EXIT_FAILED
+    uncalled.consolidate_org.assert_not_awaited()
+    assert "entity vector store unavailable" in err_store.getvalue()
+
+    code_merge_err = await execute(
+        build_parser().parse_args(["merge", "--org", ORG, "--winner", "w", "--loser", "l", "--apply"]),
+        graph,
+        lambda store: uncalled,
+        AsyncMock(side_effect=RuntimeError("qdrant unavailable")),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        io.StringIO(),
+    )
+    assert code_merge_err == EXIT_FAILED
+    uncalled.merge.assert_not_awaited()
+
+    # Dry-run continues cleanly even when the entity store fails to open (intentionally non-mutating).
+    dry_consolidator = _consolidator()
+    code_dry = await execute(
+        build_parser().parse_args(["consolidate", "--org", ORG]),
+        graph,
+        lambda store: dry_consolidator,
+        AsyncMock(side_effect=RuntimeError("qdrant unavailable")),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        io.StringIO(),
+    )
+    assert code_dry == 0
+    dry_consolidator.consolidate_org.assert_awaited_once()
 
     c = _consolidator()
     c.merge = AsyncMock(side_effect=ValueError("invalid pair"))

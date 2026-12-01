@@ -710,7 +710,7 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
     assert set(r1_edge["extractedNames"]) == {"Acme", "Acme Traders"}
 
     # Reversible unmerge repoints non-colliding records back without touching r1 collision fold.
-    assert await w.p.move_named_entity_mentions(w.org, "a", "b", set_merged_from=None, only_merged_from="b") == 2
+    assert await w.p.move_named_entity_mentions(w.org, "a", "b", set_merged_from=None, only_merged_from="b") == 1
     assert await w.p.get_edge("records/r2", "namedEntities/b", "mentionsEntity") is not None
 
     # Membership + sameAs org links + orphan cleanup + cross-org guard.
@@ -738,18 +738,88 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
             "updatedAtTimestamp": 1,
         },
     ], "organizations")
+    await w.p.update_node("b", "namedEntities", {"mergedInto": None})
     assert await w.p.sync_named_entity_org_links(w.org, [
         {"entityId": "b", "organizationId": "crm-acme", "normalizedName": "acme", "linkSource": "normalized_name"},
         {"entityId": "a", "organizationId": "crm-other", "normalizedName": "acme", "linkSource": "normalized_name"},
         {"entityId": "orphan", "organizationId": "crm-acme", "normalizedName": "orphan", "linkSource": "normalized_name"},
     ]) == 2
     await w.p.delete_orphan_named_entities(w.org, entity_ids=["orphan"])
-    await w.p.update_node("b", "namedEntities", {"mergedInto": None})
     await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b")
     await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
     assert [r["organizationId"] for r in await w.p.get_linked_organizations_for_named_entities(w.org, ["a", "orphan"])] == ["crm-acme"]
     assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-acme"])] == ["a"]
     await w.p.sync_named_entity_org_links(w.org, [], prune_entity_ids=["a"])
     assert await w.p.get_linked_organizations_for_named_entities(w.org, ["a"]) == []
+
+    # Remove aliases preserves non-target aliases cleanly.
+    await w.p.remove_named_entity_aliases(w.org, "org", "a", ["Acme Traders"], ["acme traders"])
+    node_a = await w.node("namedEntities", "a")
+    assert node_a is not None and "acme traders" not in (node_a.get("normalizedAliases") or [])
+
     with in_org(orgs[1].org), pytest.raises(OrgMismatch):
         await w.p.sync_named_entity_org_links(w.org, [])
+
+
+async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
+    await w.p.create_named_entities_if_absent([
+        w.ne("orph1", name="Orph1", normKey="orph1", orphanedAt=100),
+        w.ne("orph2", name="Orph2", normKey="orph2", orphanedAt=100),
+    ])
+    await w.p.batch_upsert_nodes([
+        {
+            "id": "crm-orph",
+            "name": "Orph Inc",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": w.org,
+            "normalizedName": "orph",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "organizations")
+
+    # Lock order 1: sync holds KEY SHARE on entity -> orphan sweep (FOR UPDATE SKIP LOCKED) skips it.
+    tid_sync = await w.p.begin_transaction([], [])
+    try:
+        written = await w.p.sync_named_entity_org_links(
+            w.org,
+            [{"entityId": "orph1", "organizationId": "crm-orph", "normalizedName": "orph", "linkSource": "normalized_name"}],
+            transaction=tid_sync,
+        )
+        assert written == 1
+        assert await asyncio.wait_for(
+            w.p.delete_orphan_named_entities(w.org, 10, marked_before_ms=500, entity_ids=["orph1"]),
+            5,
+        ) == []
+        assert await w.node("namedEntities", "orph1") is not None
+    except BaseException:
+        await w.p.rollback_transaction(tid_sync)
+        raise
+    await w.p.commit_transaction(tid_sync)
+
+    # Lock order 2: concurrent deletion holds exclusive lock -> waiting sync inserts no edge after delete commits.
+    tid_del = await w.p.begin_transaction([], [])
+    sync_task: asyncio.Task[int] | None = None
+    try:
+        await w.p.update_node("orph2", "namedEntities", {"updatedAtTimestamp": 2}, transaction=tid_del)
+        sync_task = asyncio.create_task(
+            w.p.sync_named_entity_org_links(
+                w.org,
+                [{"entityId": "orph2", "organizationId": "crm-orph", "normalizedName": "orph", "linkSource": "normalized_name"}],
+            ),
+        )
+        await asyncio.sleep(0.05)
+        assert not sync_task.done()
+        await w.p.delete_nodes(["orph2"], "namedEntities", transaction=tid_del)
+        await w.p.commit_transaction(tid_del)
+    except BaseException:
+        await w.p.rollback_transaction(tid_del)
+        if sync_task is not None and not sync_task.done():
+            sync_task.cancel()
+        raise
+
+    assert await asyncio.wait_for(sync_task, 5) == 0
+    assert await w.node("namedEntities", "orph2") is None
+    assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-orph"])] == ["orph1"]

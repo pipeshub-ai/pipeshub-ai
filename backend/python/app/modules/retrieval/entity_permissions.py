@@ -1138,7 +1138,7 @@ async def readable_person_offsets(
     return [found.get((PERSON_ENTITY_TYPE, ref["id"])) for ref in refs]
 
 
-def _build_linked_org_item(row: dict[str, Any], target_id: str) -> dict[str, Any]:
+def _build_linked_org_item(row: dict[str, Any], target_id: str, _resolved_name: str | None) -> dict[str, Any]:
     item: dict[str, Any] = {
         "entityId": target_id,
         "entityType": ORGANIZATION_ENTITY_TYPE,
@@ -1149,12 +1149,12 @@ def _build_linked_org_item(row: dict[str, Any], target_id: str) -> dict[str, Any
     return item
 
 
-def _build_linked_named_entity_item(row: dict[str, Any], target_id: str) -> dict[str, Any]:
+def _build_linked_named_entity_item(row: dict[str, Any], target_id: str, resolved_name: str | None) -> dict[str, Any]:
     return {
         "entityId": target_id,
         "entityType": NAMED_ENTITY_TYPE,
         "kind": str(row.get("kind") or ""),
-        "name": str(row.get("name") or ""),
+        "name": resolved_name or "",
     }
 
 
@@ -1169,7 +1169,8 @@ async def _readable_same_as_links(
     source_type: str,
     target_key: str,
     target_type: str,
-    build_item: Callable[[dict[str, Any], str], dict[str, Any]],
+    build_item: Callable[[dict[str, Any], str, str | None], dict[str, Any]],
+    resolve_target_spellings: bool = False,
     verify_sources: bool = True,
     probe: Callable[
         ["IGraphDBProvider", EntityAccessContext, list[tuple[str, str]]],
@@ -1214,10 +1215,26 @@ async def _readable_same_as_links(
     tgt_probe = await probe_fn(
         graph_provider, context, [(tid, target_type) for tid in filtered_targets],
     )
-    permitted_targets = {
-        tid for tid, hit in tgt_probe.permitted.items()
+    target_hits = {
+        tid: hit for tid, hit in tgt_probe.permitted.items()
         if hit.entity_type == target_type
     }
+    permitted_targets = set(target_hits)
+    target_spellings: dict[str, str] = {}
+    if resolve_target_spellings and permitted_targets:
+        record_ids = sorted({
+            str(rec["_key"])
+            for hit in target_hits.values()
+            for rec in hit.records
+            if rec.get("_key")
+        })
+        try:
+            target_spellings = await readable_spellings(
+                graph_provider, context.org_id, sorted(permitted_targets), record_ids,
+            )
+        except Exception as exc:
+            raise EntityAccessError("Could not read linked named entity spellings") from exc
+        permitted_targets = {tid for tid in permitted_targets if tid in target_spellings}
 
     out: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, str]] = set()
@@ -1227,7 +1244,7 @@ async def _readable_same_as_links(
         if sid not in permitted_sources or tid not in permitted_targets or (sid, tid) in seen:
             continue
         seen.add((sid, tid))
-        out.setdefault(sid, []).append(build_item(row, tid))
+        out.setdefault(sid, []).append(build_item(row, tid, target_spellings.get(tid)))
     return out
 
 
@@ -1278,7 +1295,8 @@ async def readable_linked_named_entities(
     """Named entities linked by ``sameAs`` to ``organization_ids`` that the caller can read.
 
     A ``sameAs`` link never grants visibility on its own: every returned named
-    entity must have at least one readable mentioning record verified by ``probe``.
+    entity must have at least one readable mentioning record verified by ``probe``,
+    and uses only a spelling found in the probe's readable records (omitted if none).
     """
     return await _readable_same_as_links(
         graph_provider,
@@ -1291,6 +1309,7 @@ async def readable_linked_named_entities(
         target_key="entityId",
         target_type=NAMED_ENTITY_TYPE,
         build_item=_build_linked_named_entity_item,
+        resolve_target_spellings=True,
         verify_sources=verify_sources,
         probe=probe,
     )
