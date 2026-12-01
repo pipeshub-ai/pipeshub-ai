@@ -714,6 +714,7 @@ class IdentityMixin(PgBase):
             return [], 0
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
         # parameter of one fixed statement (NULL: not asked).
+        # With no scope a member's list hides a limited team connector its limit does not admit, as the team list does; an unlimited one stays.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
@@ -726,6 +727,8 @@ class IdentityMixin(PgBase):
                     UNION SELECT t.to_id FROM graph.nodes u JOIN graph.edges p ON p.org_id = u.org_id AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = u.id AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = p.to_id
                     WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4)))))
+              AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR n.doc->>'accessLimit' IS NULL
+                   OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__))
               AND ($9::text IS NULL OR position(lower($9) in lower(coalesce(n.doc->>'name', ''))) > 0 OR position(lower($9) in lower(coalesce(n.doc->>'type', ''))) > 0
                    OR position(lower($9) in lower(coalesce(n.doc->>'appGroup', ''))) > 0)
               AND ($10::boolean IS NULL OR n.doc->'isAuthenticated' = to_jsonb($10::boolean))

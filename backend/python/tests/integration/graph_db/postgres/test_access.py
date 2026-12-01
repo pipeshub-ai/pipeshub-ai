@@ -122,6 +122,8 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         assert {a["id"] for a in context["apps"]} & set(apps) == reached, user_id
         listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
 
 
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
