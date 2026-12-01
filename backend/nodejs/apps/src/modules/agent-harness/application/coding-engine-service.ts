@@ -39,7 +39,10 @@ import type {
   CodingEnginePreferences,
   StoredCodingEngines,
 } from '../ports/coding-engines';
-import type { EngineAvailability } from '../ports/engine-availability';
+import {
+  BrokerHealthError,
+  type EngineAvailability,
+} from '../ports/engine-availability';
 import type { EngineProfileCeilings } from '../ports/engine-profiles';
 import { harnessLogMeta, type HarnessLogger } from './harness-log';
 import type { ModelAccessService } from './model-access-service';
@@ -57,6 +60,7 @@ import { ENGINE_FEATURE } from '../domain/worker-compat';
 import { orgHarnessLabsFlag } from '../config';
 import {
   deriveSetup,
+  sandboxModeGap,
   type CodingEngineSetup,
   type SetupReadings,
   type SetupState,
@@ -152,6 +156,11 @@ export interface CodingEngineServiceOptions {
   engineWorkers?: Pick<WorkerFeatureAvailability, 'live'>;
   /** ENGINE-SETUP: the org's Labs Agent harness switch; null when it cannot be read. Unset: the recorded reader. */
   labs?: (orgId: string) => Promise<boolean | null>;
+  /**
+   * ENGINE-SETUP: the app's SANDBOX_MODE. Blank, or a mode that runs code without the broker, is answered without
+   * asking the broker (`sandboxModeGap`). Unset: the broker answers.
+   */
+  sandboxMode?: string;
 }
 
 /** What `view` adds on request: `setup` for this viewer (ENGINE-SETUP), and whether to ask the broker anew first. */
@@ -182,6 +191,9 @@ export class CodingEngineService {
   private readonly releases: readonly PinnedEngineProfile[];
 
   private readonly withoutGvisor: boolean;
+
+  /** The broker failure last logged (its code), so one outage logs once; null while the broker answers. */
+  private brokerFailure: string | null = null;
 
   /** WP-111: whether a chosen engine is on for this person, as admission and a child's spec pin ask it. */
   private readonly eligibility: EngineEligibility;
@@ -269,15 +281,20 @@ export class CodingEngineService {
     orgId: string,
     viewer: { admin: boolean },
   ): Promise<CodingEngineSetup> {
+    const sandboxGap = sandboxModeGap(this.options.sandboxMode);
+    // With no engine sandbox its own setting the broker is not asked at all, not even for which images are built.
     const allowed = this.allowed(
       await this.ceiling(orgId),
-      await this.releasesHere(),
+      sandboxGap === null ? await this.releasesHere() : this.releases,
     );
-    const [broker, engineRuns, labs] = await Promise.all([
-      this.brokerReadings(),
+    const [read, engineRuns, labs] = await Promise.all([
+      sandboxGap === null
+        ? this.brokerReadings()
+        : Promise.resolve({ broker: null, unreachable: false }),
       this.engineRunsState(),
       (this.options.labs ?? orgHarnessLabsFlag)(orgId).catch(() => null),
     ]);
+    const broker = read.broker;
     // Every engine the ceiling allows, not the picker's list: an ACP engine the picker leaves out because it is not
     // installed, or because the broker cannot be asked, is one whose images check is action_needed or unknown here.
     // So an empty list means the ceiling allows none.
@@ -306,6 +323,8 @@ export class CodingEngineService {
     return deriveSetup(
       {
         sandboxMissing: broker?.sandboxMissing ?? null,
+        sandboxGap,
+        brokerUnreachable: read.unreachable,
         engineRuns,
         labs,
         engines,
@@ -314,10 +333,16 @@ export class CodingEngineService {
     );
   }
 
-  /** One read of the broker for the setup checks; null when it is not configured or could not be asked. */
-  private async brokerReadings(): Promise<BrokerReadings | null> {
+  /**
+   * One read of the broker for the setup checks; `broker` null when it is not configured or could not be asked,
+   * and `unreachable` when the question got no answer at all. A failure is logged once per outage.
+   */
+  private async brokerReadings(): Promise<{
+    broker: BrokerReadings | null;
+    unreachable: boolean;
+  }> {
     const availability = this.options.availability;
-    if (availability === undefined) return null;
+    if (availability === undefined) return { broker: null, unreachable: false };
     try {
       const [sandboxMissing, unavailable, untrusted, modes] = await Promise.all(
         [
@@ -327,18 +352,52 @@ export class CodingEngineService {
           availability.modes?.() ?? Promise.resolve(null),
         ],
       );
+      this.brokerAnswered();
       // A broker that said nothing about engines (no endpoint configured) has not shown an engine sandbox either.
       const said = unavailable !== null || modes !== null;
       return {
-        sandboxMissing:
-          sandboxMissing === true ? true : said ? sandboxMissing : null,
-        unavailable,
-        untrusted: untrusted ?? new Set(),
-        modes,
+        broker: {
+          sandboxMissing:
+            sandboxMissing === true ? true : said ? sandboxMissing : null,
+          unavailable,
+          untrusted: untrusted ?? new Set(),
+          modes,
+        },
+        unreachable: false,
       };
-    } catch {
-      return null;
+    } catch (error) {
+      return { broker: null, unreachable: this.brokerFailed(error) };
     }
+  }
+
+  /** Logs a broker failure once per outage (and again when its code changes); true when it was unreachable. */
+  private brokerFailed(error: unknown): boolean {
+    const known = error instanceof BrokerHealthError ? error : null;
+    const code = known?.code ?? 'unknown';
+    const unreachable = known?.unreachable === true;
+    if (this.brokerFailure !== code) {
+      this.brokerFailure = code;
+      const event = unreachable
+        ? 'engine.broker_unreachable'
+        : 'engine.broker_unreadable';
+      this.options.logger?.warn(
+        event,
+        harnessLogMeta(event, {
+          errorCode: code,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+    }
+    return unreachable;
+  }
+
+  private brokerAnswered(): void {
+    if (this.brokerFailure === null) return;
+    this.brokerFailure = null;
+    this.options.logger?.info(
+      'engine.broker_reachable',
+      harnessLogMeta('engine.broker_reachable', {}),
+    );
   }
 
   /** Whether a live worker runs engines; unknown before any worker is seen or while the sightings cannot be read. */

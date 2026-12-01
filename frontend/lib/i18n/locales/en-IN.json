@@ -8221,7 +8221,13 @@
           "models": "None of your organization's AI models can be used by: {{engines}}.",
           "labs": "Agent harness is off in Labs."
         },
-        "unknown": "Couldn't be checked right now. This isn't a failure; Re-check to try again.",
+        "unknown": "Couldn't be checked right now. Re-check to try again.",
+        "reason": {
+          "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Whoever runs your server turns it on.",
+          "no_sandbox_broker": "This server runs code without the sandbox broker, and coding engines need it.",
+          "needs_engine_sandbox": "Needs the engine sandbox first.",
+          "broker_unreachable": "Couldn't reach the sandbox broker. Re-check to try again. If coding engines were never set up on this server, whoever runs it turns them on with ./install.sh --enable-engines."
+        },
         "copyCommand": "Copy command",
         "copied": "Command copied",
         "copyFailed": "The command couldn't be copied. Select it and copy it yourself.",

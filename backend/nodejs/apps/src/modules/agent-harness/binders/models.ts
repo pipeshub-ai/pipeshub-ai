@@ -176,6 +176,10 @@ export const bindCodingEngines: HarnessBinder = ({
           ...(groupAccessOf(container) !== undefined
             ? { groupAccess: groupAccessOf(container) }
             : {}),
+          // ENGINE-SETUP: blank, or a mode that runs code without the broker, needs no broker question.
+          ...(process.env.SANDBOX_MODE !== undefined
+            ? { sandboxMode: process.env.SANDBOX_MODE }
+            : {}),
         }),
     )
     .inSingletonScope();

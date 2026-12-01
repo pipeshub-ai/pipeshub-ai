@@ -8433,7 +8433,13 @@
           "models": "Žádný z AI modelů vaší organizace nelze použít pro: {{engines}}.",
           "labs": "Agent harness je v Labs vypnutý."
         },
-        "unknown": "Teď to nešlo zkontrolovat. Nejde o selhání; zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "unknown": "Teď to nešlo zkontrolovat. Zkuste to znovu tlačítkem Zkontrolovat znovu.",
+        "reason": {
+          "code_execution_off": "Spouštění kódu je na tomto serveru vypnuté, takže enginy pro kód nemají sandbox. Zapíná ho ten, kdo váš server spravuje.",
+          "no_sandbox_broker": "Tento server spouští kód bez sandbox brokeru, a enginy pro kód ho potřebují.",
+          "needs_engine_sandbox": "Nejdřív je potřeba sandbox enginů.",
+          "broker_unreachable": "Sandbox broker se nepodařilo zastihnout. Zkuste to znovu tlačítkem Zkontrolovat znovu. Pokud enginy pro kód na tomto serveru nikdy nastavené nebyly, zapne je jeho správce příkazem ./install.sh --enable-engines."
+        },
         "copyCommand": "Kopírovat příkaz",
         "copied": "Příkaz zkopírován",
         "copyFailed": "Příkaz nešlo zkopírovat. Označte ho a zkopírujte sami.",

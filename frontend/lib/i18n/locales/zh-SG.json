@@ -8164,7 +8164,13 @@
           "models": "你的组织的 AI 模型都不能用于：{{engines}}。",
           "labs": "Labs 中的 Agent harness 已关闭。"
         },
-        "unknown": "暂时无法检查。这不是失败；点击重新检查再试一次。",
+        "unknown": "暂时无法检查。点击重新检查再试一次。",
+        "reason": {
+          "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。由服务器管理员开启。",
+          "no_sandbox_broker": "此服务器不通过沙箱代理运行代码，而编程引擎需要它。",
+          "needs_engine_sandbox": "需要先有引擎沙箱。",
+          "broker_unreachable": "无法连接沙箱代理。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。"
+        },
         "copyCommand": "复制命令",
         "copied": "命令已复制",
         "copyFailed": "无法复制命令。请选中后自行复制。",

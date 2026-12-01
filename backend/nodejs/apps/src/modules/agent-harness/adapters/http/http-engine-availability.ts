@@ -1,4 +1,7 @@
-import { EngineAvailability } from '../../ports/engine-availability';
+import {
+  BrokerHealthError,
+  EngineAvailability,
+} from '../../ports/engine-availability';
 
 /** How long one admission waits for the broker before it admits without the answer. */
 export const AVAILABILITY_TIMEOUT_MS = 2_000;
@@ -112,22 +115,58 @@ export class HttpEngineAvailability implements EngineAvailability {
         gvisorSyscallFilter: null,
       };
     }
-    if (credential === null)
-      throw new Error('worker credential not provisioned');
-    const response = await this.fetchImpl(
-      `${endpoint.replace(/\/+$/, '')}/v1/health`,
-      {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${credential}` },
-        signal: AbortSignal.timeout(AVAILABILITY_TIMEOUT_MS),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(`sandbox broker health: HTTP ${response.status}`);
+    if (credential === null) {
+      throw new BrokerHealthError(
+        'credential_missing',
+        false,
+        'worker credential not provisioned',
+      );
     }
-    const body = (await response.json()) as unknown;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(
+        `${endpoint.replace(/\/+$/, '')}/v1/health`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${credential}` },
+          signal: AbortSignal.timeout(AVAILABILITY_TIMEOUT_MS),
+        },
+      );
+    } catch (error) {
+      const code = unreachableCode(error);
+      throw new BrokerHealthError(
+        code,
+        true,
+        `sandbox broker unreachable: ${code}`,
+        { cause: error },
+      );
+    }
+    if (!response.ok) {
+      throw new BrokerHealthError(
+        `http_${String(response.status)}`,
+        false,
+        `sandbox broker health: HTTP ${response.status}`,
+      );
+    }
+    let body: unknown;
+    try {
+      body = (await response.json()) as unknown;
+    } catch (error) {
+      throw new BrokerHealthError(
+        'malformed',
+        false,
+        'malformed broker health',
+        {
+          cause: error,
+        },
+      );
+    }
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-      throw new Error('malformed broker health');
+      throw new BrokerHealthError(
+        'malformed',
+        false,
+        'malformed broker health',
+      );
     }
     const record = body as Record<string, unknown>;
     const detail = record['detail'];
@@ -151,6 +190,19 @@ export class HttpEngineAvailability implements EngineAvailability {
         filter === 'on' ? true : filter === 'off' ? false : null,
     };
   }
+}
+
+/** A failed fetch's code: `timeout` (AbortSignal.timeout), the socket's own (`ENOTFOUND`, ...), else `network`. */
+function unreachableCode(error: unknown): string {
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
+  const cause =
+    error instanceof Error
+      ? (error.cause as { code?: unknown } | undefined)
+      : undefined;
+  const code = cause?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+    ? code
+    : 'network';
 }
 
 /** A comma-separated engine list of the broker's health; null when it does not say. */

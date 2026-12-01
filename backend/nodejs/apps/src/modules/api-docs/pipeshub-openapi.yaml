@@ -2058,7 +2058,11 @@ components:
                 type: string
                 enum: [engine_sandbox, engine_runs, isolation, images, models, labs]
                 description: "engine_sandbox: the broker reports an engine sandbox (engineSandbox). engine_runs: a live worker runs engines (executor_engine). isolation: the broker offers a runtime at each engine's floor (gVisor). images: each engine's image is there and its profile signed (enginesUnavailable, enginesUntrusted). models: the org's models may reach each engine. labs: the org's Labs Agent harness switch"
-              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet" }
+              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet. A server whose own SANDBOX_MODE gives engines no sandbox is action_needed, not unknown" }
+              reasonCode:
+                type: string
+                enum: [code_execution_off, no_sandbox_broker, needs_engine_sandbox, broker_unreachable]
+                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
               engines:
                 type: array
                 maxItems: 32
@@ -2073,7 +2077,7 @@ components:
               fix:
                 type: object
                 additionalProperties: false
-                description: "Present only while the check is action_needed. server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
+                description: "Present only while the check is action_needed, and absent from a check another one blocks (reasonCode needs_engine_sandbox). server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
                 required: [kind, value]
                 properties:
                   kind: { type: string, enum: [server_command, app_link, doc_link] }
