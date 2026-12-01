@@ -200,10 +200,10 @@ class JiraCloudPermissionsMixin:
         jira_email = self._authenticated_jira_email
         if jira_email:
             self.logger.warning(
-                "⚠️ %s for %s returned %s — Jira account lacks Administer Projects. "
-                "Granting Jira account '%s' direct BROWSE access instead of dropping "
+                "%s for %s returned %s — Jira account lacks Administer Projects. "
+                "Granting the Jira account direct BROWSE access instead of dropping "
                 "all ACLs for this project.",
-                stage, project_key, status, jira_email,
+                stage, project_key, status,
             )
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
@@ -227,7 +227,7 @@ class JiraCloudPermissionsMixin:
 
         # A 403 doesn't say the project grants no one; saving [] would replace its stored access.
         self.logger.warning(
-            "⚠️ %s for %s returned %s and the authenticated Jira account email is unknown — "
+            "%s for %s returned %s and the authenticated Jira account email is unknown — "
             "keeping the project's stored access.",
             stage, project_key, status,
         )
@@ -281,7 +281,7 @@ class JiraCloudPermissionsMixin:
                         stage="permission scheme",
                     )
                 self.logger.warning(
-                    f"⚠️ Could not fetch permission scheme for {project_key} "
+                    f"Could not fetch permission scheme for {project_key} "
                     f"(HTTP {scheme_response.status}); keeping the project's stored access"
                 )
                 return None
@@ -293,7 +293,7 @@ class JiraCloudPermissionsMixin:
                 # Without an id the grants URL is malformed and can only fail; skip rather
                 # than burn the retry budget. The caller keeps the project's stored access.
                 self.logger.warning(
-                    f"⚠️ Permission scheme for {project_key} has no id; "
+                    f"Permission scheme for {project_key} has no id; "
                     "keeping the project's stored access"
                 )
                 return None
@@ -314,7 +314,7 @@ class JiraCloudPermissionsMixin:
                         stage=f"permission grants (scheme {scheme_id})",
                     )
                 self.logger.warning(
-                    f"⚠️ Could not fetch permission grants for scheme {scheme_id} "
+                    f"Could not fetch permission grants for scheme {scheme_id} "
                     f"({project_key}, HTTP {grants_response.status}); "
                     "keeping the project's stored access"
                 )
@@ -337,7 +337,7 @@ class JiraCloudPermissionsMixin:
                     )
                 except Exception as e:
                     self.logger.warning(
-                        f"⚠️ {project_key}: skipping a malformed permission grant: {e}", exc_info=True
+                        f"{project_key}: skipping a malformed permission grant: {e}", exc_info=True
                     )
                     continue
 
@@ -346,7 +346,7 @@ class JiraCloudPermissionsMixin:
         except Exception as e:
             # Couldn't determine the scheme (transport exhaustion / parse error): the caller
             # keeps the project's stored access.
-            self.logger.error(f"❌ Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
+            self.logger.error(f"Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
             return None
 
     async def _attach_browse_holders(
@@ -486,8 +486,8 @@ class JiraCloudPermissionsMixin:
                         type=PermissionType.READ,
                     ))
                     self.logger.info(
-                        "applicationRole '%s' unresolvable (403) — granting Jira account '%s' direct access on %s",
-                        role_key, jira_email, project_key
+                        "applicationRole '%s' unresolvable (403) — granting the Jira account direct access on %s",
+                        role_key, project_key
                     )
             elif self._app_roles_unread:
                 # The role's groups are unknown, not none: run_sync keeps this project's
@@ -574,7 +574,7 @@ class JiraCloudPermissionsMixin:
             return grant_permissions
 
         else:
-            self.logger.warning(f"⚠️  {project_key}: Unknown holder type '{holder_type}' with param '{holder_param}' - skipping")
+            self.logger.warning(f" {project_key}: Unknown holder type '{holder_type}' with param '{holder_param}' - skipping")
 
         return grant_permissions
 
@@ -627,7 +627,7 @@ class JiraCloudPermissionsMixin:
             # everyone's access through it until a later sync succeeds. Keep what is stored.
             if not members_ok:
                 self.logger.warning(
-                    f"⚠️ Keeping the stored members of group {group_name}: its member list could not be read"
+                    f"Keeping the stored members of group {group_name}: its member list could not be read"
                 )
                 return (group_id, group_name, user_group, None)
 
@@ -656,7 +656,7 @@ class JiraCloudPermissionsMixin:
             return (group_id, group_name, user_group, app_users)
 
         except Exception as group_error:
-            self.logger.error(f"❌ Failed to process group {group.get('name')}: {group_error}")
+            self.logger.error(f"Failed to process group {group.get('name')}: {group_error}")
             # Unknown members, not no members: roles that include this group keep what is stored.
             self._kept_unread_access = True
             return (group.get("groupId"), group.get("name"), None, None)
@@ -674,7 +674,7 @@ class JiraCloudPermissionsMixin:
         if await self._copies_no_source_access():
             return {}
         try:
-            self.logger.info("🚀 Starting Jira user group synchronization")
+            self.logger.info("Starting Jira user group synchronization")
 
             groups, fetch_failed = await self._fetch_groups()
             if fetch_failed and self._group_fetch_interrupted:
@@ -696,10 +696,10 @@ class JiraCloudPermissionsMixin:
                     await self._notify_group_sync_failed()
                 return None
             if not groups:
-                self.logger.info("ℹ️ No groups found in Jira")
+                self.logger.info("No groups found in Jira")
                 return {}
 
-            self.logger.info(f"👥 Found {len(groups)} groups. Fetching members...")
+            self.logger.info(f"Found {len(groups)} groups. Fetching members...")
 
             # Create accountId -> AppUser lookup (accountId is always present in group member responses)
             listed, user_by_account_id = self._member_directory(jira_users)
@@ -740,7 +740,7 @@ class JiraCloudPermissionsMixin:
                 for entry in user_groups_batch:
                     await self.data_entities_processor.on_new_user_groups([entry])
             else:
-                self.logger.info("ℹ️ No groups with valid members to sync")
+                self.logger.info("No groups with valid members to sync")
 
             # A list cut short may miss a group that took a name since: no name resolves then.
             self._group_ids_by_name = {} if fetch_failed else group_ids_by_name
@@ -749,7 +749,7 @@ class JiraCloudPermissionsMixin:
         except StoredAccessReadError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error syncing user groups: {e}")
+            self.logger.error(f"Error syncing user groups: {e}")
             self._note_unread(None)
             await self._notify_group_sync_failed()
             return None
@@ -814,7 +814,7 @@ class JiraCloudPermissionsMixin:
                 ):
                     # A missing or malformed list, or a malformed row, is not "no more groups":
                     # the groups it leaves out would look gone to a full sync's unlink.
-                    self.logger.error(f"❌ Group page at offset {start_at} is not a page of groups")
+                    self.logger.error(f"Group page at offset {start_at} is not a page of groups")
                     fetch_failed = True
                     self._note_unread(None)
                     break
@@ -832,12 +832,12 @@ class JiraCloudPermissionsMixin:
                 start_at += len(batch_groups)
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching groups at offset {start_at}: {e}")
+                self.logger.error(f"Error fetching groups at offset {start_at}: {e}")
                 fetch_failed = True
                 self._note_unread(None)
                 break
 
-        self.logger.info(f"👥 Fetched {len(groups)} total groups")
+        self.logger.info(f"Fetched {len(groups)} total groups")
         return groups, fetch_failed
 
     async def _fetch_project_roles(
@@ -862,14 +862,14 @@ class JiraCloudPermissionsMixin:
             )
 
             if response.status != HttpStatusCode.OK.value:
-                self.logger.warning(f"⚠️ Failed to fetch roles for project {project_key}: HTTP {response.status}")
+                self.logger.warning(f"Failed to fetch roles for project {project_key}: HTTP {response.status}")
                 self._note_unread(response.status, ("project_roles", project_key))
                 return project_key, project_roles, True
 
             roles_dict = response.json()
             if not isinstance(roles_dict, dict):
                 # Not "no roles": the stored ones would look gone to a full sync's unlink.
-                self.logger.warning(f"⚠️ The role list of project {project_key} is not a mapping")
+                self.logger.warning(f"The role list of project {project_key} is not a mapping")
                 self._note_unread(None)
                 return project_key, project_roles, True
 
@@ -937,7 +937,7 @@ class JiraCloudPermissionsMixin:
                             else:
                                 self.logger.debug(
                                     f"  {project_key}/{role_name}: User not found - "
-                                    f"accountId={account_id}, email={email}"
+                                    f"accountId={account_id}"
                                 )
 
                         elif actor_type == ROLE_ACTOR_TYPE_GROUP:
@@ -988,7 +988,7 @@ class JiraCloudPermissionsMixin:
             return project_key, project_roles, role_skipped
 
         except Exception as project_error:
-            self.logger.error(f"❌ Error syncing roles for project {project_key}: {project_error}")
+            self.logger.error(f"Error syncing roles for project {project_key}: {project_error}")
             self._note_unread(None)
             return project_key, project_roles, True
 
@@ -1014,7 +1014,7 @@ class JiraCloudPermissionsMixin:
         if await self._copies_no_source_access():
             return
 
-        self.logger.info(f"🔐 Syncing project roles for {len(project_keys)} projects...")
+        self.logger.info(f"Syncing project roles for {len(project_keys)} projects...")
 
         # Build email -> AppUser lookup for fast member resolution
         user_by_email: dict[str, AppUser] = {
@@ -1074,10 +1074,10 @@ class JiraCloudPermissionsMixin:
         if roles_to_sync:
             await self.data_entities_processor.on_new_app_roles([(role, _listed(m, listed)) for role, m in roles_to_sync])
             self.logger.info(
-                f"✅ Synced {total_roles} project roles with {total_members} direct user members"
+                f"Synced {total_roles} project roles with {total_members} direct user members"
             )
         else:
-            self.logger.info("ℹ️ No project roles to sync")
+            self.logger.info("No project roles to sync")
 
     async def _sync_project_lead_roles(
         self,
@@ -1123,7 +1123,6 @@ class JiraCloudPermissionsMixin:
                 lead_user = None
                 if lead_data:
                     lead_account_id = lead_data.get("accountId")
-                    lead_display_name = lead_data.get("displayName", "Unknown")
 
                     if lead_account_id:
                         # Find the lead user in synced users
@@ -1132,7 +1131,7 @@ class JiraCloudPermissionsMixin:
                         if not lead_user and self._user_read_unfinished:
                             unresolved_leads[app_role.source_role_id] = (project_key, project.get("id"))
                         if not lead_user:
-                            self.logger.warning(f"Project lead {lead_display_name} not found in synced users for {project_key}")
+                            self.logger.warning(f"Project lead {lead_account_id} not found in synced users for {project_key}")
                     else:
                         self.logger.warning(f"No accountId for project lead in {project_key}")
                 else:

@@ -34,6 +34,12 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    notify_init_failed,
+    notify_reconnect,
+    switched_off_after_rejection,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -1022,6 +1028,40 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 "keep their access and no new account is linked", shown, low, high,
             )
 
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        await notify_init_failed(self, "Jira", error)
+
+    async def _notify_if_signed_out(self, error: Exception) -> bool:
+        """Whether ``error`` ended the run because Jira no longer accepts the sign-in, after telling its owner."""
+        if not isinstance(error, ReconnectRequiredError):
+            return False
+        if not await switched_off_after_rejection(self, error):
+            await notify_reconnect(self, str(error))
+        return True
+
+    async def _stop_if_signed_out(self) -> bool:
+        """Raise when Jira no longer accepts the token or password. Jira Data Center also answers 401 for a
+        permission the account lacks, so only a refused read of the account itself counts. Returns whether
+        Jira confirmed the sign-in; False when the check could not tell."""
+        try:
+            response = await self.data_source.get_current_user_v2()
+        except Exception as e:
+            self.logger.debug("Could not check the Jira sign-in: %s", e)
+            return False
+        if response.status != HttpStatusCode.UNAUTHORIZED.value:
+            return response.status == HttpStatusCode.SUCCESS.value
+        why = "its token or password is not renewed automatically"
+        self.logger.error(
+            "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
+            "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
+            why,
+        )
+        raise ReconnectRequiredError(
+            f"Jira rejected this connector's sign-in ({why}). It may have been revoked or expired, or its app or "
+            "account may have been removed. Syncing stopped and nothing was removed. Reconnect it, or replace its "
+            "token, in the connector's settings."
+        )
+
     async def run_sync(self) -> None:
         """
         Run sync of Jira projects and issues - only new/updated tickets
@@ -1040,6 +1080,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                         "check auth configuration (authType / baseUrl / credentials)"
                     )
 
+            await self._stop_if_signed_out()
             await self._register_authenticated_identity()
             await self._read_server_version()
 
@@ -1190,6 +1231,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     "⚠️ Jira DC sync: %s/%s project(s) failed to sync issues: %s",
                     len(failed_keys), len(projects), preview,
                 )
+                await self._stop_if_signed_out()
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -1208,7 +1250,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
-            if not isinstance(e, ConnectorInitError):
+            if not await self._notify_if_signed_out(e):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,

@@ -152,7 +152,7 @@ class ConfluenceCloudPermissionsMixin:
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch groups: {response.status if response else 'No response'}")
+                    self.logger.error(f"Failed to fetch groups: {response.status if response else 'No response'}")
                     self._note_problem("Couldn't read the Confluence group list (HTTP %s)" % (response.status if response else "no response"))
                     every_member_list_read = False
                     group_list_complete = False
@@ -194,7 +194,7 @@ class ConfluenceCloudPermissionsMixin:
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as group_error:
-                        self.logger.error(f"❌ Failed to read group {group_data.get('name')}: {group_error}")
+                        self.logger.error(f"Failed to read group {group_data.get('name')}: {group_error}")
                         self._note_problem(f"Couldn't read group {group_data.get('name')}: {str(group_error)[:200]}")
                         every_member_list_read = False
                         continue
@@ -203,7 +203,7 @@ class ConfluenceCloudPermissionsMixin:
                     next_start = v1_next_start(response_data, start, len(groups_data), batch_size, use_link_offset=True)
                 except ValueError as e:
                     # Groups are saved one by one, so the ones not reached keep what is stored.
-                    self.logger.error(f"❌ Stopping the group list: {e}")
+                    self.logger.error(f"Stopping the group list: {e}")
                     self._note_problem("Couldn't follow the Confluence group list to its next page")
                     every_member_list_read = False
                     group_list_complete = False
@@ -247,17 +247,17 @@ class ConfluenceCloudPermissionsMixin:
                     self.logger.debug(f"Group {group_name}: {len(app_users)} members")
 
                 except Exception as group_error:
-                    self.logger.error(f"❌ Failed to process group {group_name}: {group_error}")
+                    self.logger.error(f"Failed to process group {group_name}: {group_error}")
                     self._note_problem(f"Couldn't save group {group_name}: {str(group_error)[:200]}")
                     continue
 
             if group_list_complete:
                 await self._remove_groups_gone_from_source(listed_group_ids)
 
-            self.logger.info(f"✅ Group sync complete. Groups: {total_groups_synced}, Memberships: {total_memberships_synced}")
+            self.logger.info(f"Group sync complete. Groups: {total_groups_synced}, Memberships: {total_memberships_synced}")
 
         except Exception as e:
-            self.logger.error(f"❌ Group sync failed: {e}", exc_info=True)
+            self.logger.error(f"Group sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_permission_changes_from_audit_log(self, spaces: list[RecordGroup] | None = None) -> None:
@@ -284,7 +284,7 @@ class ConfluenceCloudPermissionsMixin:
         if await self._copies_no_source_access():
             return
         try:
-            self.logger.info("🔍 Starting permission sync from audit log...")
+            self.logger.info("Starting permission sync from audit log...")
 
             # Sync point key for audit log
             audit_sync_key = self._audit_sync_key()
@@ -299,7 +299,7 @@ class ConfluenceCloudPermissionsMixin:
             # First run: Initialize checkpoint and skip (permissions already synced during content sync)
             if last_sync_time_ms is None:
                 self.logger.info(
-                    "🆕 First audit log sync - initializing checkpoint to current time and skipping. "
+                    "First audit log sync - initializing checkpoint to current time and skipping. "
                     "Permissions already synced during content sync."
                 )
 
@@ -312,7 +312,7 @@ class ConfluenceCloudPermissionsMixin:
 
             # Events can reach the log a little late; reading them twice is harmless.
             window_start_ms = last_sync_time_ms - self._AUDIT_OVERLAP_MS
-            self.logger.info(f"🔄 Fetching audit logs from {window_start_ms} to {current_time_ms}")
+            self.logger.info(f"Fetching audit logs from {window_start_ms} to {current_time_ms}")
 
             # Fetch audit logs and extract content titles that had permission changes
             content_titles = await self._fetch_permission_audit_logs(window_start_ms, current_time_ms)
@@ -333,7 +333,7 @@ class ConfluenceCloudPermissionsMixin:
                 return
 
             if not content_titles:
-                self.logger.info("✅ No permission changes found in audit log")
+                self.logger.info("No permission changes found in audit log")
                 # Update sync point even if no changes
                 await self.audit_log_sync_point.update_sync_point(
                     audit_sync_key,
@@ -341,7 +341,7 @@ class ConfluenceCloudPermissionsMixin:
                 )
                 return
 
-            self.logger.info(f"📋 Found {len(content_titles)} content items with permission changes")
+            self.logger.info(f"Found {len(content_titles)} content items with permission changes")
 
             # Search for content by titles and sync their permissions (only if exists in DB)
             try:
@@ -361,10 +361,10 @@ class ConfluenceCloudPermissionsMixin:
                 {"last_sync_time_ms": current_time_ms}
             )
 
-            self.logger.info("✅ Permission sync from audit log completed")
+            self.logger.info("Permission sync from audit log completed")
 
         except Exception as e:
-            self.logger.error(f"❌ Permission sync from audit log failed: {e}", exc_info=True)
+            self.logger.error(f"Permission sync from audit log failed: {e}", exc_info=True)
             raise
 
     async def _fetch_permission_audit_logs(
@@ -402,7 +402,7 @@ class ConfluenceCloudPermissionsMixin:
             )
 
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.warning(f"⚠️ Failed to fetch audit logs: {response.status if response else 'No response'}")
+                self.logger.warning(f"Failed to fetch audit logs: {response.status if response else 'No response'}")
                 # Any 4xx but 429 repeats every run (no permission, a plan or site without the endpoint).
                 refused = response is not None and 400 <= response.status < 500 and response.status != 429
                 if refused:
@@ -435,7 +435,7 @@ class ConfluenceCloudPermissionsMixin:
             try:
                 next_start = v1_next_start(response_data, start, len(audit_records), batch_size, use_link_offset=True)
             except ValueError as e:
-                self.logger.warning(f"⚠️ Failed to follow the audit log: {e}")
+                self.logger.warning(f"Failed to follow the audit log: {e}")
                 self._note_problem(
                     "Couldn't follow the Confluence audit log to its next page; restriction changes are read again next sync",
                     unread=False,
@@ -743,7 +743,7 @@ class ConfluenceCloudPermissionsMixin:
                     )
 
                     if not response or response.status != HttpStatusCode.SUCCESS.value:
-                        self.logger.warning(f"⚠️ Failed to search content by titles: {response.status if response else 'No response'}")
+                        self.logger.warning(f"Failed to search content by titles: {response.status if response else 'No response'}")
                         has_failures = True
                         break
 
@@ -800,7 +800,7 @@ class ConfluenceCloudPermissionsMixin:
                             total_synced += 1
 
                         except Exception as item_error:
-                            self.logger.error(f"❌ Failed to sync permissions for {item_data.get('title')}: {item_error}")
+                            self.logger.error(f"Failed to sync permissions for {item_data.get('title')}: {item_error}")
                             has_failures = True
                             continue
 
@@ -813,13 +813,13 @@ class ConfluenceCloudPermissionsMixin:
                         break
                     pagination_token = self._extract_cursor_from_next_link(next_url)
                     if not pagination_token or pagination_token in followed:
-                        self.logger.warning(f"⚠️ Title search has a next page that could not be followed: {next_url}")
+                        self.logger.warning(f"Title search has a next page that could not be followed: {next_url}")
                         has_failures = True
                         break
                     followed.add(pagination_token)
 
             except Exception as batch_error:
-                self.logger.error(f"❌ Failed to process titles batch: {batch_error}")
+                self.logger.error(f"Failed to process titles batch: {batch_error}")
                 has_failures = True
                 continue
 
@@ -827,9 +827,9 @@ class ConfluenceCloudPermissionsMixin:
             raise ValueError("Failed to sync permissions for some content items")
 
         if total_skipped > 0:
-            self.logger.info(f"🔍 Skipped {total_skipped} items not in database (filtered during sync)")
+            self.logger.info(f"Skipped {total_skipped} items not in database (filtered during sync)")
 
-        self.logger.info(f"✅ Permission sync complete. Items updated: {total_synced}, Permissions: {total_permissions}")
+        self.logger.info(f"Permission sync complete. Items updated: {total_synced}, Permissions: {total_permissions}")
 
     async def _fetch_space_permissions(self, space_id: str, space_name: str) -> Optional[list[Permission]]:
         """
@@ -861,7 +861,7 @@ class ConfluenceCloudPermissionsMixin:
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(f"⚠️ Failed to fetch permissions for space {space_name}: {response.status if response else 'No response'}")
+                    self.logger.warning(f"Failed to fetch permissions for space {space_name}: {response.status if response else 'No response'}")
                     return None
 
                 response_data = response.json()
@@ -871,7 +871,7 @@ class ConfluenceCloudPermissionsMixin:
                 if not permissions_data:
                     if next_url:
                         # Saving a list read only in part would take the rest of the grants away.
-                        self.logger.warning(f"⚠️ Permissions of space {space_name} stopped early")
+                        self.logger.warning(f"Permissions of space {space_name} stopped early")
                         return None
                     break
 
@@ -889,7 +889,7 @@ class ConfluenceCloudPermissionsMixin:
 
                 cursor = self._extract_cursor_from_next_link(next_url)
                 if not cursor or cursor in followed:
-                    self.logger.warning(f"⚠️ Couldn't follow the permissions of space {space_name}: {next_url}")
+                    self.logger.warning(f"Couldn't follow the permissions of space {space_name}: {next_url}")
                     return None
                 followed.add(cursor)
 
@@ -903,7 +903,7 @@ class ConfluenceCloudPermissionsMixin:
             return deduped
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch permissions for space {space_name}: {e}")
+            self.logger.error(f"Failed to fetch permissions for space {space_name}: {e}")
             return None
 
     async def _read_all_restrictions(self, page_id: str) -> Optional[list[dict[str, Any]]]:
@@ -923,7 +923,7 @@ class ConfluenceCloudPermissionsMixin:
                 page_id=page_id, start=start, limit=self._RESTRICTION_PAGE
             )
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.warning(f"⚠️ Failed to fetch permissions for page {page_id}: {response.status if response else 'No response'}")
+                self.logger.warning(f"Failed to fetch permissions for page {page_id}: {response.status if response else 'No response'}")
                 return None
             more = False
             new = False
@@ -959,10 +959,10 @@ class ConfluenceCloudPermissionsMixin:
                     for op, data in merged.items() for kind in ("user", "group")
                 }
                 if any(read.get(key, 0) < total for key, total in expected.items()):
-                    self.logger.warning(f"⚠️ Restrictions of {page_id} could not be read in full")
+                    self.logger.warning(f"Restrictions of {page_id} could not be read in full")
                     return None
                 return list(merged.values())
-        self.logger.warning(f"⚠️ Restrictions of {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
+        self.logger.warning(f"Restrictions of {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
         return None
 
     async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
@@ -998,7 +998,7 @@ class ConfluenceCloudPermissionsMixin:
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch permissions for page {page_id}: {e}")
+            self.logger.error(f"Failed to fetch permissions for page {page_id}: {e}")
             return None
 
     async def _create_permission_from_principal(
@@ -1063,7 +1063,7 @@ class ConfluenceCloudPermissionsMixin:
                             entity_type=EntityType.GROUP
                         )
 
-                self.logger.debug(f"  ⚠️ User {principal_id} not found in DB, skipping permission")
+                self.logger.debug(f"  User {principal_id} not found in DB, skipping permission")
                 return None
 
             elif principal_type == "group":
@@ -1074,7 +1074,7 @@ class ConfluenceCloudPermissionsMixin:
                     external_id=principal_id,
                 )
                 if not group:
-                    self.logger.debug(f"  ⚠️ Group {principal_id} not found in DB, skipping permission")
+                    self.logger.debug(f"  Group {principal_id} not found in DB, skipping permission")
                     return None
 
                 return Permission(
@@ -1087,7 +1087,7 @@ class ConfluenceCloudPermissionsMixin:
 
         except Exception as e:
             # A failed lookup is not "not found": callers keep what is stored instead.
-            self.logger.error(f"❌ Failed to create permission from principal: {e}")
+            self.logger.error(f"Failed to create permission from principal: {e}")
             raise
 
     async def _create_pseudo_group(self, account_id: str) -> AppUserGroup | None:
@@ -1260,7 +1260,7 @@ class ConfluenceCloudPermissionsMixin:
 
         except Exception as e:
             # Raised, not dropped: saving the space without this grant would take it away.
-            self.logger.error(f"❌ Failed to transform space permission: {e}")
+            self.logger.error(f"Failed to transform space permission: {e}")
             raise
 
     def _map_confluence_permission(self, operation_key: str, target_type: str) -> PermissionType:
@@ -1405,7 +1405,7 @@ class ConfluenceCloudPermissionsMixin:
                     permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform page restriction: {e}")
+            self.logger.error(f"Failed to transform page restriction: {e}")
             raise
 
         return permissions
@@ -1445,7 +1445,7 @@ class ConfluenceCloudPermissionsMixin:
                     return [], []
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(f"⚠️ Failed to fetch members for group {group_name}: {response.status if response else 'No response'}")
+                    self.logger.warning(f"Failed to fetch members for group {group_name}: {response.status if response else 'No response'}")
                     return None
 
                 response_data = response.json()
@@ -1470,8 +1470,7 @@ class ConfluenceCloudPermissionsMixin:
                         member_account_ids.append(account_id)
                     else:
                         self.logger.debug(
-                            "Skipping group member %s: no email or accountId",
-                            member_data.get("displayName"),
+                            "Skipping a group member with no email or accountId",
                         )
 
                 next_start = v1_next_start(response_data, start, len(members_data), batch_size, use_link_offset=True)
@@ -1484,7 +1483,7 @@ class ConfluenceCloudPermissionsMixin:
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch members for group {group_name}: {e}")
+            self.logger.error(f"Failed to fetch members for group {group_name}: {e}")
             return None
 
     async def _remove_groups_gone_from_source(self, listed_group_ids: set[str]) -> None:
@@ -1624,7 +1623,7 @@ class ConfluenceCloudPermissionsMixin:
 
         if len(filtered_users) < len(emails):
             missing_count = len(emails) - len(filtered_users)
-            self.logger.debug(f"  ⚠️ {missing_count} user(s) not found in database")
+            self.logger.debug(f"  {missing_count} user(s) not found in database")
 
         return filtered_users
 
@@ -1657,5 +1656,5 @@ class ConfluenceCloudPermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform group: {e}")
+            self.logger.error(f"Failed to transform group: {e}")
             return None

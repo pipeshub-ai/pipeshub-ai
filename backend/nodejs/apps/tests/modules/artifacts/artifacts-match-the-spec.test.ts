@@ -6,6 +6,8 @@ import { join } from 'path'
 import yaml from 'js-yaml'
 import { createArtifactsRouter } from '../../../src/modules/artifacts/routes/artifacts.routes'
 import { ForbiddenError } from '../../../src/libs/errors/http.errors'
+import { CONVERSATION_TYPES } from '../../../src/modules/enterprise_search/services/conversation/conversation.types'
+import { markingGuards } from '../enterprise_search/helpers/guarded-chat'
 
 /**
  * Every artifact route the gateway serves is in the published spec, and the
@@ -26,10 +28,12 @@ type Spec = { paths: Record<string, Record<string, Operation>> }
 /** The router under test, with authentication stubbed to pass. */
 function router(): any {
   const container: any = {
-    get: sinon.stub().callsFake((key: string) =>
+    get: sinon.stub().callsFake((key: string | symbol) =>
       key === 'AuthMiddleware'
         ? { authenticate: (_req: unknown, _res: unknown, next: () => void) => next() }
-        : { connectorBackend: 'http://localhost:8088' },
+        : key === CONVERSATION_TYPES.ConversationGuards
+          ? markingGuards()
+          : { connectorBackend: 'http://localhost:8088' },
     ),
   }
   return createArtifactsRouter(container)
@@ -78,8 +82,8 @@ describe('Artifact routes match the spec', () => {
     expect(operation?.operationId).to.equal('deleteArtifact')
     expect(operation?.security).to.deep.equal([{ bearerAuth: [] }, { oauth2: ['conversation:write'] }])
     expect(operation?.['x-pipeshub-sdk']).to.equal(undefined)
-    // 400 and 500 are the app-wide markup filter and body parsers, answered before this route runs.
-    expect(Object.keys(operation?.responses ?? {}).sort()).to.deep.equal(['204', '400', '401', '403', '404', '500', '503'])
+    // 400 and 500 are the app-wide markup filter and body parsers, answered before this route runs; 502 a connectors service failure.
+    expect(Object.keys(operation?.responses ?? {}).sort()).to.deep.equal(['204', '400', '401', '403', '404', '500', '502', '503'])
   })
 
   it('documents the caller role on gallery items', () => {

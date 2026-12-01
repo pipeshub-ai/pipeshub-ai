@@ -807,6 +807,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 ]
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
+                    # The connector module imports this one, so its reindex ledger is read at call time.
+                    from app.connectors.sources.google.drive.team.connector import _note_grants
+                    _note_grants(named)
             except Exception as e:
                 self.logger.warning(
                     f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
