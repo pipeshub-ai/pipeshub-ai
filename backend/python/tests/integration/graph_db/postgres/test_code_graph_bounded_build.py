@@ -356,3 +356,30 @@ async def test_the_generation_read_touches_the_repos_edges_not_the_organisations
         finally:
             await pg_provider.rollback_transaction(t)
     assert touched < 300, f"{touched} buffers for a repo of 1,500 edges in an organisation of 60,000 (a scan of the partition reads about 1,000)"
+
+
+async def test_one_organisation_cannot_read_anothers_generation_through_the_vetted_read(pg_provider, pg_db) -> None:
+    """``graph.edges_max_generation`` takes no organisation argument: it answers for the organisation the session is bound to (``app.org_id``),
+    and for none when the session is bound to none. Two organisations use the same record-group id with different generations; each reads its
+    own, and a session bound to neither reads nothing."""
+    from .test_grants import in_org
+    org_a, org_b = new_org(), new_org()
+    group = f"g-{uuid.uuid4().hex[:8]}"
+    filters = {"source": "code_graph", "recordGroupId": group}
+    for org, top in ((org_a, 7), (org_b, 99)):
+        with in_org(org):
+            await pg_db.run(lambda tx, org=org, top=top: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                SELECT $1, 'recordLinks', 'blocks', 'p' || i, 'blocks', 'q' || i, 'c' || i,
+                       jsonb_build_object('source', 'code_graph', 'recordGroupId', $2::text, 'buildGeneration', i)
+                FROM generate_series(1, $3::int) i""", org, group, top), write=True)
+    with in_org(org_a):
+        assert await pg_provider.max_edge_generation("recordLinks", filters) == 7
+    with in_org(org_b):
+        assert await pg_provider.max_edge_generation("recordLinks", filters) == 99
+    with in_org(new_org()):
+        assert await pg_provider.max_edge_generation("recordLinks", filters) == 0, "an organisation with no edges read another's"
+    # the function itself, called as the app role with no organisation bound (a system-scope session) or with another's: no rows
+    with in_org(org_a):
+        rows = await pg_db.run(lambda tx: tx.fetch(
+            "SELECT generation FROM graph.edges_max_generation($1::text[], 0, $2, ARRAY[]::text[], ARRAY[]::jsonb[])", ["recordLinks"], group))
+        assert [r["generation"] for r in rows] == ["7"], rows
