@@ -147,7 +147,7 @@ class SharePointPermissionsMixin:
             return []
         site_metadata = self.site_cache.get(site_id)
         if not site_metadata or not site_metadata.site_url:
-            self.logger.error(f"❌ Site metadata/URL not found for {site_id}")
+            self.logger.error(f"Site metadata/URL not found for {site_id}")
             return None
         return await self._get_role_assignment_grants(
             f"{site_metadata.site_url.rstrip('/')}/_api/web/roleassignments?$expand=Member,RoleDefinitionBindings",
@@ -189,7 +189,7 @@ class SharePointPermissionsMixin:
         except Exception as e:
             if getattr(e, 'response_status_code', None) != HTTPStatus.NOT_FOUND:
                 raise
-            self.logger.warning(f"⚠️ Entra group {group_id} no longer exists; it grants nobody")
+            self.logger.warning(f"Entra group {group_id} no longer exists; it grants nobody")
             return []
         while response:
             for item in response.value or []:
@@ -228,7 +228,7 @@ class SharePointPermissionsMixin:
             return permissions
 
         except Exception as e:
-            self.logger.debug(f"❌ Could not get drive permissions: {e}")
+            self.logger.debug(f"Could not get drive permissions: {e}")
             return []
 
     async def _get_item_permissions(self, site_id: str, drive_id: str, item_id: str) -> list[Permission] | None:
@@ -237,7 +237,7 @@ class SharePointPermissionsMixin:
             graph_permissions = await self.msgraph_client.get_file_permission(drive_id, item_id, raise_on_error=True)
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not read the permissions of item {item_id}: {e}")
+            self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
             return None
 
     async def _get_list_permissions(self, site_id: str, list_id: str) -> List[Permission]:
@@ -252,7 +252,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"❌ Could not get list permissions: {e}")
+            self.logger.debug(f"Could not get list permissions: {e}")
             return []
 
     async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> List[Permission]:
@@ -267,7 +267,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"❌ Could not get list item permissions: {e}")
+            self.logger.debug(f"Could not get list item permissions: {e}")
             return []
 
     async def _get_page_permissions(self, site_id: str, page_id: str) -> List[Permission]:
@@ -282,7 +282,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"❌ Could not get page permissions: {e}")
+            self.logger.debug(f"Could not get page permissions: {e}")
             return []
 
     async def _convert_to_permissions(self, msgraph_permissions: List, site_id: str | None = None) -> list[Permission]:
@@ -347,7 +347,7 @@ class SharePointPermissionsMixin:
 
             except (AttributeError, TypeError, ValueError) as e:
                 # A permission in a shape this code does not know grants nobody here.
-                self.logger.error(f"❌ Error converting permission: {e}", exc_info=True)
+                self.logger.error(f"Error converting permission: {e}", exc_info=True)
                 continue
 
         return permissions
@@ -411,7 +411,7 @@ class SharePointPermissionsMixin:
             is_unified = "Unified" in (getattr(graph_group, 'group_types', None) or [])
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {e}"
+                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {e}"
             )
         self._unified_groups[group_id] = is_unified
         return is_unified
@@ -462,12 +462,12 @@ class SharePointPermissionsMixin:
         if 'federateddirectoryclaimprovider' in login_name:
             match = GUID_PATTERN.search(login_name)
             if not match:
-                self.logger.warning(f"⚠️ Could not extract a group id from M365 claim {login_name}")
+                self.logger.warning(f"Could not extract a group id from the M365 claim of principal {principal.get('Id')}")
                 return []
             group_id = match.group(1)
             if is_m365_owners_claim(login_name):
                 return await self._m365_owner_permissions(group_id, role)
-            self.logger.info(f"      🔵 Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
+            self.logger.info(f"      Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
             return [Permission(external_id=group_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
         claim_group = everyone_group_for_claim(login_name)
@@ -475,7 +475,7 @@ class SharePointPermissionsMixin:
             return [self._everyone_permission(claim_group, role)]
 
         if principal_type == SP_PRINCIPAL_SECURITY_GROUP:
-            self.logger.info(f"🔒 Found Security Group: {principal.get('Title', 'Security Group')} ({login_name})")
+            self.logger.info(f"Found Security Group: {principal.get('Title', 'Security Group')} (principal {principal.get('Id')})")
             return await self._tenant_claim_permissions(login_name, role)
 
         if principal_type == SP_PRINCIPAL_SHAREPOINT_GROUP:
@@ -491,7 +491,7 @@ class SharePointPermissionsMixin:
         """A ``c:0t.c|tenant|<guid>`` claim: a security group, or a directory role expanded to its members."""
         match = TENANT_CLAIM_PATTERN.search(login_name)
         if not match:
-            self.logger.warning(f"   -> ⚠️ Could not extract GUID from Security Group LoginName: {login_name}")
+            self.logger.warning(f"   -> Could not extract GUID from Security Group LoginName: {login_name}")  # log-pii: ok a group claim, not a person
             return []
         object_id = match.group(1)
         if await self._get_directory_object_type(object_id) == DIRECTORY_ROLE_ODATA_TYPE:
@@ -512,7 +512,7 @@ class SharePointPermissionsMixin:
             odata_type = getattr(directory_object, 'odata_type', None)
             object_type = odata_type if isinstance(odata_type, str) else None
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not resolve directory object {object_id}; treating it as a group: {e}")
+            self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {e}")
         self._directory_object_types[object_id] = object_type
         return object_type
 
@@ -565,7 +565,7 @@ class SharePointPermissionsMixin:
             )
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Could not read unique permissions of {list_url}; new content is saved without inheritance "
+                f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
                 f"and stored content keeps its access for this run: {e}"
             )
             return None
@@ -579,7 +579,7 @@ class SharePointPermissionsMixin:
                 )
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
             return None
 
     async def _get_library_scope(self, drive_id: str, drive: object = None) -> ListPermissionScope | None:
@@ -599,7 +599,7 @@ class SharePointPermissionsMixin:
             scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/lists(guid'{list_id}')")
         else:
             self.logger.warning(
-                f"⚠️ No SharePoint list id for drive {drive_id}; new items are saved without inheritance "
+                f"No SharePoint list id for drive {drive_id}; new items are saved without inheritance "
                 f"and stored items keep their access for this run"
             )
         self._library_scopes[drive_id] = scope
@@ -622,7 +622,7 @@ class SharePointPermissionsMixin:
             scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/lists/getbytitle('Site%20Pages')")
         else:
             self.logger.warning(
-                f"⚠️ No web URL for site {site_id}; new pages are saved without inheritance "
+                f"No web URL for site {site_id}; new pages are saved without inheritance "
                 f"and stored pages keep their access for this run"
             )
         self._site_pages_scopes[site_id] = scope
@@ -637,7 +637,7 @@ class SharePointPermissionsMixin:
                 assignments.extend(body.get('results', []))
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not read role assignments {role_assignments_url}: {e}")
+            self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
             return None
 
     async def _role_assignments_to_permissions(self, assignments: list[dict], site_id: str) -> list[Permission]:
@@ -735,7 +735,7 @@ class SharePointPermissionsMixin:
         try:
             await self._sync_azure_ad_groups()
         except Exception as groups_error:
-            self.logger.error(f"❌ Error syncing Azure AD Groups with delta: {groups_error}")
+            self.logger.error(f"Error syncing Azure AD Groups with delta: {groups_error}")
             self._health.skipped("Entra groups", groups_error)
 
         self.logger.info("Starting SharePoint Site Groups fetch...")
@@ -933,7 +933,7 @@ class SharePointPermissionsMixin:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")
                     return None
         except Exception as e:
-            self.logger.error(f"❌ Error obtaining initial delta link: {e}", exc_info=True)
+            self.logger.error(f"Error obtaining initial delta link: {e}", exc_info=True)
             self._health.skipped("Entra group changes", e)
             return None
 
@@ -981,7 +981,7 @@ class SharePointPermissionsMixin:
         try:
             return await self._group_with_members(group)
         except Exception as e:
-            self.logger.error(f"❌ Error processing group {getattr(group, 'display_name', group.id)}: {e}")
+            self.logger.error(f"Error processing group {getattr(group, 'display_name', group.id)}: {e}")
             return None
 
     async def _containing_groups(self, group_id: str) -> list[object]:
@@ -1054,7 +1054,7 @@ class SharePointPermissionsMixin:
             await self.data_entities_processor.on_new_user_groups([await self._group_with_members(group)])
             return True
         except Exception as e:
-            self.logger.error(f"❌ Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
             return False
 
     def _create_app_user_from_member(self, member) -> Optional[AppUser]:
@@ -1103,13 +1103,13 @@ class SharePointPermissionsMixin:
             )
 
             if not success:
-                self.logger.error(f"❌ Error handling group delete for {group_id}")
+                self.logger.error(f"Error handling group delete for {group_id}")
                 return False
 
             return True
 
         except Exception as e:
-            self.logger.error(f"❌ Error handling group delete for {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group delete for {group_id}: {e}", exc_info=True)
             return False
 
     def _map_group_to_permission_type(self, group_name: str) -> PermissionType:

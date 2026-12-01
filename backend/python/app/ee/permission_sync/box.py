@@ -129,7 +129,7 @@ class BoxPermissionsMixin:
         if await self._copies_no_source_access():
             return
         try:
-            self.logger.info(f"📁 Removing user {user_id} access from folder {folder_external_id} and descendants")
+            self.logger.info(f"Removing user {user_id} access from folder {folder_external_id} and descendants")
 
             # Track all items to remove access from
             items_to_process = deque([folder_external_id])
@@ -152,7 +152,7 @@ class BoxPermissionsMixin:
                         user_id=user_id
                     )
                 except Exception as e:
-                    self.logger.warning(f"⚠️ Failed to remove access from {current_external_id}: {e}")
+                    self.logger.warning(f"Failed to remove access from {current_external_id}: {e}")
                     self._mark_read_incomplete(e)
 
                 # Get children of this item
@@ -171,10 +171,10 @@ class BoxPermissionsMixin:
                     self.logger.debug(f"No children found for {current_external_id} or error: {e}")
                     self._mark_read_incomplete(e)
 
-            self.logger.info(f"✅ Removed user access from folder and {len(processed_items) - 1} descendants")
+            self.logger.info(f"Removed user access from folder and {len(processed_items) - 1} descendants")
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to remove folder access recursively: {e}", exc_info=True)
+            self.logger.error(f"Failed to remove folder access recursively: {e}", exc_info=True)
             self._mark_read_incomplete(e)
 
     async def _sync_user_groups(self) -> None:
@@ -312,7 +312,7 @@ class BoxPermissionsMixin:
                 self.logger.info("No stale groups found.")
                 return
 
-            self.logger.info(f"🧹 Found {len(stale_groups)} stale groups to delete.")
+            self.logger.info(f"Found {len(stale_groups)} stale groups to delete.")
 
             # 3. Delete
             for group in stale_groups:
