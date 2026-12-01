@@ -2503,6 +2503,27 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list['Record']:
+        """The live MESSAGE records of one Slack channel or thread group whose span
+        lies inside ``[start_ms, end_ms]``: ``sourceCreatedAtTimestamp >= start_ms``
+        and ``sourceLastModifiedTimestamp <= end_ms``. A record missing either time
+        does not state its span and is not returned. Base records, oldest first.
+
+        Raises:
+            GraphQueryError: The records could not be read. The Slack connector
+                deletes what this returns and a later read no longer holds, so a
+                failed read must not answer "none".
+        """
+        pass
+
+    @abstractmethod
     async def get_record_by_external_revision_id(
         self,
         connector_id: str,
@@ -6847,9 +6868,12 @@ class IGraphDBProvider(ABC):
         team_scope: str,
         personal_scope: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict]:
         """
         Get all connector instances accessible to a user (personal + team).
+        A failed read is ``[]`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -6886,9 +6910,11 @@ class IGraphDBProvider(ABC):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get filtered connector instances with pagination.
+        A failed read is ``([], 0)`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -7236,10 +7262,13 @@ class IGraphDBProvider(ABC):
         self,
         user_key: str,
         org_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """
         Get available filter options (KBs and Apps) for a user.
+        A failed read is ``{"apps": []}`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             user_key: User's internal key
