@@ -13,6 +13,14 @@ import { Logger } from '../../../src/libs/services/logger.service'
 import { configurePg } from '../../../src/libs/db'
 import { ensurePgRuntime } from '../../../src/libs/db/runtime-boot'
 import { Client } from 'pg'
+import type { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service'
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
+import { PgControlPlaneTransaction } from '../../../src/libs/repositories/control-plane/control-plane-transaction/pg'
+import { PgAuditChainStore } from '../../../src/libs/repositories/agent-harness/audit/pg'
+import { ChainConfigAuditLog } from '../../../src/modules/agent-harness/adapters/chain-config-audit-log'
+import { actorRefOfUser, orgScope } from '../../../src/modules/control-plane/domain/config-change'
+import { canonicalDigest } from '../../../src/libs/utils/canonical-json'
+import { getPlatformSettingsFromStore, savePlatformSettings } from '../../../src/modules/configuration_manager/utils/util'
 
 /**
  * The key-value store and the work queue on a real PostgreSQL. PG_RUNTIME_TEST_URL is the node login
@@ -104,6 +112,66 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
       await s.createKey(`${p}raw`, '{"x":1}')
       expect(await s.getKey(`${p}raw`)).to.equal('{"x":1}')
+    })
+
+    it('runs every operation in the unit of work already open in the context, and commits or rolls back with it', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      const everyOperation = async () => {
+        await s.createKey(`${p}u`, 1)
+        await s.updateValue(`${p}u`, 2)
+        expect(await s.compareAndSet(`${p}u`, 2, 3)).to.equal(true)
+        expect(await s.getKey(`${p}u`)).to.equal(3)
+        expect(await s.listKeysInDirectory(p)).to.deep.equal([`${p}u`])
+        await s.publishCacheInvalidation(`${p}u`)
+        expect(await s.healthCheck()).to.equal(true)
+      }
+      let err: unknown
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await everyOperation()
+          throw new Error('roll back')
+        })
+      } catch (e) { err = e }
+      expect((err as Error).message).to.equal('roll back')
+      expect(await s.getKey(`${p}u`)).to.equal(null)
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await everyOperation()
+        await s.deleteKey(`${p}u`)
+        await s.createKey(`${p}kept`, 4)
+      })
+      expect(await s.getKey(`${p}u`)).to.equal(null)
+      expect(await s.getKey(`${p}kept`)).to.equal(4)
+    })
+
+    it('saves a Labs flag as a control-plane write: the settings and their audit entry commit together', async () => {
+      const org = randomBytes(12).toString('hex')
+      const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
+      // savePlatformSettings reads and compare-and-sets through the service; these two calls are what it uses
+      const kv = {
+        get: (key: string) => s.getKey(key),
+        compareAndSet: (key: string, expected: string | null, next: string) => s.compareAndSet(key, expected, next),
+      } as unknown as KeyValueStoreService
+      const cp = new PgControlPlaneTransaction({ audit: new ChainConfigAuditLog(new PgAuditChainStore()) })
+      const inOrg = <T>(fn: () => Promise<T>) =>
+        runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u-admin', kind: 'user', source: 'jwt' }), fn)
+      const { result } = await inOrg(() => cp.run({ orgId: org, actor: actorRefOfUser('u-admin') }, (tx) => Promise.resolve({
+        result: tx.external(() => savePlatformSettings(kv, { featureFlags: { ENABLE_BETA_CONNECTORS: true } })),
+        change: {
+          scope: orgScope(org),
+          object: { type: 'platform-settings', id: 'labs' },
+          revisionFrom: null,
+          revisionTo: null,
+          changeDigest: canonicalDigest({ featureFlags: { ENABLE_BETA_CONNECTORS: true } }),
+          changed: ['featureFlags.ENABLE_BETA_CONNECTORS'],
+        },
+      })))
+      expect(result.value.featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+      expect((await getPlatformSettingsFromStore(kv)).featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+      // the audit entry is staged in the same unit; linking it into the chain is a later step
+      const staged = await inOrg(() => ensurePgRuntime().withUow({ write: false }, (tx) => tx.query<{ n: string }>(
+        `/* pipeshub:test.cp_committed */ SELECT (SELECT count(*) FROM harness.audit_pending WHERE org_id = $1)
+           + (SELECT count(*) FROM harness.cp_org_heads WHERE org_id = $1 AND revision = 1) AS n`, [org])))
+      expect(staged.rows[0]?.n).to.equal('2')
     })
   })
 

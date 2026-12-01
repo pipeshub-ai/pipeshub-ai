@@ -6,7 +6,7 @@ import {
 import { Logger } from '../../services/logger.service';
 import { ensurePgRuntime } from '../../db/runtime-boot';
 import { PgListener, listenUrl } from '../../db/listen';
-import type { Tx } from '../../db/uow';
+import { activeUnit, type Tx } from '../../db/uow';
 import { kvKeyBindsOrg } from '../../../edition';
 
 export const KV_CHANNEL = 'pipeshub_kv_changed';
@@ -36,12 +36,16 @@ export class PostgresDistributedKeyValueStore<
   /**
    * `key` (for a listing, its prefix) decides the org the unit binds: the ambient one when the edition says the key is its, else none.
    * `null` is a unit that touches no entry (notify, health): always unbound, whatever the edition claims.
+   * A unit already open in this async context (a control-plane write applying its effects) is joined instead: a unit cannot
+   * start inside another, and the entry then commits or rolls back with the caller's write.
    */
   private async unit<R>(
     write: boolean,
     key: string | null,
     fn: (tx: Tx) => Promise<R>,
   ): Promise<R> {
+    const open = activeUnit();
+    if (open) return fn(open);
     const opts =
       key !== null && kvKeyBindsOrg(key) ? { write } : { preOrg: true, write };
     return ensurePgRuntime().withUow(opts, async (tx) => {
