@@ -4,6 +4,7 @@ import net from 'net'
 import { once } from 'events'
 import { AddressInfo } from 'net'
 import express from 'express'
+import multer from 'multer'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { envGuard } from '../../helpers/env-guard'
@@ -17,9 +18,19 @@ import {
   InternalServerError,
   ServiceUnavailableError,
   ExpectedRefusalError,
+  HttpError,
+  GoneError,
+  LargePayloadError,
+  ConflictError,
+  TooManyRequestsError,
+  BadGatewayError,
+  GatewayTimeoutError,
+  UnprocessableEntityError,
+  NotImplementedError,
 } from '../../../src/libs/errors/http.errors'
 import { ValidationError } from '../../../src/libs/errors/validation.error'
 import { StorageUrlParseError } from '../../../src/libs/errors/storage.errors'
+import { DomainHttpError, PublicDetailValue } from '../../../src/libs/errors/domain-http.error'
 import { markClientSafe } from '../../../src/libs/errors/reader-friendly'
 import { KafkaError } from '../../../src/libs/errors/kafka.errors'
 import { RedisServiceNotInitializedError } from '../../../src/libs/errors/redis.errors'
@@ -66,6 +77,18 @@ function createMockResponse(): any {
 
 function createMockNext(): sinon.SinonStub {
   return sinon.stub()
+}
+
+class TestDomainError extends DomainHttpError {
+  constructor(
+    status: number,
+    code: string,
+    details?: Readonly<Record<string, PublicDetailValue>>,
+    metadata?: Record<string, unknown>,
+  ) {
+    super(code, 'This conversation is busy. Try again shortly.', status, details)
+    if (metadata) (this as { metadata?: unknown }).metadata = metadata
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +357,94 @@ describe('ErrorMiddleware', () => {
     })
   })
 
+  describe('multer and busboy refusals of a multipart body', () => {
+    const TOO_LARGE = "The upload is too large: a file, or the number of files or fields, is over this route's limit."
+    const UNREADABLE = 'The upload could not be read. Send it as multipart/form-data with the expected file field.'
+
+    function answer(error: Error): { status: number; body: any } {
+      const res = createMockResponse()
+      handler(error, createMockRequest({ method: 'POST' }), res, createMockNext())
+      return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+    }
+
+    for (const code of [
+      'LIMIT_FILE_SIZE',
+      'LIMIT_FILE_COUNT',
+      'LIMIT_PART_COUNT',
+      'LIMIT_FIELD_KEY',
+      'LIMIT_FIELD_VALUE',
+      'LIMIT_FIELD_COUNT',
+    ] as const) {
+      it(`answers multer's ${code} with 413 and a fixed sentence`, () => {
+        const { status, body } = answer(new multer.MulterError(code, 'secretfieldxyz'))
+        expect(status).to.equal(413)
+        expect(body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: TOO_LARGE })
+        expect(JSON.stringify(body)).to.not.include('secretfieldxyz')
+      })
+    }
+
+    // multer 2.5's other codes, LIMIT_UNEXPECTED_FILE (a file under another part name) included, are the upload sent wrong.
+    for (const code of [
+      'LIMIT_UNEXPECTED_FILE',
+      'MISSING_FIELD_NAME',
+      'INVALID_FIELD_NAME',
+      'LIMIT_FIELD_NESTING',
+      'LIMIT_FIELD_ARRAY_INDEX',
+      'STREAM_DESTROYED',
+    ]) {
+      it(`answers multer's ${code} with 400 and a fixed sentence`, () => {
+        const { status, body } = answer(new multer.MulterError(code as multer.ErrorCode, 'secretfieldxyz'))
+        expect(status).to.equal(400)
+        expect(body.error).to.include({ code: 'HTTP_BAD_REQUEST', message: UNREADABLE })
+        expect(JSON.stringify(body)).to.not.include('secretfieldxyz')
+      })
+    }
+
+    for (const message of [
+      'Unexpected end of form',
+      'Unexpected end of file',
+      'Malformed part header',
+      'Multipart: Boundary not found',
+      'Malformed urlencoded form',
+      'Malformed content type',
+      'Missing Content-Type',
+      'Unsupported content type: multipart/mixed; secret=SECRET123',
+    ]) {
+      it(`answers busboy's "${message}" with 400 and does not echo it`, () => {
+        const { status, body } = answer(new Error(message))
+        expect(status).to.equal(400)
+        expect(body.error).to.include({ code: 'HTTP_BAD_REQUEST', message: UNREADABLE })
+        expect(JSON.stringify(body)).to.not.include('SECRET123')
+      })
+    }
+
+    it('logs a refusal once at warn as bad_request, without the library error', () => {
+      const error = new multer.MulterError('LIMIT_FILE_SIZE')
+
+      answer(error)
+
+      expect(loggerErrorStub.called).to.be.false
+      expect(loggerWarnStub.calledOnce).to.be.true
+      const fields = loggerWarnStub.firstCall.args[1]
+      expect(fields).to.include({ status: 413, error_class: 'bad_request', error_type: 'LargePayloadError' })
+      expect(fields.error).to.not.equal(error)
+    })
+
+    for (const [label, error] of [
+      ['a plain error', new Error('boom')],
+      ['a message that only starts like busboy\'s', new Error('Unexpected end of form data from the cache')],
+      ['a message that only mentions a content type', new Error('Bad content type from the provider')],
+      ['an error with no message', Object.assign(new Error(), { message: undefined })],
+    ] as const) {
+      it(`keeps ${label} on the 500 path`, () => {
+        const { status, body } = answer(error as Error)
+        expect(status).to.equal(500)
+        expect(body.error.code).to.equal('INTERNAL_ERROR')
+        expect(loggerErrorStub.calledOnce).to.be.true
+      })
+    }
+  })
+
   describe('BaseError handling', () => {
     it('should respond with correct status code for BadRequestError', () => {
       const error = new BadRequestError('Invalid input')
@@ -463,6 +574,41 @@ describe('ErrorMiddleware', () => {
       const response = res.json.firstCall.args[0]
       expect(response.error.code).to.equal('VALIDATION_ERROR')
       expect(response.error.message).to.equal('Validation failed')
+    })
+
+    it('should send field errors for a ValidationError, naming body fields as the form sent them', () => {
+      const error = new ValidationError('Name must be at most 100 characters.', [
+        { field: 'body.name', message: 'Name must be at most 100 characters.', code: 'TOO_BIG' },
+        { field: 'body.name', message: 'second message for the same field', code: 'X' },
+        { field: 'query.page', message: 'Page must be at least 1.', code: 'TOO_SMALL' },
+      ])
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const response = res.json.firstCall.args[0]
+      expect(response.error.fieldErrors).to.deep.equal([
+        { field: 'name', message: 'Name must be at most 100 characters.', code: 'TOO_BIG' },
+        { field: 'query.page', message: 'Page must be at least 1.', code: 'TOO_SMALL' },
+      ])
+    })
+
+    it('should send field errors a client error carries in metadata, and none for a 5xx', () => {
+      const dup = new BadRequestError('Group already exists', {
+        fieldErrors: [{ field: 'name', message: 'Group already exists', code: 'DUPLICATE' }],
+      })
+      const res = createMockResponse()
+      handler(dup, createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error.fieldErrors).to.deep.equal([
+        { field: 'name', message: 'Group already exists', code: 'DUPLICATE' },
+      ])
+
+      const boom = new InternalServerError('x', {
+        fieldErrors: [{ field: 'name', message: 'secret internals' }],
+      })
+      const res5 = createMockResponse()
+      handler(boom, createMockRequest(), res5, createMockNext())
+      expect(res5.json.firstCall.args[0].error).to.not.have.property('fieldErrors')
     })
 
     it('should include metadata in development mode', () => {
@@ -1019,6 +1165,123 @@ describe('ErrorMiddleware', () => {
         expect(JSON.stringify({ ...calls[0]!.args[1], error: undefined })).to.not.contain('mocha')
       })
     }
+  })
+
+  // -----------------------------------------------------------------------
+  // today's bodies carry no `details` key
+  // -----------------------------------------------------------------------
+  describe('error bodies today (no details key)', () => {
+    const wording = 'We could not do that. Please try again.'
+    const cases: Array<[string, () => Error, number, string, string]> = [
+      ['BadRequestError', () => new BadRequestError(wording, { details: 'x' }), 400, 'HTTP_BAD_REQUEST', wording],
+      ['UnauthorizedError', () => new UnauthorizedError(wording), 401, 'HTTP_UNAUTHORIZED', wording],
+      ['ForbiddenError', () => new ForbiddenError(wording), 403, 'HTTP_FORBIDDEN', wording],
+      ['NotFoundError', () => new NotFoundError(wording), 404, 'HTTP_NOT_FOUND', wording],
+      ['ConflictError', () => new ConflictError(wording, { details: { a: 1 } }), 409, 'HTTP_CONFLICT', wording],
+      ['GoneError', () => new GoneError(wording), 410, 'HTTP_GONE', wording],
+      ['LargePayloadError', () => new LargePayloadError(wording), 413, 'HTTP_PAYLOAD_TOO_LARGE', wording],
+      ['UnprocessableEntityError', () => new UnprocessableEntityError(wording), 422, 'HTTP_UNPROCESSABLE_ENTITY', wording],
+      ['TooManyRequestsError', () => new TooManyRequestsError(wording), 429, 'HTTP_TOO_MANY_REQUESTS', wording],
+      ['InternalServerError', () => new InternalServerError(wording), 500, 'HTTP_INTERNAL_SERVER_ERROR', wording],
+      ['NotImplementedError', () => new NotImplementedError(wording), 501, 'HTTP_NOT_IMPLEMENTED', wording],
+      ['BadGatewayError', () => new BadGatewayError(wording), 502, 'HTTP_BAD_GATEWAY', wording],
+      ['ServiceUnavailableError', () => new ServiceUnavailableError(wording), 503, 'HTTP_SERVICE_UNAVAILABLE', wording],
+      ['GatewayTimeoutError', () => new GatewayTimeoutError(wording), 504, 'HTTP_GATEWAY_TIMEOUT', wording],
+      ['HttpError', () => new HttpError('CUSTOM', wording, 418), 418, 'HTTP_CUSTOM', wording],
+      ['ValidationError', () => new ValidationError('Bad input', []), 400, 'VALIDATION_ERROR', 'Bad input'],
+      ['KafkaError', () => new KafkaError('Error publishing'), 503, 'INTERNAL_ERROR', "Something went wrong on PipesHub's side. Please try again; if it keeps happening, ask your admin for help."],
+      ['ConnectionError', () => new ConnectionError('Failed to connect'), 503, 'INTERNAL_ERROR', "Something went wrong on PipesHub's side. Please try again; if it keeps happening, ask your admin for help."],
+    ]
+
+    for (const nodeEnv of ['development', 'production']) {
+      for (const [label, make, status, code, message] of cases) {
+        it(`${label} in ${nodeEnv}: same status, code and message, no details key`, () => {
+          process.env.NODE_ENV = nodeEnv
+          const res = createMockResponse()
+          handler(make(), createMockRequest({ context: { requestId: 'r-1' } }), res, createMockNext())
+
+          expect(res.status.firstCall.args[0]).to.equal(status)
+          const body = res.json.firstCall.args[0]
+          expect(Object.keys(body)).to.deep.equal(['error'])
+          expect(body.error).to.not.have.property('details')
+          expect(body.error.code).to.equal(code)
+          expect(body.error.message).to.equal(message)
+          expect(body.error.requestId).to.equal('r-1')
+          const allowed = nodeEnv === 'development'
+            ? ['code', 'message', 'requestId', 'metadata']
+            : ['code', 'message', 'requestId']
+          expect(Object.keys(body.error).every((k) => allowed.includes(k))).to.equal(true)
+        })
+      }
+    }
+  })
+
+  describe('DomainHttpError', () => {
+    const details = { activeRun: { userId: 'u1', startedAt: '2026-10-01T00:00:00.000Z' } }
+
+    it('sends the unprefixed code and details in production, without metadata', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(409, 'CONVERSATION_BUSY', details, { internal: 'x' }),
+        createMockRequest({ context: { requestId: 'r-9' } }),
+        res,
+        createMockNext(),
+      )
+
+      expect(res.status.firstCall.args[0]).to.equal(409)
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        error: {
+          code: 'CONVERSATION_BUSY',
+          message: 'This conversation is busy. Try again shortly.',
+          requestId: 'r-9',
+          details,
+        },
+      })
+    })
+
+    it('sends details and metadata in development', () => {
+      process.env.NODE_ENV = 'development'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(409, 'CONVERSATION_BUSY', details, { internal: 'x' }),
+        createMockRequest(),
+        res,
+        createMockNext(),
+      )
+      const body = res.json.firstCall.args[0].error
+      expect(body.details).to.deep.equal(details)
+      expect(body.metadata).to.deep.equal({ internal: 'x' })
+    })
+
+    it('omits details when the error has none', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(new TestDomainError(409, 'CONVERSATION_BUSY'), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error).to.not.have.property('details')
+    })
+
+    it('keeps code and message of a 503 domain error; a 503 HttpError behaves as today', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(503, 'TEAM_RESOLUTION_UNAVAILABLE', { retryable: true }),
+        createMockRequest(),
+        res,
+        createMockNext(),
+      )
+      const body = res.json.firstCall.args[0].error
+      expect(res.status.firstCall.args[0]).to.equal(503)
+      expect(body.code).to.equal('TEAM_RESOLUTION_UNAVAILABLE')
+      expect(body.message).to.equal('This conversation is busy. Try again shortly.')
+      expect(body.details).to.deep.equal({ retryable: true })
+
+      const res2 = createMockResponse()
+      handler(new ServiceUnavailableError('down'), createMockRequest(), res2, createMockNext())
+      const body2 = res2.json.firstCall.args[0].error
+      expect(body2.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
+      expect(body2).to.not.have.property('details')
+    })
   })
 })
 

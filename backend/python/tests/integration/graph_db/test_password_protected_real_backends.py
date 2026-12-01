@@ -1,7 +1,7 @@
 """PASSWORD_PROTECTED on a real Neo4j and ArangoDB.
 
 Requires the graph stack from
-deployment/docker-compose/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
+deployment/docker-compose/integration/docker-compose.integration.graph-db.yml (NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD; the defaults match it).
 
 The strict ArangoDB `records` schema is applied by `ensure_schema`, so a status

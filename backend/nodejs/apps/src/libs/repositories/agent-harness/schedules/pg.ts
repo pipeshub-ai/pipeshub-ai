@@ -6,11 +6,18 @@ import {
   type FiringOutcome,
   type RunTriggerContext,
   type ScheduleFiring,
+  scheduleApprovalUsed,
+  SCHEDULE_TOMBSTONE_STATUS,
   type ScheduleStatus,
   WATCH_GRACE_MS,
+  settledRun,
+  type ScheduleChangedFrom,
+  scheduleChanged,
+  type ScheduleRunnerKind,
 } from '../../../../modules/agent-harness/domain/schedules';
 import type {
   ScheduleEraser,
+  ScheduleChange,
   ScheduleLimits,
   ScheduleStore,
 } from '../../../../modules/agent-harness/ports/schedules';
@@ -81,7 +88,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       const { rows } = await k.query<{ org: number; actor: number }>(
         `/* pipeshub:harness.schedules_count */ SELECT count(*)::int AS org,
            count(*) FILTER (WHERE actor_id = $2)::int AS actor
-           FROM harness.schedules WHERE org_id = $1`,
+           FROM harness.schedules WHERE org_id = $1 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'`,
         [orgId, actorId],
       );
       const org = rows[0]?.org ?? 0;
@@ -105,11 +112,22 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
           schedule.createdAt,
         ],
       );
-      await k.query(
+      const { rowCount } = await k.query(
         `/* pipeshub:harness.schedules_insert */ INSERT INTO harness.schedules (org_id, id, doc, region)
-         VALUES ($1, $2, $3::jsonb, $4)`,
+         VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (org_id, id) DO NOTHING`,
         [orgId, schedule.id, docParam(sealed), rowRegion()],
       );
+      if (rowCount === 1) return;
+      // The id is taken: by a tombstone the approval that would make it again is spent; either way the unit's
+      // counts roll back.
+      const { rows: taken } = await k.query<{ status: string }>(
+        `/* pipeshub:harness.schedules_taken */ SELECT status FROM harness.schedules WHERE org_id = $1 AND id = $2`,
+        [orgId, schedule.id],
+      );
+      if (taken[0]?.status === SCHEDULE_TOMBSTONE_STATUS) {
+        throw scheduleApprovalUsed();
+      }
+      throw new Error('A schedule with this id exists');
     });
     return structuredClone(schedule);
   }
@@ -119,7 +137,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       this.scheduleDocs(
         k,
         `/* pipeshub:harness.schedules_get */ SELECT doc FROM harness.schedules
-          WHERE id = $1 AND ($2::text IS NULL OR org_id = $2)`,
+          WHERE id = $1 AND ($2::text IS NULL OR org_id = $2) AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'`,
         [id, orgId],
       );
     const found =
@@ -138,7 +156,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       this.scheduleDocs(
         k,
         `/* pipeshub:harness.schedules_list */ SELECT doc FROM harness.schedules
-          WHERE org_id = $1 AND ($2::text IS NULL OR actor_id = $2)
+          WHERE org_id = $1 AND ($2::text IS NULL OR actor_id = $2) AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'
           ORDER BY created_at DESC, id LIMIT $3`,
         [orgId, filter.actorId ?? null, limit],
       ),
@@ -154,6 +172,8 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       to: ScheduleStatus;
       reason: string | null;
       nextFireAt: number | null;
+      lastChangedFrom?: ScheduleChangedFrom;
+      expectedRevision?: number;
     },
     now: number,
   ): Promise<AgentSchedule | null> {
@@ -161,7 +181,9 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       this.scheduleDocs(
         k,
         `/* pipeshub:harness.schedules_set_status */ UPDATE harness.schedules SET doc = doc || $4::jsonb
-          WHERE org_id = $1 AND id = $2 AND status = ANY($3::text[]) RETURNING doc`,
+            || jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)
+          WHERE org_id = $1 AND id = $2 AND status = ANY($3::text[])
+            AND ($5::bigint IS NULL OR COALESCE((doc->>'revision')::bigint, 0) = $5::bigint) RETURNING doc`,
         [
           orgId,
           id,
@@ -170,12 +192,45 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
             status: change.to,
             statusReason: change.reason,
             nextFireAt: change.nextFireAt,
+            ...(change.lastChangedFrom !== undefined
+              ? { lastChangedFrom: change.lastChangedFrom }
+              : {}),
             updatedAt: now,
           }),
+          change.expectedRevision ?? null,
         ],
       ),
     );
-    return found[0] === undefined ? null : toSchedule(this.inputs, found[0]);
+    if (found[0] !== undefined) return toSchedule(this.inputs, found[0]);
+    const expected = change.expectedRevision;
+    if (expected !== undefined) {
+      const live = await this.org(orgId, false, (k) =>
+        this.scheduleDocs(
+          k,
+          `/* pipeshub:harness.schedules_get_live */ SELECT doc FROM harness.schedules
+            WHERE org_id = $1 AND id = $2 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'`,
+          [orgId, id],
+        ),
+      );
+      if (live[0] !== undefined && (live[0].revision ?? 0) !== expected) {
+        throw scheduleChanged();
+      }
+    }
+    return null;
+  }
+
+  /** Whether the org holds a live schedule (not a tombstone) under this id. */
+  private async live(
+    k: PgKernelTx,
+    orgId: string,
+    id: string,
+  ): Promise<boolean> {
+    const { rows } = await k.query<{ id: string }>(
+      `/* pipeshub:harness.schedules_live */ SELECT id FROM harness.schedules
+        WHERE org_id = $1 AND id = $2 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'`,
+      [orgId, id],
+    );
+    return rows.length > 0;
   }
 
   async setAgentVersion(
@@ -188,6 +243,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       this.scheduleDocs(
         k,
         `/* pipeshub:harness.schedules_set_version */ UPDATE harness.schedules SET doc = doc || $3::jsonb
+            || jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)
           WHERE org_id = $1 AND id = $2 AND doc ? 'agentKey' AND status <> 'disabled' RETURNING doc`,
         [orgId, id, docParam({ agentVersion, updatedAt: now })],
       ),
@@ -195,13 +251,98 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     return found[0] === undefined ? null : toSchedule(this.inputs, found[0]);
   }
 
-  delete(orgId: string, id: string): Promise<boolean> {
+  async update(
+    orgId: string,
+    id: string,
+    expectedRevision: number,
+    change: ScheduleChange,
+    now: number,
+  ): Promise<AgentSchedule | 'changed' | null> {
+    const { input, skipNextAt, ...fields } = change;
+    if (
+      typeof skipNextAt === 'number' &&
+      change.nextFireAt !== undefined &&
+      change.nextFireAt !== skipNextAt
+    ) {
+      return (await this.get(orgId, id)) === null ? null : 'changed';
+    }
+    const patch: Record<string, unknown> = { ...fields, updatedAt: now };
+    if (input !== undefined) {
+      patch['input'] = await this.inputs.sealInput(
+        orgId,
+        { scheduleId: id },
+        input,
+      );
+    }
+    if (skipNextAt !== undefined && skipNextAt !== null) {
+      patch['skipNextAt'] = skipNextAt;
+    }
+    const removed = skipNextAt === null ? ['skipNextAt'] : [];
     return this.org(orgId, true, async (k) => {
-      const { rowCount } = await k.query(
-        `/* pipeshub:harness.schedules_delete */ DELETE FROM harness.schedules WHERE org_id = $1 AND id = $2`,
+      const found = await this.scheduleDocs(
+        k,
+        `/* pipeshub:harness.schedules_update */ UPDATE harness.schedules
+            SET doc = (doc || $4::jsonb
+              || jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)) - $5::text[]
+          WHERE org_id = $1 AND id = $2 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'
+            AND COALESCE((doc->>'revision')::bigint, 0) = $3
+            AND ($6::bigint IS NULL OR (status = 'active' AND next_fire_at = $6::bigint)) RETURNING doc`,
+        // $6: a skip marks the slot the cursor is on; a firing that moved it since the read makes it stale.
+        [
+          orgId,
+          id,
+          expectedRevision,
+          docParam(patch),
+          removed,
+          typeof skipNextAt === 'number' && change.nextFireAt === undefined
+            ? skipNextAt
+            : null,
+        ],
+      );
+      if (found[0] !== undefined) return toSchedule(this.inputs, found[0]);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:harness.schedules_exists */ SELECT id FROM harness.schedules
+          WHERE org_id = $1 AND id = $2 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'`,
         [orgId, id],
       );
-      if (rowCount !== 1) return false;
+      return rows.length === 0 ? null : 'changed';
+    });
+  }
+
+  /** A chat-made schedule leaves its tombstone in the same unit (ADR-SCH-01 D3); any other goes. */
+  delete(
+    orgId: string,
+    id: string,
+    expectedRevision?: number,
+  ): Promise<boolean> {
+    const revision = expectedRevision ?? null;
+    return this.org(orgId, true, async (k) => {
+      const now = await this.time.now(k);
+      // The revision is in each WHERE: a row another change updated first is re-read under its lock and not touched.
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:harness.schedules_tombstone */ UPDATE harness.schedules
+            SET doc = jsonb_build_object('_id', id, 'orgId', org_id, 'actorId', doc->'actorId',
+                                         'status', '${SCHEDULE_TOMBSTONE_STATUS}', 'origin', doc->'origin',
+                                         'input', NULL, 'deletedAt', $3::bigint)
+          WHERE org_id = $1 AND id = $2 AND doc->'origin' ? 'interactionId' AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'
+            AND ($4::bigint IS NULL OR COALESCE((doc->>'revision')::bigint, 0) = $4::bigint)
+          RETURNING id`,
+        [orgId, id, now, revision],
+      );
+      if (rows.length !== 1) {
+        const { rowCount } = await k.query(
+          `/* pipeshub:harness.schedules_delete */ DELETE FROM harness.schedules
+            WHERE org_id = $1 AND id = $2 AND status <> '${SCHEDULE_TOMBSTONE_STATUS}'
+              AND ($3::bigint IS NULL OR COALESCE((doc->>'revision')::bigint, 0) = $3::bigint)`,
+          [orgId, id, revision],
+        );
+        if (rowCount !== 1) {
+          if (revision !== null && (await this.live(k, orgId, id))) {
+            throw scheduleChanged();
+          }
+          return false;
+        }
+      }
       await k.query(
         `/* pipeshub:harness.schedule_firings_delete */ DELETE FROM harness.schedule_firings
           WHERE org_id = $1 AND schedule_id = $2`,
@@ -227,17 +368,34 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     firing: ScheduleFiring,
     expectedNextFireAt: number,
     nextFireAt: number | null,
+    disable?: string,
+    expectedRevision?: number,
   ): Promise<ScheduleFiring | null> {
     try {
       return await this.org(firing.orgId, true, async (k) => {
         const { rowCount } = await k.query(
+          // $5: the slot a run would take, refused when its owner asked to skip it (ADR-SCH-03 D4); null for a skip.
+          // $6: disabling it is a change an edit must see, so it bumps the revision an edit read.
           `/* pipeshub:harness.schedules_move_cursor */ UPDATE harness.schedules SET doc = doc || $4::jsonb
-            WHERE org_id = $1 AND id = $2 AND status = 'active' AND next_fire_at = $3`,
+              || CASE WHEN $6::boolean THEN jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)
+                 ELSE '{}'::jsonb END
+            WHERE org_id = $1 AND id = $2 AND status = 'active' AND next_fire_at = $3
+              AND ($5::bigint IS NULL OR (doc->>'skipNextAt') IS NULL OR (doc->>'skipNextAt')::bigint <> $5::bigint)
+              AND ($7::bigint IS NULL OR COALESCE((doc->>'revision')::bigint, 0) = $7::bigint)`,
           [
             firing.orgId,
             firing.scheduleId,
             expectedNextFireAt,
-            docParam({ nextFireAt, updatedAt: firing.createdAt }),
+            docParam({
+              nextFireAt,
+              ...(disable !== undefined
+                ? { status: 'disabled', statusReason: disable }
+                : {}),
+              updatedAt: firing.createdAt,
+            }),
+            firing.status === 'pending' ? firing.slotAt : null,
+            disable !== undefined,
+            expectedRevision ?? null,
           ],
         );
         if (rowCount !== 1) return null;
@@ -317,6 +475,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
         reason: admitted ? null : outcome.reason,
         watchUntil: admitted ? outcome.watchUntil : null,
         settledAt: now,
+        ...settledRun(outcome),
       },
     );
   }
@@ -536,6 +695,29 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     });
   }
 
+  fixRunner(
+    orgId: string,
+    firingId: string,
+    runner: ScheduleRunnerKind,
+    from?: ScheduleRunnerKind,
+  ): Promise<ScheduleRunnerKind | null> {
+    return this.org(orgId, true, async (k) => {
+      // The first start's runner wins; only `from` (a harness that refused) may hand it on, under the row lock.
+      await k.query(
+        `/* pipeshub:harness.schedule_firings_fix_runner */ UPDATE harness.schedule_firings SET doc = doc || $3::jsonb
+          WHERE org_id = $1 AND id = $2 AND (NOT doc ? 'runner' OR doc->>'runner' = $4::text)`,
+        [orgId, firingId, docParam({ runner }), from ?? null],
+      );
+      const found = await this.firingDocs(
+        k,
+        `/* pipeshub:harness.schedule_firings_get */ SELECT doc FROM harness.schedule_firings
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, firingId],
+      );
+      return found[0] === undefined ? null : (found[0].runner ?? null);
+    });
+  }
+
   countDelivery(
     orgId: string,
     scheduleId: string,
@@ -630,7 +812,9 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     return this.org(orgId, true, async (k) => {
       const now = await this.time.now(k);
       const { rowCount } = await k.query(
+        // Bumps the revision: an edit read before the erasure cannot write the content back.
         `/* pipeshub:harness.schedules_disable_agent */ UPDATE harness.schedules SET doc = doc || $3::jsonb
+              || jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)
           WHERE org_id = $1 AND agent_key = $2`,
         [
           orgId,
@@ -654,7 +838,9 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     return this.org(orgId, true, async (k) => {
       const now = await this.time.now(k);
       const { rowCount } = await k.query(
+        // Bumps the revision: an edit read before the pause is refused SCHEDULE_CHANGED.
         `/* pipeshub:harness.schedules_pause_user */ UPDATE harness.schedules SET doc = doc || $3::jsonb
+              || jsonb_build_object('revision', COALESCE((doc->>'revision')::bigint, 0) + 1)
           WHERE org_id = $1 AND actor_id = $2 AND status = 'active'`,
         [
           orgId,
