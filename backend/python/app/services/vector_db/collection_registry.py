@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org, spawn_detached
+from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -67,6 +67,7 @@ _EXISTENCE_CACHE_TTL_SECONDS = 60
 LivenessProbe = Callable[[DeleteContext, str], Awaitable[bool]]
 
 
+_FLIGHT_GENERATION_RETRIES = 3
 _SECOND_RESET_ATTEMPTS = 3
 _SECOND_RESET_WAITS = (0.2, 1.0)
 _FENCE_FIELDS = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
@@ -104,6 +105,7 @@ class _ExistenceCache:
     def __init__(self, ttl_seconds: float = _EXISTENCE_CACHE_TTL_SECONDS) -> None:
         self._ttl = ttl_seconds
         self._entries: dict[str, _ExistenceEntry] = {}
+        self.generation = 0
 
     def is_fresh(self, name: str) -> bool:
         return self._fresh(name) is not None
@@ -119,12 +121,23 @@ class _ExistenceCache:
         entry = self._fresh(name)
         return entry is not None and entry.dimension == dimension
 
+    def stale_matches_dimension(self, name: str, dimension: int) -> bool:
+        """True when an entry past its TTL still records this width (what a refresh in flight may be served from)."""
+        entry = self._entries.get(name)
+        return entry is not None and entry.dimension == dimension
+
     def mark(self, name: str, dimension: int | None = None) -> None:
         self._entries[name] = _ExistenceEntry(
             checked_at=time.monotonic(), dimension=dimension
         )
 
     def invalidate(self, name: str) -> None:
+        self._entries.pop(name, None)
+        # A check that began before this (a flight in progress) saw the collection as it was: its answer is not for what follows.
+        self.generation += 1
+
+    def forget(self, name: str) -> None:
+        """Drop an entry without ending the generation (what a caller does with an answer it found stale)."""
         self._entries.pop(name, None)
 
     def _fresh(self, name: str) -> _ExistenceEntry | None:
@@ -207,9 +220,8 @@ class _IndexEnsureRun:
     """One payload-index ensure in flight: the observation generation it started under, and the memory tier its
     remaining creates carry (a caller that joins may supply it)."""
 
-    def __init__(self, generation: int, memory: MemoryTier | None, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, generation: int, memory: MemoryTier | None) -> None:
         self.generation = generation
-        self.loop = loop
         self.memory = memory
         self.task: asyncio.Task[None]
 
@@ -235,6 +247,10 @@ class CollectionRegistry:
         # no other reason to know what the provider supports.
         self._max_collections_advisory = max_collections_advisory
         self._existence = _ExistenceCache()
+        # One slow-path run per collection and width at a time (see ensure_collection), and the refreshes kept running behind
+        # the callers that were served from an expired entry.
+        self._flights: dict[tuple[str, int, str | None, str | None, int], asyncio.Future[str]] = {}
+        self._refreshes: set[asyncio.Task[None]] = set()
         listen = getattr(type(vector_db_service), "add_space_replaced_listener", None)
         if callable(listen):
             listen(vector_db_service, self.replace_stale_org_pin)
@@ -382,12 +398,79 @@ class CollectionRegistry:
         Byte-identical to the pre-strategy behaviour under
         ``SingleCollectionStrategy``: always the same name, dimension checked
         against the existing collection, payload indexes ensured.
+
+        The check is shared. Every record in flight asks this, and when the entry expired each of them used
+        to run the whole check at once (the collection read, the payload indexes, and a fresh read of the
+        manifest under its lock, one caller after the other): a stall of tens of seconds on a loaded
+        store, every minute, for all slots together. Now one caller runs it; callers that arrive
+        meanwhile either wait for that run (nothing is known of the collection yet) or, when an expired entry
+        still records the width they need, go on with it while the refresh runs behind them. A refresh that
+        fails or finds the collection changed drops the entry, so the next caller checks for itself.
         """
         name = self.resolve_write_collection(ctx)
         if self._existence.matches_dimension(name, embedding_size):
             self._retry_payload_indexes_later(name)
             return name
+        for _ in range(_FLIGHT_GENERATION_RETRIES):
+            generation = self._existence.generation
+            # A flight is shared only within one generation: a drop or recreate (invalidate) ends it for newcomers.
+            key = (name, embedding_size, ctx.embedding_model, ctx.org_id, generation)
+            flight = self._flights.get(key)
+            if self._existence.stale_matches_dimension(name, embedding_size):
+                # Intended: an entry past its TTL that records this width answers while one caller refreshes it. A collection
+                # deleted from outside meanwhile makes this attempt's write fail once (a transient error the record's retry
+                # follows, after the refresh has recreated it): the same exposure a fresh entry already had for its whole TTL.
+                if flight is None:
+                    self._start_refresh(key, ctx, embedding_size)
+                return name
+            if flight is None:
+                flight = self._start_flight(key, ctx, embedding_size)
+            result = await asyncio.shield(flight)
+            if self._existence.generation == generation:
+                return result
+            # The collection was dropped or recreated while the check ran: what it found (and marked) is not current.
+            self._existence.forget(name)
+        return await self._ensure_collection_checked(ctx, embedding_size)
 
+    def _start_flight(self, key: tuple[str, int, str | None, int], ctx: RecordContext, embedding_size: int) -> "asyncio.Future[str]":
+        flight = spawn_in_request(self._ensure_collection_checked(ctx, embedding_size))
+        self._flights[key] = flight
+
+        def done(finished: "asyncio.Future[str]") -> None:
+            self._flights.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()  # read, so a flight nobody awaits any more does not log "never retrieved"
+
+        flight.add_done_callback(done)
+        return flight
+
+    def _start_refresh(self, key: tuple[str, int, str | None, int], ctx: RecordContext, embedding_size: int) -> None:
+        flight = self._start_flight(key, ctx, embedding_size)
+
+        async def watch() -> None:
+            try:
+                await flight
+            except Exception as error:
+                # The collection could not be checked again: the entry is no longer trusted, and the next caller checks for itself.
+                self._existence.forget(key[0])
+                log_failure(self._logger, "collection.refresh.failed", error, collection=key[0])
+
+        task = spawn_in_request(watch())
+        self._refreshes.add(task)
+        task.add_done_callback(self._refreshes.discard)
+
+    async def drain_refreshes(self) -> None:
+        """Wait for the refreshes running behind callers (shutdown, tests)."""
+        while self._refreshes:
+            pending = list(self._refreshes)
+            await asyncio.gather(*pending, return_exceptions=True)
+            # Gathering tasks that are already done completes without yielding, so their done-callbacks (which remove them from
+            # the set) have not run: drop them here and give the loop a turn, or this would spin on them for ever.
+            self._refreshes.difference_update(task for task in pending if task.done())
+            await asyncio.sleep(0)
+
+    async def _ensure_collection_checked(self, ctx: RecordContext, embedding_size: int) -> str:
+        name = self.resolve_write_collection(ctx)
         existing_dim = await self._existing_dimension(name)
         if existing_dim is not None:
             self._assert_dimension(name, existing_dim, embedding_size)
@@ -578,13 +661,15 @@ class CollectionRegistry:
         key = (name, loop)
         run = self._index_ensures.get(key)
         if run is None or run.generation != generation:
-            run = _IndexEnsureRun(generation=generation, memory=memory, loop=loop)
+            run = _IndexEnsureRun(generation=generation, memory=memory)
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
             run.task = spawn_detached(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[key] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
         elif run.memory is None:
-            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it.
+            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it. An index
+            # the run already created keeps the store's default placement; it is not sent again, since re-sending an
+            # index with other params rebuilds it.
             run.memory = memory
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
