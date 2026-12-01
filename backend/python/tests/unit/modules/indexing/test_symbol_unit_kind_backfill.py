@@ -579,7 +579,7 @@ async def test_more_unreadable_records_than_the_cap_stop_the_position_and_set_no
     monkeypatch.setattr(mod, "_MAX_HELD", 2)
     monkeypatch.setattr(mod, "_PAGE", 10)
     bad = [f"a{i}" for i in range(5)]
-    graph = _graph({"o": [_rec(b, f"vb{i}") for i, b in enumerate(bad)] + [_rec(f"r{i}", f"v{i}") for i in range(3)]}, untyped={b: None for b in bad})
+    graph = _graph({"o": [_rec(b, f"vb{i}") for i, b in enumerate(bad)] + [_rec(f"r{i}", f"v{i}") for i in range(3)]}, untyped=dict.fromkeys(bad))
     db, (config, store) = _vector_db(), _config()
 
     async def count(collection: str, flt: object) -> int:
