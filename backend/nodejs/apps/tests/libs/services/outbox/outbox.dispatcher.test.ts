@@ -479,16 +479,16 @@ describe('OutboxDispatcher', () => {
         process.env.DOC_STORE = store;
         if (keep) process.env.DOC_STORE_MONGO_REPOS = keep;
         else delete process.env.DOC_STORE_MONGO_REPOS;
+        // A fake stream, so the case that opens one touches no database; put back in `finally` whatever happens.
+        const opened = sinon.stub(OutboxDispatcher.prototype as any, 'watchInserts');
         try {
-          // A fake stream, so the case that opens one touches no database.
-          const opened = sinon.stub(OutboxDispatcher.prototype as any, 'watchInserts');
           const logger = makeLogger();
           const dispatcher = new OutboxDispatcher(makeProducer() as any, logger as any, NEVER);
           dispatcher.start();
           running.push(dispatcher);
-          opened.restore();
           expect(logger.info.firstCall.args[1]).to.deep.include({ wakesOnInsert: wakes });
         } finally {
+          opened.restore();
           for (const [k, v] of [['REPLICA_SET_AVAILABLE', before.rs], ['DOC_STORE', before.store], ['DOC_STORE_MONGO_REPOS', before.keep]] as const) {
             if (v === undefined) delete process.env[k];
             else process.env[k] = v;
