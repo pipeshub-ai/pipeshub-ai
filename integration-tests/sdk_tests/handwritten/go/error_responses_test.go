@@ -136,7 +136,7 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		}),
 	}, nil)
 	requireStatus(t, 401, err)
-	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: "sdk-test-invalid-refresh-token"}, nil, nil, nil)
+	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")}, nil, nil, nil)
 	requireStatus(t, 401, err)
 
 	// A personal access token works on the API but not on the routes that manage tokens and apps.
