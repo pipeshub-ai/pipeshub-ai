@@ -26,13 +26,13 @@ sequenceDiagram
   end
 ```
 
-These modules use the whole pattern (`executeConnectorCommand`, then `handleConnectorResponse`, failures through `handleBackendError` to `next`): `tokens_manager`, `knowledge_base`, `toolsets`, `mcp_servers`, `api_toolsets` and `local_repos`. `crawling_manager` uses `executeConnectorCommand` and `handleBackendError` with its own `handleConnectorResponse` in `controller/cm_controller.ts`, which returns the connector instead of answering. `artifacts`, `projects`, `enterprise_search` and `auth` call `executeConnectorCommand` and map failures with `handleBackendError` without the response helper.
+These modules use the whole pattern (`executeConnectorCommand`, then `handleConnectorResponse`, failures through `handleBackendError` to `next`): `tokens_manager`, `knowledge_base`, `toolsets`, `mcp_servers`, `api_toolsets` and `local_repos`. `crawling_manager` reads the connector with `fetchConnectorInstanceSummary` (any 2xx with a connector is a success) and makes its access decision on what that returns. `artifacts`, `projects`, `enterprise_search` and `auth` call `executeConnectorCommand` and map failures with `handleBackendError` without the response helper.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
-| `tokens_manager/utils/connector.utils.ts` | The shared proxy helpers: `executeConnectorCommand`, `handleConnectorResponse`, `handleBackendError`, `bindConnectorLogFields`, and the Local FS desktop refusals |
+| `tokens_manager/utils/connector.utils.ts` | The shared proxy helpers: `executeConnectorCommand`, `handleConnectorResponse`, `handleBackendError`, `bindConnectorLogFields`, `fetchConnectorInstanceSummary` (one connector read for an access or state check: crawling, toggle, resync), and the Local FS desktop refusals |
 | `../libs/errors/backend-error.ts` | The real `handleBackendError`: maps a service's answer to an `HttpError` (a 4xx keeps the service's words, a 5xx gets `operation` in plain words) |
 | `../libs/middlewares/safe-path-params.middleware.ts` | `guardPathParams` and `bindPathLogFields` |
 | `../libs/commands/connector_service/connector.service.command.ts` | `ConnectorServiceCommand`, which `executeConnectorCommand` wraps |
@@ -100,7 +100,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'Connector setting
 - `tests/modules/tokens_manager/routes/connectors.routes.logging-once.test.ts`: one failure line, `connector_id` on every line, nothing from the controller.
 - `tests/modules/tokens_manager/routes/connectors.routes.settings-audit.test.ts`: one audit line per 2xx save, none for a non-2xx, a timeout or a Local FS refusal.
 - `tests/modules/tokens_manager/routes/toolsets.routes.settings-audit.test.ts`: the same for toolset, MCP server and API toolset saves.
-- `tests/modules/tokens_manager/utils/connector.utils.test.ts`: `handleBackendError` mapping, `handleConnectorResponse`, the Local FS refusal helpers.
+- `tests/modules/tokens_manager/utils/connector.utils.test.ts`: `handleBackendError` mapping, `handleConnectorResponse`, `fetchConnectorInstanceSummary`, the Local FS refusal helpers.
 - `tests/modules/{toolsets,mcp_servers,api_toolsets,local_repos,crawling_manager}/`: each proxy's controller and routes.
 
 ## Module guides
