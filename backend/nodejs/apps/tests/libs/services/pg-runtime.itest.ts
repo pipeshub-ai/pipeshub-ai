@@ -17,6 +17,7 @@ import type { KeyValueStoreService } from '../../../src/libs/services/keyValueSt
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
 import { PgControlPlaneTransaction } from '../../../src/libs/repositories/control-plane/control-plane-transaction/pg'
 import { PgAuditChainStore } from '../../../src/libs/repositories/agent-harness/audit/pg'
+import { AUDIT_LINK_DEFER_MS, auditLinkDefer } from '../../../src/libs/repositories/agent-harness/audit/mongo'
 import { ChainConfigAuditLog } from '../../../src/modules/agent-harness/adapters/chain-config-audit-log'
 import { actorRefOfUser, orgScope } from '../../../src/modules/control-plane/domain/config-change'
 import { canonicalDigest } from '../../../src/libs/utils/canonical-json'
@@ -190,37 +191,51 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
         expect(seen).to.deep.equal([])
       })
       expect(seen).to.deep.equal([{ value: 2, inUnit: false }])
+      seen.length = 0
+      const value = { n: 3 }
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await s.updateValue(`${p}w`, value)
+        value.n = 4
+      })
+      expect(seen).to.deep.equal([{ value: { n: 3 }, inUnit: false }])
+      expect(await s.getKey(`${p}w`)).to.deep.equal({ n: 3 })
     })
 
     it('saves a Labs flag as a control-plane write: the settings and their audit entry commit together', async () => {
-      const org = randomBytes(12).toString('hex')
-      const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
-      // savePlatformSettings reads and compare-and-sets through the service; these two calls are what it uses
-      const kv = {
-        get: (key: string) => s.getKey(key),
-        compareAndSet: (key: string, expected: string | null, next: string) => s.compareAndSet(key, expected, next),
-      } as unknown as KeyValueStoreService
-      const cp = new PgControlPlaneTransaction({ audit: new ChainConfigAuditLog(new PgAuditChainStore()) })
-      const inOrg = <T>(fn: () => Promise<T>) =>
-        runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u-admin', kind: 'user', source: 'jwt' }), fn)
-      const { result } = await inOrg(() => cp.run({ orgId: org, actor: actorRefOfUser('u-admin') }, (tx) => Promise.resolve({
-        result: tx.external(() => savePlatformSettings(kv, { featureFlags: { ENABLE_BETA_CONNECTORS: true } })),
-        change: {
-          scope: orgScope(org),
-          object: { type: 'platform-settings', id: 'labs' },
-          revisionFrom: null,
-          revisionTo: null,
-          changeDigest: canonicalDigest({ featureFlags: { ENABLE_BETA_CONNECTORS: true } }),
-          changed: ['featureFlags.ENABLE_BETA_CONNECTORS'],
-        },
-      })))
-      expect(result.value.featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
-      expect((await getPlatformSettingsFromStore(kv)).featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
-      // the audit entry is staged in the same unit; linking it into the chain is a later step
-      const staged = await inOrg(() => ensurePgRuntime().withUow({ write: false }, (tx) => tx.query<{ n: string }>(
-        `/* pipeshub:test.cp_committed */ SELECT (SELECT count(*) FROM harness.audit_pending WHERE org_id = $1)
-           + (SELECT count(*) FROM harness.cp_org_heads WHERE org_id = $1 AND revision = 1) AS n`, [org])))
-      expect(staged.rows[0]?.n).to.equal('2')
+      // hold the background audit link, as the other audit-chain tests do: the assertions read the staged entry
+      auditLinkDefer.ms = 600_000
+      try {
+        const org = randomBytes(12).toString('hex')
+        const s = new PostgresDistributedKeyValueStore<string>((v) => Buffer.from(v), (b) => b.toString())
+        // savePlatformSettings reads and compare-and-sets through the service; these two calls are what it uses
+        const kv = {
+          get: (key: string) => s.getKey(key),
+          compareAndSet: (key: string, expected: string | null, next: string) => s.compareAndSet(key, expected, next),
+        } as unknown as KeyValueStoreService
+        const cp = new PgControlPlaneTransaction({ audit: new ChainConfigAuditLog(new PgAuditChainStore()) })
+        const inOrg = <T>(fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u-admin', kind: 'user', source: 'jwt' }), fn)
+        const { result } = await inOrg(() => cp.run({ orgId: org, actor: actorRefOfUser('u-admin') }, (tx) => Promise.resolve({
+          result: tx.external(() => savePlatformSettings(kv, { featureFlags: { ENABLE_BETA_CONNECTORS: true } })),
+          change: {
+            scope: orgScope(org),
+            object: { type: 'platform-settings', id: 'labs' },
+            revisionFrom: null,
+            revisionTo: null,
+            changeDigest: canonicalDigest({ featureFlags: { ENABLE_BETA_CONNECTORS: true } }),
+            changed: ['featureFlags.ENABLE_BETA_CONNECTORS'],
+          },
+        })))
+        expect(result.value.featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+        expect((await getPlatformSettingsFromStore(kv)).featureFlags.ENABLE_BETA_CONNECTORS).to.equal(true)
+        // the audit entry is staged in the same unit; linking it into the chain is a later step
+        const staged = await inOrg(() => ensurePgRuntime().withUow({ write: false }, (tx) => tx.query<{ n: string }>(
+          `/* pipeshub:test.cp_committed */ SELECT (SELECT count(*) FROM harness.audit_pending WHERE org_id = $1)
+             + (SELECT count(*) FROM harness.cp_org_heads WHERE org_id = $1 AND revision = 1) AS n`, [org])))
+        expect(staged.rows[0]?.n).to.equal('2')
+      } finally {
+        auditLinkDefer.ms = AUDIT_LINK_DEFER_MS
+      }
     })
   })
 

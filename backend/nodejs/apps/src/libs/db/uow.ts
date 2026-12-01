@@ -211,11 +211,14 @@ export class Tx {
     if (!/^[a-z_][a-z0-9_]{0,40}$/.test(name))
       throw new UowUsageError(`bad savepoint name '${name}'`);
     await this.exec({ text: `SAVEPOINT ${name}` });
+    const hooks = this.committedHooks.length;
     try {
       const out = await fn();
       await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
       return out;
     } catch (e) {
+      // what the rolled-back work announced did not happen
+      this.committedHooks.length = hooks;
       try {
         await this.exec({ text: `ROLLBACK TO SAVEPOINT ${name}` });
         await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
@@ -517,10 +520,7 @@ export class PgRuntime {
       } catch (e) {
         Logger.getInstance({ service: 'PgUow' }).warn(
           'uow.after_commit_failed',
-          {
-            event: 'uow.after_commit_failed',
-            errorType: e instanceof Error ? e.name : typeof e,
-          },
+          { error_type: e instanceof Error ? e.name : typeof e },
         );
       }
     }

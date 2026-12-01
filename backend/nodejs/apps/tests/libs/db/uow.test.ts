@@ -2,7 +2,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Logger } from '../../../src/libs/services/logger.service'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../helpers/log-capture'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { FakePool, pgError } from './fake-pool'
@@ -260,27 +260,44 @@ describe('libs/db unit of work', () => {
 
     it('a throwing after-commit hook is logged without its text, later hooks still run, and the committed unit resolves once', async () => {
       const pool = new FakePool()
-      const warn = sinon.stub(Logger.prototype, 'warn')
+      const records = captureLogRecords()
+      const id = newRequestId('uow-hook')
       const ran: string[] = []
       try {
-        const out = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
+        const out = await inRequestContext(id, () => inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
           await tx.query('INSERT INTO t VALUES (1)')
           tx.afterCommit(() => { ran.push('first'); throw new TypeError('secret-value') })
           tx.afterCommit(() => { ran.push('second') })
           expect(ran).to.deep.equal([])
           return 'ok'
-        }))
+        })))
         expect(out).to.equal('ok')
         expect(ran).to.deep.equal(['first', 'second'])
         expect(pool.connects).to.equal(1)
         expect(pool.calls.filter((c) => c.text === 'COMMIT')).to.have.length(1)
         expect(pool.userCalls.map((c) => c.text)).to.deep.equal(['INSERT INTO t VALUES (1)'])
-        const logged = warn.getCalls().filter((c) => c.args[0] === 'uow.after_commit_failed')
+        const mine = recordsOf(records, id)
+        const logged = mine.filter((r) => r.message === 'uow.after_commit_failed')
         expect(logged).to.have.length(1)
-        expect(logged[0]?.args[1]).to.deep.equal({ event: 'uow.after_commit_failed', errorType: 'TypeError' })
+        expect(logged[0]?.level).to.equal('warning')
+        expect(logged[0]?.error_type).to.equal('TypeError')
+        expect(JSON.stringify(mine)).to.not.contain('secret-value')
       } finally {
-        warn.restore()
+        sinon.restore()
       }
+    })
+
+    it('drops the after-commit hooks of a savepoint that rolls back, and keeps those of one that is released', async () => {
+      const ran: string[] = []
+      await inOrg('o', () => rtFor(new FakePool()).withUow({ write: true }, async (tx) => {
+        await tx.savepoint('kept', async () => { tx.afterCommit(() => { ran.push('released') }) })
+        await tx.savepoint('undone', async () => {
+          tx.afterCommit(() => { ran.push('rolled back') })
+          throw new Error('undo')
+        }).catch(() => undefined)
+        tx.afterCommit(() => { ran.push('after') })
+      }))
+      expect(ran).to.deep.equal(['released', 'after'])
     })
 
     it('runs no after-commit hook when the unit rolls back', async () => {

@@ -146,7 +146,14 @@ export class PostgresDistributedKeyValueStore<
     // a write in the caller's unit is announced only once that unit commits, and outside it
     const open = activeUnit();
     if (open) {
-      open.afterCommit(() => this.notifyWatchers(key, value));
+      // the value as written: a caller that changes its object before the commit does not change what watchers see
+      const written = value === null ? null : this.serializer(value);
+      open.afterCommit(() =>
+        this.notifyWatchers(
+          key,
+          written === null ? null : this.deserializer(written),
+        ),
+      );
       return;
     }
     for (const cb of this.watchers.get(key) ?? []) {
