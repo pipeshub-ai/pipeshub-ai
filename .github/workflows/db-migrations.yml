@@ -58,7 +58,7 @@ jobs:
           - shard: integration
             files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py
           - shard: graph
-            files: tests/test_graph.py tests/test_retrieval.py
+            files: tests/test_graph.py tests/test_graph_chain_order.py tests/test_retrieval.py
           - shard: vetted
             files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py
           - shard: pins
