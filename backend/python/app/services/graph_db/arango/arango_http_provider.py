@@ -557,6 +557,11 @@ def _kh_check_limits(timeout: float | None) -> dict[str, float]:
     return {"max_runtime": timeout, "client_timeout": timeout + _KH_CHECK_CLIENT_GRACE_SECONDS}
 
 
+def _aql_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null when ``v`` hides it (``hideWeburl``), as ``entities.shown_weburl`` reads a document."""
+    return f"({v}.hideWeburl ? null : {v}.webUrl)"
+
+
 def _aql_access_rule(v: str) -> str:
     return f'NOT_NULL({v}.accessRule, "OPEN")'
 
@@ -20739,7 +20744,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _aql_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -24876,12 +24881,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
@@ -24953,7 +24958,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     name: v.recordName,
                     recordType: v.recordType,
                     connectorName: v.connectorName,
-                    webUrl: v.webUrl,
+                    webUrl: {_aql_shown_weburl("v")},
                     relationshipType: e.relationshipType,
                     indexingStatus: v.indexingStatus,
                     userRole: null

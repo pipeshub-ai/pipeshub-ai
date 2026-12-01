@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 import builtins
 import logging
 import os
@@ -62,6 +62,11 @@ def read_access_rule(doc: dict) -> AccessRule:
             doc.get("_key") or doc.get("id"),
         )
         return AccessRule.RESTRICTED
+
+
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``, or None when the document hides it (``hideWeburl``)."""
+    return None if doc.get("hideWeburl") else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
