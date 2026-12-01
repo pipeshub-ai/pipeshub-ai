@@ -94,6 +94,13 @@ class TestExactPinsOnly:
         ]:
             assert not validate_package_spec(spec, "typescript"), spec
 
+    def test_npm_malformed_prerelease_refused(self) -> None:
+        # npm reads a version that is not valid SemVer as a dist-tag, which can move.
+        for spec in ["chart.js@1.2.3-foo..bar", "chart.js@1.2.3-foo.", "chart.js@1.2.3-.foo", "chart.js@1.2.3-", "@types/node@20.11.5-a..b"]:
+            assert not validate_package_spec(spec, "typescript"), spec
+        for spec in ["chart.js@1.2.3-foo.bar", "pkg@1.0.0-rc-1.2"]:
+            assert validate_package_spec(spec, "typescript"), spec
+
     def test_url_git_file_and_flags_still_refused(self) -> None:
         for spec in ["git+https://x/y.git", "https://x/y.tgz", "file:../y", "-e", "--index-url=x", "a;b"]:
             assert not validate_package_spec(spec, "python"), spec

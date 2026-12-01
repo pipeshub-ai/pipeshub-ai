@@ -75,7 +75,9 @@ _PACKAGE_NAME_RE = re.compile(
     r"^@?[a-zA-Z0-9]"            # must start with alphanum (or @ for npm scoped)
     r"[a-zA-Z0-9._\-/]*"         # body: alphanum, dots, underscores, hyphens, slash (scoped)
     r"(==[0-9][a-zA-Z0-9.]*"     # optional exact PyPI pin (pkg==1.2.3)
-    r"|@[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.\-]+)?)?$"  # or exact npm pin (pkg@1.2.3)
+    # or exact npm pin (pkg@1.2.3); each prerelease part is non-empty, as npm reads
+    # a version that is not valid SemVer (1.2.3-a..b) as a dist-tag
+    r"|@[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9\-]+(\.[a-zA-Z0-9\-]+)*)?)?$"
 )
 
 _SHELL_DANGEROUS = re.compile(r"[;&|`$(){}\[\]!#~\\'\"\n\r]")

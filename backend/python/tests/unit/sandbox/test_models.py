@@ -164,6 +164,19 @@ class TestValidatePackages:
         with pytest.raises(ValueError, match="Invalid package name"):
             validate_packages([spec])
 
+    @pytest.mark.parametrize("spec", [
+        "chart.js@1.2.3-foo..bar", "chart.js@1.2.3-foo.", "chart.js@1.2.3-.foo", "@types/node@20.11.5-a..b",
+    ])
+    def test_rejects_malformed_npm_prerelease(self, spec: str) -> None:
+        # npm reads a version that is not valid SemVer as a dist-tag, which can move.
+        from app.sandbox.models import validate_packages
+        with pytest.raises(ValueError, match="Invalid package name"):
+            validate_packages([spec])
+
+    def test_accepts_dotted_npm_prerelease(self) -> None:
+        from app.sandbox.models import validate_packages
+        assert validate_packages(["chart.js@1.2.3-foo.bar"]) == ["chart.js@1.2.3-foo.bar"]
+
     def test_exact_pins_pass_the_allowlist(self) -> None:
         from app.sandbox.models import validate_packages
         assert validate_packages(["pandas==2.2.3"], language=SandboxLanguage.PYTHON) == ["pandas==2.2.3"]
