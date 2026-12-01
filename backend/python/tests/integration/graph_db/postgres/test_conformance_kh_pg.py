@@ -241,7 +241,7 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
 
     async def walked(self, *a, **kw) -> None:
         return None
-    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
+    worlds = [*dict.fromkeys(s.final_world() for s in corpus()), *KH_WORLDS]
     bad: list[str] = []
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]
