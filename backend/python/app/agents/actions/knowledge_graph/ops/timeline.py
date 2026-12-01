@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.entity_filters import merge_filter_groups
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
@@ -88,10 +89,7 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unknown_entity_ids_error,
     unresolved_entity_ids,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import (
-    INVALID_CALL,
-    parse_time_range,
-)
+from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,

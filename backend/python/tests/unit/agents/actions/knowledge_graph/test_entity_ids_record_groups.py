@@ -260,6 +260,18 @@ class TestTheErrorCode:
         assert corpus.calls == []
 
     @pytest.mark.asyncio
+    async def test_the_search_tool_reports_unknown_entity_ids_as_an_invalid_call(self) -> None:
+        retrieval = AsyncMock()
+        instance = KnowledgeGraph(state=_search_selected(retrieval, "grp-sel"))
+        tools = ToolsetBuilder(instance, name="knowledgegraph", description="", path_prefix="/tools/knowledgegraph").tools
+        tool = next(t for t in tools if t.name.endswith("__search") or t.name == "search")
+        out = await tool.execute(query="renewal", entity_ids=["other"])
+
+        assert out.success is False and out.error_code == "invalid_call"
+        assert "source_ids" in (out.error or "")
+        retrieval.search_with_filters.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_missing_services_are_not_an_invalid_call(self) -> None:
         instance = KnowledgeGraph(state={"logger": MagicMock(), "filters": {}})
         tools = ToolsetBuilder(instance, name="knowledgegraph", description="", path_prefix="/tools/knowledgegraph").tools

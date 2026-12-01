@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_ID_FILTER_KEY_CACHE_KEY,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
@@ -55,7 +56,6 @@ from app.agents.actions.knowledge_graph.ops.search_budget import (
     run_response_format,
     search_budget,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.core.org_context import spawn_in_request

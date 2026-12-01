@@ -21,13 +21,13 @@ import re
 from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 __all__ = [
-    "INVALID_CALL",
     "agent_today_start",
     "parse_iso_to_epoch_ms",
     "parse_time_range",
@@ -58,10 +58,6 @@ _TIME_RANGE_KEYS = {
     "modified_after": "source_updated_after_ms",
     "modified_before": "source_updated_before_ms",
 }
-
-
-# A tool error the model caused and can fix by calling again; the person reads "called incorrectly".
-INVALID_CALL = "invalid_call"
 
 
 def _error(message: str) -> str:

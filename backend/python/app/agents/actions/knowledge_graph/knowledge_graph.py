@@ -60,6 +60,7 @@ from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
 from .models import NavigationView
 from .navigator import GraphNavigator, ListingFailedError
+from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
@@ -73,7 +74,7 @@ from .ops.scope import (
     turn_picked_sources,
 )
 from .ops.search_budget import RESPONSE_FORMATS
-from .ops.time_range import INVALID_CALL, time_range_to_kh_filters
+from .ops.time_range import time_range_to_kh_filters
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
