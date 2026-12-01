@@ -3,11 +3,15 @@ their own org only, on both backends."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+)
 from app.services.artifact_registry.access import AccessPolicy
 from app.services.artifact_registry.models import Actor
 from app.services.cache.interface import NoopAccessibleRecordsCache
@@ -256,6 +260,14 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
+
+    # The Knowledge Hub's top level: the browse reads the person in this org, so this org's company-limited connector
+    # is listed, and the other org's connector is not.
+    hub = await KnowledgeHubService(logging.getLogger(__name__), provider).get_nodes(user_id=person, org_id=org, limit=100)
+    assert hub.success, hub.error
+    listed = {item.id for item in hub.items}
+    assert ids["company"] in listed and ids["mine"] in listed
+    assert ids["theirs"] not in listed and ids["foreign"] not in listed
     # Opening a record (the content route and chat context) and the artifact policy find the person the same way.
     assert await accessible_node_ids(provider, {f"r-{ids[k]}" for k in ("mine", "company", "theirs")}, person, org) == {
         f"r-{ids['mine']}", f"r-{ids['company']}"}
