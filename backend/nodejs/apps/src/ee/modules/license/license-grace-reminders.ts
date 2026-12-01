@@ -8,7 +8,6 @@ import {
   upgradeGraceNotice,
   type UpgradeGraceNotice,
 } from './license-notice';
-import { PERMISSION_SYNC_FEATURE } from './license-policy';
 import { licenseStatus, type LicenseStore } from './license.service';
 
 /** Days before the upgrade grace ends at which the install's admins are mailed, once each. */
@@ -144,9 +143,7 @@ export async function sendGraceReminder(
       endsAt,
       key: grace.key,
       keyDate: grace.keyDate,
-      keyIncludesSync:
-        grace.key === 'startsLater' &&
-        (view.upcoming?.features.includes(PERMISSION_SYNC_FEATURE) ?? false),
+      keyIncludesSync: grace.keyIncludesSync,
     });
   } catch (error) {
     // Nothing was sent (e.g. the stored mail settings could not be read): give the claim back.

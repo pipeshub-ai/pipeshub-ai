@@ -20,9 +20,9 @@ export function ConnectorLicenseBadge({ connectorId }: { connectorId: string | u
   const day = (iso: string | null | undefined) => formatDay(iso, i18n.language);
   const grace = notice.upgradeGrace;
   const date = day(grace?.endsAt);
-  // A key dated ahead. The server marks the connector only if the key starts after the grace ends, or if it
-  // starts in time but does not turn permission sync on.
-  const keyLater = grace?.key === 'startsLater' && grace.keyDate !== null && Date.parse(grace.keyDate) > Date.parse(grace.endsAt);
+  // A key dated ahead. The server marks the connector only if the key turns permission sync on but starts after
+  // the grace ends, or if it does not turn permission sync on at all (then its start lifts nothing, whenever it is).
+  const keyLater = grace?.key === 'startsLater' && grace.keyIncludesSync;
   const affectedTooltip =
     grace?.key !== 'startsLater'
       ? t('licenseNotices.connector.affectedTooltip', { date })

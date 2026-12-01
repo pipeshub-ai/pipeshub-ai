@@ -104,7 +104,10 @@ export function LicenseBanners() {
       <Banner key="grace" color={daysLeft <= 3 ? 'red' : 'amber'} icon="schedule" onDismiss={dismissGrace}>
         <Text size="2">
           {graceKey === 'startsLater' ? (
-            t('licenseNotices.graceKeyStartsLater', { start: day(keyDate), date: day(graceEnd) })
+            t(notice.upgradeGrace?.keyIncludesSync ? 'licenseNotices.graceKeyStartsLater' : 'licenseNotices.graceKeyWithoutSync', {
+              start: day(keyDate),
+              date: day(graceEnd),
+            })
           ) : graceKey === 'ended' ? (
             <>
               {t('licenseNotices.graceKeyEnded', { ended: day(keyDate), date: day(graceEnd) })}{' '}
