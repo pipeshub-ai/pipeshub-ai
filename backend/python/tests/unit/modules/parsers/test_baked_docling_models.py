@@ -303,6 +303,8 @@ print("MODE", conv.format_to_options[InputFormat.PDF].pipeline_options.table_str
         **os.environ,
         "HOME": str(tmp_path / "home"),
         "HF_HOME": str(tmp_path / "hf"),
+        # huggingface_hub reads HF_HUB_CACHE before HF_HOME, so an inherited one would bypass the empty cache.
+        "HF_HUB_CACHE": str(tmp_path / "hf" / "hub"),
         "HF_HUB_OFFLINE": "1",
         "HF_ENDPOINT": "http://127.0.0.1:9",
         dm.DOCLING_ARTIFACTS_ENV: str(models),
