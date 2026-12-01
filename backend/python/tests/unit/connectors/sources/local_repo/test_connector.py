@@ -136,6 +136,28 @@ async def test_a_gitignore_that_was_pushed_does_not_leave_out_what_the_client_se
     assert sorted(env.graph.records) == [".gitignore", "a.local", "app.py", "secrets", "secrets/key.py"]
 
 
+async def test_a_sync_that_ends_after_its_repository_was_removed_does_not_make_it_again(env):
+    push(env.repo, **{"a.py": "a = 1\n"})
+    await env.c.run_sync()
+    env.repo.destroy()
+    await env.c._sync_finished({}, set())
+    assert not env.repo.dir.exists()  # no ghost directory for the next sync to walk (and unlink every record of)
+
+
+def test_a_removed_repository_is_refused_with_the_one_message(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    c, _ = connector()
+    cfg = {"customValues": {"repo_key": KEY}}
+    with pytest.raises(scan.PathRefused, match="or it was removed"):
+        c._resolve_root(cfg)  # never created
+    repo = store.Repo("org-1", "u1", KEY)
+    repo.save_meta(name="x")
+    push(repo, **{"a.py": "a = 1\n"})
+    repo.destroy()
+    with pytest.raises(scan.PathRefused, match="or it was removed"):
+        c._resolve_root(cfg)
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()
