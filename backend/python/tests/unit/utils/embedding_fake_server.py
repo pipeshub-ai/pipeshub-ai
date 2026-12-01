@@ -60,9 +60,17 @@ class FakeEmbeddingServer:
     def vectors_for(self, count: int) -> list[list[float]]:
         return make_vectors(count, self.dims)
 
+    @staticmethod
+    def input_items(inputs: object) -> list[object]:
+        """The inputs a request asks for, as the API reads them: a string is one, a flat list of token ids is one (a single token array), any other list holds one
+        per item (texts, or nested token arrays)."""
+        if isinstance(inputs, list) and inputs and all(isinstance(t, int) and not isinstance(t, bool) for t in inputs):
+            return [inputs]
+        return list(inputs) if isinstance(inputs, list) else [inputs]
+
     def _vectors(self, inputs: object, count: int) -> list[list[float]]:
         if self.by_content and isinstance(inputs, (list, str)):
-            vectors = [content_vector(str(text), self.dims) for text in ([inputs] if isinstance(inputs, str) else inputs)]
+            vectors = [content_vector(str(item), self.dims) for item in self.input_items(inputs)]
         else:
             vectors = self.vectors_for(count)
         return vectors[:-1] if self.short and len(vectors) > 1 else vectors
@@ -70,9 +78,7 @@ class FakeEmbeddingServer:
     def reply_bytes(self, body: dict[str, Any], as_base64: bool) -> bytes:
         """The serialised answer, cached by shape: serialising 50 x 3072 floats in this process would hold the GIL."""
         inputs = body.get("input")
-        # A flat list of token ids is ONE input (as the real API reads it); any other list holds one input per item.
-        flat_tokens = isinstance(inputs, list) and bool(inputs) and all(isinstance(t, int) and not isinstance(t, bool) for t in inputs)
-        count = len(inputs) if isinstance(inputs, list) and not flat_tokens else 1
+        count = len(self.input_items(inputs)) if isinstance(inputs, list) else 1
         if self.custom is not None:
             return self.custom
         key = (count, as_base64, body.get("model"), self.short, json.dumps(inputs) if self.by_content else None)
