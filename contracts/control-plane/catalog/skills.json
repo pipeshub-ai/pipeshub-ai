@@ -303,27 +303,27 @@
             "format": "skill-bundle/1",
             "files": {
               "scripts/check_layout.py": {
-                "sha256": "557836810c32ffd580c2fa80c05d3ecf50276442a569eacccbbb07ce730bbf9b",
-                "size": 17071
+                "sha256": "4dd2447297e3f064198cd2576e48ef1c74887c67b4e8b72ce3ec762224cf547f",
+                "size": 16703
               },
               "scripts/pack.py": {
-                "sha256": "f61bf85921affe150d1aa0ce70e34615d888cb6ea6064dec267cc7333b238cc2",
-                "size": 2575
+                "sha256": "47afda5eb22b79a356b79951a95f312a163f29428d1c22929d7d777e5326858e",
+                "size": 2501
               },
               "scripts/unpack.py": {
-                "sha256": "5971586bab88bfcc523deade5310759afb6c6093a7f31cccf06d59a0d07c7b37",
-                "size": 2582
+                "sha256": "66a957fc5d036dad578275790bbe4de115f4f021558d8bebc191fc88fd79cae2",
+                "size": 2515
               },
               "SKILL.md": {
                 "sha256": "02e6a059b4f1504dd462d3b45af4d8ef150468d0683fa644471471176e172673",
                 "size": 5161
               }
             },
-            "digest": "sha256:28c06c2dab46c3e3086aa61af703998f404a3490a396cba5a75011c95370766a"
+            "digest": "sha256:e7e99a6be3e999893fd5f011c69d19ed2f9870bfcc1a9bd8a9dd0e180076c853"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:54bfd98b4c23c682a7d0c7fdbc770e96616479a3861b8fa408df1bff75fd02e9",
+      "descriptorSetDigest": "sha256:17b219635b4910d105d4509bce155e7752511be3b166ead04d7fcb4be60883cd",
       "deprecated": false,
       "createdAt": 0
     },
@@ -494,23 +494,23 @@
             "format": "skill-bundle/1",
             "files": {
               "scripts/verify_formulas.py": {
-                "sha256": "3fd7ca28ccd5d134e8be1bfb635d97e2e303e2420881617aa7aea95083f24828",
-                "size": 3693
+                "sha256": "fcaaa7ff7e38d0afeba3a31b2877797bd57bee1baa02982743c3c24eb7e0ff7a",
+                "size": 3603
               },
               "scripts/verify_formulas.ts": {
-                "sha256": "98be58788d5f65946930d0274c5227153a9151d36d7ba039be65763a244613c4",
-                "size": 5280
+                "sha256": "56ddd85c2adf48ae4086f754e6c7402647d054ca566c2379e0d0bc3021ab9dae",
+                "size": 5144
               },
               "SKILL.md": {
                 "sha256": "a14bfb95dff66c524bba9ef1b10cd07c5572c12c7415d5ff5fa1b9b43a4e806a",
                 "size": 7578
               }
             },
-            "digest": "sha256:1c2063c02e190466ff95e8af58e699b303b14ab26eeb80915f42ec93f3f57bec"
+            "digest": "sha256:7429e0b3c70c0b7ba079f1bd7eb1a95f348f6f66114e0d3612aacff4fef2157d"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:ccda853ac4d306475659bd32c0c99bec79fd649141ab1a6f9239e4cd4b6bb628",
+      "descriptorSetDigest": "sha256:1012eceab7785e46ba7f2561f53c07808c39c753f638e563461b1165aee561fa",
       "deprecated": false,
       "createdAt": 0
     }

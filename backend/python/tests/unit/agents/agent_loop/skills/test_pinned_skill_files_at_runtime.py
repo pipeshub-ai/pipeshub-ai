@@ -563,7 +563,7 @@ class TestImportedTemplatesAndTheTrustCheck:
 
         started = time.monotonic()
         head = await PinnedSkills(graph, ORG, None, trust=SkillTrust(None)).head(NAME, pin)  # type: ignore[arg-type]
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < 5  # wall-clock-ok: guards a pathological scan of 25 MB, normally well under 1 s
         assert head.paths == ("assets/template.pptx",)
 
     async def test_a_flagged_imported_template_skill_is_held_back_from_a_run(
@@ -589,5 +589,5 @@ class TestImportedTemplatesAndTheTrustCheck:
 
         started = time.monotonic()
         found = scan_skill({"SKILL.md": b"---\nname: x\n---\n", "assets/form.pdf": b"%PDF-1.4\n" + b"0" * (25 * 1024 * 1024)})
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < 10  # wall-clock-ok: guards a pathological scan of 25 MB, normally well under 1 s
         assert found == []
