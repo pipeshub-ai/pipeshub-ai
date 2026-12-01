@@ -18,7 +18,7 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
-  type OAuthAppPurgeCandidate,
+  type OAuthAppRetentionRow,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
@@ -318,13 +318,14 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void> {
     await OAuthApp.updateMany(actingAsCreatorFilter(orgId, userId), {
       $set: {
         isDeleted: true,
         status: OAuthAppStatus.REVOKED,
-        deletedBy: oid(deletedBy),
+        deletedBy: deletedBy === null ? null : oid(deletedBy),
+        deletedAt: Date.now(),
         clientSecretEncrypted: '',
       },
     });
@@ -372,49 +373,38 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     return result.modifiedCount === 1;
   }
 
-  async purgeCandidates(q: {
-    deletedBefore: Date;
-    dynamicCreatedBefore: Date;
-    after?: string;
-    limit: number;
-  }): Promise<OAuthAppPurgeCandidate[]> {
-    const rules = {
-      $or: [
-        {
-          isDeleted: true,
-          updatedAt: { $lt: q.deletedBefore },
-          ...notInternalClient(),
-        },
-        {
-          isDeleted: false,
-          isDynamic: true,
-          createdAt: { $lt: q.dynamicCreatedBefore },
-        },
-      ],
-    };
-    const filter =
-      q.after !== undefined && Types.ObjectId.isValid(q.after)
-        ? { $and: [{ _id: { $gt: oid(q.after) } }, rules] }
-        : rules;
-    const apps = await OAuthApp.find(filter)
-      .select('_id orgId clientId isDeleted')
+  async pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]> {
+    if (q.after !== undefined && !Types.ObjectId.isValid(q.after)) return [];
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      ...(q.after !== undefined ? { _id: { $gt: oid(q.after) } } : {}),
+    })
+      .select('_id clientId isDeleted isDynamic deletedAt createdAt updatedAt')
       .sort({ _id: 1 })
       .limit(q.limit)
       .lean<
         {
           _id: Types.ObjectId;
-          orgId: Types.ObjectId;
           clientId: string;
-          isDeleted: boolean;
+          isDeleted?: boolean;
+          isDynamic?: boolean;
+          deletedAt?: number;
+          createdAt: Date;
+          updatedAt: Date;
         }[]
       >()
       .exec();
     return apps.map((a) => ({
-      orgId: String(a.orgId),
       id: String(a._id),
       clientId: a.clientId,
-      reason: a.isDeleted ? 'deleted' : 'dynamic',
-      cursor: String(a._id),
+      isDeleted: a.isDeleted === true,
+      isDynamic: a.isDynamic === true,
+      ...(typeof a.deletedAt === 'number' && { deletedAt: a.deletedAt }),
+      createdAt: a.createdAt,
+      updatedAt: a.updatedAt,
     }));
   }
 

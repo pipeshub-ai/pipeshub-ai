@@ -1,9 +1,9 @@
 """``agentPurge``: agents and agent templates soft-deleted longer ago than the grace window are removed for good.
 
 Per agent, stores in order: its sign-ins are revoked again, Node soft-deletes its chats again (both idempotent;
-they ran at delete time), then the graph. A failure of either earlier step leaves the agent for the next run, so an
+they ran at delete time) and removes the schedules the delete disabled, then the graph. A failure of either earlier step leaves the agent for the next run, so an
 agent is never removed while a chat of it could still be open. Deletes from before the task first ran are left
-unless ``includePreexisting`` is set.
+unless ``includePreexisting`` is set. Ships in dry run.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class AgentPurgeTask:
     interval_seconds = 900.0
     leased = True
     default_enabled = True
-    default_dry_run = False
+    default_dry_run = True
     setting_keys: tuple[str, ...] = ("softDeleteGraceDays",)
 
     def __init__(self, chats: NodeTransport | None = None) -> None:
@@ -67,10 +67,10 @@ class AgentPurgeTask:
             page = await graph.get_documents_paginated(
                 phase, limit=PAGE, filters={"isDeleted": True}, sort_field="_key", after_key=after, raise_on_error=True,
             )
-            resolver = OrgResolver(graph)
+            resolver = OrgResolver(graph, orgs)
             for doc in page:
                 key = _key(doc)
-                if not key or not _due(doc, cutoff, floor) or await resolver.org_of(doc) != org:
+                if not key or not _due(doc, cutoff, floor) or await resolver.org_of(doc, phase) != org:
                     continue
                 result.processed += 1
                 item = f"{phase}/{key}"

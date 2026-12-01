@@ -35,14 +35,13 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
-  type OAuthAppPurgeCandidate,
+  type OAuthAppRetentionRow,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
   type UpdateOwnedOptions,
 } from './types';
 import { ConflictError } from '../errors';
-import { pgLiveOrgIds } from '../live-orgs-pg';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importOAuthAppDocs } from './pg-import';
 import { kernelTx } from '../pg';
@@ -74,6 +73,7 @@ interface AppRow {
   knowledge_limit: KnowledgeLimit | null;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at: string | null;
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -81,7 +81,7 @@ interface AppRow {
 
 const COLS = `id, slug, client_id, client_secret_encrypted, name, description, org_id, created_by, token_identity_user_id, redirect_uris,
   allowed_grant_types, allowed_scopes, status, logo_url, homepage_url, privacy_policy_url, terms_of_service_url, is_confidential, is_dynamic,
-  access_token_lifetime, refresh_token_lifetime, knowledge_limit, is_deleted, deleted_by, version, created_at, updated_at, owner_format`;
+  access_token_lifetime, refresh_token_lifetime, knowledge_limit, is_deleted, deleted_by, deleted_at, version, created_at, updated_at, owner_format`;
 
 /** The optional text fields of the stored row: a NULL column is a key left out, as an unset field was. */
 const OPTIONAL: Array<[keyof AppRow, keyof OAuthAppDto]> = [
@@ -119,6 +119,7 @@ export function appDto(r: AppRow): OAuthAppDto {
   };
   for (const [col, key] of OPTIONAL) if (r[col] !== null) o[key] = r[col];
   if (r.knowledge_limit !== null) o.knowledgeLimit = r.knowledge_limit;
+  if (r.deleted_at !== null) o.deletedAt = Number(r.deleted_at);
   return o as unknown as OAuthAppDto;
 }
 
@@ -139,6 +140,7 @@ const PATCH: Record<string, [string, boolean]> = {
   status: ['status', false],
   isDeleted: ['is_deleted', false],
   deletedBy: ['deleted_by', false],
+  deletedAt: ['deleted_at', false],
   tokenIdentityUserId: ['token_identity_user_id', false],
 };
 
@@ -577,19 +579,19 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void> {
     const user = oidOf(userId);
-    const by = oidOf(deletedBy);
-    if (!user || !by) return;
+    const by = deletedBy === null ? null : oidOf(deletedBy);
+    if (!user || (deletedBy !== null && !by)) return;
     await inOrgUnit(orgId, undefined, true, (k) =>
       k.query(
         fill(
           `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4,
-           client_secret_encrypted = '' WHERE @{M0}`,
+           deleted_at = $5, client_secret_encrypted = '' WHERE @{M0}`,
           { M0: ACTING_AS_CREATOR },
         ),
-        [k.orgId, user, by, new Date()],
+        [k.orgId, user, by, new Date(), Date.now()],
       ),
     );
   }
@@ -647,46 +649,34 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     );
   }
 
-  /** Each organisation in turn, as that organisation; `cursor` is `<org>:<id>`. */
-  async purgeCandidates(q: {
-    deletedBefore: Date;
-    dynamicCreatedBefore: Date;
-    after?: string;
-    limit: number;
-  }): Promise<OAuthAppPurgeCandidate[]> {
-    const pos = /^([0-9a-f]{24}):([0-9a-f]{0,24})$/.exec(q.after ?? '');
-    const out: OAuthAppPurgeCandidate[] = [];
-    for (const org of await pgLiveOrgIds('janitor.oauthApps')) {
-      if (pos && org < (pos[1] as string)) continue;
-      if (out.length >= q.limit) break;
-      const after = pos && pos[1] === org ? (pos[2] as string) : '';
-      const rows = await inOrgUnit(org, undefined, false, async (k) => {
-        const p = new Params();
-        const { rows: found } = await k.query<{
-          id: string;
-          client_id: string;
-          is_deleted: boolean;
-        }>(
-          `/* pipeshub:oauth.app_purge_candidates */ SELECT id, client_id, is_deleted FROM oauth.apps
-             WHERE org_id = ${p.add(k.orgId)} AND id > ${p.add(after)}::text AND (
-               (is_deleted AND updated_at < ${p.add(q.deletedBefore)} AND client_id <> ${p.add(FIRST_PARTY_DEVICE_CLIENT_ID)}
-                 AND NOT starts_with(client_id, ${p.add(PAT_APP_CLIENT_ID_PREFIX)}) AND NOT starts_with(client_id, ${p.add(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)}))
-               OR (NOT is_deleted AND is_dynamic AND created_at < ${p.add(q.dynamicCreatedBefore)}))
-             ORDER BY id LIMIT ${p.add(q.limit - out.length)}`,
-          p.values,
-        );
-        return found;
-      });
-      for (const r of rows)
-        out.push({
-          orgId: org,
-          id: r.id,
-          clientId: r.client_id,
-          reason: r.is_deleted ? 'deleted' : 'dynamic',
-          cursor: `${org}:${r.id}`,
-        });
-    }
-    return out;
+  async pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]> {
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        client_id: string;
+        is_deleted: boolean;
+        is_dynamic: boolean;
+        deleted_at: string | null;
+        created_at: Date;
+        updated_at: Date;
+      }>(
+        `/* pipeshub:oauth.app_page_for_retention */ SELECT id, client_id, is_deleted, is_dynamic, deleted_at, created_at, updated_at FROM oauth.apps
+           WHERE org_id = $1 AND id > $2::text ORDER BY id LIMIT $3`,
+        [k.orgId, q.after ?? '', q.limit],
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.client_id,
+        isDeleted: r.is_deleted,
+        isDynamic: r.is_dynamic,
+        ...(r.deleted_at !== null && { deletedAt: Number(r.deleted_at) }),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }));
+    });
   }
 
   async hardDelete(orgId: string, id: string): Promise<boolean> {

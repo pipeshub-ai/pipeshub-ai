@@ -3,9 +3,11 @@ import { setDelegationRepository } from '../../../../src/libs/repositories/deleg
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
 import {
   deactivateUser,
+  giveBackProjects,
   pickHeir,
   userDeletedEvent,
 } from '../../../../src/modules/user_management/services/user-lifecycle.service';
@@ -17,6 +19,12 @@ const A2 = '65a0000000000000000000b2';
 
 function install(admins: Array<Partial<UserDto> & { _id: string }>) {
   const calls: string[] = [];
+  setSessionFamilyRepository({
+    revokeForUser: async (_o: string, user: string, reason: string) => {
+      calls.push(`sessions:${user}:${reason}`);
+      return 1;
+    },
+  } as never);
   setUserRepository({
     listAdminIds: async () => admins.map((a) => a._id),
     listLiveByIds: async (_o: string, ids: string[]) =>
@@ -39,9 +47,9 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
     },
   } as never);
   setProjectRepository({
-    transferOwner: async (_o: string, _f: string, to: string) => {
-      calls.push(`projects->${to}`);
-      return ['p1'];
+    transferOwner: async (_o: string, from: string, to: string, onlyIds?: string[]) => {
+      calls.push(onlyIds ? `projects ${from}->${to}:${onlyIds.join(',')}` : `projects->${to}`);
+      return onlyIds ?? ['p1'];
     },
   } as never);
   return calls;
@@ -54,6 +62,7 @@ describe('user lifecycle service', () => {
     setOAuthAppRepository();
     setDelegationRepository();
     setProjectRepository();
+    setSessionFamilyRepository();
   });
 
   it('pickHeir prefers a live admin actor', async () => {
@@ -80,9 +89,11 @@ describe('user lifecycle service', () => {
 
   it('deactivateUser delete revokes, then hands apps and projects to the heir', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
-    const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
+    const { heirUserId, handedOverProjects } = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
     expect(heirUserId).to.equal(A1);
+    expect(handedOverProjects).to.deep.equal(['p1']);
     expect(calls).to.deep.equal([
+      `sessions:${U}:user_removed`,
       'tokens',
       'agentRegistrations',
       'codes',
@@ -93,11 +104,21 @@ describe('user lifecycle service', () => {
     ]);
   });
 
+  it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {
+    const calls = install([]);
+    expect(await giveBackProjects(ORG, U, { heirUserId: A1, handedOverProjects: ['p1', 'p2'] })).to.deep.equal(['p1', 'p2']);
+    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1,p2`]);
+    expect(await giveBackProjects(ORG, U, { heirUserId: A1 })).to.deep.equal([]);
+    expect(await giveBackProjects(ORG, U, { handedOverProjects: ['p1'] })).to.deep.equal([]);
+    expect(await giveBackProjects(ORG, U, undefined)).to.deep.equal([]);
+    expect(calls).to.have.length(1);
+  });
+
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
     const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'suspend' });
     expect(heirUserId).to.equal(null);
-    expect(calls).to.deep.equal(['tokens', 'agentRegistrations', 'codes', `delegation:${U}`]);
+    expect(calls).to.deep.equal([`sessions:${U}:user_removed`, 'tokens', 'agentRegistrations', 'codes', `delegation:${U}`]);
   });
 
   it('deactivateUser delete without an admin transfers nothing', async () => {

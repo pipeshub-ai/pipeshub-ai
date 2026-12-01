@@ -120,6 +120,18 @@ async def test_resolver_falls_back_to_the_creator_org(graph: FakeGraph) -> None:
     assert await resolver.org_of({}) is None
 
 
+async def test_resolver_without_a_creator_takes_a_grantee_org_then_the_only_org(graph: FakeGraph) -> None:
+    graph.put(C.TEAMS.value, "t1", orgId="org-c")
+    graph.link(C.PERMISSION.value, f"{C.TEAMS.value}/t1", f"{AGENTS}/shared")
+    graph.link(C.PERMISSION.value, f"{C.ORGS.value}/org-d", f"{C.AGENT_TEMPLATES.value}/tpl")
+    resolver = OrgResolver(graph, ["org-a", "org-b"])
+
+    assert await resolver.org_of({"_key": "shared", "createdBy": "gone"}) == "org-c"
+    assert await resolver.org_of({"_key": "tpl"}, C.AGENT_TEMPLATES.value) == "org-d"
+    assert await resolver.org_of({"_key": "alone", "createdBy": "gone"}) is None
+    assert await OrgResolver(graph, ["org-a"]).org_of({"_key": "alone", "createdBy": "gone"}) == "org-a"
+
+
 async def test_delete_agent_chats_posts_with_an_org_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.janitor.node_call.nodejs_endpoint", AsyncMock(return_value="http://node"))
     config = AsyncMock()
@@ -234,12 +246,25 @@ async def test_another_orgs_agent_waits_for_its_own_pass(graph: FakeGraph, steps
     assert steps == ["revoke:org-b:b1", "chats:org-b:b1"] and not graph.has(AGENTS, "b1")
 
 
-async def test_an_agent_with_no_org_and_no_creator_is_left(graph: FakeGraph, steps: list[str]) -> None:
+async def test_an_agent_with_no_org_and_no_creator_is_left_when_several_orgs_could_own_it(
+    graph: FakeGraph, steps: list[str],
+) -> None:
+    graph.orgs = ["org-a", "org-b"]
     _agent(graph, "a1", org=None, createdBy="")
 
     result = await AgentPurgeTask().run_batch(make_ctx(graph, raw=_preexisting()))
 
     assert result.processed == 0 and graph.has(AGENTS, "a1")
+
+
+async def test_an_agent_with_no_org_whose_creator_is_gone_is_purged_on_a_one_org_install(
+    graph: FakeGraph, steps: list[str],
+) -> None:
+    _agent(graph, "a1", org=None, createdBy="gone")
+
+    result = await AgentPurgeTask().run_batch(make_ctx(graph, raw=_preexisting()))
+
+    assert result.deleted == 1 and not graph.has(AGENTS, "a1")
 
 
 async def test_deleted_templates_are_purged(graph: FakeGraph, steps: list[str]) -> None:
@@ -249,3 +274,8 @@ async def test_deleted_templates_are_purged(graph: FakeGraph, steps: list[str]) 
     result = await AgentPurgeTask().run_batch(make_ctx(graph, raw=_preexisting(), cursor=cursor))
 
     assert result.deleted == 1 and not graph.has(C.AGENT_TEMPLATES.value, "t1")
+
+
+def test_ships_dry_run() -> None:
+    task = AgentPurgeTask()
+    assert (task.default_enabled, task.default_dry_run) == (True, True)

@@ -851,6 +851,7 @@ export class OAuthAppService {
     const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
+      deletedAt: Date.now(),
       clientSecretEncrypted: '',
     });
     if (!app) {

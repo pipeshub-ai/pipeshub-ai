@@ -58,6 +58,15 @@ def _marker(pid: int, host: str | None = None, **extra: object) -> dict:
     return {"pid": pid, "start": None, "host": host or socket.gethostname(), "created": NOW, **extra}
 
 
+@pytest.mark.parametrize("name", ["mcp-stderr-inst-1-abc.log", "mariadb-ca-x1y2.pem", "pipeshub_pdf_k3j4.pdf"])
+def test_plain_temp_files_left_by_a_crash_are_swept(tmp_path: Path, name: str) -> None:
+    entry = tmp_path / name
+    entry.write_text("x")
+    os.utime(entry, (NOW - 3 * DAY, NOW - 3 * DAY))
+    assert sweep(str(tmp_path), SWEEP_PATTERNS, DAY, dry_run=False, now=NOW).removed == 1
+    assert not entry.exists()
+
+
 def test_a_young_entry_is_kept_whoever_owns_it(tmp_path: Path) -> None:
     path = _entry(tmp_path, "alcs-young", age_s=60, marker=_marker(_dead_pid()))
 
@@ -156,6 +165,16 @@ def test_a_reused_pid_is_not_taken_for_the_owner() -> None:
 
     assert owner_alive(marker, host=socket.gethostname()) is (started is None)
     assert owner_alive({**marker, "host": "other"}, host=socket.gethostname()) is None
+
+
+def test_windows_never_probes_the_owner(monkeypatch) -> None:
+    # os.kill(pid, 0) would terminate the owner there.
+    killed: list[int] = []
+    monkeypatch.setattr(temp_sweep.os, "kill", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(temp_sweep.os, "name", "nt")
+
+    assert owner_alive({"pid": 1, "host": "h"}, host="h") is None
+    assert killed == []
 
 
 def test_owned_helpers_write_and_remove_the_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

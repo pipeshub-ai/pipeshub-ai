@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+import mongoose, { type QueryFilter, type UpdateQuery } from 'mongoose';
 import {
   UserGroup,
   UserGroups,
@@ -16,16 +16,43 @@ import type {
   GroupSummaryDto,
   GroupType,
 } from './types';
+import { PURGEABLE_GROUP_TYPES } from './types';
 
 const dto = (row: unknown): GroupDto => toPlain<GroupDto>(row);
 
-const purgeDueFilter = (orgId: string, cutoff: Date, id?: string) =>
+/**
+ * A membership write that also reaches deleted groups. A deleted group keeps its `updatedAt`, the purge's clock for a
+ * group deleted before `deletedAt` was written (`listPurgeDue`), so a later write cannot restart its window.
+ */
+const everyState = async (
+  filter: Record<string, unknown>,
+  update: UpdateQuery<UserGroup>,
+): Promise<void> => {
+  await UserGroups.updateMany(
+    asQueryFilter<UserGroup>({ ...filter, isDeleted: { $ne: true } }),
+    update,
+  );
+  await UserGroups.updateMany(
+    asQueryFilter<UserGroup>({ ...filter, isDeleted: true }),
+    update,
+    { timestamps: false },
+  );
+};
+
+const purgeDueFilter = (
+  orgId: string,
+  cutoff: Date,
+  id?: string,
+): QueryFilter<UserGroup> =>
   asQueryFilter<UserGroup>({
     ...(id === undefined ? {} : { _id: id }),
     orgId,
     isDeleted: true,
-    type: { $nin: ['admin', 'everyone'] },
-    updatedAt: { $lte: cutoff },
+    type: { $in: [...PURGEABLE_GROUP_TYPES] },
+    $or: [
+      { deletedAt: { $lte: cutoff.getTime() } },
+      { deletedAt: { $exists: false }, updatedAt: { $lte: cutoff } },
+    ],
   });
 
 export class MongoGroupRepository implements GroupRepository {
@@ -158,6 +185,7 @@ export class MongoGroupRepository implements GroupRepository {
     if (!group) return null;
     group.isDeleted = true;
     group.deletedBy = deletedBy as unknown as mongoose.Types.ObjectId;
+    group.deletedAt = Date.now();
     await group.save();
     return dto(group);
   }
@@ -166,15 +194,27 @@ export class MongoGroupRepository implements GroupRepository {
     orgId: string,
     cutoff: Date,
     limit: number,
+    after?: string,
   ): Promise<GroupDto[]> {
-    const rows = await UserGroups.find(purgeDueFilter(orgId, cutoff))
-      .sort({ updatedAt: 1, _id: 1 })
+    if (after !== undefined && !mongoose.Types.ObjectId.isValid(after))
+      return [];
+    const rows = await UserGroups.find(
+      asQueryFilter<UserGroup>({
+        ...purgeDueFilter(orgId, cutoff),
+        ...(after === undefined ? {} : { _id: { $gt: after } }),
+      }),
+    )
+      .sort({ _id: 1 })
       .limit(limit)
       .lean();
     return rows.map(dto);
   }
 
-  async purgeDeleted(orgId: string, id: string, cutoff: Date): Promise<boolean> {
+  async purgeDeleted(
+    orgId: string,
+    id: string,
+    cutoff: Date,
+  ): Promise<boolean> {
     const res = await UserGroups.deleteOne(purgeDueFilter(orgId, cutoff, id));
     return res.deletedCount > 0;
   }
@@ -208,7 +248,7 @@ export class MongoGroupRepository implements GroupRepository {
     groupIds: string[],
     userId: string,
   ): Promise<void> {
-    await UserGroups.updateMany(
+    await everyState(
       { _id: { $in: groupIds }, orgId },
       { $addToSet: { users: userId } },
     );
@@ -237,7 +277,7 @@ export class MongoGroupRepository implements GroupRepository {
     userId: string,
     opts?: { everyGroup?: boolean },
   ): Promise<void> {
-    await UserGroups.updateMany(
+    await everyState(
       { orgId, ...(opts?.everyGroup ? {} : { users: userId }) },
       { $pull: { users: userId } },
     );

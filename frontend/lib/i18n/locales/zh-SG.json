@@ -1623,7 +1623,7 @@
         "failed": "删除项目失败",
         "filesDeleted": "上传到项目的文件将被永久删除。",
         "membersLoseAccess": "所有共享对象都将失去访问权限。",
-        "chatsKept": "对话会保留，但不再属于任何项目。"
+        "chatsDeleted": "项目中所有人的对话也会被删除。"
       },
       "roles": {
         "owner": "拥有者",

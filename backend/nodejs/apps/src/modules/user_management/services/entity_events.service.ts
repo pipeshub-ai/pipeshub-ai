@@ -93,6 +93,8 @@ export interface UserAddedEvent {
    * about this — a rename, say — cannot switch an account back on.
    */
   isDisabled?: boolean;
+  /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
+  restored?: boolean;
 }
 
 export interface UserDeletedEvent {
@@ -116,6 +118,8 @@ export interface UserPurgedEvent {
   deletedAt: number;
   /** Count only, change nothing. */
   dryRun: boolean;
+  /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
+  connectorDeletes?: string[];
 }
 
 export interface UserUpdatedEvent {

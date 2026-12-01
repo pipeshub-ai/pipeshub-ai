@@ -26,13 +26,12 @@ import {
 import { markSessionEndingActivities } from '../../utils/session-ended-marker';
 import { ensureSessionClock, sessionNow } from '../../utils/session-clock';
 import type {
+  ActivityAgeRow,
   ActivityDto,
-  ActivityPurgeOptions,
-  ActivityPurgePage,
+  ActivityKey,
   ActivityRepository,
   NewActivity,
 } from './types';
-import { pgLiveOrgIds } from '../live-orgs-pg';
 import type { Tx } from '../uow';
 import { kernelTx } from '../pg';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
@@ -106,47 +105,6 @@ export async function recordBeforeOrg(entry: NewActivity): Promise<void> {
     new PgActivityRepository().recordMany([
       { ...e, orgId: org, email: e.email?.toLowerCase() },
     ]),
-  );
-}
-
-// a page row past the cutoff that no read can return: removed, anonymous, or not its person's newest live row of its type
-const TRIMMABLE = `p.created_at < $4 AND (p.is_deleted OR p.user_id IS NULL OR EXISTS (
-  SELECT 1 FROM identity.user_activities n
-   WHERE n.org_id = $1 AND n.user_id = p.user_id AND n.activity_type = p.activity_type AND NOT n.is_deleted
-     AND (n.created_at, n.id) > (p.created_at, p.id)))`;
-
-/**
- * One page (in id order, after `after`) of the organisation's activity rows: deletes those created before `cutoff` that no read can
- * return (see `ActivityRepository.purgeBatch`), or with `dryRun` only counts them. `last` is the page's highest id, null once the
- * organisation has no rows past `after`.
- */
-export async function trimActivitiesPage(
-  orgId: string,
-  after: string,
-  cutoff: Date,
-  limit: number,
-  dryRun = false,
-): Promise<{ last: string | null; removed: number; scanned: number }> {
-  const gone = dryRun
-    ? `gone AS (SELECT 1 FROM page p WHERE ${TRIMMABLE})`
-    : `gone AS (DELETE FROM identity.user_activities a USING page p WHERE a.org_id = $1 AND a.id = p.id AND ${TRIMMABLE} RETURNING 1)`;
-  return asOrg(orgId, () =>
-    inUnit(undefined, { write: !dryRun, fresh: true }, async (k) => {
-      const { rows } = await k.query<{
-        last: string | null;
-        removed: number;
-        scanned: number;
-      }>(
-        `/* pipeshub:identity.activity_trim */ WITH page AS (
-            SELECT o.id, o.user_id, o.activity_type, o.is_deleted, o.created_at FROM identity.user_activities o
-             WHERE o.org_id = $1 AND o.id > $2::text ORDER BY o.id LIMIT $3),
-          ${gone}
-          SELECT (SELECT max(id) FROM page) AS last, (SELECT count(*) FROM gone)::int AS removed,
-                 (SELECT count(*) FROM page)::int AS scanned`,
-        [k.orgId, after, limit, cutoff],
-      );
-      return rows[0] ?? { last: null, removed: 0, scanned: 0 };
-    }),
   );
 }
 
@@ -255,36 +213,75 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     });
   }
 
-  /** Each organisation in turn, as that organisation, in id order; `next` is `<org>:<last id>`. */
-  async purgeBatch(opts: ActivityPurgeOptions): Promise<ActivityPurgePage> {
-    const pos = /^([0-9a-f]{24}):([0-9a-f]{0,24})$/.exec(opts.after ?? '');
-    const orgs =
-      opts.orgId !== undefined
-        ? [opts.orgId]
-        : await pgLiveOrgIds('janitor.userActivities');
-    const at = pos ? orgs.findIndex((o) => o >= (pos[1] as string)) : 0;
-    const org = orgs[at];
-    if (at < 0 || org === undefined)
-      return { scanned: 0, deleted: 0, kept: 0, next: null };
-    const after = pos && pos[1] === org ? (pos[2] as string) : '';
-    const page = await trimActivitiesPage(
-      org,
-      after,
-      opts.cutoff,
-      opts.limit,
-      opts.dryRun,
+  async pageOlderThan(
+    orgId: string | null,
+    q: { cutoff: Date; after?: string; limit: number },
+  ): Promise<ActivityAgeRow[]> {
+    if (orgId === null) return [];
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: false, fresh: true }, async (k) => {
+        const { rows } = await k.query<{
+          id: string;
+          user_id: string | null;
+          activity_type: string;
+          is_deleted: boolean;
+        }>(
+          `/* pipeshub:identity.activity_page_older */ SELECT a.id, a.user_id, a.activity_type, a.is_deleted FROM identity.user_activities a
+            WHERE a.org_id = $1 AND a.id > $2::text AND a.created_at < $3 ORDER BY a.id LIMIT $4`,
+          [k.orgId, q.after ?? '', q.cutoff, q.limit],
+        );
+        return rows.map((r) => ({
+          id: r.id,
+          ...(r.user_id !== null ? { userId: r.user_id } : {}),
+          activityType: r.activity_type,
+          isDeleted: r.is_deleted,
+        }));
+      }),
     );
-    const following = orgs[at + 1];
-    let next: string | null = null;
-    if (page.last !== null && page.scanned >= opts.limit)
-      next = `${org}:${page.last}`;
-    else if (following !== undefined) next = `${following}:`;
-    return {
-      scanned: page.scanned,
-      deleted: page.removed,
-      kept: page.scanned - page.removed,
-      next,
-    };
+  }
+
+  async newestLiveIds(
+    orgId: string | null,
+    keys: readonly ActivityKey[],
+  ): Promise<string[]> {
+    const wanted = keys.filter((key) => oidOf(key.userId) !== undefined);
+    if (orgId === null || wanted.length === 0) return [];
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: false, fresh: true }, async (k) => {
+        const { rows } = await k.query<{ id: string }>(
+          `/* pipeshub:identity.activity_newest_live */ SELECT n.id FROM unnest($2::text[], $3::text[]) AS w(user_id, activity_type)
+            CROSS JOIN LATERAL (SELECT a.id FROM identity.user_activities a
+              WHERE a.org_id = $1 AND a.user_id = w.user_id AND a.activity_type = w.activity_type AND NOT a.is_deleted
+              ORDER BY a.created_at DESC, a.id DESC LIMIT 1) n`,
+          [
+            k.orgId,
+            wanted.map((w) => w.userId),
+            wanted.map((w) => w.activityType),
+          ],
+        );
+        return rows.map((r) => r.id);
+      }),
+    );
+  }
+
+  nextVanishedOrgId(): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  async deleteByIds(
+    orgId: string | null,
+    ids: readonly string[],
+  ): Promise<number> {
+    if (orgId === null || ids.length === 0) return 0;
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: true, fresh: true }, async (k) => {
+        const { rowCount } = await k.query(
+          '/* pipeshub:identity.activity_delete_ids */ DELETE FROM identity.user_activities WHERE org_id = $1 AND id = ANY($2::text[])',
+          [k.orgId, [...ids]],
+        );
+        return rowCount ?? 0;
+      }),
+    );
   }
 
   async listSessionEndingSince(

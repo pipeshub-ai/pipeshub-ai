@@ -173,7 +173,7 @@ export const createPlaceholderDocument = async (
   kbId?: string,
 ): Promise<PlaceholderResult> => {
   // Read inside the try, so a failed endpoint read is logged like a failed upload.
-  let storageUrl: string;
+  let storageUrl = '';
   let created: { _id?: string; documentName?: string } | undefined;
   try {
     storageUrl = await storedServiceEndpoint(
@@ -236,12 +236,7 @@ export const createPlaceholderDocument = async (
           },
         );
         if (typeof documentId === 'string' && documentId.trim() !== '') {
-          await abortDirectUpload(
-            storageUrl!,
-            storageToken,
-            documentId,
-            logger,
-          );
+          await abortDirectUpload(storageUrl, storageToken, documentId, logger);
         }
         throw new Error(STORAGE_WRITE_FAILED_MESSAGE);
       }

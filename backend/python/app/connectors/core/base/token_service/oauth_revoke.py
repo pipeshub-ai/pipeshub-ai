@@ -26,38 +26,79 @@ if TYPE_CHECKING:
     from app.connectors.core.base.user_access import UserConnection
 
 CONNECTORS_DIRECTORY = "/services/connectors/"
+# The OAuth apps toolsets sign in with, per toolset type, and the personal toolsets that carry their own client.
+TOOLSET_OAUTH_APPS_DIRECTORY = "/services/oauths/toolsets/"
+PERSONAL_TOOLSETS_DIRECTORY = "/services/toolset-user-instances/"
 
 
 def _config_key(connector_id: str) -> str:
     return f"{CONNECTORS_DIRECTORY}{connector_id}/config"
 
 
-def _client_of(auth: dict[str, Any]) -> tuple[str, str] | None:
-    """What identifies the OAuth client a connector signs in with: its OAuth app, else its client id."""
-    if auth.get("oauthConfigId"):
-        return ("app", str(auth["oauthConfigId"]))
-    if auth.get("clientId"):
-        return ("client", str(auth["clientId"]))
-    return None
+def _client_id(fields: object) -> str | None:
+    if not isinstance(fields, dict):
+        return None
+    value = fields.get("clientId") or fields.get("client_id")
+    return str(value) if value else None
+
+
+def _app_client_ids(apps: object) -> dict[str, str]:
+    """OAuth app id -> client id, from a stored list of OAuth apps (``[{_id, config: {clientId}}]``)."""
+    out: dict[str, str] = {}
+    for app in apps if isinstance(apps, list) else ():
+        client = _client_id(app.get("config")) if isinstance(app, dict) else None
+        if client:
+            out[str(app.get("_id"))] = client
+    return out
+
+
+class _ClientIndex:
+    """Resolves the OAuth client id a connector signs in with, following its OAuth app. One per revoke run, so
+    each type's app list is read once."""
+
+    def __init__(self, config_service: ConfigurationService) -> None:
+        self._config_service = config_service
+        self._apps: dict[str, dict[str, str]] = {}
+
+    async def client_of(self, auth: dict[str, Any]) -> str | None:
+        app_id = auth.get("oauthConfigId")
+        connector_type = str(auth.get("connectorType") or "")
+        if app_id and connector_type:
+            path = f"/services/oauth/{connector_type.lower().replace(' ', '')}"
+            if path not in self._apps:
+                self._apps[path] = _app_client_ids(await self._config_service.get_config(path, raise_on_error=True))
+            if self._apps[path].get(str(app_id)):
+                return self._apps[path][str(app_id)]
+        return _client_id(auth)
 
 
 async def _grant_shared(config_service: ConfigurationService, connector_id: str, auth: dict[str, Any]) -> bool:
-    """Whether another connector of the same type signs in with the same OAuth client.
+    """Whether anything else may hold a grant on the same OAuth client: another connector of any type, or a
+    toolset, whether through an OAuth app or a client id of its own.
 
-    A vendor revokes the whole grant, so the other connector would lose its sign-in if it is the same account;
-    which account each one holds is not stored, so any connector on the same client counts. Raises when the
-    connectors cannot be listed: the caller then skips the revoke.
+    A vendor revokes the whole grant for a client and user, across products and scopes, so the other one would
+    lose its sign-in if it is the same account; which account each one holds is not stored, so any use of the
+    client counts. Raises when something cannot be read: the caller then skips the revoke.
     """
-    client = _client_of(auth)
-    connector_type = auth.get("connectorType")
+    index = _ClientIndex(config_service)
+    client = await index.client_of(auth)
     if client is None:
         return True
+    own_key = _config_key(connector_id)
     for key in await config_service.list_keys_in_directory(CONNECTORS_DIRECTORY):
-        if not key.endswith("/config") or key == _config_key(connector_id):
+        # Keys may come back with a store prefix in front; the connector's own key is matched by its end.
+        if not key.endswith("/config") or key.endswith(own_key):
             continue
         other = await config_service.get_config(key, raise_on_error=True)
         other_auth = other.get("auth") if isinstance(other, dict) else None
-        if isinstance(other_auth, dict) and other_auth.get("connectorType") == connector_type and _client_of(other_auth) == client:
+        if isinstance(other_auth, dict) and await index.client_of(other_auth) == client:
+            return True
+    for key in await config_service.list_keys_in_directory(TOOLSET_OAUTH_APPS_DIRECTORY):
+        if client in _app_client_ids(await config_service.get_config(key, raise_on_error=True)).values():
+            return True
+    for key in await config_service.list_keys_in_directory(PERSONAL_TOOLSETS_DIRECTORY):
+        instance = await config_service.get_config(key, raise_on_error=True)
+        if isinstance(instance, dict) and _client_id(instance.get("auth")) == client:
             return True
     return False
 

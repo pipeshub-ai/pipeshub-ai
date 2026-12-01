@@ -23,6 +23,7 @@ import {
   DATA_RETENTION_KEYS,
   DataRetentionKey,
   JANITOR_TASK_NAME,
+  isKnownJanitorTask,
 } from '../../../libs/janitor/data-retention';
 
 export const baseStorageSchema = z.object({
@@ -258,7 +259,7 @@ export const qdrantConfigSchema = z.object({
   }),
 });
 
-const retentionValue = (key: DataRetentionKey) => {
+const retentionValue = (key: DataRetentionKey): z.ZodOptional<z.ZodNumber> => {
   const [low, high] = DATA_RETENTION_BOUNDS[key];
   return z.number().int().min(low).max(high).optional();
 };
@@ -283,13 +284,20 @@ export const dataRetentionShape = {
     .optional(),
   indexingOffDeindex: cleanupSwitch,
   perUserDisconnectDelete: cleanupSwitch,
-  vendorRevoke: z.object({ enabled: z.boolean().optional() }).strict().optional(),
+  vendorRevoke: z
+    .object({ enabled: z.boolean().optional() })
+    .strict()
+    .optional(),
   ...(Object.fromEntries(
     DATA_RETENTION_KEYS.map((key) => [key, retentionValue(key)]),
   ) as Record<DataRetentionKey, ReturnType<typeof retentionValue>>),
   tasks: z
     .record(
-      z.string().regex(JANITOR_TASK_NAME),
+      // A misspelt name would be stored and never read: refused instead.
+      z
+        .string()
+        .regex(JANITOR_TASK_NAME)
+        .refine(isKnownJanitorTask, { message: 'Unknown janitor task' }),
       z
         .object({
           enabled: z.boolean().optional(),
@@ -306,7 +314,7 @@ export const dataRetentionSchema = z
   .object(dataRetentionShape)
   .strict()
   .describe(
-    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole',
+    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole (a save without tasks keeps the stored ones)',
   );
 
 // Platform settings schema (feature flags and upload limits)

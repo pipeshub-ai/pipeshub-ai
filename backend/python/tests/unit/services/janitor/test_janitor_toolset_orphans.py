@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
+from app.core.org_context import current_org_id
 from app.services.janitor.tasks.toolset_credential_orphans import (
     ToolsetCredentialOrphansTask,
 )
@@ -108,3 +109,54 @@ async def test_no_orgs_deletes_nothing() -> None:
     result = await ToolsetCredentialOrphansTask().run_batch(make_ctx(FakeGraph(orgs=[]), config=store))
 
     assert result.deleted == 0 and len(store.values) == 7
+
+
+async def test_a_switched_off_user_keeps_their_sign_ins() -> None:
+    graph = _graph()
+    graph.put(C.USERS.value, "u4", userId=GONE_USER, orgId="org-a", isActive=False)
+    store = _store()
+
+    await ToolsetCredentialOrphansTask().run_batch(make_ctx(graph, config=store))
+
+    assert _key(GONE_USER) in store.values
+
+
+async def test_owners_past_one_batch_are_reached_from_the_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.janitor.tasks.toolset_credential_orphans.MAX_OWNERS", 2)
+    store = _store()
+    task = ToolsetCredentialOrphansTask()
+
+    first = await task.run_batch(make_ctx(_graph(), config=store))
+    assert first.more is True and first.processed == 2
+    second = await task.run_batch(make_ctx(_graph(), config=store, cursor=first.cursor))
+    third = await task.run_batch(make_ctx(_graph(), config=store, cursor=second.cursor))
+
+    assert third.more is False and third.cursor == {}
+    assert first.processed + second.processed + third.processed == 5
+    assert set(store.values) == {
+        _key(LIVE_USER), _key(LIVE_AGENT), f"/services/toolsets/{GONE_USER}/jira", _key(ODD_KEY_USER, instance="not-a-uuid"),
+    }
+
+
+class OrgScopedGraph(FakeGraph):
+    """Reads as on PostgreSQL: only the bound org's nodes are visible."""
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *args: object, **kwargs: object) -> list[dict]:
+        found = await super().get_nodes_by_filters(collection, filters, raise_on_error=True)
+        return [n for n in found if n.get("orgId") == current_org_id()]
+
+    async def get_document(self, key: str, coll: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
+        doc = await super().get_document(key, coll)
+        return doc if doc and doc.get("orgId") == current_org_id() else None
+
+
+async def test_an_owner_seen_only_from_its_own_org_is_never_taken_as_gone() -> None:
+    graph = OrgScopedGraph(orgs=["org-a", "org-b"])
+    graph.put(C.USERS.value, "u1", userId=LIVE_USER, orgId="org-b")
+    graph.put(C.AGENT_INSTANCES.value, LIVE_AGENT, orgId="org-b")
+    store = Store({_key(LIVE_USER): {"updatedAt": NOW - 60 * DAY}, _key(LIVE_AGENT): {"updatedAt": NOW - 60 * DAY},
+                   _key(GONE_USER): {"updatedAt": NOW - 60 * DAY}})
+
+    result = await ToolsetCredentialOrphansTask().run_batch(make_ctx(graph, config=store))
+
+    assert result.deleted == 1 and set(store.values) == {_key(LIVE_USER), _key(LIVE_AGENT)}

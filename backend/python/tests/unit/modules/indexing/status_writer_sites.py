@@ -139,6 +139,8 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.batch_upsert_records"): (DELEGATE, "the caller of the transaction store"),
+    # an empty conditional write that locks the record for the classify write (modules/transformers/graphdb.py)
+    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.lock_record_if_present"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_tables"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_columns"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._run_code_file_timestamp_backfill"): (EXECUTE, "repos.py execute_in_transaction"),

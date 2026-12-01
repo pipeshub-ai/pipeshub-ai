@@ -516,7 +516,8 @@ export class ProjectService {
   /**
    * One page of the organisation's projects deleted within the window, removed for good. Their chats are soft-deleted
    * again first (the delete did it; this catches one written since), so the chat purge takes them after its own grace
-   * window. A dry run only counts.
+   * window. A dry run only counts. Projects deleted before deletes recorded their time are never purged undated: only a
+   * live run that takes them (`deletedSince` null) dates them now, so they go one grace window after that.
    */
   static async purgeDeleted(
     orgId: string,
@@ -527,6 +528,8 @@ export class ProjectService {
       dryRun: boolean;
     },
   ): Promise<{ found: number; purged: number; more: boolean }> {
+    if (window.deletedSince === null && !window.dryRun)
+      await getProjectRepository().dateUndatedDeletes(orgId, new Date());
     const ids = await getProjectRepository().listPurgeable(
       orgId,
       window.deletedBefore,

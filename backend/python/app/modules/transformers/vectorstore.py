@@ -71,6 +71,7 @@ from app.models.blocks import (
 )
 from app.models.entities import Record
 from app.modules.indexing import rekey_metrics
+from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
     EMBED_DELIVERY_ID,
     EMBED_DIGEST,
@@ -1506,7 +1507,7 @@ def _storage_reconcile_enabled() -> bool:
 
 
 class _RecordPresence:
-    """Whether one record still exists, shared by the batches that index it.
+    """Whether one record still exists and its org is not deleted, shared by the batches that index it.
 
     A positive answer is reused for ``max_age_s`` from when its read began, and
     batches that start while a read is in flight wait for it instead of issuing
@@ -1524,7 +1525,8 @@ class _RecordPresence:
         self._present_since: float | None = None
 
     async def check(self) -> bool:
-        """Whether the record exists. A failed read raises: it must not read as a deletion."""
+        """Whether the record exists in a live org. A failed record read raises: it must not read as a deletion. A run that
+        began before its org was deleted writes nothing more for it (the org's erase is waiting for indexing to end)."""
         async with self._lock:
             started = time.monotonic()
             if (
@@ -1535,8 +1537,11 @@ class _RecordPresence:
             record_doc = await self._graph_provider.get_document(
                 self._record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            self._present_since = started if record_doc is not None else None
-            return record_doc is not None
+            present = record_doc is not None and not await org_deleted(
+                self._graph_provider, str(record_doc.get("orgId") or ""), cached=True,
+            )
+            self._present_since = started if present else None
+            return present
 
 
 def _unknown_clock_seconds() -> float:
@@ -1837,11 +1842,17 @@ class VectorStore(Transformer):
                 self.logger.info(
                     f"Reconciliation: No changes detected for record {record_id}"
                 )
+                all_ids = {b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups}
                 if log is not None and recorded is not None:
-                    log.carried = set(recorded) & ({b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups})
-                await self._heal_lost_points(
-                    record, await self._sweep_stray_points(record, block_containers), log, titles, member_blocks)
-                return True
+                    log.carried = set(recorded) & all_ids
+                seen = await self._sweep_stray_points(record, block_containers)
+                if not (recorded is None and seen is not None and not seen and all_ids):
+                    await self._heal_lost_points(record, seen, log, titles, member_blocks)
+                    return True
+                # Nothing says which blocks had a point, and the store holds none for the record: a trash or a failure
+                # removed them while its stored blocks stayed (a restore after a trash during indexing). Embedded whole.
+                self.logger.warning(f"Record {record_id}: no points in the store for unchanged blocks, embedding every block")
+                blocks_to_index_ids = all_ids
 
             # Shallow copy with only blocks/block_groups that need indexing
             if _point_policy() == "C":
@@ -2824,52 +2835,20 @@ class VectorStore(Transformer):
         org_id: str,
         record: Optional["Record"] = None,
     ) -> None:
-        """Remove embeddings when the record was deleted and no MD5 duplicate remains."""
+        """Release the virtual record when the record was deleted while it was indexed."""
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
         if record_doc is not None:
             return
 
-        md5_checksum = record.md5_hash if record is not None else None
-        if md5_checksum:
-            record_type = None
-            size_in_bytes = None
-            if record is not None:
-                record_type = (
-                    record.record_type.value
-                    if hasattr(record.record_type, "value")
-                    else str(record.record_type)
-                )
-                size_in_bytes = record.size_in_bytes
-
-            # Dedup must never cross org boundaries — see find_duplicate_records.
-            duplicate_records = await self.graph_provider.find_duplicate_records(
-                record_key=record_id,
-                md5_checksum=md5_checksum,
-                org_id=org_id,
-                record_type=record_type,
-                size_in_bytes=size_in_bytes,
-            )
-            duplicate_records = [r for r in (duplicate_records or []) if r is not None]
-            if duplicate_records:
-                self.logger.info(
-                    f"Record {record_id} not found but {len(duplicate_records)} duplicate(s) "
-                    f"with same MD5 exist; keeping embeddings for virtual_record_id "
-                    f"{virtual_record_id}"
-                )
-                return
-
         self.logger.info(
-            f"Record {record_id} not found and no MD5 duplicates in org {org_id}; "
+            f"Record {record_id} not found in org {org_id}; "
             f"releasing virtual_record_id {virtual_record_id}"
         )
-        # Not a raw delete: the MD5 lookup above is org-scoped, so it cannot
-        # see a sibling record in another org that shares this VRID (dedup was
-        # global before it was scoped, so such pairs exist on upgraded
-        # deployments). rewrite_or_delete_virtual_record re-checks the graph
-        # for *any* remaining record on this VRID and only deletes when none
-        # is left, rewriting membership otherwise.
+        # Not a raw delete: rewrite_or_delete_virtual_record keeps the points
+        # while any record, in any org, still names this VRID. A same-content
+        # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
         await rewrite_or_delete_virtual_record(
             self.vector_db_service,
@@ -3295,7 +3274,7 @@ class VectorStore(Transformer):
             present = await presence.check()
         if not present:
             self.logger.warning(
-                f"Record {record_id} not found before upsert — skipping batch"
+                f"Record {record_id} not found, or its org is deleted, before upsert — skipping batch"
             )
             return
 
@@ -3363,6 +3342,18 @@ class VectorStore(Transformer):
             progress.beat(len(points))
             await progress.report()
 
+    async def _still_present(self, presence: "_RecordPresence", record_id: str) -> bool:
+        """Checked before an epoch is captured: a capture creates the collection's epoch when it has none, so a run of a
+        record deleted meanwhile, or of a deleted org whose collection an erase dropped, would bring those keys back. A
+        failed read fails the record, as it does in a batch."""
+        try:
+            if await presence.check():
+                return True
+        except Exception as e:
+            raise VectorStoreError("Failed to read the record before embedding", details={"error": str(e)}) from e
+        self.logger.warning(f"Record {record_id} not found, or its org is deleted, before embedding — skipping it")
+        return False
+
     async def _process_document_chunks(
         self,
         langchain_document_chunks: List[Document],
@@ -3373,8 +3364,13 @@ class VectorStore(Transformer):
         self.logger.debug(
             f"Embedding {len(langchain_document_chunks)} document chunks"
         )
+        presence = _RecordPresence(
+            self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S
+        )
         # One epoch for every batch of the call: the ids of its points are derived from it.
         if fence is None:
+            if not await self._still_present(presence, record_id):
+                return
             fence = await self._precision_guard().capture(collection_name)
         _note_fence(fence)
         use_local_sequential = self._is_local_cpu_embedding()
@@ -3382,10 +3378,6 @@ class VectorStore(Transformer):
             (_LOCAL_CPU_DOCUMENT_BATCH_SIZE, _LOCAL_CPU_DOCUMENT_BATCH_CHARS)
             if use_local_sequential
             else (_DEFAULT_DOCUMENT_BATCH_SIZE, _DEFAULT_DOCUMENT_BATCH_CHARS)
-        )
-
-        presence = _RecordPresence(
-            self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S
         )
 
         async def process_batch(batch_start: int, batch: List[Document]) -> int:
@@ -3499,6 +3491,8 @@ class VectorStore(Transformer):
         embeds the rest; anything else is today's full replace. Errors after the first write never
         remove points: they fail the attempt, and the next one converges.
         """
+        if not await self._still_present(_RecordPresence(self.graph_provider, record_id, max_age_s=0.0), record_id):
+            return
         # The epoch this record is written under, once: the ids it wants and the ids its batches write are the same ones.
         fence = _note_fence(await self._precision_guard().capture(collection_name))
         point_ids = [deterministic_point_id(d.metadata, d.page_content, fence) for d in documents]

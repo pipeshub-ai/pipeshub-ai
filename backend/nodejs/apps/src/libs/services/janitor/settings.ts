@@ -41,6 +41,8 @@ export function setJanitorRetentionReader(
 }
 
 /** `dataRetention` as the janitor reads it; undefined while the janitor is not running. Throws like `readRetention`. */
-export async function readJanitorRetention(): Promise<ResolvedRetention | undefined> {
+export async function readJanitorRetention(): Promise<
+  ResolvedRetention | undefined
+> {
   return janitorRetention?.();
 }

@@ -149,7 +149,7 @@ COMPOUND_DELETES = {"delete_connector_instance", "delete_user_group_by_id", "rem
                     "reap_stale_external_app_relations"}
 # `delete_nodes_and_edges` and `delete_node_if_match` (which also removes every edge of the node) are flagged when
 # they remove nodes that hold or carry access.
-NODE_DELETES = ("delete_nodes_and_edges", "delete_node_if_match")
+NODE_DELETES = ("delete_nodes_and_edges", "delete_node_if_match", "delete_nodes_if")
 ACCESS_NODE_COLLECTIONS = ("GROUPS", "ROLES", "RECORD_GROUPS", "APPS", "TEAMS")
 SYNC = "connector writer: its sync end (`notify_connector_sync_completed`) or the permission hook (`_access_changed`) bumps"
 STORE = "pass-through wrapper of the data store: its callers are listed or bump"
@@ -177,6 +177,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::delete_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::create_skill": AGENT,  # undoes its own insert when its edges fail
     "agents/agent_purge.py::purge_agent": AGENT,
+    "agents/knowledge_cleanup.py::_drop_one": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,

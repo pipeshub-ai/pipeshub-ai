@@ -121,6 +121,7 @@ const projectSchema = new Schema<IProjectDocument>(
     archivedBy: { type: Schema.Types.ObjectId },
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId },
+    deletedAt: { type: Number },
     lastActivityAt: { type: Number, default: Date.now },
     metadata: { type: Map, of: Schema.Types.Mixed },
   },

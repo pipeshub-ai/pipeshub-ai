@@ -974,7 +974,10 @@ export class MongoDocumentRepository implements DocumentRepository {
   }> {
     // '/' is followed by '0' in ASCII: every path under "prefix/", and no sibling.
     const range = { $gte: prefix, $lt: `${prefix.slice(0, -1)}0` };
-    const filter: Record<string, unknown> = { orgId: orgId, documentPath: range };
+    const filter: Record<string, unknown> = {
+      orgId: orgId,
+      documentPath: range,
+    };
     if (after) {
       filter.$or = [
         { documentPath: { $gt: after.documentPath } },
@@ -1024,8 +1027,20 @@ export class MongoDocumentRepository implements DocumentRepository {
     id: string,
     versions: number[],
     prunedAt: number,
+    storedAt?: Record<number, string>,
   ): Promise<boolean> {
     if (versions.length === 0) return true;
+    const entry = storedAt
+      ? {
+          $or: versions.map((n) => ({
+            'v.version': n,
+            $or: ['s3', 'azureBlob', 'local'].flatMap((key) => [
+              { [`v.${key}.localPath`]: storedAt[n] },
+              { [`v.${key}.url`]: storedAt[n] },
+            ]),
+          })),
+        }
+      : { 'v.version': { $in: versions } };
     const result = await DocumentModel.updateOne(
       { _id: id, orgId: orgId },
       {
@@ -1036,7 +1051,7 @@ export class MongoDocumentRepository implements DocumentRepository {
         },
         $set: { 'versionHistory.$[v].prunedAt': prunedAt },
       },
-      { arrayFilters: [{ 'v.version': { $in: versions } }] },
+      { arrayFilters: [entry] },
     );
     return result.matchedCount === 1;
   }

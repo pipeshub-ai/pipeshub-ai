@@ -591,6 +591,10 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     return count;
   }
 
+  async purgeAgent(orgId: string, agentKey: string): Promise<number> {
+    return this.removeAll((s) => s.orgId === orgId && s.agentKey === agentKey);
+  }
+
   async eraseAgent(orgId: string, agentKey: string): Promise<number> {
     return this.disable(
       (s) => s.orgId === orgId && s.agentKey === agentKey,

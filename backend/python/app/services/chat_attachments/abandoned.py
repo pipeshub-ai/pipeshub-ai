@@ -1,4 +1,4 @@
-"""``chatAbandonedUploads``: chat uploads no message ever carried (D14).
+"""``chatAbandonedUploads``: chat uploads no message ever carried.
 
 An upload written untracked (no ``awaitingSend`` field: the org's harness is off, or it predates the field) is
 never collected by the unsent-upload collector, so one that was uploaded and never sent stays in the graph and
@@ -105,10 +105,8 @@ class ChatAbandonedUploadsTask:
 
     async def _org_ids(self, ctx: JanitorContext) -> list[str]:
         graph = cast("Any", ctx.graph_provider)
-        orgs = [
-            *await graph.get_all_orgs(active=False, raise_on_error=True),
-            *await graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-        ]
+        # External orgs are accounts a connector synced; they hold no chats.
+        orgs = await graph.get_all_orgs(active=False, raise_on_error=True)
         return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:

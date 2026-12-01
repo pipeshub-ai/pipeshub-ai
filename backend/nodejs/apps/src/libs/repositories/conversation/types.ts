@@ -536,6 +536,8 @@ export interface DeletedSessionDto {
   sharedWithUserIds: string[];
   deletedAt: number;
   accessRevokedAt?: number;
+  /** When its erasure was handed to the agent harness; only set on a handover listed as stalled. */
+  erasureRequestedAt?: number;
 }
 
 /** A chat attachment a message of the session carries. */
@@ -560,6 +562,14 @@ export class SessionExistsError extends Error {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
   }
+}
+
+/** A deleted session written before deletes recorded `deletedAt` (epoch ms fields). */
+export interface UndatedDeletedSession {
+  orgId: string;
+  id: string;
+  lastActivityAt?: number;
+  updatedAt?: number;
 }
 
 export interface ConversationRepository {
@@ -782,11 +792,17 @@ export interface ConversationRepository {
     archived: { by: string } | null,
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
-  /** Removes a session and its messages outright: for a copy that failed half-way, never shown to anyone, and for erasure. */
+  /**
+   * Removes a session and its messages outright: for a copy that failed half-way, never shown to anyone, and for
+   * erasure. `onlyDeleted`: nothing goes unless the session is still deleted. That guards the rows this call removes
+   * only: an erasure removes citations and attachments before it, so a chat restore (there is none) would have to refuse
+   * a session whose erasure was asked for.
+   */
   discardSession(
     id: string,
     orgId: string,
     tx?: Tx,
+    opts?: { onlyDeleted?: boolean },
   ): Promise<{ sessions: number; messages: number }>;
   /**
    * The owner pins or unpins their own chat. Pinning an archived chat finds nothing; unpinning always works so a stale pin can be
@@ -1075,6 +1091,13 @@ export interface ConversationRepository {
   getCitations(ids: string[], orgId: string): Promise<CitationDto[]>;
   /** Removes citations of the org outright (erasure); the count removed. */
   deleteCitations(ids: string[], orgId: string, tx?: Tx): Promise<number>;
+  /** Which of `ids` a message of the org still names, the messages of `exceptSession` aside. */
+  citationIdsInUse(
+    orgId: string,
+    ids: string[],
+    opts?: { exceptSession?: string },
+    tx?: Tx,
+  ): Promise<string[]>;
 
   // ---- the agent harness's fields and sweeps (WP109-FU-2)
   /** `forUpdate`: the session row stays locked to the end of `tx` (PostgreSQL), so a check of it holds for the write after. */
@@ -1192,7 +1215,7 @@ export interface ConversationRepository {
   /** Removes up to `limit` of the org's citations (its erasure); how many it removed. */
   deleteOrgCitations(orgId: string, limit: number): Promise<number>;
 
-  // ---- chat lifecycle: revoke at delete, purge after the grace window (D13, D17)
+  // ---- chat lifecycle: revoke at delete, purge after the grace window
   /** Records that the chat's sharees lost access to its files; a no-op on a session that is not deleted. */
   markAccessRevoked(orgId: string, id: string, at: number): Promise<void>;
   /**
@@ -1200,37 +1223,50 @@ export interface ConversationRepository {
    * without a grace window. It was never shared, so no access is owed. False when the session is not the user's.
    */
   markEphemeral(orgId: string, id: string, userId: string): Promise<boolean>;
-  /** Deleted sessions of every org whose sharees still hold access, by (deletedAt, id) after `after`. */
+  /**
+   * Deleted sessions of every org whose sharees still hold access, by (deletedAt, id) after `after`. A session whose
+   * erasure was handed to the agent harness is left to that erasure, unless it was handed over at or before
+   * `handedOverBefore` (the erasure stalled).
+   */
   listRevocationOwed(
     after: DeletedSessionCursor | null,
     limit: number,
+    handedOverBefore?: number,
   ): Promise<DeletedSessionDto[]>;
-  /** Deleted sessions of every org deleted at or before `cutoffMs`, by (deletedAt, id) after `after`. */
+  /**
+   * Deleted sessions of every org deleted at or before `cutoffMs`, by (deletedAt, id) after `after`; a handed-over
+   * session as in `listRevocationOwed`.
+   */
   listPurgeable(
     cutoffMs: number,
     after: DeletedSessionCursor | null,
     limit: number,
+    handedOverBefore?: number,
   ): Promise<DeletedSessionDto[]>;
   /** The chat attachments the session's messages carry, each once. */
   listSessionAttachmentRefs(
     orgId: string,
     id: string,
   ): Promise<SessionAttachmentRef[]>;
-  /** Which of `recordIds` a message of the org carries, deleted sessions included, outside `exceptSessionId` when given. */
+  /**
+   * Which of `recordIds` a message of the org carries, deleted sessions (unless `liveOnly`) and unmigrated legacy
+   * chats included, outside `exceptSessionId` when given.
+   */
   listCarriedAttachments(
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
+    opts?: { liveOnly?: boolean },
   ): Promise<string[]>;
-  /**
-   * Dates deleted sessions of every org that carry no `deletedAt` with their last activity, which the delete set to
-   * its own time, by id after `after`. With `dryRun` it only counts. `next` is null once nothing is left.
-   */
-  backfillDeletedAt(
+  /** Deleted sessions of every org that carry no `deletedAt`, by id after `after`. */
+  listUndatedDeleted(
     after: string | null,
     limit: number,
-    dryRun: boolean,
-  ): Promise<{ found: number; updated: number; next: string | null }>;
+  ): Promise<UndatedDeletedSession[]>;
+  /** Sets `deletedAt` on each session that is still deleted and undated; how many it set. */
+  setDeletedAtIfUndated(
+    dates: ReadonlyArray<{ orgId: string; id: string; deletedAt: number }>,
+  ): Promise<number>;
   /**
    * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,
    * by id after `after`: the ones whose session exists are deleted unless `dryRun`. Copies without a session are left.
@@ -1241,5 +1277,10 @@ export interface ConversationRepository {
     after: string | null,
     limit: number,
     dryRun: boolean,
-  ): Promise<{ scanned: number; matched: number; deleted: number; next: string | null }>;
+  ): Promise<{
+    scanned: number;
+    matched: number;
+    deleted: number;
+    next: string | null;
+  }>;
 }

@@ -56,7 +56,7 @@ class OrgRedisKeysTask:
     interval_seconds = 24 * 3600.0
     leased = True
     default_enabled = True
-    default_dry_run = False
+    default_dry_run = True
     setting_keys: tuple[str, ...] = ("softDeleteGraceDays",)
 
     def __init__(

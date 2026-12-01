@@ -32,5 +32,5 @@ def downgrade():
         (Path(__file__).parent / "previous/collection_mark_deleting_retrieval_0008.sql").read_text(encoding="utf-8"))
     op.execute("REVOKE DELETE ON retrieval.collections FROM pipeshub_vetted_retrieval")
     op.execute("UPDATE kernel.rls_registry SET vetted_delete = false WHERE rel = 'retrieval.collections'::regclass")
-    op.execute("DELETE FROM kernel.lock_keys WHERE class_id = 7366")
+    op.execute("DELETE FROM kernel.lock_keys WHERE class_id = 7367")
     op.execute("ALTER TABLE retrieval.collections DROP COLUMN purged_at, DROP COLUMN deleting_since")

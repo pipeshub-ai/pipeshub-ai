@@ -20,7 +20,8 @@ export interface AttemptEntry {
 }
 
 export interface TaskState {
-  service: 'python' | 'node' | string;
+  /** 'python' or 'node' */
+  service: string;
   cursor: Record<string, unknown>;
   lastRunAt: number | null;
   lastFinishedAt: number | null;
@@ -131,7 +132,7 @@ export class AttemptLedger {
     } = {},
   ) {
     for (const [item, e] of Object.entries(entries))
-      if (this.expired(e)) delete entries[item];
+      if (this.expired(e)) Reflect.deleteProperty(entries, item);
   }
 
   private get maxAttempts(): number {
@@ -139,7 +140,9 @@ export class AttemptLedger {
   }
 
   private expired(e: AttemptEntry): boolean {
-    return this.nowMs - e.first >= (this.opts.resetAfterMs ?? ATTEMPTS_RESET_MS);
+    return (
+      this.nowMs - e.first >= (this.opts.resetAfterMs ?? ATTEMPTS_RESET_MS)
+    );
   }
 
   attempts(item: string): number {
@@ -157,14 +160,18 @@ export class AttemptLedger {
       e.n += 1;
       return;
     }
-    delete this.entries[item];
+    Reflect.deleteProperty(this.entries, item);
     const cap = this.opts.cap ?? ATTEMPTS_CAP;
     while (Object.keys(this.entries).length >= cap) {
       let oldest: string | null = null;
       for (const [k, v] of Object.entries(this.entries))
-        if (oldest === null || v.first < this.entries[oldest]!.first) oldest = k;
+        if (
+          oldest === null ||
+          v.first < (this.entries[oldest]?.first ?? Infinity)
+        )
+          oldest = k;
       if (oldest === null) break;
-      delete this.entries[oldest];
+      Reflect.deleteProperty(this.entries, oldest);
       if (!this.warnedCap) {
         this.warnedCap = true;
         this.opts.logger?.warn(
@@ -177,7 +184,7 @@ export class AttemptLedger {
   }
 
   ok(item: string): void {
-    delete this.entries[item];
+    Reflect.deleteProperty(this.entries, item);
   }
 
   get size(): number {

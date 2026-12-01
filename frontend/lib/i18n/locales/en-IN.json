@@ -1576,7 +1576,7 @@
         "failed": "Failed to delete project",
         "filesDeleted": "Files uploaded to the project are permanently deleted.",
         "membersLoseAccess": "Everyone it's shared with loses access.",
-        "chatsKept": "Chats are kept, but are no longer part of a project."
+        "chatsDeleted": "Everyone's chats in the project are deleted too."
       },
       "roles": {
         "owner": "Owner",

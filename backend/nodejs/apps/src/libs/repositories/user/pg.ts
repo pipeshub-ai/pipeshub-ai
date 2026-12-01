@@ -902,14 +902,21 @@ export class PgUserRepository implements UserRepository, Importable {
       signedOut?: boolean;
       deletedBy?: string;
       onlyMember?: boolean;
+      onlyLive?: boolean;
       heirUserId?: string | null;
+      handedOverProjects?: string[];
     },
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
     const removed = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      const sets = ['is_deleted = true', 'updated_at = $3', 'deleted_at = $3'];
+      // Only the removal of a live account starts the grace window and stores the heir (the right side reads the old row).
+      const sets = [
+        'is_deleted = true',
+        'updated_at = $3',
+        'deleted_at = CASE WHEN u.is_deleted THEN u.deleted_at ELSE $3 END',
+      ];
       const values: unknown[] = [k.orgId, oid, new Date()];
       if (extra?.signedOut) sets.push('has_logged_in = false');
       if (extra && 'deletedBy' in extra) {
@@ -923,13 +930,22 @@ export class PgUserRepository implements UserRepository, Importable {
       if (extra && 'heirUserId' in extra) {
         values.push(
           JSON.stringify(
-            extra.heirUserId ? { heirUserId: oidOf(extra.heirUserId) ?? null } : {},
+            extra.heirUserId
+              ? {
+                  heirUserId: oidOf(extra.heirUserId) ?? null,
+                  ...(extra.handedOverProjects?.length
+                    ? { handedOverProjects: extra.handedOverProjects }
+                    : {}),
+                }
+              : {},
           ),
         );
-        sets.push(`purge = $${String(values.length)}::jsonb`);
+        sets.push(
+          `purge = CASE WHEN u.is_deleted THEN u.purge ELSE $${String(values.length)}::jsonb END`,
+        );
       }
       const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''} RETURNING ${COLS}`,
+        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''}${extra?.onlyLive ? ' AND NOT u.is_deleted' : ''} RETURNING ${COLS}`,
         values,
       );
       const row = rows[0] ? dto(rows[0]) : null;
@@ -962,7 +978,11 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
-  async stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number> {
+  async stampDeletedAt(
+    orgId: string,
+    at: Date,
+    limit: number,
+  ): Promise<number> {
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
@@ -978,12 +998,18 @@ export class PgUserRepository implements UserRepository, Importable {
     orgId: string,
     cutoff: Date,
     limit: number,
+    after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]> {
     return (
       await this.rowsOf(
-        "/* pipeshub:identity.user_list_purge_due */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.deleted_at <= $2 AND u.kind <> 'service' ORDER BY u.deleted_at, u.id LIMIT $3",
+        '/* pipeshub:identity.user_list_purge_due */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.deleted_at <= $2 AND ($4::timestamptz IS NULL OR u.deleted_at > $4::timestamptz OR (u.deleted_at = $4::timestamptz AND u.id > $5::text)) ORDER BY u.deleted_at, u.id LIMIT $3',
         orgId,
-        [cutoff, limit],
+        [
+          cutoff,
+          limit,
+          after?.deletedAt ?? null,
+          after ? (oidOf(after.id) ?? after.id) : null,
+        ],
       )
     ).map(dto);
   }
@@ -1000,7 +1026,12 @@ export class PgUserRepository implements UserRepository, Importable {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
         '/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
-        [k.orgId, oid, deletedAt, purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null],
+        [
+          k.orgId,
+          oid,
+          deletedAt,
+          purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+        ],
       );
       return (rowCount ?? 0) > 0;
     });
@@ -1233,8 +1264,8 @@ export class PgUserRepository implements UserRepository, Importable {
       assertServiceAccountRole('service', input.role);
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.service_restore */ UPDATE identity.users u SET full_name = $3, role = $4, is_disabled = true, is_deleted = false, restore_op_id = $5,
-            description = $6, deleted_by = NULL, updated_at = $7
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted RETURNING ${COLS}`,
+            description = $6, deleted_by = NULL, deleted_at = NULL, purge = NULL, updated_at = $7
+          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted AND u.purge->'requestedAt' IS NULL RETURNING ${COLS}`,
         [
           k.orgId,
           oid,

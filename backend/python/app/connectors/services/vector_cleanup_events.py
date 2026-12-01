@@ -169,7 +169,7 @@ def build_stored_document_cleanup_events(
     delete, so an event is never lost after the only other handle on the files
     is gone. ``connectorId`` lets the consumer skip (and retry) any file a
     record of that knowledge base still lists. ``reason="uploadAbandoned"``
-    makes the consumer keep, without retrying, a file a record lists after all;
+    makes the consumer keep, without retrying, a file any record or link names;
     ``recheck="anyLink"`` makes it keep a file that any record or other link
     references, whatever its connector.
     """

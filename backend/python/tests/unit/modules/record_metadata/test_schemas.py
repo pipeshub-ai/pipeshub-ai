@@ -239,6 +239,16 @@ class TestDeleteConnectorSchemas:
         assert [k for k in config.values if "/conn-1/" in k] == []
         assert schema_key("conn-10", 1) in config.values and latest_key("conn-10") in config.values
 
+    async def test_keys_listed_with_a_store_prefix_are_deleted(self, config: _Config) -> None:
+        listed = [f"o1{schema_key(CONNECTOR, 1)}", f"o1{latest_key(CONNECTOR)}"]
+        for key in listed:
+            config.values[key] = {"orgId": ORG}
+        config.list_keys_in_directory = AsyncMock(return_value=listed)
+        config.delete_config = AsyncMock(side_effect=lambda k: config.values.pop(k, None) is not None)
+
+        assert await delete_connector_schemas(config, CONNECTOR) is True  # type: ignore[arg-type]
+        assert config.values == {}
+
     async def test_a_key_that_stays_is_reported(self, config: _Config) -> None:
         config.values[schema_key(CONNECTOR, 1)] = {"orgId": ORG}
         config.list_keys_in_directory = AsyncMock(return_value=[schema_key(CONNECTOR, 1)])

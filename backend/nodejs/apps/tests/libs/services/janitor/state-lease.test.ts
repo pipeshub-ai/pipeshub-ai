@@ -93,13 +93,15 @@ describe('janitor lease (key-value compare-and-set)', () => {
 describe('janitor status', () => {
   it('lists every task state without cursors or attempts', async () => {
     const kv = new FakeKv();
-    kv.data.set('/services/janitor/heartbeat/state', JSON.stringify({ service: 'python', lastOutcome: 'finished', lastCounts: { processed: 1 }, cursor: { org: 'o1' }, attempts: { 'org:o1': { n: 1, first: 1 } } }));
+    kv.data.set('/services/janitor/heartbeat/state', JSON.stringify({ service: 'python', lastOutcome: 'finished', lastCounts: { processed: 1 }, cursor: { org: 'o1' }, nextAt: 77, attempts: { 'org:o1': { n: 1, first: 1 } } }));
     kv.data.set('/services/janitor/heartbeat/lease', JSON.stringify({ owner: 'x', expiresAt: 1 }));
     kv.data.set('/services/janitor/ttlSweep/state', JSON.stringify({ service: 'node', dryRun: true, backlog: 4 }));
     const { tasks } = await readJanitorStatus(kv);
     expect(tasks.map((t) => t.name)).to.deep.equal(['heartbeat', 'ttlSweep']);
     expect(tasks[0]).to.deep.include({ service: 'python', lastOutcome: 'finished', lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 } });
-    expect(tasks[0]).to.not.have.any.keys('cursor', 'attempts');
-    expect(tasks[1]).to.deep.include({ service: 'node', dryRun: true, backlog: 4 });
+    // Where the next run resumes and when it may start are shown; the attempt ledger, which names failed items, is not.
+    expect(tasks[0]).to.deep.include({ cursor: { org: 'o1' }, nextAt: 77 });
+    expect(tasks[0]).to.not.have.any.keys('attempts');
+    expect(tasks[1]).to.deep.include({ service: 'node', dryRun: true, backlog: 4, cursor: {}, nextAt: null });
   });
 });

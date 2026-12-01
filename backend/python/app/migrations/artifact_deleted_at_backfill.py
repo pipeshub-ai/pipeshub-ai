@@ -62,5 +62,5 @@ async def run_artifact_deleted_at_backfill(
             MIGRATION_FLAG_KEY, {"done": True, "stamped": stamped, "timestamp": get_epoch_timestamp_in_ms()},
         )
     except Exception as e:
-        logger.warning(f"⚠️ Failed to set the artifact deletedAt backfill flag: {e}; it will re-run (harmlessly)")
+        logger.warning(f"Failed to set the artifact deletedAt backfill flag: {e}; it will re-run (harmlessly)")
     return {"success": True, "stamped": stamped}

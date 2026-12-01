@@ -5469,6 +5469,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -8198,6 +8217,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -8310,6 +8348,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -22674,7 +22731,8 @@ components:
       description: |
         How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
         Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
-        A stored value outside the bounds (edited by hand) is clamped by the readers.
+        A save replaces the stored value as a whole, except that a save without `tasks` keeps the stored task
+        switches. A stored value outside the bounds (edited by hand) is clamped by the readers.
       properties:
         softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
         userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
@@ -22699,7 +22757,7 @@ components:
             dryRun: { type: boolean, default: true, description: Log and count what would be deleted, and delete nothing }
             maxDeleteFraction: { type: number, minimum: 0, maximum: 1, default: 0.5, description: Largest share of the connector's live records one full sync may delete }
             minDeletesForValve: { type: integer, minimum: 0, maximum: 1000000, default: 10, description: Below this many deletes the share is not checked }
-            maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 1, description: The share allowed on the first full sync after a filter save changed the sync scope }
+            maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 0.9, description: The share of records allowed on the first full sync that reaches a decision after a filter save changed the sync scope }
         indexingOffDeindex:
           type: object
           additionalProperties: false
@@ -22748,7 +22806,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures]
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt, cursor]
             properties:
               name: { type: string, example: heartbeat }
               service: { type: string, enum: [python, node], description: The service that runs the task }
@@ -22758,9 +22816,10 @@ components:
               lastFinishedAt: { type: integer, nullable: true, description: End of the last run that finished, ms since the epoch }
               lastOutcome:
                 type: string
-                enum: [finished, paused, disabled, failed, lost_lease, settings_unreadable, '']
+                enum: [finished, paused, running, disabled, failed, lost_lease, settings_unreadable, '']
                 description: |
-                  `paused`: the run used its time or batch budget and continues on the next tick; `lost_lease`:
+                  `paused`: the run used its time or batch budget and continues on the next tick; `running`: a run
+                  is in progress, or stopped without ending (it continues on the next tick); `lost_lease`:
                   another replica took the task over; `settings_unreadable`: the data retention settings could not
                   be read, so nothing ran; empty before the first run.
               lastCounts:
@@ -22772,6 +22831,11 @@ components:
                   skipped: { type: integer }
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
+              nextAt: { type: integer, nullable: true, description: 'Earliest start of the next run, ms since the epoch (a failing task backs off); null when the task runs on its interval' }
+              cursor:
+                type: object
+                additionalProperties: true
+                description: Where the next run resumes, as the task stores it (for example the organization and the last id it reached); empty once a pass has finished
               backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
@@ -53384,6 +53448,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            A sent message carries the attachment, so it is kept and removed with that
+            conversation instead. Forwarded from the query service with an empty body.
         '500':
           description: |
             Internal server error.
@@ -58040,9 +58108,9 @@ paths:
       summary: Purge deleted projects (service-to-service)
       description: |
         Removes for good the projects of the token's org that were deleted inside the
-        given window, oldest first, after marking their conversations deleted. The query
-        service's cleanup job calls it once per org. With `dryRun` it only counts. Not
-        callable with a user's bearer token.
+        given window, in id order, after marking their conversations deleted. The
+        connectors service's janitor calls it once per org. With `dryRun` it only counts.
+        Not callable with a user's bearer token.
       operationId: internalPurgeDeletedProjects
       x-pipeshub-sdk: false
       security:
@@ -58067,7 +58135,8 @@ paths:
                   nullable: true
                   description: |
                     Epoch milliseconds; only projects deleted at or after it are purged.
-                    `null` also takes projects deleted before the delete time was recorded.
+                    With `null` (and not `dryRun`), projects deleted before the delete time
+                    was recorded are dated now, so they are purged one grace window later.
                 limit:
                   type: integer
                   minimum: 1
@@ -62000,7 +62069,7 @@ paths:
       summary: Soft-delete every conversation of an agent (service-to-service)
       description: |
         Marks every live conversation of the agent deleted, in the org named by the scoped
-        token. The query service's cleanup job calls it before it removes a deleted agent
+        token. The connectors service's janitor calls it before it removes a deleted agent
         for good. Idempotent: a second call finds nothing left to mark. Not callable with
         a user's bearer token.
       operationId: internalSoftDeleteAgentConversations
@@ -62079,6 +62148,55 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
+  /conversations/internal/attachments/carried:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which of the named chat uploads a message carries (service-to-service)
+      description: |
+        Answers which of the given attachment record ids a message carries in the org named by the
+        scoped token, deleted conversations included. The connectors service's abandoned-upload sweep
+        calls it before it removes an upload. Not callable with a user's bearer token.
+      operationId: internalCarriedConversationAttachments
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a message carries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - carried
+                properties:
+                  carried:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:attachment-refs`.
+
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:
       tags:
@@ -62140,6 +62258,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            A sent message carries the attachment, so it is kept and removed with that
+            conversation instead. Forwarded from the query service with an empty body.
         '404':
           description: |
             The record exists but is not a chat attachment, or is not owned by
@@ -84278,6 +84400,8 @@ paths:
                     lastOutcome: finished
                     lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
                     consecutiveFailures: 0
+                    nextAt: null
+                    cursor: {}
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':

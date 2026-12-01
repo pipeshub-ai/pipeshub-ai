@@ -443,7 +443,6 @@ class TestAbstractMethodInventory:
         "remove_sync_point",
         "delete_sync_points_by_connector_id",
         "delete_connector_sync_edges",
-        "unlink_nodes_missed_by_full_sync",
         # Batch operations
         "batch_upsert_app_users",
         "batch_upsert_user_groups",
@@ -470,8 +469,6 @@ class TestAbstractMethodInventory:
         "take_back_kept_record_group",
         "purge_trashed_records",
         "record_purge_failure",
-        "reset_stuck_purges",
-        "backfill_trash_timestamps",
         "get_trash_purge_stats",
         "purge_trash_kept_record_groups",
         "delete_blocks_for_records",

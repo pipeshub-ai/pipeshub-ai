@@ -3034,6 +3034,17 @@ async def delete_record(
                         )
                         unpublished_record_ids.append(deleted_id)
 
+            # deleteRecord takes the title point only of a record that has a virtual record; one never indexed (failed or empty) has
+            # none, and its title point would otherwise stay until the entity sweep.
+            if record_id not in {p.get("recordId") for p in payloads}:
+                await _publish_title_deletes(
+                    kafka_service,
+                    org_id=result.get("orgId") or org_id,
+                    connector_id=result.get("connectorId") or record.get("connectorId"),
+                    record_ids=[record_id],
+                    logger=logger,
+                )
+
             # This route deletes directly, bypassing the processor's cascade
             # path, so it owns its own cache invalidation.
             if result.get("isKb") and result.get("connectorId"):
@@ -3074,7 +3085,7 @@ async def _publish_title_deletes(
     record_ids: list[str],
     logger: logging.Logger,
 ) -> None:
-    """Take the title points of records just moved to the trash, so they are not found by name.
+    """Take the title points of records just moved to the trash or deleted, so they are not found by name.
 
     Never raises: the records are already in the trash. The consumer re-reads each record and deletes
     the point only when it is gone or trashed, so a late or repeated message is harmless; a lost one
@@ -9687,10 +9698,15 @@ async def delete_connector_instance(
 
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
 
-        # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer)
-        await request_connector_delete(
+        # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
+        # check in step 4 read an earlier status; the mark is conditional, so of concurrent requests one starts it.
+        if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
-        )
+        ):
+            raise HTTPException(
+                status_code=HttpStatusCode.CONFLICT.value,
+                detail="Connector deletion is already in progress"
+            )
 
         return JSONResponse(
             status_code=202,

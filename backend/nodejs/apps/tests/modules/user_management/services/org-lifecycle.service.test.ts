@@ -7,10 +7,7 @@ import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { setOrgEraseRepository } from '../../../../src/libs/repositories/org-erase';
 import { defaultOrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants';
-import {
-  ORG_DELETE_ACTOR,
-  OrgLifecycleService,
-} from '../../../../src/modules/user_management/services/org-lifecycle.service';
+import { OrgLifecycleService } from '../../../../src/modules/user_management/services/org-lifecycle.service';
 
 describe('OrgLifecycleService.deactivate', () => {
   const orgId = 'o1';
@@ -32,16 +29,18 @@ describe('OrgLifecycleService.deactivate', () => {
     apps = {
       listInOrg: sinon.stub().resolves({
         rows: [
-          { clientId: 'app1' },
-          { clientId: 'dyn', isDynamic: true },
+          { _id: 'a1', clientId: 'app1', createdBy: 'u1', status: 'active' },
+          { _id: 'a2', clientId: 'app2', createdBy: 'u2', status: 'suspended' },
+          { clientId: 'dyn', isDynamic: true, status: 'active' },
           { clientId: FIRST_PARTY_DEVICE_CLIENT_ID },
         ],
-        total: 3,
+        total: 4,
       }),
+      updateOwned: sinon.stub().resolves({}),
       softDeleteActingAsCreator: sinon.stub().resolves(),
     };
     delegation = { revokeAllFor: sinon.stub().resolves(1) };
-    orgErase = { updateOrg: sinon.stub().resolves() };
+    orgErase = { markDeactivated: sinon.stub().resolves() };
     setOAuthTokenRepository(tokens as never);
     setOAuthAppRepository(apps as never);
     setDelegationRepository(delegation as never);
@@ -55,7 +54,7 @@ describe('OrgLifecycleService.deactivate', () => {
     service = new OrgLifecycleService({
       removeSchedules,
       hooks: () => ({ ...defaultOrgEraseHooks(async () => {}), onDeactivate }),
-      logger: { info: sinon.stub() } as never,
+      logger: { info: sinon.stub(), error: sinon.stub() } as never,
     });
   });
 
@@ -68,27 +67,32 @@ describe('OrgLifecycleService.deactivate', () => {
   });
 
   it('removes all schedules, revokes every app\'s and user\'s tokens and marks deactivatedAt', async () => {
-    expect(await service.deactivate(orgId)).to.deep.equal({ apps: 1, users: 2 });
+    expect(await service.deactivate(orgId)).to.deep.equal({ apps: 2, users: 2 });
     expect(removeSchedules.calledOnceWithExactly(orgId)).to.equal(true);
-    expect(tokens.revokeAllForClient.args).to.deep.equal([['app1']]);
+    expect(tokens.revokeAllForClient.args).to.deep.equal([['app1'], ['app2']]);
+    // Only the active app is suspended, and before its tokens are revoked.
+    expect(apps.updateOwned.args).to.deep.equal([
+      [orgId, 'u1', 'a1', { status: 'suspended' }, { ignoreStale: true }],
+    ]);
+    expect(apps.updateOwned.calledBefore(tokens.revokeAllForClient)).to.equal(true);
     for (const stub of [tokens.revokeAllForUser, tokens.revokeAgentRegistrationsForUser, tokens.deleteUnusedCodesForUser])
       expect(stub.args).to.deep.equal([['u1'], ['u2']]);
     expect(apps.softDeleteActingAsCreator.args).to.deep.equal([
-      [orgId, 'u1', ORG_DELETE_ACTOR],
-      [orgId, 'u2', ORG_DELETE_ACTOR],
+      [orgId, 'u1', null],
+      [orgId, 'u2', null],
     ]);
     expect(delegation.revokeAllFor.args).to.deep.equal([[orgId, 'sa1']]);
     expect(onDeactivate.calledOnceWithExactly(orgId)).to.equal(true);
-    const [id, change] = orgErase.updateOrg.firstCall.args;
+    const [id, at] = orgErase.markDeactivated.firstCall.args;
     expect(id).to.equal(orgId);
-    expect(change.set['erase.deactivatedAt']).to.be.instanceOf(Date);
+    expect(at).to.be.instanceOf(Date);
   });
 
   it('is idempotent', async () => {
     await service.deactivate(orgId);
     await service.deactivate(orgId);
     expect(removeSchedules.callCount).to.equal(2);
-    expect(orgErase.updateOrg.callCount).to.equal(2);
+    expect(orgErase.markDeactivated.callCount).to.equal(2);
   });
 
   it('skips dynamic and first-party clients', async () => {
@@ -105,7 +109,29 @@ describe('OrgLifecycleService.deactivate', () => {
       thrown = true;
     }
     expect(thrown).to.equal(true);
-    expect(orgErase.updateOrg.called).to.equal(false);
+    expect(orgErase.markDeactivated.called).to.equal(false);
+  });
+
+  it('a failing user step still revokes the other users, apps and delegations, and leaves the org undeactivated', async () => {
+    apps.softDeleteActingAsCreator.onFirstCall().rejects(new Error('input must be a 24 character hex string'));
+    let thrown: unknown;
+    try {
+      await service.deactivate(orgId);
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as Error).message).to.include('user u1');
+    expect(tokens.revokeAllForUser.args).to.deep.equal([['u1'], ['u2']]);
+    expect(apps.softDeleteActingAsCreator.callCount).to.equal(2);
+    expect(tokens.revokeAllForClient.args).to.deep.equal([['app1'], ['app2']]);
+    expect(delegation.revokeAllFor.args).to.deep.equal([[orgId, 'sa1']]);
+    expect(orgErase.markDeactivated.called).to.equal(false);
+  });
+
+  it('a failed schedule removal still revokes access', async () => {
+    removeSchedules.rejects(new Error('queue down'));
+    await service.deactivate(orgId).catch(() => undefined);
+    expect(tokens.revokeAllForUser.callCount).to.equal(2);
   });
 
   it('pages the org\'s apps', async () => {

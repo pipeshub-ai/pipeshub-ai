@@ -561,6 +561,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
 
   router.get(
     '/platform/janitor',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,

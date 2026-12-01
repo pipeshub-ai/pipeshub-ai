@@ -1733,7 +1733,7 @@
         "failed": "Nepodařilo se smazat projekt",
         "filesDeleted": "Soubory nahrané do projektu se trvale smažou.",
         "membersLoseAccess": "Všichni, se kterými je sdílen, ztratí přístup.",
-        "chatsKept": "Chaty zůstanou, ale už nebudou součástí projektu."
+        "chatsDeleted": "Chaty všech uživatelů v projektu se také smažou."
       },
       "roles": {
         "owner": "Vlastník",

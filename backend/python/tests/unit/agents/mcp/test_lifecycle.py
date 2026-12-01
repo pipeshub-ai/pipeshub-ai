@@ -193,6 +193,8 @@ class TestDeletionEventsCleanUp:
         graph.get_nodes_by_filters = AsyncMock(return_value=[])
         container = MagicMock()
         container.config_service.return_value = store
+        # The org-deleted handler also disables the org's connectors; none here.
+        graph.get_org_apps = AsyncMock(return_value=[])
         # The org-deleted handler publishes a delayed purge: a real producer's send_event is a coroutine.
         container.messaging_producer = AsyncMock()
         return EntityEventService(MagicMock(), graph, container)

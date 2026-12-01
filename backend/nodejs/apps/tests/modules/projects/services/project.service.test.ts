@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { readFilter } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
@@ -878,20 +879,44 @@ describe('ProjectService', () => {
       expect(del.firstCall.args[0]).to.deep.include({ isDeleted: true });
     });
 
-    it('selects deleted projects by their last write, the delete', async () => {
+    it('selects deleted projects by their recorded delete time, never by their last write', async () => {
       const find = stubFind([]);
-
-      await ProjectService.purgeDeleted(ORG_ID, window({ deletedSince: null }));
-      const open = find.firstCall.args[0] as any;
-      expect(open.isDeleted).to.equal(true);
-      expect(open.updatedAt).to.deep.equal({ $lte: new Date(1_000_000) });
+      const dated = sinon
+        .stub(Project, 'updateMany')
+        .resolves({ modifiedCount: 0 } as any);
 
       await ProjectService.purgeDeleted(ORG_ID, window());
-      const bounded = find.secondCall.args[0] as any;
-      expect(bounded.updatedAt).to.deep.equal({
-        $lte: new Date(1_000_000),
-        $gte: new Date(500_000),
-      });
+      const bounded = find.firstCall.args[0] as any;
+      expect(bounded.isDeleted).to.equal(true);
+      expect(bounded.updatedAt).to.equal(undefined);
+      expect(bounded.deletedAt).to.deep.equal({ $lte: 1_000_000, $gte: 500_000 });
+      expect(dated.called).to.equal(false);
+    });
+
+    it('dates undated deletes only on a live run that takes the earlier ones, so they wait a grace window', async () => {
+      const find = stubFind([]);
+      const dated = sinon
+        .stub(Project, 'updateMany')
+        .resolves({ modifiedCount: 3 } as any);
+
+      await ProjectService.purgeDeleted(ORG_ID, window({ deletedSince: null, dryRun: true }));
+      expect(dated.called).to.equal(false);
+
+      await ProjectService.purgeDeleted(ORG_ID, window({ deletedSince: null }));
+      const [filter, update, options] = dated.firstCall.args as any[];
+      expect(filter).to.deep.include({ isDeleted: true, deletedAt: { $exists: false } });
+      expect(update.$set.deletedAt).to.be.a('number');
+      expect(options).to.deep.equal({ timestamps: false });
+      expect(dated.calledBefore(find.secondCall)).to.equal(true);
+      expect((find.secondCall.args[0] as any).deletedAt).to.deep.equal({ $lte: 1_000_000 });
+    });
+
+    it('stamps the delete time when a project is deleted', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      await getProjectRepository().markDeleted(project._id.toString(), OWNER_ID);
+      expect(project.deletedAt).to.be.a('number');
+      expect(project.save.called).to.equal(true);
     });
 
     it('only counts on a dry run', async () => {

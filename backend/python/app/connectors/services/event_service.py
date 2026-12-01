@@ -56,6 +56,11 @@ from app.connectors.services.connector_intents import (
 )
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+    purge_paid_results_of_gone,
+)
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
     record_pending_storage_release,
@@ -78,7 +83,10 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, Record
 from app.modules.indexing import refresh_intent
 from app.modules.pipeline.models import RETRYABLE_STAGES, HeadlineField, stage_state_rev
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_deleted,
+    notify_principals_changed,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
@@ -2028,6 +2036,8 @@ class EventService:
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
             )
 
+            paid_result_record_ids = await connector_record_ids(self.graph_provider, self.logger, org_id, connector_id)
+
             # Delete from graph DB
             try:
                 result = await self.graph_provider.delete_connector_instance(
@@ -2039,6 +2049,10 @@ class EventService:
                 await notify_principals_changed(org_id)
 
             if not result.get("success"):
+                # What this attempt did delete: the retry lists only what is left.
+                await purge_paid_results_of_gone(
+                    self.graph_provider, config_service, self.logger, org_id, paid_result_record_ids,
+                )
                 # The intent stays either way: the reconciler drops it once stale
                 # if the connector does still exist.
                 if await self.graph_provider.get_document(
@@ -2057,6 +2071,7 @@ class EventService:
                     await self._send_cleanup_events(connector_id, build_gone_connector_cleanup_events(
                         org_id=org_id, connector_id=connector_id, connector_name=(current or {}).get("type"),
                     ))
+                    await notify_connector_deleted(connector_id, org_id)
                     await self._run_connector_deleted_hook(org_id, connector_id)
                     return True
                 if result.get("partial"):
@@ -2096,7 +2111,9 @@ class EventService:
                 virtual_record_ids=result.get("virtual_record_ids", []),
             )
             await self._send_cleanup_events(connector_id, events)
+            await notify_connector_deleted(connector_id, org_id)
             await self._run_connector_deleted_hook(org_id, connector_id)
+            await purge_paid_results(config_service, self.logger, org_id, paid_result_record_ids)
 
             # Shared content is handed over before the connector's storage goes,
             # and its credentials go with it; an unfinished release keeps its

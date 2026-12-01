@@ -53,6 +53,7 @@ interface Row {
   archived_by: string | null;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at: Date | null;
   last_activity_at: Date;
   metadata: Record<string, unknown> | null;
   version: number;
@@ -122,6 +123,7 @@ function dto(r: Row): ProjectDto {
     ['instructions', r.instructions],
     ['archivedBy', r.archived_by],
     ['deletedBy', r.deleted_by],
+    ['deletedAt', r.deleted_at ? r.deleted_at.getTime() : null],
     ['metadata', r.metadata],
   ];
   for (const [key, v] of optional) if (v !== null) o[key] = v;
@@ -359,15 +361,13 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       if (!(await lockLive(k, oid))) return null;
       await k.query(
-        '/* pipeshub:content.project_mark_deleted */ UPDATE content.projects SET is_deleted = true, deleted_by = $3, updated_at = $4 WHERE org_id = $1 AND id = $2',
+        '/* pipeshub:content.project_mark_deleted */ UPDATE content.projects SET is_deleted = true, deleted_by = $3, updated_at = $4, deleted_at = $4 WHERE org_id = $1 AND id = $2',
         [k.orgId, oid, by, touchedAt()],
       );
       return load(k, oid);
     });
   }
 
-  // A deleted project takes no more edits, so its updated_at is when it was deleted; a late activity touch only
-  // delays its purge.
   async listPurgeable(
     orgId: string,
     deletedBefore: Date,
@@ -379,11 +379,22 @@ export class PgProjectRepository implements ProjectRepository, Importable {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:content.project_list_purgeable */ SELECT id FROM content.projects
-          WHERE org_id = $1 AND is_deleted AND updated_at <= $2 AND ($3::timestamptz IS NULL OR updated_at >= $3)
+          WHERE org_id = $1 AND is_deleted AND deleted_at <= $2 AND ($3::timestamptz IS NULL OR deleted_at >= $3)
           AND ($4::text IS NULL OR id::text > $4) ORDER BY id LIMIT $5`,
         [k.orgId, deletedBefore, deletedSince, afterId ?? null, limit],
       );
       return rows.map((r) => r.id);
+    });
+  }
+
+  async dateUndatedDeletes(orgId: string, at: Date): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:content.project_date_undated_deletes */ UPDATE content.projects SET deleted_at = $2 WHERE org_id = $1 AND is_deleted AND deleted_at IS NULL',
+        [k.orgId, at],
+      );
+      return rowCount ?? 0;
     });
   }
 
@@ -506,6 +517,7 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     orgId: string,
     fromUserId: string,
     toUserId: string,
+    onlyIds?: string[],
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
@@ -513,8 +525,8 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
-        '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted RETURNING id',
-        [k.orgId, from, to, new Date()],
+        '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted AND ($5::text[] IS NULL OR id = ANY($5::text[])) RETURNING id',
+        [k.orgId, from, to, new Date(), onlyIds ?? null],
       );
       const ids = rows.map((r) => r.id);
       if (ids.length > 0)

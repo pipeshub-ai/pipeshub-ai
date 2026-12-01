@@ -878,6 +878,28 @@ const updateSlackBotStoreWithCAS = async <T>(
   );
 };
 
+/**
+ * A purged agent leaves no Slack bot answering as it: its bots answer as one saved with no agent does. Writes only
+ * when a bot names the agent; how many bots it changed.
+ */
+export const detachAgentFromSlackBots = async (
+  keyValueStoreService: KeyValueStoreService,
+  agentKey: string,
+): Promise<number> => {
+  const names = (store: SlackBotStore): SlackBotStore['configs'] =>
+    store.configs.filter((config) => config.agentId === agentKey);
+  if (names(await getSlackBotStore(keyValueStoreService)).length === 0)
+    return 0;
+  return updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
+    const bots = names(store);
+    for (const config of bots) {
+      delete config.agentId;
+      config.updatedAt = new Date().toISOString();
+    }
+    return bots.length;
+  });
+};
+
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
  * placeholder is restored from storage by mergeSlackBotConfigPlaceholders. */
 const slackBotConfig = (config: SlackBotConfigEntry, reveal = false) => {
@@ -1275,15 +1297,23 @@ export const getPlatformSettings =
 
 /** Each janitor task's last run (both services), read from the saved task states. */
 export const getJanitorStatus =
-  (keyValueStoreService: Pick<KeyValueStoreService, 'get' | 'listKeysInDirectory'>) =>
+  (
+    keyValueStoreService: Pick<
+      KeyValueStoreService,
+      'get' | 'listKeysInDirectory'
+    >,
+  ) =>
   async (
     _req: AuthenticatedUserRequest,
     res: Response,
     next: NextFunction,
-  ) => {
+  ): Promise<void> => {
     try {
-      res.status(200).json(await readJanitorStatus(keyValueStoreService)).end();
-    } catch (error: any) {
+      res
+        .status(200)
+        .json(await readJanitorStatus(keyValueStoreService))
+        .end();
+    } catch (error: unknown) {
       next(error);
     }
   };

@@ -94,6 +94,7 @@ async def test_nested_guard_never_waits_for_another_virtual_record(fake: OwnedLe
         with pytest.raises(VirtualRecordBusy):
             async with guard_virtual_record("delete:a", ORG, "v2"):
                 pytest.fail("entered without the lease")
+        # wall-clock-ok: a wait for the other lease would take its full wait; busy at once is milliseconds
         assert loop.time() - started < 1.0
 
 
@@ -124,6 +125,7 @@ async def test_batch_try_acquire_splits_held_and_busy(fake: OwnedLeases, env: Si
     loop = asyncio.get_running_loop()
     started = loop.time()
     async with guard_virtual_records("delete:a", ORG, ["v1", "v2", "v3", "v1"]) as batch:
+        # wall-clock-ok: waiting for the held one would take the lease wait; not waiting is milliseconds
         assert loop.time() - started < 1.0, "a held one is not waited for"
         assert batch.held == ["v1", "v3"] and batch.busy == ["v2"]
         assert is_guarded(ORG, "v1") and is_guarded(ORG, "v3") and not is_guarded(ORG, "v2")

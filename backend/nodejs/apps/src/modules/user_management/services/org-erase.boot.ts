@@ -15,26 +15,44 @@ import {
   orgEraseHooks,
   orgEraseHooksInstalled,
 } from '../../../libs/services/org-erase/hooks';
-import { OrgEraser, type RedisKeys } from '../../../libs/services/org-erase/org-eraser';
+import {
+  OrgEraser,
+  type RedisKeys,
+} from '../../../libs/services/org-erase/org-eraser';
 import { NoRedisProvider } from '../../../libs/services/redis/noRedisProvider';
 import { getRedisProvider } from '../../../libs/services/redis/connectionProviderFactory';
 import { redisConnectionConfigFromHostPort } from '../../../libs/services/redis/connectionConfig';
-import { StorageContainer } from '../../storage/container/storage.container';
+// From config: the container this build's app initialises.
+import { StorageContainer } from '../../../config';
 import type { StorageController } from '../../storage/controllers/storage.controller';
 import type { CrawlingSchedulerService } from '../../crawling_manager/services/crawling_service';
 import { installOrgEraser } from '../janitor/org-purge.task';
 import type { EntitiesEventProducer, EventType } from './entity_events.service';
-import { installOrgLifecycleService, OrgLifecycleService } from './org-lifecycle.service';
+import {
+  installOrgLifecycleService,
+  OrgLifecycleService,
+} from './org-lifecycle.service';
 
-/** Every stored file of the organisation: `<orgId>/` in the storage its settings resolve to. */
-export async function deleteOrgFilesFromStorage(orgId: string): Promise<void> {
+/**
+ * Every stored file of the organisation: `<orgId>/` in the storage the settings of `storageOrgId` (by default the
+ * organisation's own) resolve to. Answers how many files are left: 0, or 1 when any is.
+ */
+export async function deleteOrgFilesFromStorage(
+  orgId: string,
+  storageOrgId: string = orgId,
+): Promise<number> {
   const adapter = await StorageContainer.getInstance()
     .get<StorageController>('StorageController')
     .initializeStorageAdapter({
-      user: { orgId },
+      user: { orgId: storageOrgId },
     } as unknown as AuthenticatedUserRequest);
   // The trailing slash keeps org `a1` from matching `a10`.
-  await adapter.deleteTree(`${orgId}/`);
+  const deleted = await adapter.deleteTree(`${orgId}/`);
+  if (deleted.statusCode >= 300)
+    throw new Error(
+      `files of org ${orgId} not deleted (status ${deleted.statusCode})`,
+    );
+  return (await adapter.listObjects(`${orgId}/`, { limit: 1 })).objects.length;
 }
 
 function redisKeys(appConfig: AppConfig): RedisKeys | null {
@@ -75,9 +93,11 @@ export function installOrgErase(deps: {
       ? new OrgEraser({
           repo,
           kv: deps.kv,
-          redis: () => (redis === undefined ? (redis = redisKeys(deps.appConfig)) : redis),
+          redis: () =>
+            redis === undefined ? (redis = redisKeys(deps.appConfig)) : redis,
           publish: async (eventType, payload) => {
             await deps.events().publishEvent({
+              // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-assignment -- the eraser publishes EventType names
               eventType: eventType as EventType,
               timestamp: Date.now(),
               payload: payload as never,

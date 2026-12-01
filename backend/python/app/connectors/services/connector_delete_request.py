@@ -5,10 +5,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.conditions import EQ, IS_NULL, Cond
+from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     import logging
+
+# Reads of a status a running sync keeps moving (IDLE, SYNCING, ...) before the request gives up.
+_MARK_ATTEMPTS = 5
 
 
 async def request_connector_delete(
@@ -20,11 +25,12 @@ async def request_connector_delete(
     *,
     actor: str,
     logger: logging.Logger,
-) -> None:
+) -> bool:
     """Marks the connector DELETING, stops its sync and publishes ``<type>.delete``; the sync consumer deletes it.
 
-    The caller has checked who may delete it and whether something still uses it. Raises when the delete event
-    could not be sent, after clearing the DELETING mark this call set.
+    The caller has checked who may delete it and whether something still uses it. Returns False, having sent
+    nothing, when the connector is already being deleted (or is gone): of concurrent requests only one marks it and
+    publishes. Raises when the delete event could not be sent, after clearing the DELETING mark this call set.
     """
     connector_type = instance.get("type", "")
 
@@ -32,11 +38,9 @@ async def request_connector_delete(
     # caller does, so a later write would hit a node that no longer exists; and a failed write here leaves the
     # connector and its sync untouched.
     deleting_at = get_epoch_timestamp_in_ms()
-    await graph_provider.update_node(
-        connector_id,
-        CollectionNames.APPS.value,
-        {"status": "DELETING", "updatedAtTimestamp": deleting_at},
-    )
+    if not await _mark_deleting(graph_provider, connector_id, instance.get("status"), deleting_at):
+        logger.info(f"Connector {connector_id} is already being deleted; no second delete is sent")
+        return False
 
     try:
         disable_message = {
@@ -52,10 +56,10 @@ async def request_connector_delete(
             "timestamp": get_epoch_timestamp_in_ms(),
         }
         await producer.send_message(topic="entity-events", message=disable_message)
-        logger.info(f"✅ Sent appDisabled event for connector {connector_id}")
+        logger.info(f"Sent appDisabled event for connector {connector_id}")
     except Exception as e:
         logger.error(
-            f"❌ Failed to send appDisabled event for connector {connector_id}: {e}. "
+            f"Failed to send appDisabled event for connector {connector_id}: {e}. "
             f"Sync services may continue running. Proceeding with deletion event."
         )
 
@@ -89,4 +93,31 @@ async def request_connector_delete(
         except Exception:
             logger.exception(f"Could not clear DELETING for connector {connector_id}")
         raise
-    logger.info(f"✅ Published {event_type} deletion event for connector {connector_id}")
+    logger.info(f"Published {event_type} deletion event for connector {connector_id}")
+    return True
+
+
+async def _mark_deleting(
+    graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider
+    connector_id: str,
+    status: object,
+    deleting_at: int,
+) -> bool:
+    """Sets DELETING only while the status is still the one last read (compare and set), so of concurrent requests
+    exactly one moves it. A status a sync changed meanwhile is read again; False once it is DELETING or the node
+    is gone."""
+    apps = CollectionNames.APPS.value
+    for _ in range(_MARK_ATTEMPTS):
+        if status == APP_STATUS_DELETING:
+            return False
+        condition = Cond("status", IS_NULL) if status is None else Cond("status", EQ, status)
+        updated = await graph_provider.update_nodes_if(
+            apps, {connector_id: {"status": APP_STATUS_DELETING, "updatedAtTimestamp": deleting_at}}, [condition],
+        )
+        if connector_id in updated:
+            return True
+        current = await graph_provider.get_document(connector_id, apps, raise_on_error=True)
+        if current is None:
+            return False
+        status = current.get("status")
+    raise RuntimeError(f"the status of connector {connector_id} kept changing; its delete was not started")

@@ -7,15 +7,48 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.services.vector_db.collections import sanitize_collection_name
-from app.services.vector_db.strategy import RecordContext
+from app.services.vector_db.collections import CollectionType, sanitize_collection_name
+from app.services.vector_db.const.const import VECTOR_DB_ENTITIES_COLLECTION_NAME
+from app.services.vector_db.strategy import IncompleteCollectionContext, RecordContext
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from logging import Logger
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
+    from app.services.vector_db.collection_manifest import ManagedCollection
     from app.services.vector_db.collection_registry import CollectionRegistry
     from app.services.vector_db.interface.vector_db import IVectorDBService
+
+# The payload key of the org on an entity point; a record point carries ``orgId``.
+_ENTITY_ORG_KEY = "metadata.orgId"
+
+
+def org_collections(org_id: str, registry: CollectionRegistry, managed: Sequence[ManagedCollection]) -> list[str]:
+    """Of ``managed``, the collections that can hold ``org_id``'s points (the strategy's ``collections_by_org`` for each
+    collection type), so an org's erase reads and deletes in no other org's collection. A collection of a type the
+    strategy does not know is kept."""
+    names: set[str] = set()
+    for collection_type in {m.collection_type for m in managed}:
+        try:
+            known = CollectionType(collection_type)
+        except ValueError:
+            names.update(m.name for m in managed if m.collection_type == collection_type)
+            continue
+        names.update(registry.strategy.collections_by_org([org_id], known, managed).get(org_id, ()))
+    return sorted(names)
+
+
+async def _entity_collection(
+    org_id: str, vector_db: IVectorDBService, entity_store: EntityVectorStore | None,
+) -> str | None:
+    """The collection with the org's entity points, None when it does not exist. A service with no entity store of its
+    own (it never embeds entities) reads the shared one, which the indexing service writes every org's points to."""
+    if entity_store is not None:
+        return await entity_store.existing_collection(org_id)
+    if await vector_db.collection_exists(VECTOR_DB_ENTITIES_COLLECTION_NAME):
+        return VECTOR_DB_ENTITIES_COLLECTION_NAME
+    return None
 
 
 async def delete_per_org_collection(
@@ -51,19 +84,16 @@ async def delete_per_org_collection(
 async def delete_filtered(
     logger: Logger, org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService
 ) -> None:
-    """Delete org's vector points via orgId filter across all managed collections."""
-    managed = await registry.list_managed_collections()
-    if not managed:
+    """Delete the org's vector points via an orgId filter in every managed collection that can hold them."""
+    names = org_collections(org_id, registry, await registry.list_managed_collections(fresh=True))
+    if not names:
         logger.info("No managed collections found for filtered delete")
         return
 
     filt = await vector_db.filter_collection(must={"orgId": org_id})
-    for col in managed:
-        await vector_db.delete_points(collection_name=col.name, filter=filt)
-    logger.info(
-        "Deleted vector points for org %s from %d collection(s)",
-        org_id, len(managed),
-    )
+    for name in names:
+        await vector_db.delete_points(collection_name=name, filter=filt)
+    logger.info("Deleted vector points for org %s from %s", org_id, names)
 
 
 async def delete_org_vectors(
@@ -77,13 +107,24 @@ async def delete_org_vectors(
     if not org_id:
         raise ValueError("delete_org_vectors needs an org_id")
     # A strategy that gives the org a collection of its own names it after the org: that collection is dropped whole.
-    if sanitize_collection_name(org_id) in registry.resolve_write_collection(RecordContext(org_id=org_id)):
+    # One that needs more than the org to name a collection (per connector type) keeps the org's points in shared ones.
+    try:
+        own = sanitize_collection_name(org_id) in registry.resolve_write_collection(RecordContext(org_id=org_id))
+    except IncompleteCollectionContext:
+        own = False
+    if own:
         await delete_per_org_collection(logger, org_id, registry, vector_db)
     else:
         await delete_filtered(logger, org_id, registry, vector_db)
-    # Entity collections are outside the manifest the deletes above walk.
+    # Entity collections are outside the manifest the deletes above walk. Every entity point of the org goes, also one
+    # whose connector is not one of the org's apps, which no connector delete reaches.
     if entity_store is not None:
         await entity_store.delete_entities_for_org(org_id)
+    elif (entities := await _entity_collection(org_id, vector_db, None)) is not None:
+        await vector_db.delete_points(
+            collection_name=entities, filter=await vector_db.filter_collection(must={_ENTITY_ORG_KEY: org_id}),
+        )
+        logger.info("Deleted all entity vectors for org %s", org_id)
 
 
 async def count_org_vectors(
@@ -97,11 +138,10 @@ async def count_org_vectors(
     if not org_id:
         raise ValueError("count_org_vectors needs an org_id")
     # Entity points carry the explicit key; record points get the prefix added.
-    targets = {col.name: "orgId" for col in await registry.list_managed_collections(fresh=True)}
-    if entity_store is not None:
-        entity_collection = await entity_store._existing_collection(org_id)
-        if entity_collection is not None:
-            targets.setdefault(entity_collection, "metadata.orgId")
+    targets = dict.fromkeys(org_collections(org_id, registry, await registry.list_managed_collections(fresh=True)), "orgId")
+    entity_collection = await _entity_collection(org_id, vector_db, entity_store)
+    if entity_collection is not None:
+        targets.setdefault(entity_collection, _ENTITY_ORG_KEY)
     left = 0
     for name, key in targets.items():
         if not await vector_db.collection_exists(name):

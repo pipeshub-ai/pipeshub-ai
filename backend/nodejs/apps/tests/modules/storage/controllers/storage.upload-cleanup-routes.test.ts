@@ -6,6 +6,7 @@ import mongoose from 'mongoose'
 import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
 import { AuthenticatedServiceRequest } from '../../../../src/libs/middlewares/types'
 import { UploadsPageSchema } from '../../../../src/modules/storage/validators/validators'
+import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { inertWriteState } from '../../../support/inert-write-state'
 import { setDocumentRepository } from '../../../../src/libs/repositories/document'
 import type { DocumentRepository } from '../../../../src/libs/repositories/document'
@@ -148,6 +149,11 @@ describe('storage upload clean-up routes', () => {
   describe('pageUploads', () => {
     const valid = (query: Record<string, unknown>) =>
       UploadsPageSchema.safeParse({ query, headers: { authorization: 'Bearer t' } }).success
+
+    it('has an index that serves the path-ordered page and the exact-folder page', () => {
+      const indexed = DocumentModel.schema.indexes().map(([keys]) => Object.keys(keys).join(','))
+      expect(indexed).to.include('orgId,documentPath,_id')
+    })
 
     it('rejects prefixes outside KnowledgeBase', () => {
       const window = { createdAfter: '0', createdBefore: '10' }

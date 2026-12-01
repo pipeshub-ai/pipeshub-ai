@@ -290,6 +290,7 @@ def bind_leases(monkeypatch: Any, mode: str) -> OwnedLeases | None:  # noqa: ANN
     env = SimpleNamespace(concurrency_lease_seconds=30.0, record_lease_wait_seconds=5.0)
     monkeypatch.setattr(leases_mod, "messaging_env", env)
     monkeypatch.setattr(vrid_guard, "messaging_env", env)
+    monkeypatch.setattr(run_mod, "messaging_env", env)
     monkeypatch.setattr(leases_mod, "_POLL_S", 0.01)
     monkeypatch.setattr(run_mod, "EMPTY_CONFIRM_DELAY_SECONDS", 0)
     if mode == "local":

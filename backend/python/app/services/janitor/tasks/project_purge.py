@@ -3,7 +3,8 @@
 Projects live in Node's document store, which has no cross-org read on every backend, so this task walks the orgs and
 asks Node, with a token for one org, to purge a page of that org's projects. Node soft-deletes each project's chats
 again first; the chat purge removes them after its own grace window. Deletes from before the task first ran are left
-unless ``includePreexisting`` is set.
+unless ``includePreexisting`` is set; projects deleted before their delete time was recorded are then dated by Node and
+wait one more grace window. Ships in dry run.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ class ProjectPurgeTask:
     interval_seconds = 3600.0
     leased = True
     default_enabled = True
-    default_dry_run = False
+    default_dry_run = True
     setting_keys: tuple[str, ...] = ("softDeleteGraceDays",)
 
     def __init__(self, transport: NodeTransport | None = None) -> None:

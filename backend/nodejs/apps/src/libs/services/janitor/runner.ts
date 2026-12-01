@@ -24,6 +24,8 @@ export const Outcome = {
   NOT_DUE: 'not_due',
   FINISHED: 'finished',
   PAUSED: 'paused',
+  // saved with the first batch: a run cut short (crash, lost lease) resumes on the next tick
+  RUNNING: 'running',
   LOST_LEASE: 'lost_lease',
   FAILED: 'failed',
   SETTINGS_UNREADABLE: 'settings_unreadable',
@@ -33,6 +35,8 @@ export type Outcome = (typeof Outcome)[keyof typeof Outcome];
 const DEFAULT_STARTUP_GRACE_MS = 120_000;
 const DEFAULT_TICK_MS = 60_000;
 const BACKOFF_BASE_MS = 60_000;
+// A run skipped on unreadable settings is tried again this soon, not a whole interval later: it may be a walk half done.
+export const SETTINGS_RETRY_MS = 60_000;
 const COUNT_KEYS = ['processed', 'deleted', 'skipped', 'failed'] as const;
 
 export interface JanitorRunnerOptions {
@@ -49,9 +53,7 @@ export interface JanitorRunnerOptions {
   maxBatchesPerTick?: number;
   maxTickMs?: number;
   owner?: string;
-  readSettings?: (
-    store: Pick<JanitorKv, 'get'>,
-  ) => Promise<ResolvedRetention>;
+  readSettings?: (store: Pick<JanitorKv, 'get'>) => Promise<ResolvedRetention>;
 }
 
 export function taskIntervalMs(task: JanitorTask): number {
@@ -61,14 +63,48 @@ export function taskIntervalMs(task: JanitorTask): number {
 
 function isDue(state: TaskState, intervalMs: number, now: number): boolean {
   if (state.nextAt !== null && now < state.nextAt) return false;
-  // a paused run resumes on the next tick; a failed one once its backoff (nextAt) has passed
-  if (state.lastOutcome === Outcome.PAUSED || state.lastOutcome === Outcome.FAILED)
+  // a paused run resumes on the next tick; a failed or skipped one once its retry time (nextAt) has passed
+  if (
+    state.lastOutcome === Outcome.PAUSED ||
+    state.lastOutcome === Outcome.RUNNING ||
+    state.lastOutcome === Outcome.FAILED ||
+    state.lastOutcome === Outcome.SETTINGS_UNREADABLE
+  )
     return true;
   return state.lastRunAt === null || now - state.lastRunAt >= intervalMs;
 }
 
-export const janitorDisabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
-  (env.JANITOR_DISABLED ?? '').trim().toLowerCase() === 'true';
+/** Rejects when `work` has not settled in `ms`; the work itself is not cancelled. */
+function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`batch took longer than ${String(ms)} ms`));
+    }, ms);
+    timer.unref();
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
+/** Set variables that shorten a window below its floor or force a task live; meant for tests, so said loudly. */
+export function retentionEnvOverrides(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return Object.keys(env)
+    .filter(
+      (k) =>
+        (env[k] ?? '').trim() !== '' &&
+        ((k.startsWith('DATA_RETENTION_') && k.endsWith('_SECONDS')) ||
+          (k.startsWith('JANITOR_') && k.endsWith('_DRY_RUN'))),
+    )
+    .sort();
+}
+
+export const janitorDisabled = (
+  env: NodeJS.ProcessEnv = process.env,
+): boolean => (env.JANITOR_DISABLED ?? '').trim().toLowerCase() === 'true';
 
 /**
  * The Node janitor: one loop that ticks every task in turn. A tick checks the interval, takes the task's lease, reads
@@ -97,10 +133,18 @@ export class JanitorRunner {
     if (this.timer || this.stopped) return;
     const grace = envSeconds('JANITOR_STARTUP_GRACE_SECONDS');
     const graceMs =
-      grace !== null ? grace * 1000 : (this.opts.startupGraceMs ?? DEFAULT_STARTUP_GRACE_MS);
+      grace !== null
+        ? grace * 1000
+        : (this.opts.startupGraceMs ?? DEFAULT_STARTUP_GRACE_MS);
     this.opts.logger.info('Janitor started', {
       tasks: this.opts.tasks.map((t) => t.name),
     });
+    const overrides = retentionEnvOverrides();
+    if (overrides.length > 0)
+      this.opts.logger.warn(
+        'Janitor: these variables override the data retention settings, the floors and dry-run included',
+        { variables: overrides },
+      );
     this.schedule(graceMs);
   }
 
@@ -113,7 +157,9 @@ export class JanitorRunner {
           this.loop = null;
           const tick = envSeconds('JANITOR_TICK_SECONDS');
           this.schedule(
-            tick !== null && tick > 0 ? tick * 1000 : (this.opts.tickMs ?? DEFAULT_TICK_MS),
+            tick !== null && tick > 0
+              ? tick * 1000
+              : (this.opts.tickMs ?? DEFAULT_TICK_MS),
           );
         });
       }, ms),
@@ -207,6 +253,7 @@ export class JanitorRunner {
       );
       state.service = 'node';
       state.lastOutcome = Outcome.SETTINGS_UNREADABLE;
+      state.nextAt = now + Math.min(intervalMs, SETTINGS_RETRY_MS);
       await saveState(store, task.name, state);
       return Outcome.SETTINGS_UNREADABLE;
     }
@@ -223,16 +270,22 @@ export class JanitorRunner {
       await saveState(store, task.name, state);
       return Outcome.DISABLED;
     }
-    if (state.lastOutcome !== Outcome.PAUSED) state.lastCounts = {};
+    if (
+      state.lastOutcome !== Outcome.PAUSED &&
+      state.lastOutcome !== Outcome.RUNNING
+    )
+      state.lastCounts = {};
     const counts: Record<string, number> = {};
     for (const k of COUNT_KEYS) counts[k] = state.lastCounts[k] ?? 0;
     state.lastRunAt = now;
+    state.lastOutcome = Outcome.RUNNING;
     const ledger = new AttemptLedger(state.attempts, now, {
       logger: this.opts.logger,
     });
-    const deadline = this.clock() + (this.opts.maxTickMs ?? 300_000);
+    const maxTickMs = this.opts.maxTickMs ?? 300_000;
+    const deadline = this.clock() + maxTickMs;
     const maxBatches = this.opts.maxBatchesPerTick ?? 50;
-    for (let batches = 0; ; ) {
+    for (let batches = 0; ;) {
       if (batches > 0 && !(await lease.refresh())) {
         this.opts.logger.warn('Janitor task lost its lease; it stops here', {
           task: task.name,
@@ -243,18 +296,25 @@ export class JanitorRunner {
       const started = this.clock();
       let result: JanitorBatchResult;
       try {
-        result = await task.runBatch({
-          settings,
-          task: switches,
-          cursor: { ...state.cursor },
-          attempts: ledger,
-          now: new Date(this.clock()),
-          logger: this.opts.logger,
-        });
+        // A batch that hangs past the lease would let a second replica run the same cursor.
+        result = await withinMs(
+          task.runBatch({
+            settings,
+            task: switches,
+            cursor: { ...state.cursor },
+            attempts: ledger,
+            now: new Date(this.clock()),
+            logger: this.opts.logger,
+          }),
+          maxTickMs,
+        );
       } catch (error) {
         return this.failed(task, state, counts, intervalMs, error);
       }
-      janitorMetrics.batch(task.name, Math.max(0, this.clock() - started) / 1000);
+      janitorMetrics.batch(
+        task.name,
+        Math.max(0, this.clock() - started) / 1000,
+      );
       batches += 1;
       this.apply(task, state, counts, result, switches);
       let outcome: Outcome | null = null;
@@ -270,7 +330,10 @@ export class JanitorRunner {
       // saved after every batch: a crash resumes from the last saved cursor
       await saveState(store, task.name, state);
       if (outcome !== null) {
-        const total = counts.processed! + counts.deleted! + counts.failed!;
+        const total =
+          (counts.processed ?? 0) +
+          (counts.deleted ?? 0) +
+          (counts.failed ?? 0);
         if (total > 0 || outcome === Outcome.PAUSED)
           this.opts.logger.info(`janitor ${task.name} ${outcome}`, {
             ...counts,
@@ -288,7 +351,8 @@ export class JanitorRunner {
     result: JanitorBatchResult,
     switches: JanitorTaskSwitches,
   ): void {
-    for (const k of COUNT_KEYS) counts[k]! += Math.max(0, Math.trunc(result[k] || 0));
+    for (const k of COUNT_KEYS)
+      counts[k] = (counts[k] ?? 0) + Math.max(0, Math.trunc(result[k] || 0));
     state.lastCounts = { ...counts };
     for (const k of ['deleted', 'skipped', 'failed'] as const)
       janitorMetrics.items(task.name, k, result[k] || 0, switches.dryRun);

@@ -9,15 +9,15 @@ export const nodeHeartbeatTask: JanitorTask = {
   defaultDryRun: false,
   settingKeys: [],
   available: () => true,
-  async runBatch(ctx) {
+  runBatch(ctx) {
     const beats = Number(ctx.cursor.beats ?? 0) + 1;
-    return {
+    return Promise.resolve({
       processed: 1,
       deleted: 0,
       skipped: 0,
       failed: 0,
       more: false,
       cursor: { beats, lastBeatAt: ctx.now.getTime() },
-    };
+    });
   },
 };

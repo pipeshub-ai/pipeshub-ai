@@ -1031,7 +1031,7 @@ def _blob_with_blocks():
 
 class TestDeleteVectorCollectionEvent:
     @pytest.fixture(autouse=True)
-    def _persisted_strategy(self, monkeypatch):
+    def _persisted_strategy(self, monkeypatch) -> None:
         self.resolve_strategy = AsyncMock(return_value="single")
         monkeypatch.setattr(record_module, "resolve_persisted_strategy_name", self.resolve_strategy)
 
@@ -1084,7 +1084,7 @@ class TestDeleteVectorCollectionEvent:
         assert mark.await_args.args[1] == PHASE_READY
 
     @pytest.mark.asyncio
-    async def test_unresolvable_strategy_marks_failed_and_drops_nothing(self):
+    async def test_unresolvable_strategy_marks_failed_and_drops_nothing(self) -> None:
         handler, _sink, registry = self._handler_with_vector_store()
         self.resolve_strategy.side_effect = RuntimeError("strategy env contradicts the persisted one")
 

@@ -99,8 +99,11 @@ UserActivitySchema.post('insertMany', async function (docs) {
   );
 });
 
-// The retention purge walks the collection oldest first.
-UserActivitySchema.index({ createdAt: 1, _id: 1 }, { name: 'activity_retention_walk' });
+// The retention purge walks each organisation's rows by id.
+UserActivitySchema.index(
+  { orgId: 1, _id: 1 },
+  { name: 'activity_org_retention_walk' },
+);
 
 // 🔹 Ensure Validation Runs on `findOneAndUpdate`
 UserActivitySchema.pre('findOneAndUpdate', function () {

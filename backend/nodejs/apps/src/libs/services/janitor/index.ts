@@ -11,6 +11,7 @@
  *   (5 attempts, reset 7 days after the first failure, at most 1000 items). Same JSON as the Python janitor.
  * - Lease: `kvLeaseFactory(kv)` (compare-and-set on `/services/janitor/<name>/lease`, 600 s), `nullLease`.
  * - Status: `readJanitorStatus(kv)` (`GET /api/v1/configurationManager/platform/janitor`), both services' tasks.
+ * - `forEachOrg(ctx, { includeDeleted }, page)`: one batch of a task that walks every organisation in id order.
  * - Settings: `readRetention(kv)` fails closed; windows come from `retentionMs(settings, key)` and switches from
  *   `taskSwitches` in `libs/janitor/data-retention.ts`.
  *
@@ -34,7 +35,19 @@ export {
   readRetention,
   setJanitorRetentionReader,
 } from './settings';
-export { JanitorRunner, Outcome, janitorDisabled, taskIntervalMs } from './runner';
-export { buildJanitorTasks, ossJanitorTasks, registeredJanitorTaskNames } from './registry';
+export {
+  JanitorRunner,
+  Outcome,
+  janitorDisabled,
+  retentionEnvOverrides,
+  taskIntervalMs,
+} from './runner';
+export {
+  buildJanitorTasks,
+  ossJanitorTasks,
+  registeredJanitorTaskNames,
+} from './registry';
+export { forEachOrg } from './orgs';
+export type { ForEachOrgOptions, OrgPage } from './orgs';
 export { readJanitorStatus } from './status';
 export type { JanitorTaskStatus } from './status';

@@ -28,6 +28,7 @@ from app.services.graph_db.common.record_visibility import (
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.config import Topic
+from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -48,8 +49,11 @@ Publish = Callable[[str, dict], Awaitable[Any]]
 _reported_given_up: set[str] = set()
 
 
+STATE_DIRECTORY = "/services/indexing/pointsRepair/"
+
+
 def state_key(org_id: str) -> str:
-    return f"/services/indexing/pointsRepair/{org_id}"
+    return f"{STATE_DIRECTORY}{org_id}"
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,10 @@ async def repair_completed_without_points(
     if await rebuild_running():
         logger.info("points repair skipped: rebuild in progress (org %s)", org_id)
         return None
+    if not await _org_live(graph_provider, config_service, org_id):
+        # Its state key is erased with the org: writing it again would outlive the erase.
+        logger.info("points repair skipped: org %s is deleted or being erased", org_id)
+        return None
 
     apps = sorted(
         str(app.get("_key") or app.get("id"))
@@ -186,6 +194,14 @@ async def repair_completed_without_points(
         await _save(config_service, org_id, apps[index], after, now, run.tried)
     logger.info("points_repair org=%s mode=%s %s", org_id, settings.mode, asdict(result))
     return result
+
+
+async def _org_live(graph_provider: IGraphDBProvider, config_service: ConfigurationService, org_id: str) -> bool:
+    """Whether the org is neither deleted (its graph node is gone or inactive) nor asked to be erased. A failed read raises."""
+    org = await graph_provider.get_document(org_id, CollectionNames.ORGS.value, raise_on_error=True)
+    if not org or org.get("isActive") is False:
+        return False
+    return not await org_purge_requested(config_service, org_id)
 
 
 @dataclass

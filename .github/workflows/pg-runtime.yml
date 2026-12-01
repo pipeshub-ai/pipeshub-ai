@@ -55,6 +55,13 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
+      - 'backend/python/tests/cleanup_contract/**'
+      - 'backend/python/app/connectors/services/trash_purge.py'
+      - 'backend/python/app/connectors/services/ungranted_records.py'
+      - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      - 'backend/python/app/services/janitor/**'
+      - 'backend/python/app/services/principal_lifecycle/**'
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'

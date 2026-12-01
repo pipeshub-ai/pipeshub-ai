@@ -47,12 +47,17 @@ from app.core.org_context import (
 )
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
-from app.edition_services import configure_app, indexing_fairness
+from app.edition_services import (
+    configure_app,
+    indexing_fairness,
+    janitor_settings_config,
+)
 from app.events.dedup import will_promote_queued_copies
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
 from app.modules.indexing import keep_old_copy, refresh_intent
 from app.modules.indexing.class_units_backfill import run_class_units_backfill
+from app.modules.indexing.deleted_org import settle_deleted_org_records
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
     retry_pending_duplicate_reconciles,
@@ -148,6 +153,7 @@ from app.services.messaging.lanes.backlog import LaneBacklog
 from app.services.messaging.membership import expect_groups
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.precision_runtime import start_precision_check
+from app.services.messaging.redis_streams.retention import ExternalStreamAges
 from app.services.messaging.storage_protocol import tagged
 from app.services.messaging.utils import MessagingUtils
 from app.services.messaging.worker_loop import WorkerLoop
@@ -400,6 +406,17 @@ async def recover_in_progress_records(
                     if latest_record is not None and is_deferred_until_later(latest_record, get_epoch_timestamp_in_ms()):
                         # Handed back for a provider's wait since the scan read it: not stuck, and not finished either.
                         return None
+                    if (
+                        latest_record is not None
+                        and not resume_enrichment
+                        and latest_record.get("indexingStatus") == ProgressStatus.FAILED.value
+                        and latest_record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value
+                    ):
+                        # A run that failed and left its parse marked running: the failure is the record's answer.
+                        # Queueing it again ran it again on every pass, without end.
+                        await update_recovery_status(record_id, {"parsingStatus": ProgressStatus.FAILED.value})
+                        results["skipped"] += 1
+                        return True
                     if latest_record is None:
                         still_stuck = False
                     elif resume_enrichment:
@@ -686,9 +703,14 @@ async def recover_in_progress_records(
             # Said once, and the organisation-scoped passes wait for the next one: a failed read is not an install with no organisations.
             logger.warning("Recovery pass skipped: the organisations could not be listed: %s: %s", type(e).__name__, e)
             org_ids = []
+        deleted_orgs = await _deleted_org_ids(graph_provider, logger)
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stale_recovery"):
+                    if org_id in deleted_orgs:
+                        # Its erase waits for these records, and a run of one can only fail and be queued again.
+                        results["skipped"] += await settle_deleted_org_records(graph_provider, org_id, is_stale, logger)
+                        continue
                     for status_field in ("indexingStatus", "parsingStatus", "extractionStatus"):
                         offset = 0
                         while True:
@@ -951,6 +973,22 @@ async def _all_org_ids(graph_provider: IGraphDBProvider) -> list[str]:
                     if o.get("_key") or o.get("id"):
                         found.add(str(o.get("_key") or o.get("id")))
     return sorted(found)
+
+
+async def _deleted_org_ids(graph_provider: IGraphDBProvider, logger: logging.Logger) -> set[str]:
+    """The organisations whose node says they are deleted (``isActive`` false). A failed read is none: their records are
+    then recovered as before, and the next pass looks again."""
+    try:
+        with system("recovery_orgs"):
+            return {
+                str(o.get("_key") or o.get("id"))
+                for is_external in (False, True)
+                for o in await graph_provider.get_all_orgs(active=False, is_external=is_external, raise_on_error=True) or []
+                if isinstance(o, dict) and o.get("isActive") is False and (o.get("_key") or o.get("id"))
+            }
+    except Exception as e:
+        logger.warning("Recovery could not list the deleted organisations: %s: %s", type(e).__name__, e)
+        return set()
 
 
 def _read_once(read: Callable[[], Awaitable[_T]]) -> Callable[[], Awaitable[_T]]:
@@ -3019,6 +3057,7 @@ async def start_kafka_consumers(
         # indexes hold; its verdict is recomputed in the background.
         precision_filter, precision_task = await start_precision_check(app_container, logger)
         app_container.precision_task = precision_task
+        stream_ages = ExternalStreamAges(lambda: janitor_settings_config(app_container))
         # Kept on the container so shutdown can release its Redis client.
         app_container.record_event_handler = record_event_handler
 
@@ -3042,6 +3081,7 @@ async def start_kafka_consumers(
             connector_off_filter=connector_off_filter,
             precision_filter=precision_filter,
             worker=worker,
+            stream_ages=stream_ages,
         )
         consumers.append(("record", record_kafka_consumer, retry_producer))
 
@@ -3086,6 +3126,7 @@ async def start_kafka_consumers(
                     workers=_indexing_worker_count(),
                 ),
                 worker=worker,
+                stream_ages=stream_ages,
             )
             # The retry producer is owned by the record consumer's entry, so it is closed once.
             entry = (priority_topic, priority_consumer, None)

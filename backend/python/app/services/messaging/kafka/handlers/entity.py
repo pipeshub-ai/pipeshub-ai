@@ -55,6 +55,7 @@ from app.harness.knowledge.service import KnowledgePublications
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event
+from app.schema.arango.documents import arango_graph_store
 from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.graph_db.common.record_visibility import (
@@ -70,6 +71,10 @@ from app.services.principal_lifecycle.purge_results import write_org as write_or
 from app.services.principal_lifecycle.user_connectors import (
     disable_personal_connectors,
     org_connector_ids,
+)
+from app.services.principal_lifecycle.user_handover import (
+    give_back_handover,
+    record_handover,
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
@@ -581,6 +586,7 @@ class EntityEventService(BaseEventService):
             current_timestamp = get_epoch_timestamp_in_ms()
             if bootstrap and user_key:
                 return False
+            existed = bool(user_key)
 
             if user_key:
                 user_data = {
@@ -589,10 +595,11 @@ class EntityEventService(BaseEventService):
                     "orgId": payload["orgId"],
                     "email": payload["email"],
                     "isActive": True,
-                    # A person's account now holds the node, so the orphan sweep must never take it.
-                    "connectorStub": False,
                     "updatedAtTimestamp": current_timestamp,
                 }
+                if not arango_graph_store():
+                    # A person's account now holds the node, so the orphan sweep must never take it.
+                    user_data["connectorStub"] = False
                 # Set on the existing node too: a service account that is
                 # restored, or recreated under an address the graph already
                 # knows, arrives here rather than below. Left alone when
@@ -671,6 +678,15 @@ class EntityEventService(BaseEventService):
             # letting a failed adoption bubble up would make Kafka redeliver forever while
             # the person still has no user.
             await self._adopt_existing_person(payload["email"], user_key, payload["orgId"])
+
+            if existed and payload.get("restored") is True:
+                # A restore inside the grace window: what the delete passed to the heir comes back first, so the
+                # user's own default is found below instead of a second one being made.
+                given = await give_back_handover(
+                    self.graph_provider, self.app_container.config_service(), org_id, payload["userId"], user_key,
+                )
+                if given:
+                    self.logger.info("Restored user %s: %d item(s) given back by the heir", user_key, given)
 
             # Get or create knowledge base for the user (creates app + all edges)
             kb_name = self._kb_name_from_user_added_payload(payload)
@@ -954,11 +970,21 @@ class EntityEventService(BaseEventService):
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
         heir = _heir_of(payload)
         if heir:
+            heir_doc = await self.graph_provider.get_user_by_user_id(heir, raise_on_error=True) or {}
+            heir_key = str(heir_doc.get("id") or heir_doc.get("_key") or "")
+            config_service = self.app_container.config_service()
+
+            async def record(items: list[dict]) -> None:
+                await record_handover(
+                    config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
+                )
+
             moved = await transfer_user_ownership(
                 self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
+                record=record if heir_key else None,
             )
             skills, reassigned = await transfer_skill_author(
-                self.graph_provider, org_id, [user_key, user_id], moved.heir_key,
+                self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
             )
             self.logger.info(
                 "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
@@ -992,6 +1018,7 @@ class EntityEventService(BaseEventService):
         result = await purge_user(
             deps, org_id, user_id, user_key, payload.get("heirUserId") or None,
             dry_run=payload.get("dryRun") is not False,
+            connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)

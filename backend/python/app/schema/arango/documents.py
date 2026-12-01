@@ -1,3 +1,6 @@
+import os
+from collections.abc import Mapping
+
 from app.config.constants.arangodb import (
     AccessLimit,
     AccessRule,
@@ -9,6 +12,16 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+
+
+def arango_graph_store(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the graph store is ArangoDB (``DATA_STORE``, which defaults to it). A start of an older release there
+    re-applies its strict schemas to every collection but records and apps (those are generation-guarded), and ArangoDB
+    then refuses every later write to a document carrying a field the older schema lacks. So a field new to another
+    collection is not written on ArangoDB until the release that allows it is the oldest one a deployment can roll
+    back to."""
+    return (os.environ if env is None else env).get("DATA_STORE", "arangodb").strip().lower() == "arangodb"
+
 
 # One list for every status field: the three used to drift apart, and a status
 # a writer can produce but a schema rejects fails the write at runtime.

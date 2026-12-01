@@ -24,9 +24,8 @@ async def test_neo4j_reads_a_missing_field_as_not_true_and_binds_no_value() -> N
     assert await provider.update_node_fields_if("r1", "records", {"indexingStatus": "COMPLETED"}, NOT_TRASHED) is True
 
     query, params = provider.client.execute_query.await_args.args[0], provider.client.execute_query.await_args.kwargs["parameters"]
-    assert "coalesce(n[$f0], false) <> true" in query
-    assert params["f0"] == "isDeleted"
-    assert "v0" not in params
+    assert "coalesce(n.`isDeleted`, false) <> true" in query
+    assert "f0" not in params and "v0" not in params
 
 
 async def test_neo4j_a_refused_write_answers_false() -> None:
@@ -55,6 +54,6 @@ async def test_postgres_passes_unless_the_stored_value_is_json_true() -> None:
 
     [write] = [s for s in h.stmts if "pipeshub:graph.update_node_fields_if */" in s.sql]
     assert "WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb" in write.sql
-    # A null or absent field takes the first branch, which passes every operator but eq and one_of.
-    assert "THEN c.op NOT IN ('eq', 'one_of')" in write.sql
+    # A null or absent field takes the first branch, which passes every operator that allows a missing value.
+    assert "THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')" in write.sql
     assert json.loads(write.args[4]) == [{"f": "isDeleted", "op": "not_true", "v": None}]

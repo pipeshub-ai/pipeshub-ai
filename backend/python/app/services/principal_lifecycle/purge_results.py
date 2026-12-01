@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 RESULTS_PREFIX = "/services/janitor/userPurge/results/"
 ORG_RESULTS_PREFIX = "/services/janitor/orgPurge/results/"
+# Node writes it before it asks for a live pass and removes it once the org is erased.
+ORG_REQUESTED_PREFIX = "/services/janitor/orgPurge/requested/"
 
 
 def user_result_key(org_id: str, user_id: str) -> str:
@@ -23,6 +25,14 @@ def user_result_key(org_id: str, user_id: str) -> str:
 
 def org_result_key(org_id: str) -> str:
     return f"{ORG_RESULTS_PREFIX}{org_id}"
+
+
+def org_requested_key(org_id: str) -> str:
+    return f"{ORG_REQUESTED_PREFIX}{org_id}"
+
+
+async def org_purge_requested(config_service: ConfigurationService, org_id: str) -> bool:
+    return await config_service.get_config(org_requested_key(org_id), use_cache=False) is not None
 
 
 async def _store(config_service: ConfigurationService, key: str, value: dict[str, Any], what: str) -> None:

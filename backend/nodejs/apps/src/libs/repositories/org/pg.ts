@@ -94,6 +94,10 @@ export class PgOrgRepository implements OrgRepository, Importable {
     return getIdentityPort().orgCount(false);
   }
 
+  async countLive(): Promise<number> {
+    return getIdentityPort().orgCount(true);
+  }
+
   async isActive(orgId: string): Promise<boolean> {
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
@@ -250,7 +254,6 @@ export class PgOrgRepository implements OrgRepository, Importable {
     });
   }
 
-  // shortcut: no deleted_at column, so the org purge (MongoDB only) does not run here; add the column with that purge.
   async softDelete(
     orgId: string,
     opts: { deletedByUser?: string } = {},
@@ -258,7 +261,7 @@ export class PgOrgRepository implements OrgRepository, Importable {
     const removed = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<OrgRow>(
-        `/* pipeshub:identity.org_soft_delete */ UPDATE identity.orgs o SET is_deleted = true, updated_at = $2, deleted_by_user = coalesce($3, o.deleted_by_user) WHERE o.org_id = $1 AND NOT o.is_deleted RETURNING ${COLS}`,
+        `/* pipeshub:identity.org_soft_delete */ UPDATE identity.orgs o SET is_deleted = true, updated_at = $2, deleted_at = COALESCE(o.deleted_at, $2), deleted_by_user = coalesce($3, o.deleted_by_user) WHERE o.org_id = $1 AND NOT o.is_deleted RETURNING ${COLS}`,
         [k.orgId, new Date(), opts.deletedByUser ?? null],
       );
       const row = rows[0] ? dto(rows[0]) : null;

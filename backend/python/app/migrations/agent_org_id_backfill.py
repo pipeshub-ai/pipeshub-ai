@@ -5,7 +5,8 @@ The org is the agent's creator's. Each org's pass stamps only the agents that re
 pass lists only its own org's agents, on Neo4j and ArangoDB every org's, so an agent is stamped once either way. An
 agent whose creator is gone stays unset and is counted; the flag is set once nothing is left unresolved, or when a
 second run leaves the same number, so an agent nobody can place does not keep the migration running at every start.
-Only missing values are written, so a rerun after a partial run is harmless.
+Only missing values are written, so a rerun after a partial run is harmless. Skipped on ArangoDB, without setting
+the flag, while agents are not written with ``orgId`` there (``stores_agent_org_id``).
 """
 
 from __future__ import annotations
@@ -68,8 +69,10 @@ async def run_agent_org_id_backfill(
     config_service: ConfigurationService,
     logger,
 ) -> dict[str, Any]:
-    from app.agents.agent_purge import OrgResolver
+    from app.agents.agent_purge import OrgResolver, stores_agent_org_id
 
+    if not stores_agent_org_id():
+        return {"success": True, "agents": 0, "skipped": True}
     previous: dict[str, Any] = {}
     try:
         flag = await config_service.get_config(MIGRATION_FLAG_KEY)

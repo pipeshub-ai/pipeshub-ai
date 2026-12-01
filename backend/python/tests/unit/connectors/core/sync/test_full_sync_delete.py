@@ -29,6 +29,7 @@ RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 GROUPS = CollectionNames.GROUPS.value
 ROLES = CollectionNames.ROLES.value
 LIVE = FullSyncDeleteSettings(dry_run=False)
+SEEN = {RECORDS: 1, RECORD_GROUPS: 1, GROUPS: 1, ROLES: 1}
 
 
 def _plan(records: int, live: int, **more: list[str]) -> FullSyncRemovalPlan:
@@ -37,41 +38,60 @@ def _plan(records: int, live: int, **more: list[str]) -> FullSyncRemovalPlan:
 
 
 def test_decide_deletes_when_under_valve() -> None:
-    decision = decide(_plan(10, 100, **{GROUPS: ["g1"]}), set(), LIVE, scope_changed=False)
+    decision = decide(_plan(10, 100, **{GROUPS: ["g1"]}), set(), LIVE, scope_changed=False, seen_counts=SEEN)
     assert decision.delete and decision.reason == "deleted"
     assert decision.records == [f"r{i}" for i in range(10)]
     assert decision.groups == ["g1"]
 
 
 def test_decide_valve_trips_over_fraction() -> None:
-    decision = decide(_plan(60, 100, **{RECORD_GROUPS: ["rg"]}), set(), LIVE, scope_changed=False)
+    decision = decide(_plan(60, 100, **{RECORD_GROUPS: ["rg"]}), set(), LIVE, scope_changed=False, seen_counts=SEEN)
     assert not decision.delete and decision.reason == "valve"
     assert decision.record_groups == [] and decision.groups == [] and decision.roles == []
 
 
 def test_decide_valve_ignored_below_min_deletes() -> None:
-    decision = decide(_plan(5, 6), set(), LIVE, scope_changed=False)
+    decision = decide(_plan(5, 6), set(), LIVE, scope_changed=False, seen_counts=SEEN)
     assert decision.delete
 
 
-def test_decide_scope_change_uses_relaxed_limit() -> None:
-    assert decide(_plan(90, 100), set(), LIVE, scope_changed=True).delete
-    assert decide(_plan(90, 100), set(), LIVE, scope_changed=False).reason == "valve"
+def test_decide_scope_change_uses_relaxed_limit_below_everything() -> None:
+    assert decide(_plan(85, 100), set(), LIVE, scope_changed=True, seen_counts=SEEN).delete
+    assert decide(_plan(85, 100), set(), LIVE, scope_changed=False, seen_counts=SEEN).reason == "valve"
+    assert decide(_plan(95, 100), set(), LIVE, scope_changed=True, seen_counts=SEEN).reason == "valve"
+
+
+def test_decide_valve_trips_for_groups_and_roles() -> None:
+    many = {GROUPS: [f"g{i}" for i in range(20)]}
+    assert decide(_plan(1, 100, **many), set(), LIVE, scope_changed=False, seen_counts={**SEEN, GROUPS: 5}).reason == "valve"
+    assert decide(_plan(1, 100, **many), set(), LIVE, scope_changed=False, seen_counts={**SEEN, GROUPS: 50}).delete
+    # A listing that saw no role at all while the connector had some: valve at any size.
+    decision = decide(_plan(1, 100, **{ROLES: ["ro1"]}), set(), LIVE, scope_changed=True, seen_counts={**SEEN, ROLES: 0})
+    assert decision.reason == "valve" and decision.roles == []
+
+
+def test_decide_keeps_groups_holding_records_outside_the_window() -> None:
+    plan = FullSyncRemovalPlan(
+        unlink={RECORDS: ["r0"], RECORD_GROUPS: ["rg"], GROUPS: [], ROLES: []},
+        outside_window={RECORDS: ["old"]}, live_records=100,
+    )
+    decision = decide(plan, {"r9"}, LIVE, scope_changed=False, seen_counts=SEEN)
+    assert decision.records == ["r0"] and decision.kept == frozenset({"r9", "old"})
 
 
 def test_decide_excludes_trashed_uploads_and_kept_parents() -> None:
-    decision = decide(_plan(4, 100), {"r1", "r3"}, LIVE, scope_changed=False)
+    decision = decide(_plan(4, 100), {"r1", "r3"}, LIVE, scope_changed=False, seen_counts=SEEN)
     assert decision.records == ["r0", "r2"]
     assert decision.kept == frozenset({"r1", "r3"})
 
 
 def test_decide_dry_run_reports_without_delete() -> None:
-    decision = decide(_plan(3, 100), set(), FullSyncDeleteSettings(), scope_changed=False)
+    decision = decide(_plan(3, 100), set(), FullSyncDeleteSettings(), scope_changed=False, seen_counts=SEEN)
     assert not decision.delete and decision.reason == "dry_run" and decision.records == ["r0", "r1", "r2"]
 
 
 def test_decide_nothing_to_delete() -> None:
-    assert decide(_plan(0, 100), set(), LIVE, scope_changed=False).reason == "nothing"
+    assert decide(_plan(0, 100), set(), LIVE, scope_changed=False, seen_counts=SEEN).reason == "nothing"
 
 
 def test_removal_plan_splits_by_collection() -> None:
@@ -85,7 +105,7 @@ def test_removal_plan_splits_by_collection() -> None:
 
 def _settings(monkeypatch: pytest.MonkeyPatch, **values: object) -> None:
     switches = {"enabled": True, "dryRun": False, "maxDeleteFraction": 0.5, "minDeletesForValve": 10,
-                "maxDeleteFractionAfterScopeChange": 1.0, **values}
+                "maxDeleteFractionAfterScopeChange": 0.9, **values}
     monkeypatch.setattr(full_sync_delete, "load_switches", AsyncMock(return_value=switches))
 
 
@@ -117,7 +137,8 @@ def _graph(plan: FullSyncRemovalPlan, *, keep: set[str] | None = None, app: dict
 
 async def _run(connector: MagicMock, gp: AsyncMock) -> bool:
     seen = FullSyncSeen()
-    seen.add(RECORDS, "seen1")
+    for collection in (RECORDS, RECORD_GROUPS, GROUPS, ROLES):
+        seen.add(collection, "seen1")
     return await delete_what_full_sync_missed(connector, "c1", gp, _LOG, seen, FullSyncCoverage())
 
 
@@ -223,7 +244,7 @@ async def test_stamps_last_full_sync_delete_at_last(monkeypatch: pytest.MonkeyPa
 async def test_scope_change_relaxes_the_valve_once(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch)
     connector = _connector()
-    plan = _plan(90, 100)
+    plan = _plan(85, 100)
     gp = _graph(plan, app={ConnectorStateKeys.SCOPE_CHANGED_AT: 200, ConnectorStateKeys.LAST_FULL_SYNC_DELETE_AT: 100})
     assert await _run(connector, gp)
     assert connector.data_entities_processor.on_records_deleted_cascade.await_count == 1
@@ -231,6 +252,24 @@ async def test_scope_change_relaxes_the_valve_once(monkeypatch: pytest.MonkeyPat
     gp = _graph(plan, app={ConnectorStateKeys.SCOPE_CHANGED_AT: 100, ConnectorStateKeys.LAST_FULL_SYNC_DELETE_AT: 200})
     assert await _run(connector, gp)
     connector.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("records", "dry_run"), [(3, True), (0, False)], ids=["dry_run", "nothing"])
+async def test_a_decided_run_uses_up_the_scope_change(monkeypatch: pytest.MonkeyPatch, records: int, dry_run: bool) -> None:
+    _settings(monkeypatch, dryRun=dry_run)
+    gp = _graph(_plan(records, 100), app={ConnectorStateKeys.SCOPE_CHANGED_AT: 200, ConnectorStateKeys.LAST_FULL_SYNC_DELETE_AT: 100})
+    assert await _run(_connector(), gp)
+    stamp = gp.update_node.await_args.args[2][ConnectorStateKeys.LAST_FULL_SYNC_DELETE_AT]
+    assert stamp > 200
+
+
+@pytest.mark.asyncio
+async def test_a_valve_run_keeps_the_scope_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    _settings(monkeypatch)
+    gp = _graph(_plan(95, 100), app={ConnectorStateKeys.SCOPE_CHANGED_AT: 200, ConnectorStateKeys.LAST_FULL_SYNC_DELETE_AT: 100})
+    assert await _run(_connector(), gp)
+    gp.update_node.assert_not_awaited()
 
 
 # ---- the sync runner calls it only after every other guard passed -------------------------------------------------
@@ -286,3 +325,23 @@ async def test_runner_deletes_before_the_unlink_and_a_failed_delete_owes_a_full_
     delete.assert_awaited_once()
     gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
     assert any(c.args[2].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in gp.update_node.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_record_written_since_the_plan_is_not_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _settings(monkeypatch, minDeletesForValve=1000)
+    monkeypatch.setattr(full_sync_delete, "get_epoch_timestamp_in_ms", lambda: 1_000)
+    connector = _connector()
+    gp = _graph(_plan(3, 300))
+    plan_records = gp.plan_nodes_missed_by_full_sync.return_value.unlink[RECORDS]
+    fresh, gone = plan_records[0], plan_records[1]
+
+    async def nodes(collection: str, field: str, ids: list[str], return_fields: list[str] | None = None, **_: object) -> list[dict]:
+        if collection == RECORDS:
+            return [{"id": i, "updatedAtTimestamp": 2_000 if i == fresh else 500} for i in ids if i != gone]
+        return [{"id": i, "externalGroupId": f"ext-{i}"} for i in ids]
+
+    gp.get_nodes_by_field_in = AsyncMock(side_effect=nodes)
+    assert await _run(connector, gp)
+    [call] = connector.data_entities_processor.on_records_deleted_cascade.await_args_list
+    assert call.args[0] == [r for r in plan_records if r not in (fresh, gone)]

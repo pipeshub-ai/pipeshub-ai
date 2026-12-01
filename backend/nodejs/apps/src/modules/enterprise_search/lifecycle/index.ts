@@ -22,7 +22,7 @@ export async function legacyCopiesMigrated(
   };
 }
 
-/** The chat lifecycle's janitor tasks (D13, D15). */
+/** The chat lifecycle's janitor tasks. */
 export function createChatJanitorTasks(deps: {
   appConfig: AppConfig;
   kv: Pick<KeyValueStoreService, 'get'>;

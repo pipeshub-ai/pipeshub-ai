@@ -1080,9 +1080,15 @@ class TokenRefreshService:
                 # The delete marks the app DELETING before it removes the config, so a delete
                 # that slipped between the check and the write is seen here.
                 if not await self._connector_writable(connector_id):
-                    await delete_config_confirmed(self.configuration_service, config_key)
+                    # The config goes only once the app is gone, so only then did this write recreate it. While
+                    # DELETING the config is still the connector's: a delete that reverts needs it, and the new
+                    # token with it, since the old refresh token may be spent.
+                    if await self.graph_provider.get_document(
+                        connector_id, CollectionNames.APPS.value, raise_on_error=True,
+                    ) is None:
+                        await delete_config_confirmed(self.configuration_service, config_key)
                     self.logger.warning("Refresh not saved: connector deleted while the token was stored")
-                    raise ConnectorGoneError(f"Connector {connector_id} was deleted; the refreshed token was removed")
+                    raise ConnectorGoneError(f"Connector {connector_id} is deleted or being deleted")
                 self.logger.debug("Stored the refreshed credentials")
                 return new_token
             self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt})

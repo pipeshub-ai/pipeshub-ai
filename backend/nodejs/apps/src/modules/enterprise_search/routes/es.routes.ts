@@ -211,6 +211,7 @@ import {
   forkAgentConversationParamsSchema,
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
+  carriedAttachmentsSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
@@ -449,6 +450,7 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
     ),
+    ValidationMiddleware.validate(carriedAttachmentsSchema),
     carriedAttachments,
   );
 
@@ -1372,7 +1374,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/:agentKey/conversations/internal/soft-delete',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(agentChatsSoftDeleteSchema),
-    deleteAgentChatsInternal,
+    deleteAgentChatsInternal(keyValueStoreService),
   );
 
   router.post(

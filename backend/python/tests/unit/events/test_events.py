@@ -721,6 +721,43 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
 
     @pytest.mark.asyncio
+    async def test_a_parked_upload_counts_an_attempt_so_the_stranded_sweep_can_release_it(self) -> None:
+        """A twin trashed or deleted before it completes never promotes its copies; the stranded sweep is then the only
+        release, and it re-sends an upload only once an attempt of it began."""
+        from app.modules.indexing.record_republish import republish_eligible
+
+        ep, gp = _make_multi_collection_event_processor()
+        in_progress = {
+            "_key": "dup-ip",
+            "connectorName": "GOOGLE_DRIVE",
+            "indexingStatus": ProgressStatus.IN_PROGRESS.value,
+        }
+        gp.find_duplicate_records.return_value = [in_progress]
+        doc = {
+            "_key": "r1",
+            "connectorName": "GOOGLE_DRIVE",
+            "origin": "UPLOAD",
+            "isDeleted": False,
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "md5Checksum": "abc",
+            "recordType": "FILE",
+            "sizeInBytes": 10,
+        }
+        twin_read = _rereads_as_still_in_flight(in_progress, doc)
+
+        async def reads(key: str, *args: object, **kwargs: object) -> object:
+            return dict(doc) if key == "r1" else await twin_read(key, *args, **kwargs)
+
+        gp.get_document = AsyncMock(side_effect=reads)
+
+        result = await ep._check_duplicate_by_md5(b"x", doc)
+
+        assert result.skip_indexing is True
+        assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert doc["indexingAttempts"] == 1
+        assert republish_eligible(doc, ProgressStatus.QUEUED.value) == (True, False)
+
+    @pytest.mark.asyncio
     async def test_different_collection_in_progress_duplicate_proceeds(self):
         """Must not queue behind another collection's in-flight work."""
         ep, gp = _make_multi_collection_event_processor()

@@ -54,13 +54,26 @@ class TestGuardedPersist:
 
     @pytest.mark.asyncio
     async def test_persist_compensates_when_deleted_during_write(self) -> None:
-        svc = _service(saved=dict(SAVED), apps=[{"id": "c1"}, {"id": "c1", "status": "DELETING"}])
+        svc = _service(saved=dict(SAVED), apps=[{"id": "c1"}, None, None])
 
         with pytest.raises(ConnectorGoneError):
             await svc._persist_refreshed_credentials("c1", KEY, _token())
 
         svc.configuration_service.set_config.assert_awaited_once()
         svc.configuration_service.delete_config.assert_awaited_once_with(KEY)
+
+    @pytest.mark.asyncio
+    async def test_persist_keeps_the_config_of_a_connector_still_deleting(self) -> None:
+        # The delete may revert: the connector then needs its whole config, and the new token in it.
+        deleting = {"id": "c1", "status": "DELETING"}
+        svc = _service(saved=dict(SAVED), apps=[{"id": "c1"}, deleting, deleting])
+
+        with pytest.raises(ConnectorGoneError):
+            await svc._persist_refreshed_credentials("c1", KEY, _token())
+
+        stored = svc.configuration_service.set_config.await_args.args[1]
+        assert stored["auth"] == SAVED["auth"] and stored["credentials"]["refresh_token"] == "rt-new"
+        svc.configuration_service.delete_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_persist_saves_into_a_live_connector(self) -> None:

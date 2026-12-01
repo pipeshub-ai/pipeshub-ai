@@ -16,9 +16,12 @@ from app.agents.versions import AgentVersionStore
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes
 from app.core.org_context import org_of
+from app.schema.arango.documents import arango_graph_store
 from app.services.janitor.node_call import NodeCallError, NodeTransport, post_to_node
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -117,31 +120,69 @@ class _Users(Protocol):
         self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> dict[str, Any] | None: ...
 
+    async def get_edges_to_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]: ...
+
+
+def stores_agent_org_id(env: Mapping[str, str] | None = None) -> bool:
+    """Whether agent nodes and their children are written with ``orgId``. Not on ArangoDB yet (``arango_graph_store``):
+    after a rollback those agents could not be edited. There the org is the creator's."""
+    return not arango_graph_store(env)
+
+
+_GRANTEES = (CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.TEAMS.value)
+
+
+def _source(edge: dict[str, Any]) -> tuple[str, str]:
+    """An edge's source as (collection, bare key): Neo4j and PostgreSQL name both, ArangoDB gives ``coll/key``."""
+    coll, key = edge.get("from_collection"), edge.get("from_id")
+    if coll and key:
+        return str(coll), str(key).split("/", 1)[-1]
+    coll, _, key = str(edge.get("_from") or "").partition("/")
+    return coll, key
+
 
 class OrgResolver:
-    """The org of an agent or template: its own ``orgId``, else its creator's (agents made before they carried one)."""
+    """The org of an agent or template: its own ``orgId``, else its creator's (agents made before they carried one),
+    else the org of whoever it is shared with, else the install's only org. ArangoDB never writes ``orgId`` on
+    agents, so there an agent whose creator is gone would otherwise belong to no org and never be purged."""
 
-    def __init__(self, graph: _Users) -> None:
+    def __init__(self, graph: _Users, orgs: list[str] | None = None) -> None:
         self._graph = graph
-        self._creators: dict[str, str | None] = {}
+        self._orgs = orgs or []
+        self._owners: dict[tuple[str, str], str | None] = {}
 
-    async def org_of(self, doc: dict[str, Any]) -> str | None:
+    async def _org_of_node(self, coll: str, key: str) -> str | None:
+        if coll == CollectionNames.ORGS.value:
+            return key or None
+        if (coll, key) not in self._owners:
+            node = await self._graph.get_document(key, coll, raise_on_error=True)
+            self._owners[(coll, key)] = (org_of(node) or "").strip() or None
+        return self._owners[(coll, key)]
+
+    async def org_of(self, doc: dict[str, Any], collection: str = AGENTS) -> str | None:
         own = (org_of(doc) or "").strip()
         if own:
             return own
         creator = str(doc.get("createdBy") or "").strip()
-        if not creator:
-            return None
-        if creator not in self._creators:
-            user = await self._graph.get_document(creator, CollectionNames.USERS.value, raise_on_error=True)
-            self._creators[creator] = (org_of(user) or "").strip() or None
-        return self._creators[creator]
+        if creator and (found := await self._org_of_node(CollectionNames.USERS.value, creator)):
+            return found
+        key = _key(doc)
+        if key:
+            for edge in await self._graph.get_edges_to_node(
+                f"{collection}/{key}", CollectionNames.PERMISSION.value, raise_on_error=True,
+            ) or []:
+                coll, grantee = _source(edge)
+                if coll in _GRANTEES and grantee and (found := await self._org_of_node(coll, grantee)):
+                    return found
+        return self._orgs[0] if len(self._orgs) == 1 else None
 
 
 async def delete_agent_chats(
     config_service: ConfigurationService, org_id: str, agent_key: str, transport: NodeTransport | None = None,
 ) -> bool:
-    """Asks Node to soft-delete every chat of the agent in the org; True only on its 200."""
+    """Asks Node to soft-delete every chat of the agent in the org and remove its schedules; True only on its 200."""
     path = CHATS_PATH.format(agent_key=quote(agent_key, safe=""))
     try:
         await post_to_node(config_service, org_id, TokenScopes.CONVERSATION_PURGE, path, {}, transport)
@@ -160,4 +201,5 @@ __all__ = [
     "plan_agent_purge",
     "purge_agent",
     "purge_template",
+    "stores_agent_org_id",
 ]

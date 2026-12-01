@@ -109,7 +109,8 @@ class UngrantedPerUserRecords:
         )
         page_next = records[-1].id if len(records) >= self.page_size else None
         cutoff = ctx.now_ms - self.min_age_ms
-        old = [r.id for r in records if (r.updated_at or 0) < cutoff]
+        # A placeholder (a parent seen only as a child's link) never gets grants of its own.
+        old = [r.id for r in records if (r.updated_at or 0) < cutoff and not getattr(r, "is_placeholder", False)]
         result = BatchResult(processed=len(records))
         if not old:
             return result, page_next

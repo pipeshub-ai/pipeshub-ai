@@ -52,6 +52,7 @@ import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
 import { setDelegationRepository } from '../../../src/libs/repositories/delegation';
+import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
 
@@ -82,11 +83,13 @@ describe('user and group audit lines (HTTP)', function () {
     setSlackUserLinkRepository({ removeForUser: async () => 0 } as never);
     // And the grants naming the user as subject; their projects move to the heir.
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
+    setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
     setProjectRepository({ transferOwner: async () => [] } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();
     setDelegationRepository();
+    setSessionFamilyRepository();
     setProjectRepository();
     if (savedHardened === undefined) delete process.env.PIPESHUB_HARDENED;
     else process.env.PIPESHUB_HARDENED = savedHardened;
@@ -285,6 +288,7 @@ describe('user and group audit lines (HTTP)', function () {
       isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', shortName: 'Acme', accountType: 'business', isDeleted: false } : null),
       count: async () => orgCount,
+      countLive: async () => orgCount,
       allocateIds: () => (allocated = { orgId: oid(), adminUserId: oid() }),
       createWithAdmin: async ({ ids, org, admin }: Row) => ({ org: { _id: ids.orgId, registeredName: org.registeredName, accountType: org.accountType }, adminUserId: ids.adminUserId, adminEmail: admin.email }),
     }));

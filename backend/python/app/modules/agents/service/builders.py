@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_purge import stores_agent_org_id
 from app.agents.openapi import attachments as api_toolset_attachments
 from app.agents.openapi.service import ApiToolsetError
 from app.agents.openapi.store import ApiToolsetStore
@@ -49,7 +50,7 @@ _SUPPORTED_WEB_SEARCH_PROVIDERS = frozenset(WEB_SEARCH_PROVIDERS)
 def _in_org(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """New agent nodes carry the request's org, so an org's agents can be found without walking their creators."""
     org_id = bound_org_id()
-    return [{**node, "orgId": org_id} for node in nodes] if org_id else nodes
+    return [{**node, "orgId": org_id} for node in nodes] if org_id and stores_agent_org_id() else nodes
 
 
 def sa_forces_org_sharing() -> bool:

@@ -11,19 +11,30 @@ export interface JanitorTaskStatus {
   lastRunAt: number | null;
   lastFinishedAt: number | null;
   lastOutcome: string;
-  lastCounts: { processed: number; deleted: number; skipped: number; failed: number };
+  lastCounts: {
+    processed: number;
+    deleted: number;
+    skipped: number;
+    failed: number;
+  };
   consecutiveFailures: number;
+  /** When the next run may start, ms since the epoch (a failing task backs off); null: on its interval. */
+  nextAt: number | null;
+  /** Where the next run resumes; empty once a pass finished. */
+  cursor: Record<string, unknown>;
   backlog?: number;
 }
 
 const STATE_KEY = /^(?:.*\/)?services\/janitor\/([^/]+)\/state$/;
 
-async function taskNames(kv: Pick<JanitorKv, 'listKeysInDirectory'>): Promise<string[]> {
+async function taskNames(
+  kv: Pick<JanitorKv, 'listKeysInDirectory'>,
+): Promise<string[]> {
   try {
     const names = new Set<string>();
     for (const key of await kv.listKeysInDirectory(STATE_PREFIX)) {
       const m = STATE_KEY.exec(key);
-      if (m) names.add(m[1]!);
+      if (m?.[1]) names.add(m[1]);
     }
     return [...names];
   } catch {
@@ -32,8 +43,8 @@ async function taskNames(kv: Pick<JanitorKv, 'listKeysInDirectory'>): Promise<st
 }
 
 /**
- * Every janitor task's last run, from the saved states of both services. Cursors and attempt ledgers stay out: they
- * may name organisations.
+ * Every janitor task's last run and where its next one resumes, from the saved states of both services. The attempt
+ * ledgers stay out: they name the items that failed. The endpoint is for admins of the install.
  */
 export async function readJanitorStatus(
   kv: Pick<JanitorKv, 'get' | 'listKeysInDirectory'>,
@@ -41,7 +52,7 @@ export async function readJanitorStatus(
   const tasks: JanitorTaskStatus[] = [];
   for (const name of (await taskNames(kv)).sort()) {
     const raw = await kv.get<string>(stateKey(name));
-    if (raw === null || raw === undefined) continue;
+    if (!raw) continue;
     let s;
     try {
       s = stateFromStored(raw, 'unknown');
@@ -64,6 +75,8 @@ export async function readJanitorStatus(
         failed: c.failed ?? 0,
       },
       consecutiveFailures: s.consecutiveFailures,
+      nextAt: s.nextAt,
+      cursor: s.cursor,
       ...(s.backlog !== null ? { backlog: s.backlog } : {}),
     });
   }

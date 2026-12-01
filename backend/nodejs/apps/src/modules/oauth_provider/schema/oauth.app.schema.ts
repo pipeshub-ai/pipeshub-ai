@@ -52,8 +52,10 @@ export interface IOAuthApp extends Document {
   isDeleted: boolean
   /** User who performed the soft-delete (audit). */
   deletedBy?: Types.ObjectId
-  createdAt: Date
-  updatedAt: Date
+  /** Epoch ms of the soft-delete: the purge's clock. */
+  deletedAt?: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 const OAuthAppSchema = new Schema<IOAuthApp>(
@@ -142,6 +144,7 @@ const OAuthAppSchema = new Schema<IOAuthApp>(
     refreshTokenLifetime: { type: Number, default: 2592000 },
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'users' },
+    deletedAt: { type: Number },
   },
   { timestamps: true },
 )

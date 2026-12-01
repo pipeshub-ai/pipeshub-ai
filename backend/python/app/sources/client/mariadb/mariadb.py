@@ -29,6 +29,8 @@ from app.utils.url_fetcher import (
     public_address_refusal,
     vetted_addresses,
 )
+from app.utils.temp_sweep import owner_marker, remove_owned
+from app.utils.url_fetcher import HostCheckError, vetted_addresses
 
 logger = logging.getLogger(__name__)
 # Seconds a read-only agent query may run before the server stops it.
@@ -288,13 +290,14 @@ class MariaDBClient:
             fd, path = tempfile.mkstemp(prefix="mariadb-ca-", suffix=".pem")
             with os.fdopen(fd, "w") as f:  # mkstemp creates it 0600
                 f.write(self.ssl_ca_pem.strip() + "\n")
+            with contextlib.suppress(OSError):
+                owner_marker(path)
             self._ca_file = path
         return self._ca_file
 
     def _remove_ca_file(self) -> None:
         if self._ca_file is not None:
-            with contextlib.suppress(OSError):
-                os.remove(self._ca_file)
+            remove_owned(self._ca_file)
             self._ca_file = None
 
     async def close(self) -> None:

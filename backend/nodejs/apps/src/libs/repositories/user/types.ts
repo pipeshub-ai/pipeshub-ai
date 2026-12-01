@@ -20,6 +20,8 @@ export interface UserPurgeState {
   lastError?: string;
   /** Who took over what the person owned (an admin); absent when nobody could. */
   heirUserId?: string;
+  /** The projects the heir took over, given back by a restore while the heir still owns them. */
+  handedOverProjects?: string[];
 }
 
 export interface UserDto {
@@ -288,8 +290,8 @@ export interface UserRepository {
     tx?: Tx,
   ): Promise<UserDto | null>;
   /**
-   * Marks the account removed (kept for restore); null when there is none, or,
-   * with `onlyMember`, when it is an admin at the moment of the write.
+   * Marks the account removed (kept for restore); null when there is none, with `onlyMember` when it is an admin at
+   * the moment of the write, and with `onlyLive` when it was already removed (of two removals at once, one gets null).
    */
   markDeleted(
     orgId: string,
@@ -298,8 +300,11 @@ export interface UserRepository {
       signedOut?: boolean;
       deletedBy?: string;
       onlyMember?: boolean;
+      onlyLive?: boolean;
       /** Stored as `purge.heirUserId` (null: nobody took over). */
       heirUserId?: string | null;
+      /** Stored as `purge.handedOverProjects`, with the heir. */
+      handedOverProjects?: string[];
     },
   ): Promise<UserDto | null>;
   /**
@@ -309,8 +314,16 @@ export interface UserRepository {
   restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
   /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
   stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
-  /** Removed people (no service accounts) whose `deletedAt` is at or before `cutoff`, oldest first. */
-  listPurgeDue(orgId: string, cutoff: Date, limit: number): Promise<UserDto[]>;
+  /**
+   * Removed accounts, service accounts included, whose `deletedAt` is at or before `cutoff`, oldest first (by
+   * `deletedAt`, then id), after `after` when given.
+   */
+  listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]>;
   /** Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. */
   setPurgeState(
     orgId: string,

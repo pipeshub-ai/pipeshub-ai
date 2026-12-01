@@ -91,11 +91,43 @@ async def test_group_whose_consumers_are_all_idle_past_the_threshold_is_removed(
     assert result.deleted == 1 and "stale" not in await _groups(redis)
 
 
+async def test_group_with_unread_entries_is_kept(redis) -> None:
+    # Its reader may be down: removing the group would lose what it has not read yet.
+    await _read_and_ack(redis, "behind")
+    await redis.xadd(S, {"v": "late"})
+    result = await _task(redis).run_batch(_ctx(now_ms=20 * DAY_MS, cursor={"firstSeen": {f"{S}|behind": 0}}))
+    assert result.deleted == 0 and "behind" in await _groups(redis)
+
+
+async def test_group_whose_backlog_redis_cannot_tell_is_kept(redis) -> None:
+    await _read_and_ack(redis, "unknown")
+    groups = await redis.xinfo_groups(S)
+    redis.xinfo_groups = AsyncMock(return_value=[{**g, "lag": None} for g in groups])
+    result = await _task(redis).run_batch(_ctx(now_ms=20 * DAY_MS, cursor={"firstSeen": {f"{S}|unknown": 0}}))
+    assert result.deleted == 0 and "unknown" in await _groups(redis)
+
+
 async def test_group_that_never_read_is_left_to_the_trimmer(redis) -> None:
     await redis.xadd(S, {"v": "1"})
     await redis.xgroup_create(S, "measuring", id="0")
     result = await _task(redis).run_batch(_ctx(now_ms=100 * DAY_MS, cursor={"firstSeen": {f"{S}|measuring": 0}}))
     assert result.deleted == 0 and "measuring" in await _groups(redis)
+
+
+@pytest.mark.parametrize("consumers", [0, 1])
+async def test_group_created_at_the_tip_that_never_read_is_kept(redis, consumers) -> None:
+    """Created at ``$``, its last id is the stream's tip, not 0-0, and its lag is 0: only ``entries-read`` says it read nothing."""
+    await redis.xadd(S, {"v": "1"})
+    await redis.xgroup_create(S, "never", id="$")
+    tip = (await redis.xinfo_stream(S))["last-generated-id"]
+    group = {"name": "never", "consumers": consumers, "pending": 0, "last-delivered-id": tip,
+             "entries-read": None, "lag": 0}
+    redis.xinfo_groups = AsyncMock(return_value=[group])
+    redis.xinfo_consumers = AsyncMock(return_value=[{"name": "c1", "idle": 100 * DAY_MS}])
+    redis.xgroup_destroy = AsyncMock()
+    result = await _task(redis).run_batch(_ctx(now_ms=100 * DAY_MS, cursor={"firstSeen": {f"{S}|never": 0}}))
+    assert result.deleted == 0
+    redis.xgroup_destroy.assert_not_called()
 
 
 async def test_group_with_a_recently_active_consumer_is_kept(redis) -> None:

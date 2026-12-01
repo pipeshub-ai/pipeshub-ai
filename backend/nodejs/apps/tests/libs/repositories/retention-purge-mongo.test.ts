@@ -28,87 +28,38 @@ function chain(rows: () => unknown, seen: Record<string, unknown> = {}) {
 describe('retention purges on MongoDB', () => {
   afterEach(() => sinon.restore());
 
-  describe('MongoActivityRepository.purgeBatch', () => {
-    type Row = { _id: Types.ObjectId; orgId: Types.ObjectId; userId?: Types.ObjectId; activityType: string; isDeleted: boolean; createdAt: Date };
+  describe('MongoActivityRepository retention primitives', () => {
     const org = new Types.ObjectId();
-    const [u1, u2] = [new Types.ObjectId(), new Types.ObjectId()];
-    let rows: Row[];
-    let deleted: string[];
-    const row = (userId: Types.ObjectId | undefined, activityType: string, daysAgo: number, isDeleted = false): Row => ({
-      _id: new Types.ObjectId(), orgId: org, userId, activityType, isDeleted, createdAt: new Date(now - daysAgo * DAY),
+
+    it('pageOlderThan reads one organisation (or the rows naming none) past the cutoff, by id after the cursor', async () => {
+      const seen: Record<string, unknown> = {};
+      const row = { _id: new Types.ObjectId(), userId: new Types.ObjectId(), activityType: 'LOGIN', isDeleted: false };
+      const find = sinon.stub(UserActivities, 'find').callsFake((() => chain(() => [row, { ...row, userId: undefined, isDeleted: true }], seen)) as never);
+      const cutoff = new Date(now - 180 * DAY);
+      const after = new Types.ObjectId().toString();
+      const out = await new MongoActivityRepository().pageOlderThan(String(org), { cutoff, after, limit: 2 });
+      expect(out).to.deep.equal([
+        { id: String(row._id), userId: String(row.userId), activityType: 'LOGIN', isDeleted: false },
+        { id: String(row._id), activityType: 'LOGIN', isDeleted: true },
+      ]);
+      const filter = find.firstCall.args[0] as any;
+      expect(String(filter.orgId)).to.equal(String(org));
+      expect(filter.createdAt).to.deep.equal({ $lt: cutoff });
+      expect(String(filter._id.$gt)).to.equal(after);
+      expect(seen).to.deep.include({ sort: { _id: 1 }, limit: 2 });
+      await new MongoActivityRepository().pageOlderThan(null, { cutoff, limit: 2 });
+      expect((find.secondCall.args[0] as any).orgId).to.equal(null);
     });
 
-    beforeEach(() => {
-      deleted = [];
-      const ordered = () => [...rows].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || String(a._id).localeCompare(String(b._id)));
-      sinon.stub(UserActivities, 'find').callsFake(((filter: any) => {
-        const seen: Record<string, unknown> = {};
-        return chain(() => {
-          let out = ordered().filter((r) => r.createdAt < filter.createdAt.$lt);
-          if (filter.$or) {
-            const [{ createdAt: { $gt: at } }, { _id: { $gt: id } }] = filter.$or;
-            out = out.filter((r) => r.createdAt > at || (r.createdAt.getTime() === at.getTime() && String(r._id) > String(id)));
-          }
-          return out.slice(0, seen.limit as number);
-        }, seen);
-      }) as never);
-      sinon.stub(UserActivities, 'findOne').callsFake(((f: any) =>
-        chain(() => {
-          const hits = ordered().filter((r) => String(r.userId) === String(f.userId) && String(r.orgId) === String(f.orgId)
-            && r.isDeleted === f.isDeleted && r.activityType === f.activityType);
-          const top = hits[hits.length - 1];
-          return top ? { _id: top._id } : null;
-        })) as never);
-      sinon.stub(UserActivities, 'deleteMany').callsFake((async (f: any) => {
-        const ids = (f._id.$in as Types.ObjectId[]).map(String);
-        deleted.push(...ids);
-        rows = rows.filter((r) => !ids.includes(String(r._id)));
-        return { deletedCount: ids.length };
-      }) as never);
-    });
-
-    const purgeAll = async (dryRun: boolean, limit = 2) => {
-      const repo = new MongoActivityRepository();
-      let after: string | undefined;
-      let total = 0;
-      let pages = 0;
-      do {
-        const page = await repo.purgeBatch({ cutoff: new Date(now - 180 * DAY), limit, after, dryRun });
-        total += page.deleted;
-        pages += 1;
-        after = page.next ?? undefined;
-      } while (after !== undefined);
-      return { total, pages };
-    };
-
-    it('keeps each person newest live row of a type however old; deletes older ones, removed rows and anonymous attempts', async () => {
-      const keep = [
-        row(u1, 'LOGOUT', 400), // u1's only live sign-out: a token issued before it must stay refused
-        row(u2, 'PASSWORD CHANGED', 300),
-        row(u1, 'LOGIN', 10), // inside the window
-      ];
-      const drop = [
-        row(u1, 'LOGIN', 500),
-        row(u1, 'LOGIN', 200),
-        row(u2, 'PASSWORD CHANGED', 350),
-        row(u1, 'LOGOUT', 300, true),
-        row(undefined, 'WRONG PASSWORD', 250),
-      ];
-      rows = [...keep, ...drop];
-      expect((await purgeAll(true)).total).to.equal(drop.length);
-      expect(deleted).to.deep.equal([]);
-      const live = await purgeAll(false);
-      expect(live.total).to.equal(drop.length);
-      expect(live.pages).to.equal(4);
-      expect(deleted.sort()).to.deep.equal(drop.map((r) => String(r._id)).sort());
-      expect(rows.map((r) => String(r._id)).sort()).to.deep.equal(keep.map((r) => String(r._id)).sort());
-      expect((await purgeAll(false)).total).to.equal(0);
-    });
-
-    it('a page shorter than the limit ends the walk', async () => {
-      rows = [row(u1, 'LOGIN', 300)];
-      const page = await new MongoActivityRepository().purgeBatch({ cutoff: new Date(now - 180 * DAY), limit: 2, dryRun: false });
-      expect(page).to.deep.equal({ scanned: 1, deleted: 0, kept: 1, next: null });
+    it('deleteByIds removes those rows of the organisation only', async () => {
+      const del = sinon.stub(UserActivities, 'deleteMany').resolves({ deletedCount: 1 } as never);
+      const id = new Types.ObjectId().toString();
+      expect(await new MongoActivityRepository().deleteByIds(String(org), [id, 'not-an-id'])).to.equal(1);
+      const filter = del.firstCall.args[0] as any;
+      expect(filter._id.$in.map(String)).to.deep.equal([id]);
+      expect(String(filter.orgId)).to.equal(String(org));
+      expect(await new MongoActivityRepository().deleteByIds(String(org), [])).to.equal(0);
+      expect(del.calledOnce).to.equal(true);
     });
   });
 
@@ -132,32 +83,29 @@ describe('retention purges on MongoDB', () => {
       const id = (): string => new Types.ObjectId().toString();
       await new MongoOAuthAppRepository().softDeleteActingAsCreator(id(), id(), id());
       expect((update.firstCall.args[1] as { $set: object }).$set).to.include({ isDeleted: true, clientSecretEncrypted: '' });
+      // A system actor (the org delete) has no user id.
+      await new MongoOAuthAppRepository().softDeleteActingAsCreator(id(), id(), null);
+      expect((update.secondCall.args[1] as { $set: object }).$set).to.include({ isDeleted: true, deletedBy: null });
 
       const find = sinon.stub(OAuthApp, 'find').returns(chain(() => []) as never);
       await new MongoOAuthAppRepository().listClientSecrets(new Types.ObjectId().toString());
       expect(find.firstCall.args[0]).to.deep.include({ clientSecretEncrypted: { $ne: '' } });
     });
 
-    it('purgeCandidates lists deleted non-internal apps and old live dynamic ones, by id after the cursor', async () => {
-      const [orgId, a, b] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
+    it('pageForRetention lists every app of the organisation, deleted ones too, by id after the cursor', async () => {
+      const [orgId, a] = [new Types.ObjectId(), new Types.ObjectId()];
+      const at = new Date(now - DAY);
       const seen: Record<string, unknown> = {};
       const find = sinon.stub(OAuthApp, 'find').returns(chain(() => [
-        { _id: a, orgId, clientId: 'ca', isDeleted: true },
-        { _id: b, orgId, clientId: 'cb', isDeleted: false },
+        { _id: a, clientId: 'ca', isDeleted: true, isDynamic: false, createdAt: at, updatedAt: at },
       ], seen) as never);
-      const before = new Date(now - 30 * DAY);
       const after = new Types.ObjectId().toString();
-      const out = await new MongoOAuthAppRepository().purgeCandidates({ deletedBefore: before, dynamicCreatedBefore: before, after, limit: 200 });
-      expect(out).to.deep.equal([
-        { orgId: String(orgId), id: String(a), clientId: 'ca', reason: 'deleted', cursor: String(a) },
-        { orgId: String(orgId), id: String(b), clientId: 'cb', reason: 'dynamic', cursor: String(b) },
-      ]);
+      const out = await new MongoOAuthAppRepository().pageForRetention(String(orgId), { after, limit: 200 });
+      expect(out).to.deep.equal([{ id: String(a), clientId: 'ca', isDeleted: true, isDynamic: false, createdAt: at, updatedAt: at }]);
       const filter = find.firstCall.args[0] as any;
-      expect(String(filter.$and[0]._id.$gt)).to.equal(after);
-      const [deletedRule, dynamicRule] = filter.$and[1].$or;
-      expect(deletedRule).to.deep.include({ isDeleted: true, updatedAt: { $lt: before } });
-      expect(deletedRule.clientId.$nin).to.have.length(1);
-      expect(dynamicRule).to.deep.equal({ isDeleted: false, isDynamic: true, createdAt: { $lt: before } });
+      expect(String(filter.orgId)).to.equal(String(orgId));
+      expect(String(filter._id.$gt)).to.equal(after);
+      expect(filter).to.not.have.property('isDeleted');
       expect(seen).to.deep.include({ sort: { _id: 1 }, limit: 200 });
     });
   });

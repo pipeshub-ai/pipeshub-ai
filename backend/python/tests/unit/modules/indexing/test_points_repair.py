@@ -25,6 +25,7 @@ from app.modules.indexing.points_repair import (
 )
 from app.modules.indexing.run import IndexingPipeline
 from app.modules.transformers.vectorstore import VectorStore
+from app.services.principal_lifecycle.purge_results import org_requested_key
 from app.services.vector_db.models import CollectionConfig, VectorPoint
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_collection_registry
@@ -43,6 +44,7 @@ class Graph:
         self.apps: list[dict[str, Any]] = [{"_key": CONN, "status": "ACTIVE"}]
         self.pages: list[dict[str, Any]] = []
         self.cas: list[tuple[list[str], str, str]] = []
+        self.org: dict[str, Any] | None = {"_key": ORG, "isActive": True}
 
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, raise_on_error: bool = False) -> list[dict[str, Any]]:
         return [dict(a) for a in self.apps]
@@ -62,6 +64,8 @@ class Graph:
     async def get_document(self, key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any] | None:
         if collection == CollectionNames.RECORDS.value:
             return dict(self.records[key]) if key in self.records else None
+        if collection == CollectionNames.ORGS.value:
+            return dict(self.org) if self.org is not None and key == ORG else None
         return None
 
     async def compare_and_set_indexing_status(self, record_ids: list[str], expected: str, new_status: str, **_k: object) -> list[str]:
@@ -361,6 +365,21 @@ async def test_points_back_by_the_time_the_guard_is_held_are_left_alone(sweep: S
 
     assert calls == 2 and result.requeued == 0
     assert sweep.published == [] and sweep.graph.cas == []
+
+
+@pytest.mark.parametrize("label", ["deleted", "erase requested", "org node gone"])
+async def test_a_deleted_or_erasing_org_is_left_alone_and_its_key_not_written(sweep: Sweep, label: str) -> None:
+    sweep.graph.records["r1"] = record("r1", "v1")
+    if label == "deleted":
+        sweep.graph.org = {"_key": ORG, "isActive": False}
+    elif label == "erase requested":
+        sweep.kv.data[org_requested_key(ORG)] = {"at": NOW}
+    else:
+        sweep.graph.org = None
+
+    assert await sweep.run() is None
+    assert state_key(ORG) not in sweep.kv.data
+    assert sweep.published == [] and sweep.graph.cas == [] and sweep.graph.pages == []
 
 
 async def test_a_record_changed_since_the_page_was_read_is_left_alone(sweep: Sweep) -> None:

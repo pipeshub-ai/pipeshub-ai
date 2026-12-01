@@ -284,29 +284,38 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await activities.latestPasswordChange(uid, org))!.activityType).to.equal('PASSWORD CHANGED');
     });
 
-    it('purgeBatch keeps each person newest row of a type, removes the older ones, and counts the same in dry-run', async () => {
+    it('the retention primitives page past the cutoff by id, name the newest live row of a person and type, and delete by id', async () => {
       const org = await fx.newOrg();
       const uid = fx.newId();
       const base = { userId: uid, orgId: org, ipAddress: 'ip' };
-      await activities.record({ ...base, activityType: 'LOGIN' });
-      await new Promise((r) => setTimeout(r, 5));
-      await activities.record({ ...base, activityType: 'LOGOUT' });
-      await new Promise((r) => setTimeout(r, 5));
-      await activities.record({ ...base, activityType: 'LOGIN' });
+      for (const activityType of ['LOGIN', 'LOGOUT', 'LOGIN']) {
+        await activities.record({ ...base, activityType });
+        await new Promise((r) => setTimeout(r, 5));
+      }
       const before = await activities.latestSessionEnding(uid, org);
-      const purge = async (dryRun: boolean): Promise<number> => {
-        let [after, deleted]: [string | undefined, number] = [undefined, 0];
-        do {
-          const page = await activities.purgeBatch({ cutoff: new Date(Date.now() + 60_000), limit: 2, after, dryRun, orgId: org });
-          deleted += page.deleted;
-          after = page.next ?? undefined;
-        } while (after !== undefined);
-        return deleted;
-      };
-      expect(await purge(true)).to.equal(1);
-      expect(await purge(false)).to.equal(1);
-      expect(await purge(false)).to.equal(0);
+      const cutoff = new Date(Date.now() + 60_000);
+      const first = await activities.pageOlderThan(org, { cutoff, limit: 2 });
+      const rest = await activities.pageOlderThan(org, { cutoff, after: first[1]!.id, limit: 2 });
+      const rows = [...first, ...rest];
+      expect(rows.map((r) => r.activityType)).to.deep.equal(['LOGIN', 'LOGOUT', 'LOGIN']);
+      expect(await activities.pageOlderThan(org, { cutoff: new Date(Date.now() - 60_000), limit: 2 })).to.deep.equal([]);
+      const newest = await activities.newestLiveIds(org, [
+        { userId: uid, activityType: 'LOGIN' },
+        { userId: uid, activityType: 'LOGOUT' },
+      ]);
+      expect(newest.sort()).to.deep.equal([rows[1]!.id, rows[2]!.id].sort());
+      expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(1);
+      expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(0);
       expect((await activities.latestSessionEnding(uid, org))?._id).to.equal(before?._id);
+    });
+
+    it('nextVanishedOrgId never names an organisation that has a record', async () => {
+      const org = await fx.newOrg();
+      await activities.record({ userId: fx.newId(), orgId: org, ipAddress: 'ip', activityType: 'LOGIN' });
+      const seen: string[] = [];
+      for (let id = await activities.nextVanishedOrgId(null); id !== null && seen.length < 1000; id = await activities.nextVanishedOrgId(id))
+        seen.push(id);
+      expect(seen).to.not.include(org);
     });
   });
 
@@ -423,6 +432,18 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await identity.orgCount(true)).to.equal(live + 1);
       expect(await identity.oldestOrgId()).to.be.a('string');
       expect(await identity.oldestOrgId()).to.not.equal(o);
+    });
+
+    it('nextOrgId walks the organisations in id order, each once', async () => {
+      const o = await fx.newOrg();
+      const seen: string[] = [];
+      for (let id = await identity.nextOrgId(null, true); id !== null && seen.length < 100_000; id = await identity.nextOrgId(id, true))
+        seen.push(id);
+      expect(seen).to.include(o);
+      expect([...seen].sort()).to.deep.equal(seen);
+      expect(new Set(seen).size).to.equal(seen.length);
+      const after = await identity.nextOrgId(o, false);
+      expect(after === null || after > o).to.equal(true);
     });
 
     it('recordPreOrgActivity takes an address, a known type and an address of origin', async () => {
@@ -590,6 +611,35 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await groups.get(org, every._id))!.users).to.deep.equal([p._id]);
     });
 
+    it('membership writes to a deleted group leave its purge clock', async () => {
+      const org = await fx.newOrg();
+      const g = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const p = await person(org);
+      await groups.addMembers(org, [g._id], [p._id]);
+      await groups.softDelete(org, g._id);
+      const deletedAt = (await groups.get(org, g._id))!.updatedAt!;
+      await new Promise((r) => setTimeout(r, 5));
+      await groups.removeFromAll(org, p._id);
+      await groups.addMemberToGroups(org, [g._id], p._id);
+      expect(new Date((await groups.get(org, g._id))!.updatedAt!).getTime()).to.equal(new Date(deletedAt).getTime());
+      expect(await groups.listPurgeDue(org, new Date(new Date(deletedAt).getTime() + 1), 10)).to.have.length(1);
+    });
+
+    it('a deleted group carries its delete time and deleter, and the purge clocks on that time', async () => {
+      const org = await fx.newOrg();
+      const by = (await person(org))._id;
+      const g = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const before = Date.now();
+      await groups.softDelete(org, g._id, by);
+      const gone = (await groups.get(org, g._id))!;
+      expect(gone).to.include({ isDeleted: true, deletedBy: by });
+      expect(gone.deletedAt).to.be.a('number').within(before, Date.now());
+      expect(await groups.listPurgeDue(org, new Date(gone.deletedAt! - 1), 10)).to.have.length(0);
+      expect((await groups.listPurgeDue(org, new Date(gone.deletedAt!), 10)).map((x) => x._id)).to.deep.equal([g._id]);
+      expect(await groups.purgeDeleted(org, g._id, new Date(gone.deletedAt! - 1))).to.equal(false);
+      expect(await groups.purgeDeleted(org, g._id, new Date(gone.deletedAt!))).to.equal(true);
+    });
+
     it('addMemberToGroups reaches deleted groups too; addMembers does not', async () => {
       const org = await fx.newOrg();
       const g = await groups.create(org, { name: uniq('g'), type: 'custom' });
@@ -623,6 +673,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(r.filter(Boolean)).to.have.length(1);
     });
 
+    it("deleteForUser removes only that person's used links", async () => {
+      const userId = fx.newId();
+      const mine = hashResetLink(uniq('tok'));
+      const theirs = hashResetLink(uniq('tok'));
+      expect(await resetLinks.claim({ linkHash: mine, userId, orgId: linkOrg, expiresAt: new Date(Date.now() + 60000) })).to.equal(true);
+      expect(await claim(theirs)).to.equal(true);
+      expect(await resetLinks.deleteForUser(linkOrg, userId)).to.equal(1);
+      expect(await claim(mine)).to.equal(true);
+      expect(await claim(theirs)).to.equal(false);
+    });
+
     it('release hands the link back for another claim', async () => {
       const h = hashResetLink(uniq('tok'));
       expect(await claim(h)).to.equal(true);
@@ -653,15 +714,18 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await groups.create(org, { name, type: 'custom' });
     });
 
-    it('lists deleted custom groups due for purge and purges them, never admin or everyone groups', async () => {
+    it('lists deleted custom groups due for purge and purges them, never a built-in group', async () => {
       const org = await fx.newOrg();
       const g = await groups.create(org, { name: uniq('gone'), type: 'custom' });
       const live = await groups.create(org, { name: uniq('live'), type: 'custom' });
+      const standard = await groups.create(org, { name: uniq('std'), type: 'standard' });
       await groups.softDelete(org, g._id);
+      await groups.softDelete(org, standard._id);
       const later = new Date(Date.now() + 60_000);
       const due = await groups.listPurgeDue(org, later, 10);
-      expect(due.map((x) => x._id)).to.include(g._id).and.not.include(live._id);
-      expect(due.every((x) => x.type !== 'admin' && x.type !== 'everyone')).to.equal(true);
+      expect(due.map((x) => x._id)).to.include(g._id).and.not.include(live._id).and.not.include(standard._id);
+      expect(due.every((x) => x.type === 'custom')).to.equal(true);
+      expect(await groups.purgeDeleted(org, standard._id, later)).to.equal(false);
       expect(await groups.listPurgeDue(org, new Date(0), 10)).to.deep.equal([]);
       expect(await groups.purgeDeleted(org, live._id, later)).to.equal(false);
       expect(await groups.purgeDeleted(org, g._id, later)).to.equal(true);
@@ -1001,6 +1065,50 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
       expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+    });
+
+    it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const first = await users.markDeleted(org, u._id, { onlyLive: true, heirUserId: fx.newId() });
+      expect(first).to.include({ isDeleted: true });
+      expect(await users.markDeleted(org, u._id, { onlyLive: true, signedOut: true })).to.equal(null);
+      const stored = await users.getAny(org, u._id);
+      expect(new Date(stored!.deletedAt!).getTime()).to.equal(new Date(first!.deletedAt!).getTime());
+    });
+
+    it('markDeleted of a removed account keeps its deletedAt and a running purge', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const first = await users.markDeleted(org, u._id, { heirUserId: fx.newId() });
+      const at = first!.deletedAt!;
+      expect(await users.setPurgeState(org, u._id, at, { requestedAt: 1, attempts: 1 })).to.equal(true);
+      const again = await users.markDeleted(org, u._id, { heirUserId: fx.newId(), signedOut: true });
+      expect(again).to.include({ isDeleted: true, hasLoggedIn: false });
+      expect(new Date(again!.deletedAt!).getTime()).to.equal(new Date(at).getTime());
+      expect(again!.purge).to.deep.include({ requestedAt: 1, attempts: 1 });
+    });
+
+    it('listPurgeDue pages oldest first past a (deletedAt, id) position', async () => {
+      const org = await fx.newOrg();
+      for (let i = 0; i < 3; i += 1) {
+        const p = await person(org);
+        await users.markDeleted(org, p._id);
+      }
+      const later = new Date(Date.now() + 60_000);
+      const all = await users.listPurgeDue(org, later, 10);
+      expect(all).to.have.length(3);
+      const first = await users.listPurgeDue(org, later, 2);
+      const rest = await users.listPurgeDue(org, later, 2, { deletedAt: new Date(first[1]!.deletedAt!), id: first[1]!._id });
+      expect([...first, ...rest].map((u) => u._id)).to.deep.equal(all.map((u) => u._id));
+    });
+
+    it('listPurgeDue includes removed service accounts', async () => {
+      const org = await fx.newOrg();
+      const s = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
+      await users.markDeleted(org, s._id);
+      const due = await users.listPurgeDue(org, new Date(Date.now() + 60_000), 10);
+      expect(due.map((r) => r._id)).to.include(s._id);
     });
 
     it('purge reads and writes: stampDeletedAt, listPurgeDue, setPurgeState, hardDeleteIfStillDeleted', async () => {

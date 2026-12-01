@@ -2106,7 +2106,8 @@ class DataSourceEntitiesProcessor:
 
     async def _reparent_orphans(self, tx_store: TransactionStore, orphans: list[dict]) -> None:
         """Re-point the children of a deleted record at what it hung under: the
-        record in ``parent`` when the entry has one, their record group otherwise.
+        record in ``parent`` when the entry has one, their record group otherwise,
+        else the app in ``app_id`` (a knowledge base, whose items have no group).
 
         The delete takes the hierarchy and inheritance edges that pointed at the
         record, so a survivor left alone would be visible only to its direct
@@ -2123,7 +2124,14 @@ class DataSourceEntitiesProcessor:
             record_id = orphan.get("record_id")
             record_group_id = orphan.get("record_group_id")
             parent: Record | None = orphan.get("parent")
-            if not record_id or not (record_group_id or parent):
+            app_id = orphan.get("app_id")
+            if not record_id or not (record_group_id or parent or app_id):
+                continue
+            if parent is None and not record_group_id:
+                # A knowledge base item inherits from its app already; only its place in the tree is missing.
+                await self._create_hierarchy_edge(
+                    tx_store, app_id, CollectionNames.APPS.value, record_id, CollectionNames.RECORDS.value,
+                )
                 continue
             inherits = orphan.get("inherits", False)
             if parent is not None:
@@ -2160,13 +2168,13 @@ class DataSourceEntitiesProcessor:
 
     async def _cut_from_parent(
         self, tx_store: TransactionStore, record_id: str, record_group_id: str | None, parent_id: str,
-        *, new_parent: Record | None = None, keep_listed: bool = False,
+        *, new_parent: Record | None = None, keep_listed: bool = False, app_id: str | None = None,
     ) -> dict | None:
         """Remove a record's inheritance edge to its parent record and, unless
         ``keep_listed``, the hierarchy edge from it.
 
         Returns the entry ``_reparent_orphans`` takes, or None when the record has
-        neither ``new_parent`` nor a group to fall back to.
+        neither ``new_parent``, a group nor ``app_id`` to fall back to.
         """
         inherits = await tx_store.get_edge(
             record_id, CollectionNames.RECORDS.value,
@@ -2180,11 +2188,11 @@ class DataSourceEntitiesProcessor:
                 CollectionNames.NODE_RELATIONS.value,
             )
         await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if not record_group_id and new_parent is None:
+        if not record_group_id and new_parent is None and not app_id:
             return None
         return {
             "record_id": record_id, "record_group_id": record_group_id,
-            "inherits": inherits, "parent": new_parent,
+            "inherits": inherits, "parent": new_parent, "app_id": app_id,
         }
 
     async def _collect_orphans(
@@ -5095,6 +5103,8 @@ class DataSourceEntitiesProcessor:
                 orphan for child in live
                 if (orphan := await self._cut_from_parent(
                     tx_store, child.id, child.record_group_id, parent_id, new_parent=new_parent,
+                    # A knowledge base item with no live folder above goes to the root, under the app.
+                    app_id=connector_id if child.origin == OriginTypes.UPLOAD else None,
                 ))
             ]
             updated = await tx_store.batch_update_nodes(

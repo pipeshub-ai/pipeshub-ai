@@ -270,7 +270,7 @@ class TestCleanupLoop:
         assert len(local_calls) >= 1
 
     @pytest.mark.asyncio
-    async def test_first_sweep_runs_before_sleep(self, monkeypatch):
+    async def test_first_sweep_runs_before_sleep(self, monkeypatch) -> None:
         """A restarted process clears what the previous one left without waiting an interval."""
         import app.sandbox.artifact_cleanup as mod
 
@@ -299,7 +299,7 @@ class TestCleanupLoop:
         assert order == ["sweep", "sleep 3600"]
 
     @pytest.mark.asyncio
-    async def test_a_failed_pass_waits_an_interval_before_the_next(self, monkeypatch):
+    async def test_a_failed_pass_waits_an_interval_before_the_next(self, monkeypatch) -> None:
         import app.sandbox.artifact_cleanup as mod
 
         monkeypatch.setattr(mod, "_get_interval_seconds", lambda: 3600)
@@ -324,7 +324,7 @@ class TestCleanupLoop:
 
 
 class TestSweepRoots:
-    def test_sweep_removes_only_old_dirs(self, tmp_path, monkeypatch):
+    def test_sweep_removes_only_old_dirs(self, tmp_path, monkeypatch) -> None:
         import app.sandbox.artifact_cleanup as mod
         import app.sandbox.docker_executor as docker
         import app.sandbox.local_executor as local
@@ -349,7 +349,7 @@ class TestSweepRoots:
 
 class TestStartStopCleanupTask:
     @pytest.fixture(autouse=True)
-    def _no_real_sweep(self, monkeypatch):
+    def _no_real_sweep(self, monkeypatch) -> None:
         import app.sandbox.artifact_cleanup as mod
         monkeypatch.setattr(mod, "_sweep_roots", lambda ttl: 0)
 

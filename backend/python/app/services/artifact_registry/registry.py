@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 
-from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource, RecordTypes
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    DeleteSource,
+    RecordTypes,
+)
 from app.models.entities import (
     ArtifactType,
     ArtifactVersionWriter,

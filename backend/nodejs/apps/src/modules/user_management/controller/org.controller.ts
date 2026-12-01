@@ -267,8 +267,9 @@ export class OrgController {
     }
   }
 
+  // Live organisations only: a deleted or erased one stays as a tombstone, and the install can start a new one.
   async checkOrgExistence(res: Response): Promise<void> {
-    const count = await getOrgRepository().count();
+    const count = await getOrgRepository().countLive();
 
     res.status(200).json({ exists: count != 0 });
   }
@@ -293,7 +294,7 @@ export class OrgController {
         );
       }
 
-      const count = await getOrgRepository().count();
+      const count = await getOrgRepository().countLive();
       if (count > 0) {
         throw new BadRequestError('There is already an organization');
       }
@@ -639,7 +640,7 @@ export class OrgController {
   }
 
   /**
-   * Its schedules and every token stop at once (B8). A failure does not fail the delete: sign-in is already refused,
+   * Its schedules and every token stop at once. A failure does not fail the delete: sign-in is already refused,
    * and the orgPurge janitor task deactivates every deleted org this did not complete for.
    */
   protected async deactivateDeletedOrg(orgId: string): Promise<void> {
@@ -648,10 +649,13 @@ export class OrgController {
     try {
       await lifecycle.deactivate(orgId);
     } catch (error: unknown) {
-      this.logger.error('Deleted org not deactivated yet; the org purge task retries', {
-        orgId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.logger.error(
+        'Deleted org not deactivated yet; the org purge task retries',
+        {
+          orgId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
     }
   }
 

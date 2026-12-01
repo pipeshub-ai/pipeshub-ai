@@ -10,6 +10,14 @@ import {
   findSessionRefusal,
   findSessionRefusals,
 } from '../../../src/libs/utils/user-session.utils'
+import {
+  forgetOrgLiveness,
+  isOrgLive,
+  ORG_DELETED_MESSAGE,
+  ORG_LIVENESS_TTL_MS,
+  setOrgLivenessReader,
+} from '../../../src/libs/utils/org-liveness'
+import { Org } from '../../../src/modules/user_management/schema/org.schema'
 
 const USER_A = '64b000000000000000000001'
 const USER_B = '64b000000000000000000002'
@@ -119,6 +127,56 @@ describe('user-session.utils', () => {
       setOrgRepository({ isActive: async () => true } as never)
       await findSessionRefusal(claims(), logger)
       expect(seen).to.deep.equal([[USER_A, ORG, ORG]])
+    })
+  })
+
+  describe('a deleted organisation ends its sessions', () => {
+    const OTHER = '64b0000000000000000000bb'
+    const live = (deleted: string[]) => {
+      const asked: string[] = []
+      setOrgLivenessReader(async (orgId) => {
+        asked.push(orgId)
+        return !deleted.includes(orgId)
+      })
+      return asked
+    }
+
+    it('refuses a session of a deleted organisation whose account is still live', async () => {
+      live([ORG])
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ _id: USER_A }))
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+      const refusal = await findSessionRefusal({ userId: USER_A, orgId: ORG, role: 'admin', iat: 100 }, logger)
+      expect(refusal).to.equal(ORG_DELETED_MESSAGE)
+    })
+
+    it('refuses the batched re-check of the deleted organisation only', async () => {
+      live([ORG])
+      sinon.stub(Users, 'find').returns(createMockQuery([{ _id: USER_A }, { _id: USER_B }]))
+      sinon.stub(UserActivities, 'find').returns(createMockQuery([]))
+      const refusals = await findSessionRefusals([
+        { userId: USER_A, orgId: ORG, iat: 100 },
+        { userId: USER_B, orgId: OTHER, iat: 100 },
+      ])
+      expect(refusals).to.deep.equal([ORG_DELETED_MESSAGE, null])
+    })
+
+    it('reads each organisation once per window, and again at once after a delete here', async () => {
+      const asked = live([])
+      expect(await isOrgLive(ORG, 0)).to.equal(true)
+      expect(await isOrgLive(ORG, ORG_LIVENESS_TTL_MS - 1)).to.equal(true)
+      expect(asked).to.deep.equal([ORG])
+      expect(await isOrgLive(ORG, ORG_LIVENESS_TTL_MS)).to.equal(true)
+      expect(asked).to.have.length(2)
+      forgetOrgLiveness(ORG)
+      await isOrgLive(ORG, ORG_LIVENESS_TTL_MS + 1)
+      expect(asked).to.have.length(3)
+    })
+
+    it('by default reads the organisation record: a removed one is not live', async () => {
+      setOrgLivenessReader()
+      const findOne = sinon.stub(Org, 'findOne').returns(createMockQuery(null))
+      expect(await isOrgLive(ORG)).to.equal(false)
+      expect(findOne.firstCall.args[0]).to.deep.include({ isDeleted: { $ne: true } })
     })
   })
 

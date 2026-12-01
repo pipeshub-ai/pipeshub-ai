@@ -10,10 +10,13 @@ import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
 import type { NewOutboxEvent } from '../../src/libs/repositories/outbox';
 import { PgUnitOfWork, kernelTx } from '../../src/libs/repositories/pg';
 import { TtlSweeper } from '../../src/libs/services/ttl-sweeper.service';
-import {
-  PgActivityRepository,
-  trimActivitiesPage,
-} from '../../src/libs/repositories/activity/pg';
+import { PgActivityRepository } from '../../src/libs/repositories/activity/pg';
+import { setActivityRepository } from '../../src/libs/repositories/activity';
+import { EditionPgIdentityPort as PgIdentityPort } from '../support/edition-stores';
+import { setIdentityPort } from '../../src/libs/repositories/identity';
+import { resolveDataRetention } from '../../src/libs/janitor/data-retention';
+import { AttemptLedger } from '../../src/libs/services/janitor';
+import { createUserActivitiesTask } from '../../src/libs/services/janitor/user-activities.task';
 import { NOTIFICATION_RETENTION_DAYS } from '../../src/modules/notification/utils/notification-api.utils';
 import {
   PG_BINS,
@@ -552,18 +555,56 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    describe('removed organisations', () => {
+      it('identity.deleted_orgs pages the removed organisations by id and never lists an erased one', async () => {
+        const ids = [newId(), newId(), newId()].sort();
+        for (const [i, id] of ids.entries())
+          await sql(
+            `INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, is_deleted, created_at, updated_at, deleted_at, erase)
+               VALUES ($1, 'x.test', 'a@x.test', 'business', true, now(), now(), now(), $2)`,
+            [id, i === 0 ? { deactivatedAt: 1, erasedAt: 2 } : i === 1 ? { deactivatedAt: 1 } : null],
+          );
+        const page = async (after: string, limit: number) =>
+          (await sql('SELECT org_id, deactivated FROM identity.deleted_orgs($1, $2)', [after, limit])).filter((r) =>
+            ids.includes(r.org_id as string),
+          );
+        expect(await page('', 10_000)).to.deep.equal([
+          { org_id: ids[1], deactivated: true },
+          { org_id: ids[2], deactivated: false },
+        ]);
+        expect(await page(ids[1] as string, 10_000)).to.deep.equal([{ org_id: ids[2], deactivated: false }]);
+      });
+    });
+
     describe('the sign-in history trim', () => {
       const activities = new PgActivityRepository();
-      // every page of the janitor's purge, as the userActivities task runs it; returns the rows (that would be) removed
+      before(() => {
+        setActivityRepository(activities);
+        setIdentityPort(new PgIdentityPort());
+      });
+      after(() => {
+        setActivityRepository();
+        setIdentityPort();
+      });
+      // every batch of the janitor's userActivities task, as the runner drives it; returns the rows (that would be) removed
       const purgeAll = async (dryRun = false): Promise<number> => {
-        let after: string | undefined;
+        const task = createUserActivitiesTask();
+        let cursor: Record<string, unknown> = {};
         let total = 0;
-        do {
-          const page = await activities.purgeBatch({ cutoff: ago(90 * DAY), limit: 1000, after, dryRun });
-          total += page.deleted;
-          after = page.next ?? undefined;
-        } while (after !== undefined);
-        return total;
+        for (let batches = 0; ; batches++) {
+          if (batches > 10_000) throw new Error('the cursor does not advance');
+          const r = await task.runBatch({
+            settings: resolveDataRetention({ userActivitiesDays: 90 }, {}),
+            task: { enabled: true, dryRun },
+            cursor,
+            attempts: new AttemptLedger({}, Date.now()),
+            now: new Date(),
+            logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } as never,
+          });
+          total += r.deleted;
+          if (!r.more) return total;
+          cursor = r.cursor ?? {};
+        }
       };
       const org = async (deleted = false): Promise<string> => {
         const id = newId();
@@ -618,7 +659,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           [u1, 'LOGIN', 120],
           [u1, 'LOGIN', 95],
         ]);
-        const [deletedOrgs] = await plant(gone, [[null, 'WRONG PASSWORD', 300]]); // removable if the organisation were swept
+        await plant(gone, [[null, 'WRONG PASSWORD', 300]]);
         const before = await inOrg(a, () =>
           activities.latestSessionEnding(u1, a),
         );
@@ -626,12 +667,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const wouldGo = await purgeAll(true);
         expect(await left(a)).to.have.length(keep.length + drop.length);
         const removed = await purgeAll();
-        expect(removed).to.be.at.least(drop.length + 1).and.to.equal(wouldGo);
+        expect(removed).to.be.at.least(drop.length + 2).and.to.equal(wouldGo);
         expect(await left(a)).to.deep.equal([...keep].sort());
         expect(await left(b)).to.deep.equal([bNew]);
         expect(bOld).to.not.equal(bNew);
-        // the organisation list comes from the live organisations only
-        expect(await left(gone)).to.deep.equal([deletedOrgs]);
+        // a removed organisation's history is trimmed too
+        expect(await left(gone)).to.deep.equal([]);
         const after = await inOrg(a, () =>
           activities.latestSessionEnding(u1, a),
         );
@@ -639,10 +680,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(await purgeAll()).to.equal(0);
       });
 
-      it('pages through an organisation by id, each row read once', async () => {
+      it('pages through an organisation by id, each row past the cutoff read once', async () => {
         const a = await org();
         const u = newId();
-        await plant(a, [
+        const ids = await plant(a, [
           [u, 'LOGIN', 400],
           [u, 'LOGIN', 300],
           [u, 'LOGIN', 200],
@@ -650,16 +691,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           [u, 'LOGIN', 1],
         ]);
         const cutoff = ago(90 * DAY);
-        let [after, pages, total] = ['', 0, 0];
-        for (;;) {
-          const p = await trimActivitiesPage(a, after, cutoff, 2);
-          total += p.removed;
-          if (p.last === null) break;
-          [after, pages] = [p.last, pages + 1];
+        const seen: string[] = [];
+        let after: string | undefined;
+        for (let pages = 0; pages < 10; pages++) {
+          const page = await activities.pageOlderThan(a, { cutoff, after, limit: 2 });
+          seen.push(...page.map((r) => r.id));
+          if (page.length < 2) break;
+          after = page[page.length - 1]!.id;
         }
-        expect(pages).to.equal(3);
-        expect(total).to.equal(4);
-        expect(await left(a)).to.have.length(1);
+        expect(seen).to.deep.equal(ids.slice(0, 4).sort());
+        expect(await activities.newestLiveIds(a, [{ userId: u, activityType: 'LOGIN' }])).to.deep.equal([ids[4]]);
+        expect(await activities.deleteByIds(a, seen)).to.equal(4);
+        expect(await left(a)).to.deep.equal([ids[4]]);
       });
     });
   });

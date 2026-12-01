@@ -60,16 +60,19 @@ class KbAbandonedUploads:
             raise RuntimeError("no graph provider")
         cursor = dict(ctx.cursor)
         checked: dict[str, int] = {str(k): int(v) for k, v in (cursor.get("checkedThrough") or {}).items()}
-        org_ids: list[str] = [str(o) for o in cursor.get("orgIds") or []]
-        index = int(cursor.get("orgIndex") or 0)
-        if index >= len(org_ids):
-            org_ids = await self._org_ids(graph)
-            index = 0
-            checked = {o: t for o, t in checked.items() if o in org_ids}
+        org_ids = await self._org_ids(graph)
+        checked = {o: t for o, t in checked.items() if o in org_ids}
+        # The cursor names the org it is in, not the list, so it stays small however many orgs there are.
+        resume = cursor.get("org") if isinstance(cursor.get("org"), str) else None
+        org_id = next((o for o in org_ids if resume is None or o >= resume), None)
+        if org_id is None:
+            return BatchResult(cursor={"checkedThrough": checked})
+        if org_id != resume:
             cursor.update(after=None, cutoff=None)
-            if not org_ids:
-                return BatchResult(cursor={"orgIds": [], "orgIndex": 0, "checkedThrough": checked})
-        org_id = org_ids[index]
+        next_org = next((o for o in org_ids if o > org_id), None)
+        item = f"org:{org_id}"
+        if ctx.attempts.blocked(item):
+            return self._moved_on(BatchResult(skipped=1), checked, next_org)
         after = cursor.get("after") or None
         cutoff = cursor.get("cutoff")
         if after is None or cutoff is None:
@@ -78,16 +81,28 @@ class KbAbandonedUploads:
         created_after = max(0, last - RECHECK_OVERLAP_MS) if last else 0
 
         with for_org(org_id, job=f"janitor.{self.name}"):
-            items, nxt = await self._storage_factory(ctx).page_kb_uploads(
-                org_id, created_after=created_after, created_before=int(cutoff), after=after, scan=PAGE_SCAN,
-            )
+            try:
+                items, nxt = await self._storage_factory(ctx).page_kb_uploads(
+                    org_id, created_after=created_after, created_before=int(cutoff), after=after, scan=PAGE_SCAN,
+                )
+            except Exception as exc:
+                # One org whose storage keeps failing must not hold back the orgs after it.
+                ctx.attempts.fail(item)
+                if not ctx.attempts.blocked(item):
+                    raise
+                ctx.logger.warning(
+                    "janitor %s: org %s failed %d times; skipping it until its attempts reset: %s",
+                    self.name, org_id, ctx.attempts.max_attempts, exc,
+                )
+                return self._moved_on(BatchResult(failed=1), checked, next_org)
+            ctx.attempts.ok(item)
             ids = list(dict.fromkeys(i["_id"] for i in items))
             unlinked: list[str] = []
             if ids:
                 try:
                     linked: set[str] = set()
                     for start in range(0, len(ids), LINK_CHECK_BATCH):
-                        linked |= await graph.get_linked_document_ids(ids[start:start + LINK_CHECK_BATCH])
+                        linked |= await graph.get_linked_document_ids(ids[start:start + LINK_CHECK_BATCH], org_id=org_id)
                 except Exception as exc:
                     ctx.logger.warning(
                         "janitor %s: could not read which of %d upload(s) of org %s are linked; nothing removed: %s",
@@ -109,19 +124,16 @@ class KbAbandonedUploads:
             result.deleted = len(unlinked)
 
         if nxt is not None:
-            cursor.update(after=nxt, cutoff=int(cutoff))
-        else:
-            checked[org_id] = int(cutoff)
-            index += 1
-            cursor.update(after=None, cutoff=None)
-        result.more = index < len(org_ids)
-        result.cursor = {
-            "orgIds": org_ids if result.more else [],
-            "orgIndex": index if result.more else 0,
-            "after": cursor.get("after"),
-            "cutoff": cursor.get("cutoff"),
-            "checkedThrough": checked,
-        }
+            result.more = True
+            result.cursor = {"org": org_id, "after": nxt, "cutoff": int(cutoff), "checkedThrough": checked}
+            return result
+        checked[org_id] = int(cutoff)
+        return self._moved_on(result, checked, next_org)
+
+    @staticmethod
+    def _moved_on(result: BatchResult, checked: dict[str, int], next_org: str | None) -> BatchResult:
+        result.more = next_org is not None
+        result.cursor = {**({"org": next_org} if next_org else {}), "checkedThrough": checked}
         return result
 
     async def _publish(self, ctx: JanitorContext, org_id: str, document_ids: list[str]) -> bool:
@@ -154,8 +166,6 @@ class KbAbandonedUploads:
 
     @staticmethod
     async def _org_ids(graph: Any) -> list[str]:  # noqa: ANN401
-        orgs = [
-            *await graph.get_all_orgs(active=False, raise_on_error=True),
-            *await graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-        ]
+        # External orgs are accounts a connector synced (Salesforce makes one per account); nobody uploads to them.
+        orgs = await graph.get_all_orgs(active=False, raise_on_error=True)
         return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})

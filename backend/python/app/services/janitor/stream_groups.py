@@ -3,7 +3,9 @@
 A retired group pins the Redis Streams trimmer at its last-delivered id, and on the PostgreSQL queue it gets a delivery row for
 every message, so nothing it never reads is ever removed. Only PipesHub's own streams are looked at (``retained_streams`` minus
 the edition's external streams, whose groups belong to an outside reader). A group with pending entries is never removed: a
-crashed consumer will reclaim them. Neither is a group that has read nothing (the trimmer already caps its stream).
+crashed consumer will reclaim them. Neither is a group with entries it has not read yet, or whose backlog Redis cannot tell
+(``lag`` missing before Redis 7, or nil): removing it would lose them. Nor a group that has read nothing, whatever id it was
+created at (the trimmer already caps its stream).
 
 A service that comes back after its group was removed creates it again: Python consumers from the start of what the stream
 still holds, Node consumers from new entries only, unless the consumer reads from the beginning.
@@ -38,6 +40,14 @@ def _text(value: object) -> str:
 
 def _field(mapping: dict, name: str) -> Any:  # noqa: ANN401 - a raw Redis reply value
     return mapping.get(name, mapping.get(name.encode()))
+
+
+def _never_read(group: dict) -> bool:
+    """Redis 7 reports ``entries-read`` nil until the group's first delivery; a group created at ``$`` has a real last id."""
+    for name in ("entries-read", b"entries-read"):
+        if name in group:
+            return group[name] is None
+    return False
 
 
 def _broker() -> MessageBrokerType:
@@ -130,7 +140,10 @@ class StreamGroupsTask:
                 last = _text(_field(group, "last-delivered-id") or "0-0")
                 consumers = int(_field(group, "consumers") or 0)
                 result.processed += 1
-                if int(_field(group, "pending") or 0) or (consumers == 0 and last == "0-0"):
+                if int(_field(group, "pending") or 0) or (consumers == 0 and last == "0-0") or _never_read(group):
+                    continue
+                lag = _field(group, "lag")
+                if lag is None or int(lag):
                     continue
                 if consumers:
                     idle = [int(_field(c, "idle") or 0) for c in await client.xinfo_consumers(stream, name)]

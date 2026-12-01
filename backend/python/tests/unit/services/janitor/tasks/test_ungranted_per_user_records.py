@@ -71,8 +71,8 @@ async def _run_all(task: UngrantedPerUserRecords, graph: _Graph, dry_run: bool) 
     raise AssertionError("did not finish")
 
 
-def _rec(i: str, updated: int = OLD) -> SimpleNamespace:
-    return SimpleNamespace(id=i, updated_at=updated)
+def _rec(i: str, updated: int = OLD, *, placeholder: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(id=i, updated_at=updated, is_placeholder=placeholder)
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +107,12 @@ async def test_deletes_only_old_ungranted_records_of_per_user_connectors_with_cu
     deleted = [c.args[0] for c in processor.on_records_deleted_cascade.await_args_list]
     assert deleted == [["a"], ["d"], ["e"]]
     assert set(graph.bound) == {"o1", "o2"}, "each org's work runs inside for_org"
+
+
+@pytest.mark.asyncio
+async def test_placeholder_parents_are_never_deleted() -> None:
+    graph = _Graph({"o1-n": [_rec("p", placeholder=True), _rec("a")]}, {"p", "a"})
+    assert await _run_all(UngrantedPerUserRecords(), graph, dry_run=True) == 1
 
 
 @pytest.mark.asyncio

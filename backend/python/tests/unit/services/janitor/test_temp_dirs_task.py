@@ -28,7 +28,7 @@ def test_the_task_is_registered_unleased_and_live() -> None:
     task = next(t for t in registry.default_tasks(MagicMock(), None) if t.name == "tempDirs")
     assert isinstance(task, JanitorTask)
     assert task.leased is False
-    assert (task.default_enabled, task.default_dry_run) == (True, False)
+    assert (task.default_enabled, task.default_dry_run) == (True, True)
     assert task.setting_keys == ("tempDirMaxAgeHours",)
 
 
@@ -67,7 +67,7 @@ async def test_startup_sweep_uses_the_defaults_when_the_settings_cannot_be_read(
     monkeypatch.delenv("DATA_RETENTION_TEMP_DIR_MAX_AGE_SECONDS", raising=False)
 
     assert await startup_temp_sweep(MagicMock(), log) == SweepResult()
-    assert seen == [(24 * 3600.0, False)]
+    assert seen == [(24 * 3600.0, True)]
 
 
 async def test_startup_sweep_honours_the_task_switches(monkeypatch) -> None:

@@ -1338,7 +1338,10 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
             A: org,
             B: tagged,
             C: under,
-            D: documentPath === undefined ? '' : ` AND document_path = ${p.add(documentPath)}`,
+            D:
+              documentPath === undefined
+                ? ''
+                : ` AND document_path = ${p.add(documentPath)}`,
             F: afterId === undefined ? '' : ` AND id > ${p.add(afterId)}`,
             E: p.add(limit),
           },
@@ -1350,7 +1353,8 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         documentName: r.document_name,
         ...(r.document_path === null ? {} : { documentPath: r.document_path }),
         createdAt: r.created_at.getTime(),
-        customMetadata: r.custom_metadata as ConnectorDocumentRow['customMetadata'],
+        customMetadata:
+          r.custom_metadata as ConnectorDocumentRow['customMetadata'],
       }));
     });
   }
@@ -1487,6 +1491,7 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     id: string,
     versions: number[],
     prunedAt: number,
+    storedAt?: Record<number, string>,
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (!oid) return false;
@@ -1496,10 +1501,20 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
       const r = await k.query(
         `/* pipeshub:content.document_mark_versions_pruned */ UPDATE content.documents SET version_history = (
           SELECT COALESCE(jsonb_agg(CASE WHEN e->>'version' = ANY($3::text[])
+            AND ($5::jsonb IS NULL OR $5::jsonb->>(e->>'version') IN (
+              COALESCE(e->'s3'->>'localPath', e->'s3'->>'url'),
+              COALESCE(e->'azureBlob'->>'localPath', e->'azureBlob'->>'url'),
+              COALESCE(e->'local'->>'localPath', e->'local'->>'url')))
             THEN (e - 's3' - 'azureBlob' - 'local') || jsonb_build_object('prunedAt', $4::bigint) ELSE e END ORDER BY i), '[]'::jsonb)
           FROM jsonb_array_elements(version_history) WITH ORDINALITY AS t(e, i))
         WHERE org_id = $1 AND id = $2`,
-        [k.orgId, oid, versions.map(String), prunedAt],
+        [
+          k.orgId,
+          oid,
+          versions.map(String),
+          prunedAt,
+          storedAt === undefined ? null : JSON.stringify(storedAt),
+        ],
       );
       return r.rowCount === 1;
     });

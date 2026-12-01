@@ -1,4 +1,4 @@
-"""A deleted org's connectors stop at once (B8), the schedule listing skips it, and Node's request to erase it is
+"""A deleted org's connectors stop at once, the schedule listing skips it, and Node's request to erase it is
 answered in the key-value store."""
 
 from __future__ import annotations

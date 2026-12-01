@@ -636,7 +636,7 @@ class EntityVectorStore:
             details={"collection": self.collection_name},
         )
 
-    async def _existing_collection(self, org_id: str) -> str | None:
+    async def existing_collection(self, org_id: str) -> str | None:
         """*org_id*'s collection, or None when it does not exist. For the
         paths that need no embeddings (deletes, paging): never creates one."""
         return self._collection_name_for(org_id) if await self.collection_exists(org_id) else None
@@ -1709,7 +1709,7 @@ class EntityVectorStore:
         cannot fail a record delete. Raises on a store failure, so the caller
         can retry.
         """
-        collection = await self._existing_collection(org_id)
+        collection = await self.existing_collection(org_id)
         if collection is None:
             return
         filter_expr = await self.vector_db_service.filter_collection(
@@ -1737,7 +1737,7 @@ class EntityVectorStore:
         # Providers drop empty filter values, which would widen the delete.
         if not org_id or not entity_type or not ids:
             return
-        collection = await self._existing_collection(org_id)
+        collection = await self.existing_collection(org_id)
         if collection is None:
             return
         await self.vector_db_service.delete_points(
@@ -1797,7 +1797,7 @@ class EntityVectorStore:
         the next (``None`` at the end). Needs no embeddings."""
         if not org_id:
             raise ValueError("page_entity_points needs an org")
-        collection = await self._existing_collection(org_id) if entity_types else None
+        collection = await self.existing_collection(org_id) if entity_types else None
         if collection is None:
             return [], None
         page = await self.vector_db_service.scroll(
@@ -1824,7 +1824,7 @@ class EntityVectorStore:
     async def delete_entities_for_org(self, org_id: str) -> None:
         """Remove ALL entity vectors for an organisation (e.g. on org deletion)."""
         try:
-            collection = await self._existing_collection(org_id)
+            collection = await self.existing_collection(org_id)
             if collection is None:
                 return
             filter_expr = await self.vector_db_service.filter_collection(
@@ -1860,7 +1860,7 @@ class EntityVectorStore:
         Raises on failure so the caller can report it and retry; a retry
         resumes where the previous attempt stopped. Needs no embeddings.
         """
-        collection = await self._existing_collection(org_id)
+        collection = await self.existing_collection(org_id)
         if collection is None:
             return
         await self._shrink_connector_membership(

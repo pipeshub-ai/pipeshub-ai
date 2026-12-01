@@ -150,6 +150,8 @@ class StorageDocumentInfo:
     untrusted_reason: str | None = None
     #: The document's ``customMetadata`` as a mapping. Anyone who can upload can set these, so they prove nothing alone.
     tags: dict[str, str] = field(default_factory=dict)
+    #: The folder the document was filed under (``documentPath``); None when the answer has none.
+    document_path: str | None = None
 
     @property
     def if_match_header(self) -> str | None:
@@ -252,6 +254,7 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
         settled=fp.get("settled") if fp and isinstance(fp.get("settled"), bool) else None,
         untrusted_reason=why,
         tags=_tags_of(document),
+        document_path=document.get("documentPath") if isinstance(document.get("documentPath"), str) else None,
     )
 
 

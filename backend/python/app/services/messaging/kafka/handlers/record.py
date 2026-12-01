@@ -79,6 +79,7 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.connector_off_events import (
     resuming_enrichment as record_resuming_enrichment,
 )
+from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
     rearm_failed_reconcile,
@@ -1861,7 +1862,7 @@ class RecordEventHandler(BaseEventService):
         try:
             with for_org(org_id, job="stored_documents_recheck"):
                 linked = await self.event_processor.graph_provider.get_linked_document_ids(
-                    list(document_ids)
+                    list(document_ids), org_id=org_id
                 )
             return set(linked), set()
         except Exception as exc:
@@ -1870,6 +1871,16 @@ class RecordEventHandler(BaseEventService):
                 len(document_ids), exc,
             )
             return set(), set(document_ids)
+
+    async def _org_erased_or_deleted(self, org_id: str) -> bool:
+        """Whether the graph says the org is erased (no node) or deleted (inactive). A failed read is not an answer."""
+        try:
+            org = await self.event_processor.graph_provider.get_document(
+                org_id, CollectionNames.ORGS.value, raise_on_error=True
+            )
+        except Exception:
+            return False
+        return org is None or (isinstance(org, dict) and org.get("isActive") is False)
 
     async def _reschedule_stored_documents(
         self, payload: dict, still_listed: set[str], not_removed: set[str]
@@ -2663,7 +2674,11 @@ class RecordEventHandler(BaseEventService):
                 still_listed: set[str] = set()
                 unread: set[str] = set()
                 connector_id = payload.get("connectorId")
-                if payload.get("recheck") == STORED_DOCUMENTS_RECHECK_ANY_LINK:
+                # An abandoned upload's ids came from a request body: keep a file anything in the org links to.
+                if (
+                    payload.get("recheck") == STORED_DOCUMENTS_RECHECK_ANY_LINK
+                    or payload.get("reason") == STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED
+                ):
                     still_listed, unread = await self._still_linked(org_id, document_ids)
                 elif connector_id:
                     still_listed, unread = await self._still_listed(connector_id, document_ids)
@@ -2677,6 +2692,14 @@ class RecordEventHandler(BaseEventService):
                     still_listed = set()
                 pipeline = self.event_processor.processor.indexing_pipeline
                 not_removed = set(await pipeline.purge_stored_documents(org_id, to_purge)) if to_purge else set()
+                if (not_removed or unread) and await self._org_erased_or_deleted(org_id):
+                    # The org's erase removes every stored file of the org, and once it ran the org's storage settings
+                    # are gone too, so a retry could only fail again.
+                    self.logger.info(
+                        "Not retrying the removal of %d stored file(s) of org %s: the org is deleted, and its erase removes them",
+                        len(not_removed | unread), org_id,
+                    )
+                    not_removed, unread = set(), set()
                 # Neither a failed read nor a failed purge says the delete never happened,
                 # so only files a record was seen to list can be given up on.
                 if still_listed or not_removed or unread:
@@ -2826,6 +2849,17 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+
+            if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):
+                # The org is deleted and its erase is waiting: a run would only spend for it. Drained like a record in
+                # the trash; stale-record recovery marks the record not indexed.
+                note(outcome="skipped", reason="org_deleted")
+                self.logger.debug("Record %s belongs to a deleted org; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             # A retry repeats the original message, which still holds the id from

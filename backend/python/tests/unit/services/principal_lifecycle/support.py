@@ -31,10 +31,36 @@ class FakeGraph:
     async def get_nodes_by_filters(self, collection: str, filters: dict, **_: Any) -> list[dict]:  # noqa: ANN401
         return [dict(d) for d in self.docs.get(collection, {}).values() if all(d.get(k) == v for k, v in filters.items())]
 
+    async def update_nodes_fields_if_match(self, collection: str, rows: list, transaction: str | None = None) -> list[str]:
+        self.calls.append(f"update_nodes_fields_if_match:{collection}")
+        applied = []
+        for key, updates, expected in rows:
+            doc = self.docs.get(collection, {}).get(key)
+            if doc is not None and all(doc.get(k) == v for k, v in expected.items()):
+                for k, v in updates.items():
+                    if v is None:
+                        doc.pop(k, None)
+                    else:
+                        doc[k] = v
+                applied.append(key)
+        return applied
+
     async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
         self.calls.append(f"update_node:{collection}")
         self.docs[collection][key].update(updates)
         return True
+
+    async def update_nodes_if(self, collection: str, updates_by_key: dict, conditions: list) -> list[str]:
+        from app.services.graph_db.conditions import holds
+
+        self.calls.append(f"update_nodes_if:{collection}")
+        done = []
+        for key, updates in updates_by_key.items():
+            doc = self.docs[collection].get(key)
+            if doc is not None and all(holds(c, doc) for c in conditions):
+                doc.update(updates)
+                done.append(key)
+        return done
 
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None, **_: Any) -> bool:  # noqa: ANN401
         for e in edges:

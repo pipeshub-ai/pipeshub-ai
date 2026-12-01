@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { resolveDataRetention } from '../../../../src/libs/janitor/data-retention';
 import { AttemptLedger, buildJanitorTasks, JanitorTask } from '../../../../src/libs/services/janitor';
-import { TtlSweeper, createTtlSweepTask } from '../../../../src/libs/services/ttl-sweeper.service';
+import { TtlSweeper, createRetentionSweepTask, createTtlSweepTask } from '../../../../src/libs/services/ttl-sweeper.service';
 import { silentLogger } from './fake-kv';
 
 const BATCH = 5000;
@@ -14,7 +14,8 @@ function sweeperWith(rowsFor: (sql: string) => number) {
     fn({
       query: async (sql: string) => {
         statements.push(sql);
-        return { rowCount: rowsFor(sql), rows: [] };
+        const n = rowsFor(sql);
+        return { rowCount: n, rows: [{ n }] };
       },
     });
   return { sweeper, statements };
@@ -74,6 +75,34 @@ describe('ttlSweep janitor task', () => {
   });
 });
 
+describe('retentionSweep janitor task', () => {
+  const NEW = ['used_reset_links', 'docstore_changes', 'slack_threads'];
+
+  it('ttlSweep leaves the targets nothing removed before to retentionSweep', async () => {
+    const { sweeper, statements } = sweeperWith(() => 1);
+    await createTtlSweepTask(silentLogger(), sweeper).runBatch(ctx());
+    for (const name of NEW) expect(statements.some((s) => s.includes(name))).to.equal(false);
+  });
+
+  it('starts in dry-run, where it only counts its targets', async () => {
+    const task = createRetentionSweepTask(silentLogger());
+    expect(task).to.include({ name: 'retentionSweep', defaultDryRun: true });
+    const { sweeper, statements } = sweeperWith(() => 7);
+    const result = await createRetentionSweepTask(silentLogger(), sweeper).runBatch(ctx(true));
+    expect(result).to.include({ deleted: 3 * 7, more: false, failed: 0 });
+    expect(statements).to.have.length(3);
+    expect(statements.every((s) => s.includes('ttl_count_') && !s.includes('DELETE'))).to.equal(true);
+  });
+
+  it('deletes its targets once live, and only those', async () => {
+    const { sweeper, statements } = sweeperWith((sql) => (sql.includes('ttl_sweep_slack_threads') ? BATCH : 1));
+    const result = await createRetentionSweepTask(silentLogger(), sweeper).runBatch(ctx());
+    expect(result).to.include({ more: true, deleted: BATCH + 2 });
+    expect(statements).to.have.length(3);
+    expect(statements.every((s) => s.includes('DELETE') && NEW.some((n) => s.includes(n)))).to.equal(true);
+  });
+});
+
 describe('janitor registry', () => {
   const deps = { logger: silentLogger(), kv: {} as never };
   let saved: NodeJS.ProcessEnv;
@@ -92,6 +121,7 @@ describe('janitor registry', () => {
     expect(names).to.not.include('ttlSweep');
     expect(names).to.not.include('offTask');
     expect(names[names.length - 1]).to.equal('editionTask');
+    expect(names).to.not.include('retentionSweep');
     expect(names).to.include.members(['userActivities', 'mailLog', 'oauthApps', 'userPurge', 'groupPurge', 'orgPurge']);
   });
 
@@ -99,6 +129,19 @@ describe('janitor registry', () => {
     delete process.env.PG_JOBS_URL;
     process.env.DOC_STORE = 'postgres';
     expect(buildJanitorTasks(deps).map((t) => t.name)).to.deep.equal(['nodeHeartbeat']);
+  });
+
+  it('on PostgreSQL without the jobs role, warns at start naming the tasks that do not run; not on MongoDB', () => {
+    const warned: unknown[][] = [];
+    const logger = { info() {}, warn: (...args: unknown[]) => warned.push(args), error() {}, debug() {} } as never;
+    delete process.env.PG_JOBS_URL;
+    process.env.DOC_STORE = 'postgres';
+    buildJanitorTasks({ ...deps, logger }, { janitorTasks: () => [extra('offTask', false)] });
+    expect(warned).to.have.length(1);
+    expect((warned[0]![1] as { tasks: string[] }).tasks).to.include.members(['userPurge', 'offTask']);
+    delete process.env.DOC_STORE;
+    buildJanitorTasks({ ...deps, logger }, { janitorTasks: () => [extra('offTask', false)] });
+    expect(warned).to.have.length(1);
   });
 
   it('refuses duplicate and badly formed names', () => {

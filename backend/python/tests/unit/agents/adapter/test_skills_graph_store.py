@@ -1132,6 +1132,7 @@ class TestSkillWriteAuthorization:
         seeder = GraphSkillStore(graph, "org-1", "system:builtin-seeder", allow_builtin_writes=True)
         await seeder.create_skill("deploy-service", content)
         assert await ordinary.get_skill("deploy-service") is not None
+        assert graph._edges.get("permission", []) == []  # no edge from a user node that does not exist
         with pytest.raises(RegistryError, match="read-only"):
             await ordinary.write_resource("deploy-service", "scripts/a.py", "pass")
 

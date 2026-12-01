@@ -65,6 +65,8 @@ export interface OAuthAppDto {
   refreshTokenLifetime: number;
   isDeleted: boolean;
   deletedBy?: string;
+  /** Epoch ms of the soft-delete: the purge's clock. */
+  deletedAt?: number;
   createdAt: Date;
   updatedAt: Date;
   __v: number;
@@ -116,6 +118,7 @@ export type OAuthAppPatch = Partial<
     | 'status'
     | 'isDeleted'
     | 'deletedBy'
+    | 'deletedAt'
     | 'tokenIdentityUserId'
   >
 >;
@@ -230,11 +233,11 @@ export interface OAuthAppRepository {
     orgId: string,
     userId: string,
   ): Promise<string[]>;
-  /** Soft-deletes and revokes the apps `listClientIdsActingAsCreator` lists. */
+  /** Soft-deletes and revokes the apps `listClientIdsActingAsCreator` lists; `deletedBy` is null for a system actor. */
   softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void>;
   /**
    * Every app of the org with its stored secret, deleted ones too (the `SECRET_KEY` rotation's walk, ADR-KEY-01).
@@ -256,26 +259,22 @@ export interface OAuthAppRepository {
     fromUserId: string,
     toUserId: string,
   ): Promise<void>;
-  /**
-   * Apps the retention purge may remove, in every organisation, by id after `after` (a previous candidate's `cursor`):
-   * deleted apps last changed before `deletedBefore` that are not internal clients (personal-token, service-token and
-   * first-party device apps), and live dynamically registered apps created before `dynamicCreatedBefore`.
-   */
-  purgeCandidates(q: {
-    deletedBefore: Date;
-    dynamicCreatedBefore: Date;
-    after?: string;
-    limit: number;
-  }): Promise<OAuthAppPurgeCandidate[]>;
+  /** The organisation's apps, deleted ones too, by id after `after`: what the retention purge decides on. */
+  pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]>;
   /** Removes the app row; false when it was already gone. Its tokens and codes must be gone first. */
   hardDelete(orgId: string, id: string): Promise<boolean>;
 }
 
-export interface OAuthAppPurgeCandidate {
-  orgId: string;
+export interface OAuthAppRetentionRow {
   id: string;
   clientId: string;
-  reason: 'deleted' | 'dynamic';
-  /** Where the next page starts. */
-  cursor: string;
+  isDeleted: boolean;
+  isDynamic: boolean;
+  /** Absent on an app deleted before it was written: its `updatedAt` is the delete time then. */
+  deletedAt?: number;
+  createdAt: Date;
+  updatedAt: Date;
 }

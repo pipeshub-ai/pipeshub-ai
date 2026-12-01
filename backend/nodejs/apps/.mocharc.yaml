@@ -11,6 +11,7 @@ require:
   - './tests/helpers/journal-history-hooks.ts'
   - './tests/helpers/policy-write-observers-hooks.ts'
   - './tests/helpers/org-lifecycle-hooks.ts'
+  - './tests/helpers/org-liveness-hooks.ts'
   - './tests/helpers/session-family-hooks.ts'
   - './tests/helpers/harness-switch-env-global.ts'
   - './tests/helpers/logger-isolation-global.ts'

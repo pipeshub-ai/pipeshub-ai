@@ -3,18 +3,25 @@
  * (`OrgLifecycleService`). Installed once at boot; this build's defaults erase everything of the organisation but its
  * record, which stays as a tombstone with its contact details removed.
  */
-import type { OrgEraseRow } from '../../repositories/org-erase/types';
+import type {
+  OrgEraseTrack,
+  TombstoneField,
+} from '../../repositories/org-erase/types';
 
 /** `deleted`: an organisation an admin deleted. `selected`: an edition's own selection of organisations to erase. */
-export type OrgEraseMode = 'deleted' | 'selected';
+export type OrgEraseMode = OrgEraseTrack;
 
 export interface OrgEraseHooks {
-  /** Narrows which deleted organisations the purge task selects (a filter on the organisation record). */
-  eligible(): Record<string, unknown>;
-  /** Document kinds (model names) kept when the organisation is erased. */
+  /**
+   * Document kinds kept when the organisation is erased, as the store names them: MongoDB model names, PostgreSQL
+   * `schema.table` (a name the PostgreSQL erase does not know stops it).
+   */
   retainedKinds(mode: OrgEraseMode): ReadonlySet<string>;
-  /** Removes every stored file of the organisation; runs before the erase request and again when it is done. */
-  deleteOrgFiles(orgId: string): Promise<void>;
+  /**
+   * Removes every stored file of the organisation and answers how many are left (0 or more). Runs once the connectors
+   * service has answered done, which is after its guard passed; it throws when the storage refuses the delete.
+   */
+  deleteOrgFiles(orgId: string): Promise<number>;
   /** Redis keys of the organisation an edition writes: exact keys and scan patterns. */
   redisPatterns(orgId: string): { exact: string[]; scan: string[] };
   /** Documents of the organisation not keyed by its id; gets its accounts' emails, read before they are removed. */
@@ -23,8 +30,8 @@ export interface OrgEraseHooks {
   extraResidual(orgId: string): Promise<Record<string, number>>;
   /** Runs at delete, after schedules and access are gone. */
   onDeactivate(orgId: string): Promise<void>;
-  /** Record paths removed from the tombstone once the erase is done. */
-  scrubTombstone(mode: OrgEraseMode): string[];
+  /** Contact details removed from the tombstone once the erase is done. */
+  scrubTombstone(mode: OrgEraseMode): TombstoneField[];
   /** Keys (suffixes) the final check ignores because the erase still needs them; removed by `afterErased`. */
   keptKeys(orgId: string): string[];
   /** Runs once the final check passed. */
@@ -32,7 +39,7 @@ export interface OrgEraseHooks {
 }
 
 /** Contact details a deleted organisation's tombstone does not keep. */
-export const TOMBSTONE_CONTACT_FIELDS = [
+export const TOMBSTONE_CONTACT_FIELDS: readonly TombstoneField[] = [
   'contactEmail',
   'phoneNumber',
   'permanentAddress',
@@ -40,31 +47,18 @@ export const TOMBSTONE_CONTACT_FIELDS = [
 
 /** `deleteOrgFiles` must be supplied: the default has no storage. */
 export const defaultOrgEraseHooks = (
-  deleteOrgFiles: (orgId: string) => Promise<void>,
+  deleteOrgFiles: (orgId: string) => Promise<number>,
 ): OrgEraseHooks => ({
-  eligible: () => ({}),
   retainedKinds: () => new Set<string>(),
   deleteOrgFiles,
   redisPatterns: () => ({ exact: [], scan: [] }),
   extraDocs: async () => {},
-  extraResidual: async () => ({}),
+  extraResidual: () => Promise.resolve({}),
   onDeactivate: async () => {},
   scrubTombstone: () => [...TOMBSTONE_CONTACT_FIELDS],
   keptKeys: () => [],
   afterErased: async () => {},
 });
-
-/** Reads a dotted path of a stored record. */
-export const pathOf = (row: OrgEraseRow, path: string): unknown =>
-  path
-    .split('.')
-    .reduce<unknown>(
-      (v, k) =>
-        v !== null && typeof v === 'object'
-          ? (v as Record<string, unknown>)[k]
-          : undefined,
-      row,
-    );
 
 let installed: OrgEraseHooks | null = null;
 

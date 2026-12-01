@@ -187,6 +187,7 @@ async def test_notion_refresh_stores_the_new_pair_itself(kv: FlakyKV, config: Co
     path = connection_path("c1", "u1")
     connection = UserConnection(user_id="u1", email="u@example.com", token="at-old", source_user_id="n1",
                                 source_email="u@example.com", connected_at=5, refresh_token="rt-old", method="oauth")
+    await kv.create_key(CONNECTOR_PATH, SAVED)  # the connector exists: a save for a gone connector is undone
     await kv.create_key(path, connection.to_dict())
     oauth = oauth_service.OAuthConfig(client_id="cid", client_secret="cs", redirect_uri="https://app.example/cb",
                                       authorize_url="https://idp.example/authorize", token_url="https://idp.example/token")

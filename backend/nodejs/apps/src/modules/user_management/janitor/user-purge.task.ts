@@ -1,11 +1,14 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { envSeconds, retentionMs } from '../../../libs/janitor/data-retention';
 import { getActivityRepository } from '../../../libs/repositories/activity';
+import { getAgentCallRepository } from '../../../libs/repositories/agent-call-event';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getPictureRepository } from '../../../libs/repositories/picture';
+import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
 import { getSemanticSearchRepository } from '../../../libs/repositories/semantic-search';
+import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
@@ -24,7 +27,6 @@ import {
   appendEntityEvent,
   EventType,
   type Event,
-  type UserPurgedEvent,
 } from '../services/entity_events.service';
 import { pickHeir } from '../services/user-lifecycle.service';
 
@@ -44,6 +46,8 @@ export interface PurgeResult {
   counts?: Record<string, number>;
   at?: number;
   error?: string;
+  /** The personal connectors it sent to deletion; handed back with the next request, so a delete that failed is told apart. */
+  deleting?: string[];
 }
 
 /** What an edition changes about erasing a person; the default is the shared behaviour. */
@@ -57,28 +61,53 @@ export interface UserPurgeHooks {
 export const defaultUserPurgeHooks: UserPurgeHooks = {
   eligible: () => true,
   deleteCredential: (user) =>
-    getCredentialRepository().deleteForUser(String(user._id), user.email),
-  afterPurge: async () => undefined,
+    getCredentialRepository().deleteForUser(user._id, user.email),
+  afterPurge: () => Promise.resolve(),
+};
+
+let installedHooks: UserPurgeHooks = defaultUserPurgeHooks;
+
+/** An edition's own rules, installed once at boot (null restores the default); read on every use. */
+export const installUserPurgeHooks = (hooks: UserPurgeHooks | null): void => {
+  installedHooks = hooks ?? defaultUserPurgeHooks;
+};
+
+const installed: UserPurgeHooks = {
+  eligible: (user) => installedHooks.eligible(user),
+  deleteCredential: (user) => installedHooks.deleteCredential(user),
+  afterPurge: (user) => installedHooks.afterPurge(user),
 };
 
 export interface UserPurgeDeps {
   kv: Pick<KeyValueStoreService, 'get' | 'delete'>;
   orgs: () => Promise<string[]>;
   publish: (event: Event) => Promise<void>;
-  heirOf: (orgId: string, userId: string) => Promise<string | null>;
+  /** The stored heir while it is still a live, enabled admin of the org, else another one (`pickHeir`). */
+  heirOf: (
+    orgId: string,
+    userId: string,
+    stored: string | null,
+  ) => Promise<string | null>;
   users: () => Pick<
     UserRepository,
-    'stampDeletedAt' | 'listPurgeDue' | 'setPurgeState' | 'hardDeleteIfStillDeleted'
+    | 'stampDeletedAt'
+    | 'listPurgeDue'
+    | 'setPurgeState'
+    | 'hardDeleteIfStillDeleted'
   >;
   /** The person's own documents, in order; each can run again. */
   eraseDocs: (user: UserDto, deletedAt: Date) => Promise<void>;
   hooks: UserPurgeHooks;
 }
 
-/** Chats and search history go to their own purge, then activities, picture, credential and Slack links. */
-async function eraseUserDocs(user: UserDto, deletedAt: Date): Promise<void> {
-  const orgId = String(user.orgId);
-  const userId = String(user._id);
+/** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
+ * sign-ins (refresh-token families), picture and Slack links. */
+export async function eraseUserDocs(
+  user: UserDto,
+  deletedAt: Date,
+): Promise<void> {
+  const orgId = user.orgId;
+  const userId = user._id;
   await getConversationRepository().softDeleteByOwner(
     orgId,
     userId,
@@ -89,6 +118,9 @@ async function eraseUserDocs(user: UserDto, deletedAt: Date): Promise<void> {
     shared: false,
   });
   await getActivityRepository().deleteForUser(orgId, userId);
+  await getAgentCallRepository().deleteForUser(orgId, userId);
+  await getResetLinkRepository().deleteForUser(orgId, userId);
+  await getSessionFamilyRepository().deleteForUser(orgId, userId);
   await getPictureRepository().remove(orgId, userId);
   await getSlackUserLinkRepository().removeForUser(orgId, userId);
 }
@@ -99,16 +131,28 @@ const defaultDeps = (
   kv,
   orgs: activeOrgIds,
   publish: (event) => appendEntityEvent(event),
-  heirOf: (orgId, userId) => pickHeir(orgId, userId, null),
+  heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
-  hooks: defaultUserPurgeHooks,
+  hooks: installed,
 });
+
+/** A stored page position `{deletedAt (ms), id}`; null for anything else. */
+const pageAfter = (raw: unknown): { deletedAt: Date; id: string } | null => {
+  if (raw === null || typeof raw !== 'object') return null;
+  const { deletedAt, id } = raw as { deletedAt?: unknown; id?: unknown };
+  return typeof deletedAt === 'number' &&
+    Number.isFinite(deletedAt) &&
+    typeof id === 'string' &&
+    id !== ''
+    ? { deletedAt: new Date(deletedAt), id }
+    : null;
+};
 
 const parseResult = (raw: unknown): PurgeResult | null => {
   if (raw === null || raw === undefined || raw === '') return null;
   try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
     return value && typeof value === 'object' && 'state' in value
       ? (value as PurgeResult)
       : null;
@@ -129,7 +173,7 @@ const resultWaitMs = (): number =>
   (envSeconds('USER_PURGE_RESULT_WAIT_SECONDS') ?? 2 * 3600) * 1000;
 
 /**
- * `userPurge` (C9, C12): erases removed people once `softDeleteGraceDays` has passed since their removal. For each one
+ * `userPurge`: erases removed people once `softDeleteGraceDays` has passed since their removal. For each one
  * it asks the connectors service (`userPurged`) to erase what it holds (their personal connectors, artifacts, keys and
  * the graph user last) and reads its answer from the key-value store; once that is `done` it erases the person's own
  * documents here, the account last, which frees the address. The account goes only while it is still removed at the
@@ -147,18 +191,20 @@ export function createUserPurgeTask(
     deletedAt: Date,
     heirUserId: string,
     dryRun: boolean,
+    connectorDeletes?: string[],
   ): Promise<void> =>
     deps.publish({
       eventType: EventType.PurgeUserEvent,
       timestamp: Date.now(),
       payload: {
-        orgId: String(user.orgId),
-        userId: String(user._id),
+        orgId: user.orgId,
+        userId: user._id,
         email: user.email,
         heirUserId,
         deletedAt: deletedAt.getTime(),
         dryRun,
-      } as UserPurgedEvent,
+        ...(connectorDeletes?.length ? { connectorDeletes } : {}),
+      },
     });
 
   /** One person's next step; returns what it counts as. */
@@ -166,8 +212,8 @@ export function createUserPurgeTask(
     ctx: JanitorContext,
     user: UserDto,
   ): Promise<'deleted' | 'skipped' | 'waiting'> => {
-    const orgId = String(user.orgId);
-    const userId = String(user._id);
+    const orgId = user.orgId;
+    const userId = user._id;
     const deletedAt = new Date(user.deletedAt as Date);
     const key = purgeResultKey(orgId, userId);
     const result = parseResult(await deps.kv.get<unknown>(key));
@@ -185,18 +231,20 @@ export function createUserPurgeTask(
         return 'deleted';
       }
       if (result) await deps.kv.delete(key);
-      const heir = purge.heirUserId ?? (await deps.heirOf(orgId, userId));
+      const heir = await deps.heirOf(orgId, userId, purge.heirUserId ?? null);
       if (!heir) {
         ctx.logger.warn('user purge skipped: noHeir', { orgId, userId });
         return 'skipped';
       }
       if (!ctx.task.dryRun) {
-        const requested = await deps.users().setPurgeState(orgId, userId, deletedAt, {
-          ...purge,
-          heirUserId: heir,
-          requestedAt: now,
-          attempts: (purge.attempts ?? 0) + 1,
-        });
+        const requested = await deps
+          .users()
+          .setPurgeState(orgId, userId, deletedAt, {
+            ...purge,
+            heirUserId: heir,
+            requestedAt: now,
+            attempts: (purge.attempts ?? 0) + 1,
+          });
         if (!requested) return 'skipped';
       }
       await publish(user, deletedAt, heir, ctx.task.dryRun);
@@ -207,9 +255,15 @@ export function createUserPurgeTask(
       if (ctx.task.dryRun) return 'waiting';
       await deps.eraseDocs(user, deletedAt);
       await deps.hooks.deleteCredential(user);
-      if (await deps.users().hardDeleteIfStillDeleted(orgId, userId, deletedAt)) {
+      if (
+        await deps.users().hardDeleteIfStillDeleted(orgId, userId, deletedAt)
+      ) {
         await deps.hooks.afterPurge(user);
-        ctx.logger.info('user purged', { orgId, userId, counts: result.counts ?? {} });
+        ctx.logger.info('user purged', {
+          orgId,
+          userId,
+          counts: result.counts ?? {},
+        });
       }
       await deps.kv.delete(key);
       return 'deleted';
@@ -244,16 +298,27 @@ export function createUserPurgeTask(
         lastError: result?.error ?? purge.lastError,
       });
     if (result) await deps.kv.delete(key);
-    const heir = purge.heirUserId ?? (await deps.heirOf(orgId, userId));
+    const heir = await deps.heirOf(orgId, userId, purge.heirUserId ?? null);
     if (!heir) return 'skipped';
-    const requested = await deps.users().setPurgeState(orgId, userId, deletedAt, {
-      ...purge,
-      heirUserId: heir,
-      requestedAt: now,
-      attempts: attempts + 1,
-      ...(result?.error ? { lastError: result.error } : {}),
-    });
-    if (requested) await publish(user, deletedAt, heir, false);
+    const requested = await deps
+      .users()
+      .setPurgeState(orgId, userId, deletedAt, {
+        ...purge,
+        heirUserId: heir,
+        requestedAt: now,
+        attempts: attempts + 1,
+        ...(result?.error ? { lastError: result.error } : {}),
+      });
+    if (requested)
+      await publish(
+        user,
+        deletedAt,
+        heir,
+        false,
+        Array.isArray(result?.deleting)
+          ? result.deleting.map(String)
+          : undefined,
+      );
     return 'waiting';
   };
 
@@ -274,20 +339,35 @@ export function createUserPurgeTask(
         failed: 0,
         more: false,
       };
-      const after = typeof ctx.cursor.org === 'string' ? ctx.cursor.org : '';
-      const orgId = (await deps.orgs()).sort().find((id) => id > after);
+      // `{org, after}`: the next page of that organisation, past the people a full page already took (stuck ones
+      // included), so a page of purges that keep failing or waiting never holds back the rest; `{org}`: that one is done.
+      const stored = ctx.cursor;
+      const resume =
+        typeof stored.org === 'string' ? pageAfter(stored.after) : null;
+      const orgId = resume
+        ? (stored.org as string)
+        : (await deps.orgs())
+            .sort()
+            .find(
+              (id) => id > (typeof stored.org === 'string' ? stored.org : ''),
+            );
       if (!orgId) {
         result.cursor = {};
         return result;
       }
       const cutoff = new Date(ctx.now.getTime() - userPurgeGraceMs(ctx));
+      const page: { full: boolean; last?: UserDto } = { full: false };
       await forEnumeratedOrg(orgId, `janitor.${NAME}`, async () => {
-        if (!ctx.task.dryRun)
+        if (!ctx.task.dryRun && !resume)
           await deps.users().stampDeletedAt(orgId, ctx.now, STAMP_BATCH);
-        const due = await deps.users().listPurgeDue(orgId, cutoff, BATCH);
+        const due = await deps
+          .users()
+          .listPurgeDue(orgId, cutoff, BATCH, resume ?? undefined);
+        page.full = due.length >= BATCH;
+        page.last = due[due.length - 1];
         for (const user of due) {
           result.processed += 1;
-          const item = `user:${String(user._id)}`;
+          const item = `user:${user._id}`;
           if (!deps.hooks.eligible(user) || ctx.attempts.blocked(item)) {
             result.skipped += 1;
             continue;
@@ -301,16 +381,24 @@ export function createUserPurgeTask(
             ctx.attempts.fail(item);
             ctx.logger.error('user purge step failed', {
               orgId,
-              userId: String(user._id),
+              userId: user._id,
               errorType: error instanceof Error ? error.name : typeof error,
             });
           }
         }
       });
       result.more = true;
-      result.cursor = { org: orgId };
+      result.cursor =
+        page.full && page.last?.deletedAt
+          ? {
+              org: orgId,
+              after: {
+                deletedAt: new Date(page.last.deletedAt).getTime(),
+                id: page.last._id,
+              },
+            }
+          : { org: orgId };
       return result;
     },
   };
 }
-

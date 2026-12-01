@@ -180,7 +180,9 @@ async def test_batch_upsert_app_users_sets_connector_stub_on_create_only(make_pr
 
     await provider.batch_upsert_app_users([member], org_id=ORG)
 
-    assert provider.batch_upsert_nodes.await_args.args[0][0]["connectorStub"] is True
+    written = provider.batch_upsert_nodes.await_args.args[0][0]
+    # ArangoDB leaves the mark out: an older release's strict users schema would refuse later writes to the node.
+    assert written.get("connectorStub") is (None if isinstance(provider, ArangoHTTPProvider) else True)
     provider = make_provider()
     _wire(provider, [_stored(member.email, is_active=False)])
     await provider.batch_upsert_app_users([member], org_id=ORG)

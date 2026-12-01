@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.services.graph_db.common.app_visibility import (
+    aql_app_not_deleting,
+    cypher_app_not_deleting,
+    sql_app_not_deleting,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.permissions import PermissionsMixin
 
@@ -22,7 +26,7 @@ def _neo4j() -> Neo4jProvider:
     provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
     provider.client = AsyncMock()
     provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB"})
-    provider._collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
+    provider.collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
     provider._get_all_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
@@ -36,7 +40,7 @@ def _arango() -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.http_client = AsyncMock()
     provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "WEB"})
-    provider._collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
+    provider.collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
     provider._get_all_edge_collections = AsyncMock(return_value=["permission"])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
@@ -124,7 +128,7 @@ class TestArangoPartialDelete:
     @pytest.mark.asyncio
     async def test_delete_failure_before_edge_phase_not_partial(self) -> None:
         provider = _arango()
-        provider._collect_connector_entities = AsyncMock(side_effect=RuntimeError("read failed"))
+        provider.collect_connector_entities = AsyncMock(side_effect=RuntimeError("read failed"))
 
         result = await provider.delete_connector_instance("c1", "org1")
 
@@ -136,13 +140,13 @@ class TestArangoPartialDelete:
 class TestGateExcludesDeletingApps:
     def test_neo4j_gate_excludes_deleting_apps(self) -> None:
         cypher = Neo4jProvider._kh_gate_cypher()
-        assert f"coalesce(gatedApp.status, '') <> '{APP_STATUS_DELETING}'" in cypher
-        assert f"coalesce(kh_linkedApp.status, '') <> '{APP_STATUS_DELETING}'" in cypher
+        assert cypher_app_not_deleting("gatedApp") in cypher
+        assert cypher_app_not_deleting("kh_linkedApp") in cypher
 
     def test_arango_gate_excludes_deleting_apps(self) -> None:
         aql = ArangoHTTPProvider._kh_gate_aql()
-        assert f'linked.status != "{APP_STATUS_DELETING}"' in aql
-        assert f'gated.status != "{APP_STATUS_DELETING}"' in aql
+        assert aql_app_not_deleting("linked") in aql
+        assert aql_app_not_deleting("gated") in aql
 
     @pytest.mark.asyncio
     async def test_access_gate_filters_deleting(self) -> None:
@@ -166,9 +170,8 @@ class TestGateExcludesDeletingApps:
 
         assert gate is not None
         assert gate[1] == ["live"]
-        sql, args = next(s for s in statements if "pipeshub:graph.access_gate " in s[0])
-        assert "coalesce(a.doc->>'status', '') <> $3" in sql
-        assert args[-1] == APP_STATUS_DELETING
+        sql, _ = next(s for s in statements if "pipeshub:graph.access_gate " in s[0])
+        assert sql_app_not_deleting("a") in sql
 
 
 class TestNameCheckIgnoresDeletingApps:
@@ -182,8 +185,8 @@ class TestNameCheckIgnoresDeletingApps:
 
         query = provider.client.execute_query.await_args.args[0]
         params = provider.client.execute_query.await_args.kwargs["parameters"]
-        assert "coalesce(doc.status, '') <> $deleting" in query
-        assert params["deleting"] == APP_STATUS_DELETING and params["normalized_name"] == "same"
+        assert cypher_app_not_deleting("doc") in query
+        assert params["normalized_name"] == "same"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scope", ["personal", "team"])
@@ -194,9 +197,7 @@ class TestNameCheckIgnoresDeletingApps:
         assert await provider.check_connector_name_exists("apps", "Same", scope, org_id="org1", user_id="u1") is True
 
         query = provider.execute_query.await_args.args[0]
-        bind_vars = provider.execute_query.await_args.kwargs["bind_vars"]
-        assert "FILTER doc.status != @deleting" in query
-        assert bind_vars["deleting"] == APP_STATUS_DELETING
+        assert f"FILTER {aql_app_not_deleting('doc')}" in query
 
     @pytest.mark.asyncio
     async def test_postgres_name_check_ignores_deleting(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,6 +207,13 @@ class TestNameCheckIgnoresDeletingApps:
 
         assert await identity.IdentityMixin.check_connector_name_exists(provider, "apps", "Same", "team", org_id="org1") is False
 
-        sql, args, _ = provider._id_rows.await_args.args
-        assert "coalesce(n.doc->>'status', '') <> $8" in sql
-        assert args[7] == APP_STATUS_DELETING
+        sql, _, _ = provider._id_rows.await_args.args
+        assert sql_app_not_deleting("n") in sql
+
+
+def test_the_python_form_of_app_deleting() -> None:
+    from app.services.graph_db.common.app_visibility import is_app_deleting
+    from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+
+    assert is_app_deleting({"status": APP_STATUS_DELETING})
+    assert not is_app_deleting({"status": "READY"}) and not is_app_deleting({}) and not is_app_deleting(None)

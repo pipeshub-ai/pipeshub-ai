@@ -90,3 +90,8 @@ async def test_the_since_marker_is_kept_across_batches() -> None:
     await ProjectPurgeTask(node).run_batch(make_ctx(FakeGraph(), config=_config(), cursor=cursor))
 
     assert node.calls[0][1]["deletedSince"] == NOW - 5 * DAY
+
+
+def test_ships_dry_run() -> None:
+    task = ProjectPurgeTask()
+    assert (task.default_enabled, task.default_dry_run) == (True, True)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import pytest
+
 from app.config.constants.arangodb import CollectionNames as C
 from app.migrations.agent_org_id_backfill import (
     MIGRATION_FLAG_KEY,
@@ -28,6 +30,11 @@ class Flags:
     async def set_config(self, key: str, value: object) -> bool:
         self.values[key] = value
         return True
+
+
+@pytest.fixture(autouse=True)
+def _neo4j(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_STORE", "neo4j")
 
 
 def _graph() -> FakeGraph:
@@ -83,3 +90,23 @@ async def test_a_failed_org_list_leaves_the_flag_unset() -> None:
     out = await run_agent_org_id_backfill(graph, flags, LOG)
 
     assert out["success"] is False and MIGRATION_FLAG_KEY not in flags.values
+
+
+async def test_arangodb_writes_nothing_and_leaves_the_flag_for_a_later_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older release's start puts back its strict agent schemas, which refuse any write to a node with ``orgId``."""
+    monkeypatch.setenv("DATA_STORE", "arangodb")
+    graph, flags = _graph(), Flags()
+
+    out = await run_agent_org_id_backfill(graph, flags, LOG)
+
+    assert out.get("skipped") is True and "orgId" not in graph.docs[AGENTS]["a1"]
+    assert MIGRATION_FLAG_KEY not in flags.values
+
+
+def test_agent_org_id_is_written_everywhere_but_arangodb() -> None:
+    from app.agents.agent_purge import stores_agent_org_id
+
+    assert stores_agent_org_id({}) is False
+    assert stores_agent_org_id({"DATA_STORE": "ArangoDB"}) is False
+    assert stores_agent_org_id({"DATA_STORE": "neo4j"}) is True
+    assert stores_agent_org_id({"DATA_STORE": "postgres"}) is True

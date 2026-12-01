@@ -4,8 +4,9 @@ A sign-in is ``/services/toolsets/{instanceId}/{ownerId}``: the owner is a user 
 service-account agent (its key, a UUID). Agent and user deletes remove their sign-ins at once; this catches what was
 written back by a refresh in flight and what was left by deletes from before they did. Only a definite answer
 deletes: the owner is absent from every org, or deleted, and the sign-in was last written longer ago than
-``orphanGraphNodeMinAgeDays``. Any other key shape (the legacy ``{userId}/{toolsetType}``) is left alone. Ships in
-dry run.
+``orphanGraphNodeMinAgeDays``. A user an admin only switched off is not gone. Owners are checked ``MAX_OWNERS`` per
+batch, in order, from a saved cursor. Any other key shape (the legacy ``{userId}/{toolsetType}``) is left alone.
+Ships in dry run.
 """
 
 from __future__ import annotations
@@ -48,10 +49,14 @@ class ToolsetCredentialOrphansTask:
             parsed = toolset_store.sign_in_owner(key)
             if parsed and _UUID.match(parsed[0]) and (_USER_ID.match(parsed[1]) or _UUID.match(parsed[1])):
                 by_owner.setdefault(parsed[1], []).append(key)
-        owners = sorted(by_owner)[:MAX_OWNERS]
-        result = BatchResult(processed=len(owners))
+        after = ctx.cursor.get("after")
+        ordered = [o for o in sorted(by_owner) if not isinstance(after, str) or o > after]
+        owners = ordered[:MAX_OWNERS]
+        full = len(ordered) > MAX_OWNERS
+        # A failed lookup below keeps the cursor where it was, so the same owners are asked again.
+        result = BatchResult(processed=len(owners), cursor={"after": after} if isinstance(after, str) else {})
         if not owners:
-            return result
+            return BatchResult(cursor={})
 
         seconds = env_seconds(AGE_ENV, ctx.settings.env)
         cutoff = ctx.now_ms - (int(seconds * 1000) if seconds is not None else ctx.settings.age_ms("orphanGraphNodeMinAgeDays"))
@@ -79,6 +84,8 @@ class ToolsetCredentialOrphansTask:
             except Exception as exc:
                 result.failed += 1
                 ctx.logger.warning("janitor %s: sign-ins of %s not deleted: %s", NAME, owner, type(exc).__name__)
+        result.cursor = {"after": owners[-1]} if full else {}
+        result.more = full
         return result
 
 
@@ -98,7 +105,7 @@ async def absent_owners(graph: IGraphDBProvider, owners: list[str], orgs: list[s
 async def _live(graph: IGraphDBProvider, owner: str) -> bool:
     if _USER_ID.match(owner):
         users = await graph.get_nodes_by_filters(CollectionNames.USERS.value, {"userId": owner}, raise_on_error=True)
-        return any(u.get("isDeleted") is not True and u.get("isActive") is not False for u in users or [])
+        return any(u.get("isDeleted") is not True for u in users or [])
     agent = await graph.get_document(owner, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True)
     return bool(agent) and agent.get("isDeleted") is not True
 

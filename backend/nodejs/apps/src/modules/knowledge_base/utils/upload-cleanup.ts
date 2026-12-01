@@ -67,8 +67,9 @@ export function createUploadCleanup(opts: {
   logger: Logger;
 }): UploadCleanup {
   const { storageToken, connectorBackend, kbId, headers, logger } = opts;
-  const unique = (ids: string[]): string[] =>
-    [...new Set(ids.filter((id) => typeof id === 'string' && id !== ''))];
+  const unique = (ids: string[]): string[] => [
+    ...new Set(ids.filter((id) => typeof id === 'string' && id !== '')),
+  ];
 
   return {
     async purgeUnreferenced(documentIds) {
@@ -114,7 +115,10 @@ export function createUploadCleanup(opts: {
             timeoutMs: ABANDON_TIMEOUT_MS,
           }).execute();
           if (response.statusCode < 200 || response.statusCode >= 300) {
-            logger.warn('abandon failed', { count: chunk.length, status: response.statusCode });
+            logger.warn('abandon failed', {
+              count: chunk.length,
+              status: response.statusCode,
+            });
           }
         } catch (error: unknown) {
           logger.warn('abandon failed', {
@@ -149,15 +153,23 @@ export const withinCleanupBudget = async (
 ): Promise<void> => {
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), ms);
-    timer.unref?.();
+    timer = setTimeout(() => {
+      resolve('timeout');
+    }, ms);
+    timer.unref();
   });
   try {
-    const outcome = await Promise.race([work.then(() => 'done' as const), timedOut]);
+    const outcome = await Promise.race([
+      work.then(() => 'done' as const),
+      timedOut,
+    ]);
     if (outcome === 'timeout') {
-      logger.warn('Cleanup of failed uploads did not finish in time; the sweep removes the rest', {
-        timeout_ms: ms,
-      });
+      logger.warn(
+        'Cleanup of failed uploads did not finish in time; the sweep removes the rest',
+        {
+          timeout_ms: ms,
+        },
+      );
     }
   } catch (error: unknown) {
     logger.warn('Cleanup of failed uploads failed', {

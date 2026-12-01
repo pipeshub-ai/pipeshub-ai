@@ -2016,15 +2016,16 @@ class EventProcessor:
         if before_reusing_status is not None:
             await before_reusing_status()
             before_reusing_status = None
-        # The record is in its run already (its attempt began it): this continues it. Read again, because `doc` does not
-        # carry what the attempt's own write stamped.
+        # Read again, because `doc` does not carry what an earlier attempt's write stamped. The park counts as an attempt:
+        # this delivery read the content, which is what lets the stranded sweep re-send an upload, and a copy whose twin
+        # is trashed or deleted before it completes is released by nothing else.
         current = await self.graph_provider.get_document(_record_key(doc), CollectionNames.RECORDS.value) or doc
         self._require_persisted(
             await self.update_record_fields(
                 doc,
                 {
                     "indexingStatus": ProgressStatus.QUEUED.value,
-                    **run_reference(current, WriteKind.QUEUE, get_epoch_timestamp_in_ms()),
+                    **run_reference(current, WriteKind.ATTEMPT_START, get_epoch_timestamp_in_ms()),
                 },
             ),
             "Failed to persist QUEUED status for duplicate record",

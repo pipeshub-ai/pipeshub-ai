@@ -10,28 +10,29 @@ import {
   MIN_FILE_VERSIONS_KEEP,
   pruneDocumentVersions,
 } from '../../../modules/storage/utils/file-versions';
-import { storedStorageAdapter } from '../../../modules/storage/utils/stored-storage-adapter';
+import { orgStorageAdapter } from '../../../modules/storage/utils/stored-storage-adapter';
 import type { JanitorBatchResult, JanitorDeps, JanitorTask } from './types';
 
 const PAGE = 200;
 
 export interface FileVersionsTaskOptions {
-  adapter?: () => Promise<StorageServiceAdapter>;
+  /** The org's own storage: each org may keep its files somewhere else. */
+  adapter?: (orgId: string) => Promise<StorageServiceAdapter>;
   repo?: () => DocumentRepository;
   listOrgIds?: () => Promise<string[]>;
 }
 
 /** Removes the files of versions past `fileVersionsKeep` (never fewer than two) from versioned documents, org by org. */
 export function createFileVersionsTask(
-  deps: JanitorDeps,
+  _deps: JanitorDeps,
   opts: FileVersionsTaskOptions = {},
 ): JanitorTask {
-  const adapter = opts.adapter ?? storedStorageAdapter(deps.kv);
+  const adapter = opts.adapter ?? orgStorageAdapter;
   const repo = opts.repo ?? getDocumentRepository;
   const listOrgIds =
     opts.listOrgIds ??
     (async () =>
-      (await getOrgMetricsJobRepository().listLiveOrgs()).map((o) => String(o._id)));
+      (await getOrgMetricsJobRepository().listLiveOrgs()).map((o) => o._id));
 
   return {
     name: FILE_VERSIONS_TASK,
@@ -58,11 +59,11 @@ export function createFileVersionsTask(
         orgIds = await listOrgIds();
         orgIndex = 0;
       }
-      if (orgIndex >= orgIds.length) {
+      const orgId = orgIds[orgIndex];
+      if (orgId === undefined) {
         result.cursor = {};
         return result;
       }
-      const orgId = orgIds[orgIndex]!;
       const afterId =
         typeof ctx.cursor.afterId === 'string' ? ctx.cursor.afterId : undefined;
       const keep = Math.max(
@@ -71,7 +72,11 @@ export function createFileVersionsTask(
       );
       const { dryRun } = ctx.task;
       const store = repo();
-      const storage = dryRun ? undefined : await adapter();
+      const storage = dryRun
+        ? undefined
+        : await forOrg(orgId, `janitor:${FILE_VERSIONS_TASK}`, () =>
+            adapter(orgId),
+          );
 
       const docs = await forOrg(orgId, `janitor:${FILE_VERSIONS_TASK}`, () =>
         store.pageOverVersioned(orgId, keep, afterId, PAGE),
@@ -84,16 +89,19 @@ export function createFileVersionsTask(
         }
         result.processed += 1;
         try {
-          const outcome = await forOrg(orgId, `janitor:${FILE_VERSIONS_TASK}`, () =>
-            pruneDocumentVersions(
-              storage as StorageServiceAdapter,
-              store,
-              orgId,
-              doc,
-              keep,
-              dryRun,
-              ctx.logger,
-            ),
+          const outcome = await forOrg(
+            orgId,
+            `janitor:${FILE_VERSIONS_TASK}`,
+            () =>
+              pruneDocumentVersions(
+                storage as StorageServiceAdapter,
+                store,
+                orgId,
+                doc,
+                keep,
+                dryRun,
+                ctx.logger,
+              ),
           );
           result.deleted += outcome.pruned.length;
           if (outcome.failed.length > 0) {
@@ -113,7 +121,11 @@ export function createFileVersionsTask(
       }
 
       if (docs.length === PAGE) {
-        result.cursor = { orgIds, orgIndex, afterId: String(docs[docs.length - 1]!._id) };
+        result.cursor = {
+          orgIds,
+          orgIndex,
+          afterId: docs[docs.length - 1]?._id,
+        };
         result.more = true;
       } else if (orgIndex + 1 < orgIds.length) {
         result.cursor = { orgIds, orgIndex: orgIndex + 1 };
@@ -122,10 +134,13 @@ export function createFileVersionsTask(
         result.cursor = {};
       }
       if (dryRun && result.deleted > 0) {
-        ctx.logger.info('fileVersions dry run: version files that would be removed', {
-          orgId,
-          versions: result.deleted,
-        });
+        ctx.logger.info(
+          'fileVersions dry run: version files that would be removed',
+          {
+            orgId,
+            versions: result.deleted,
+          },
+        );
       }
       return result;
     },

@@ -20,12 +20,14 @@ describe('conversation access revocation', () => {
   let status: number;
   let marked: Array<[string, string, number]>;
   let refs: string[];
+  let carried: string[];
 
   beforeEach(() => {
     calls = [];
     status = 200;
     marked = [];
     refs = ['rec-1', 'rec-2'];
+    carried = [];
     sinon.stub(AuthTokenService.prototype, 'generateScopedToken').returns('tok');
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
       const body = typeof this.body === 'string' ? JSON.parse(this.body) : this.body;
@@ -34,6 +36,8 @@ describe('conversation access revocation', () => {
     });
     setConversationRepository({
       listSessionAttachmentRefs: async () => refs.map((recordId) => ({ recordId })),
+      listCarriedAttachments: async (_org: string, ids: string[], except?: string) =>
+        except === 'c1' ? ids.filter((id) => carried.includes(id)) : ids,
       markAccessRevoked: async (orgId: string, id: string, at: number) => {
         marked.push([orgId, id, at]);
       },
@@ -53,18 +57,29 @@ describe('conversation access revocation', () => {
       'http://query/api/v1/chat/attachments/permissions',
       'http://query/api/v1/chat/artifacts/permissions',
     ]);
-    expect(calls[0]!.body).to.deep.equal({ userIds: ['u1', 'u2'], recordIds: ['rec-1', 'rec-2'] });
-    expect(calls[1]!.body).to.deep.equal({ conversationId: 'c1', userIds: ['u1', 'u2'] });
+    expect(calls[0]!.body).to.deep.equal({ userIds: ['u1', 'u2'], recordIds: ['rec-1', 'rec-2'], allReaders: true });
+    expect(calls[1]!.body).to.deep.equal({ conversationId: 'c1', userIds: ['u1', 'u2'], allReaders: true });
     const scoped = (AuthTokenService.prototype.generateScopedToken as sinon.SinonStub).firstCall.args[0];
     expect(scoped).to.deep.include({ userId: 'owner', orgId: ORG });
   });
 
-  it('has nothing to do for an unshared chat, and skips attachments when none were sent', async () => {
+  it('revokes the viewers of an unshared chat too (project members), and skips attachments when none were sent', async () => {
     expect(await new ConversationAccessRevoker(() => CONFIG).revoke(target([]))).to.equal(true);
-    expect(calls).to.have.length(0);
+    expect(calls.map((c) => c.body.allReaders)).to.deep.equal([true, true]);
+    expect(calls[0]!.body.userIds).to.deep.equal([]);
+    calls = [];
     refs = [];
     expect(await new ConversationAccessRevoker(() => CONFIG).revoke(target(['u1']))).to.equal(true);
     expect(calls.map((c) => c.uri)).to.deep.equal(['http://query/api/v1/chat/artifacts/permissions']);
+  });
+
+  it('N1: revokes the grants on an attachment the owner’s fork still carries; the owner is never named', async () => {
+    carried = ['rec-1', 'rec-2'];
+    expect(await new ConversationAccessRevoker(() => CONFIG).revoke(target(['u2', 'owner']))).to.equal(true);
+    expect(calls[0]!.uri).to.equal('http://query/api/v1/chat/attachments/permissions');
+    expect(calls[0]!.body).to.deep.equal({ userIds: ['u2'], recordIds: ['rec-1', 'rec-2'], allReaders: true });
+    const scoped = (AuthTokenService.prototype.generateScopedToken as sinon.SinonStub).firstCall.args[0];
+    expect(scoped).to.deep.include({ userId: 'owner' });
   });
 
   it('reports a refused or failed call so it is tried again', async () => {

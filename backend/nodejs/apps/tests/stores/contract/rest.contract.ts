@@ -210,8 +210,13 @@ export function describeOrgContract(fx: OrgFixture): void {
       expect(await orgs.isActive(org._id)).to.equal(true);
       expect(await orgs.isActive(fx.newId())).to.equal(false);
       expect((await orgs.liveSummary()).count).to.be.greaterThan(0);
+      const live = await orgs.countLive();
+      const all = await orgs.count();
       const gone = await orgs.softDelete(org._id);
       expect(gone?.isDeleted).to.equal(true);
+      // A removed organisation stays as a record but is no longer live.
+      expect(await orgs.countLive()).to.equal(live - 1);
+      expect(await orgs.count()).to.equal(all);
       expect(await orgs.getLive(org._id)).to.equal(null);
       expect(await orgs.softDelete(org._id)).to.equal(null);
       expect(await orgs.getAccountType(org._id)).to.equal(null);
@@ -315,6 +320,8 @@ export function describeRemainingContract(
       const live = await projects.create(org, owner, { ...base, name: 'Live' });
       const gone = await projects.create(org, owner, { ...base, name: 'Gone' });
       await projects.markDeleted(gone._id, owner);
+      // a delete already dated keeps its date, so its grace window does not restart
+      expect(await projects.dateUndatedDeletes(org, new Date(Date.now() + 3_600_000))).to.equal(0);
       const later = new Date(Date.now() + 60_000);
       expect(await projects.listPurgeable(org, later, null, 10)).to.deep.equal([gone._id]);
       expect(await projects.listPurgeable(org, new Date(Date.now() - 60_000), null, 10)).to.deep.equal([]);

@@ -27,7 +27,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "dryRun": True,
         "maxDeleteFraction": 0.5,
         "minDeletesForValve": 10,
-        "maxDeleteFractionAfterScopeChange": 1.0,
+        "maxDeleteFractionAfterScopeChange": 0.9,
     },
     INDEXING_OFF_DEINDEX: {"enabled": True, "dryRun": True},
     PER_USER_DISCONNECT_DELETE: {"enabled": True, "dryRun": True},

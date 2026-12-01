@@ -198,6 +198,18 @@ async def test_lost_lease_stops_before_next_batch(lock, metrics) -> None:
     assert lock.calls == ["acquire", "refresh", "release"]
 
 
+async def test_a_run_cut_short_resumes_on_the_next_tick(lock, metrics) -> None:
+    lock.refreshes = [False]
+    task = _Task([BatchResult(more=True, cursor={"page": 1}), BatchResult(cursor={"page": 2})])
+    raw = _Config()
+    runner = _runner(task, raw=raw)
+    assert await runner.tick(task) == Outcome.LOST_LEASE
+    assert raw.values[state_key("fakeTask")]["lastOutcome"] == "running"
+    # Within the interval, but the saved run never ended: it carries on from its cursor.
+    assert await runner.tick(task) == Outcome.FINISHED
+    assert task.contexts[1].cursor == {"page": 1}
+
+
 async def test_budget_pauses(lock, metrics) -> None:
     task = _Task([BatchResult(more=True, cursor={"page": i}) for i in range(1, 5)])
     raw = _Config()
@@ -286,6 +298,51 @@ async def test_settings_unreadable_runs_nothing(lock, metrics) -> None:
     assert metrics["runs"] == [("fakeTask", "settings_unreadable")]
 
 
+async def test_a_paused_walk_skipped_on_unreadable_settings_resumes_after_a_short_retry(lock, metrics) -> None:
+    """The skip left the walk's start as its last run, so it waited the whole interval (a day) to go on."""
+    task = _Task([BatchResult(more=True, cursor={"page": 1}), BatchResult(cursor={"page": 2})])
+    task.interval_seconds = 24 * 3600.0
+    raw, clock = _Config(), _Clock()
+    runner = _runner(task, raw=raw, clock=clock, max_batches_per_tick=1)
+    good = runner.settings_config
+    broken = _Config()
+    broken.fail_reads.add(PLATFORM_SETTINGS_KEY)
+
+    async def _broken() -> _Config:
+        return broken
+
+    assert await runner.tick(task) == Outcome.PAUSED
+    runner.settings_config = _broken
+    clock.now += 1
+    assert await runner.tick(task) == Outcome.SETTINGS_UNREADABLE
+    runner.settings_config = good
+    assert await runner.tick(task) == Outcome.NOT_DUE
+    clock.now += runner_module.SETTINGS_RETRY_SECONDS
+    assert await runner.tick(task) == Outcome.FINISHED
+    assert task.contexts[1].cursor == {"page": 1}
+
+
+async def test_an_unleased_task_skipped_on_unreadable_settings_runs_after_a_short_retry(lock, metrics) -> None:
+    task = _Task([BatchResult(processed=1)])
+    task.interval_seconds = 24 * 3600.0
+    task.leased = False
+    clock = _Clock()
+    runner = _runner(task, clock=clock)
+    good = runner.settings_config
+    broken = _Config()
+    broken.fail_reads.add(PLATFORM_SETTINGS_KEY)
+
+    async def _broken() -> _Config:
+        return broken
+
+    runner.settings_config = _broken
+    assert await runner.tick(task) == Outcome.SETTINGS_UNREADABLE
+    runner.settings_config = good
+    assert await runner.tick(task) == Outcome.NOT_DUE
+    clock.now += runner_module.SETTINGS_RETRY_SECONDS
+    assert await runner.tick(task) == Outcome.FINISHED
+
+
 async def test_settings_scope_failure_runs_nothing(lock, metrics) -> None:
     task = _Task()
     runner = _runner(task)
@@ -338,6 +395,20 @@ async def test_unleased_task_uses_null_lock(monkeypatch, metrics) -> None:
     assert isinstance(runner._locks["fakeTask"], NullLock)
 
 
+async def test_an_unleased_task_is_due_on_every_host_by_its_own_last_run(metrics) -> None:
+    raw = _Config()
+    clock = _Clock()
+    task_a, task_b = _Task([BatchResult(), BatchResult()]), _Task([BatchResult()])
+    task_a.leased = task_b.leased = False
+    host_a, host_b = _runner(task_a, raw=raw, clock=clock), _runner(task_b, raw=raw, clock=clock)
+    assert await host_a.tick(task_a) == Outcome.FINISHED
+    # The shared state says it just ran; the other host still sweeps its own.
+    assert await host_b.tick(task_b) == Outcome.FINISHED
+    assert await host_a.tick(task_a) == Outcome.NOT_DUE
+    clock.now += 3600
+    assert await host_a.tick(task_a) == Outcome.FINISHED
+
+
 async def test_lease_unavailable_is_not_leader(monkeypatch, metrics) -> None:
     task = _Task()
     runner = _runner(task)
@@ -373,3 +444,13 @@ async def test_run_forever_waits_grace_then_ticks_and_survives_a_failing_task(lo
     assert len(good.contexts) == 1
     assert ("badTask", "failed") in metrics["runs"]
     assert "close" in lock.calls
+
+
+def test_retention_env_overrides_are_listed() -> None:
+    env = {
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS": "60", "JANITOR_MAIL_LOG_DRY_RUN": "false",
+        "JANITOR_TICK_SECONDS": "5", "DATA_RETENTION_MAIL_LOG_DAYS_SECONDS": " ", "PATH": "/bin",
+    }
+    assert runner_module.retention_env_overrides(env) == [
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS", "JANITOR_MAIL_LOG_DRY_RUN",
+    ]

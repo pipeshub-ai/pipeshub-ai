@@ -71,9 +71,30 @@ async def test_delete_transfers_with_heir(steps: dict[str, AsyncMock]) -> None:
     steps["disable_personal_connectors"].assert_awaited_once()
     steps["delete_user_everywhere"].assert_awaited_once()
     assert steps["delete_user_everywhere"].await_args.args[1:] == (["c1"], "u1")
-    assert steps["transfer_user_ownership"].await_args.kwargs == {"user_key": "uk", "user_id": "u1", "heir_user_id": "admin1"}
+    kwargs = steps["transfer_user_ownership"].await_args.kwargs
+    assert {k: kwargs[k] for k in ("user_key", "user_id", "heir_user_id")} == {"user_key": "uk", "user_id": "u1", "heir_user_id": "admin1"}
     assert steps["transfer_skill_author"].await_args.args[1:] == ("org-1", ["uk", "u1"], "hk")
+    # Both record what they move, under the user, for a restore to give back.
+    assert kwargs["record"] is steps["transfer_skill_author"].await_args.kwargs["record"]
     steps["erase_skill_author"].assert_not_called()
+
+
+async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    give_back = AsyncMock(side_effect=lambda *a, **k: order.append("give_back") or 3)
+    monkeypatch.setattr(entity, "give_back_handover", give_back)
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+    svc._adopt_existing_person = AsyncMock()
+    svc._get_or_create_knowledge_base = AsyncMock(side_effect=lambda *a, **k: order.append("default_kb"))
+    svc._get_or_create_all_team_and_add_user = AsyncMock()
+    svc._schedule_connector_link = MagicMock()
+    assert await svc._handle_user_added(_event(restored=True)) is True
+    assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
+    assert order == ["give_back", "default_kb"]
+    # Any other add of a known user (a rename, an invite resent) reads no record.
+    assert await svc._handle_user_added(_event()) is True
+    give_back.assert_awaited_once()
 
 
 async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) -> None:
@@ -96,6 +117,9 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     svc = _service()
     assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
     args, kwargs = purge.await_args
-    assert args[1:] == ("org-1", "u1", "uk", "admin1") and kwargs == {"dry_run": False}
+    assert args[1:] == ("org-1", "u1", "uk", "admin1") and kwargs == {"dry_run": False, "connector_deletes": []}
     await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
-    assert purge.await_args.kwargs == {"dry_run": True}
+    assert purge.await_args.kwargs == {"dry_run": True, "connector_deletes": []}
+    # The connectors an earlier answer listed as deleting come back with the next request.
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
+    assert purge.await_args.kwargs == {"dry_run": False, "connector_deletes": ["c-1"]}

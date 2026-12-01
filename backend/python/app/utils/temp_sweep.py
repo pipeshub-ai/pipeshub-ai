@@ -28,7 +28,10 @@ MARKER_SUFFIX = ".owner"
 SANDBOX_PATTERNS = ("alcs-*",)
 CONVERSION_PREFIX = "pipeshub-conv-"
 SHAREPOINT_PEM_PREFIX = "pipeshub-sp-"
-SWEEP_PATTERNS = (*SANDBOX_PATTERNS, f"{CONVERSION_PREFIX}*", f"{SHAREPOINT_PEM_PREFIX}*.pem")
+# Plain temp files with a prefix of ours. The MCP and MariaDB ones live as long as their client, so they are marked; a PDF parse is short,
+# so its unmarked file goes after twice the window.
+OWNED_FILE_PATTERNS = ("mcp-stderr-*.log", "mariadb-ca-*.pem", "pipeshub_pdf_*.pdf")
+SWEEP_PATTERNS = (*SANDBOX_PATTERNS, f"{CONVERSION_PREFIX}*", f"{SHAREPOINT_PEM_PREFIX}*.pem", *OWNED_FILE_PATTERNS)
 
 
 def _process_start(pid: int) -> str | None:
@@ -113,6 +116,8 @@ def owner_alive(marker: dict[str, Any], *, host: str) -> bool | None:
     """Whether the marker's process still runs; None when the marker is another host's (its pids mean nothing here)."""
     if marker.get("host") != host:
         return None
+    if os.name == "nt":
+        return None  # os.kill(pid, 0) terminates the process on Windows; treat the owner as alive
     pid = marker["pid"]
     try:
         os.kill(pid, 0)

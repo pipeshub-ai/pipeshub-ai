@@ -9,9 +9,12 @@ import type {
 } from '../../../../src/libs/repositories/conversation';
 import {
   ConversationPurgeSteps,
+  HARNESS_ERASURE_STALL_MS,
   createConversationPurgeTask,
   createDeletedAtBackfillTask,
+  deletedAtOf,
   createLegacyConversationDropTask,
+  withConversationLeftovers,
 } from '../../../../src/modules/enterprise_search/lifecycle/janitor-tasks';
 import { silentLogger } from '../../../libs/services/janitor/fake-kv';
 
@@ -50,15 +53,27 @@ function fakeRepo(rows: DeletedSessionDto[]) {
     after === null ||
     r.deletedAt > after.deletedAt ||
     (r.deletedAt === after.deletedAt && r.id > after.id);
+  // As the stores list them: a handed-over session only once its handover is at or before `handedOverBefore`.
+  const notOwnedBefore = (handedOverBefore?: number) => (r: DeletedSessionDto) =>
+    r.erasureRequestedAt === undefined ||
+    (handedOverBefore !== undefined && r.erasureRequestedAt <= handedOverBefore);
   const revoked: string[] = [];
   return {
     revoked,
     repo: () => ({
-      async listRevocationOwed(after: DeletedSessionCursor | null, limit: number) {
-        return sorted().filter((r) => r.accessRevokedAt === undefined).filter(afterOf(after)).slice(0, limit);
+      async listRevocationOwed(after: DeletedSessionCursor | null, limit: number, handedOverBefore?: number) {
+        return sorted()
+          .filter(notOwnedBefore(handedOverBefore))
+          .filter((r) => r.accessRevokedAt === undefined)
+          .filter(afterOf(after))
+          .slice(0, limit);
       },
-      async listPurgeable(cutoff: number, after: DeletedSessionCursor | null, limit: number) {
-        return sorted().filter((r) => r.deletedAt <= cutoff).filter(afterOf(after)).slice(0, limit);
+      async listPurgeable(cutoff: number, after: DeletedSessionCursor | null, limit: number, handedOverBefore?: number) {
+        return sorted()
+          .filter(notOwnedBefore(handedOverBefore))
+          .filter((r) => r.deletedAt <= cutoff)
+          .filter(afterOf(after))
+          .slice(0, limit);
       },
       async markAccessRevoked(_org: string, id: string, at: number) {
         revoked.push(id);
@@ -69,7 +84,10 @@ function fakeRepo(rows: DeletedSessionDto[]) {
   };
 }
 
-function fakeSteps(rows: DeletedSessionDto[], o: { revokeOk?: boolean; failOn?: string; artifactsLeft?: number } = {}) {
+function fakeSteps(
+  rows: DeletedSessionDto[],
+  o: { revokeOk?: boolean; failOn?: string; artifactsLeft?: number; harness?: string[]; live?: string[] } = {},
+) {
   const log: string[] = [];
   let left = o.artifactsLeft ?? 0;
   const steps: ConversationPurgeSteps = {
@@ -95,7 +113,16 @@ function fakeSteps(rows: DeletedSessionDto[], o: { revokeOk?: boolean; failOn?: 
         return 0;
       },
     },
+    handToHarness: async (s) => {
+      if (!o.harness?.includes(s.id)) return false;
+      log.push(`harness:${s.id}`);
+      const i = rows.findIndex((r) => r.id === s.id);
+      if (i >= 0) rows.splice(i, 1);
+      return true;
+    },
     conversations: {
+      state: async (_org: string, id: string) =>
+        o.live?.includes(id) ? 'live' : rows.some((r) => r.id === id) ? 'deleted' : 'absent',
       erase: async (_org: string, id: string) => {
         log.push(`session:${id}`);
         const i = rows.findIndex((r) => r.id === id);
@@ -209,10 +236,74 @@ describe('conversationPurge janitor task', () => {
     expect(rows).to.have.length(0);
   });
 
-  it('is enabled, live and reads the soft-delete grace window', () => {
+  it('hands a chat to the harness erasure where the org erases through it, and purges nothing itself', async () => {
+    const rows = [session('h1'), session('s2')];
+    const { repo } = fakeRepo(rows);
+    const { steps, log } = fakeSteps(rows, { harness: ['h1'] });
+    const result = await createConversationPurgeTask(steps, repo).runBatch(ctx({ cursor: { phase: 'purge', after: null } }));
+    expect(result).to.include({ deleted: 2, failed: 0 });
+    expect(log).to.deep.equal(['harness:h1', 'artifacts:s2', 'folders:s2:owner', 'slack:s2', 'session:s2']);
+  });
+
+  it('takes back a chat whose harness erasure stalled, revoking and purging it itself; a recent handover is left to its job', async () => {
+    const rows = [
+      session('stuck', { accessRevokedAt: undefined, erasureRequestedAt: NOW.getTime() - 2 * DAY, sharedWithUserIds: ['u2'] }),
+      session('fresh', { accessRevokedAt: undefined, erasureRequestedAt: NOW.getTime() - 3600_000 }),
+    ];
+    const { repo, revoked } = fakeRepo(rows);
+    const { steps, log } = fakeSteps(rows, { harness: ['stuck', 'fresh'] });
+    const task = createConversationPurgeTask(steps, repo);
+    const first = await task.runBatch(ctx());
+    expect(revoked).to.deep.equal(['stuck']);
+    const second = await task.runBatch(ctx({ cursor: first.cursor! }));
+    expect(second).to.include({ processed: 1, deleted: 1, failed: 0 });
+    expect(log).to.deep.equal(['revoke:stuck', 'artifacts:stuck', 'folders:stuck:owner', 'slack:stuck', 'session:stuck']);
+    expect(rows.map((r) => r.id)).to.deep.equal(['fresh']);
+    expect(HARNESS_ERASURE_STALL_MS).to.equal(DAY);
+  });
+
+  it('leaves a chat that is no longer deleted when the purge reaches it', async () => {
+    const rows = [session('s1')];
+    const { repo } = fakeRepo(rows);
+    const { steps, log } = fakeSteps(rows, { live: ['s1'], harness: ['s1'] });
+    const result = await createConversationPurgeTask(steps, repo).runBatch(ctx({ cursor: { phase: 'purge', after: null } }));
+    expect(result).to.include({ deleted: 0, skipped: 1 });
+    expect(log).to.deep.equal([]);
+    expect(rows).to.have.length(1);
+  });
+
+  it('gives up on a revoke that keeps failing and says so', async () => {
+    const rows = [session('s1', { accessRevokedAt: undefined })];
+    const { repo } = fakeRepo(rows);
+    const { steps } = fakeSteps(rows, { revokeOk: false });
+    const attempts = new AttemptLedger({}, NOW.getTime(), { maxAttempts: 1 });
+    const task = createConversationPurgeTask(steps, repo);
+    expect(await task.runBatch(ctx({ attempts }))).to.include({ failed: 1 });
+    expect(await task.runBatch(ctx({ attempts }))).to.include({ skipped: 1, failed: 0 });
+  });
+
+  it('is enabled, dry-run by default and reads the soft-delete grace window', () => {
     const task = createConversationPurgeTask(fakeSteps([]).steps, fakeRepo([]).repo);
-    expect(task).to.include({ name: 'conversationPurge', leased: true, defaultEnabled: true, defaultDryRun: false });
+    expect(task).to.include({ name: 'conversationPurge', leased: true, defaultEnabled: true, defaultDryRun: true });
     expect(task.settingKeys).to.deep.equal(['softDeleteGraceDays']);
+  });
+});
+
+describe("the harness session erasure's conversation step", () => {
+  it("purges the storage folders and Slack thread links before the conversation's own rows", async () => {
+    const { steps, log } = fakeSteps([session('s1')]);
+    const eraser = withConversationLeftovers(steps.conversations, steps);
+    await eraser.erase(ORG, 's1');
+    expect(log).to.deep.equal(['folders:s1:undefined', 'slack:s1', 'session:s1']);
+    expect(await eraser.state(ORG, 's1')).to.equal('absent');
+  });
+
+  it("a failed folder purge leaves the rows for the job's retry", async () => {
+    const { steps, log } = fakeSteps([session('s1')], { failOn: 's1' });
+    const eraser = withConversationLeftovers(steps.conversations, steps);
+    const failed = await eraser.erase(ORG, 's1').catch((e: unknown) => e);
+    expect(failed).to.be.instanceOf(Error);
+    expect(log).to.deep.equal(['folders:s1:undefined']);
   });
 });
 
@@ -226,27 +317,57 @@ describe('chat janitor task registration', () => {
 });
 
 describe('conversationDeletedAtBackfill janitor task', () => {
-  it('ships dry-run, pages its preview and restarts a live run until nothing is left', async () => {
-    const calls: Array<[string | null, boolean]> = [];
-    let undated = 3;
-    const task = createDeletedAtBackfillTask(() => ({
-      async backfillDeletedAt(after: string | null, _limit: number, dryRun: boolean) {
-        calls.push([after, dryRun]);
-        if (dryRun) return { found: 2, updated: 0, next: after === null ? 'x' : null };
-        const updated = Math.min(undated, 2);
-        undated -= updated;
-        return { found: updated, updated, next: null };
-      },
-    }));
+  /** Undated deleted sessions s0000.. of org o1; `dated` holds what the task set; the first `undatable` have no organisation. */
+  const store = (n: number, undatable = 0) => {
+    const dated = new Map<string, number>();
+    const sessions = Array.from({ length: n }, (_, i) => ({ orgId: i < undatable ? '' : 'o1', id: `s${String(i).padStart(4, '0')}`, lastActivityAt: 1000 + i }));
+    const calls: Array<string | null> = [];
+    return {
+      dated,
+      calls,
+      repo: () => ({
+        async listUndatedDeleted(after: string | null, limit: number) {
+          calls.push(after);
+          return sessions.filter((s) => !dated.has(s.id) && (after === null || s.id > after)).slice(0, limit);
+        },
+        async setDeletedAtIfUndated(dates: ReadonlyArray<{ orgId: string; id: string; deletedAt: number }>) {
+          const valid = dates.filter((d) => d.orgId !== '');
+          for (const d of valid) dated.set(d.id, d.deletedAt);
+          return valid.length;
+        },
+      }),
+    };
+  };
+
+  it('dates a session by its last activity, else its last change, else now', () => {
+    expect(deletedAtOf({ orgId: 'o', id: 's', lastActivityAt: 5, updatedAt: 9 }, 100)).to.equal(5);
+    expect(deletedAtOf({ orgId: 'o', id: 's', updatedAt: 9 }, 100)).to.equal(9);
+    expect(deletedAtOf({ orgId: 'o', id: 's' }, 100)).to.equal(100);
+  });
+
+  it('ships dry-run and pages its preview and a live run by id until nothing is left', async () => {
+    const s = store(501);
+    const task = createDeletedAtBackfillTask(s.repo);
     expect(task.defaultDryRun).to.equal(true);
     const preview = await task.runBatch(ctx({}, true));
-    expect(preview).to.include({ deleted: 2, more: true });
-    expect((await task.runBatch(ctx({ cursor: preview.cursor! }, true))).more).to.equal(false);
+    expect(preview).to.include({ deleted: 500, more: true });
+    expect(await task.runBatch(ctx({ cursor: preview.cursor! }, true))).to.include({ deleted: 1, more: false });
+    expect(s.dated.size).to.equal(0);
 
-    expect(await task.runBatch(ctx({ cursor: { after: 'x' } }))).to.include({ deleted: 2, more: true });
-    expect(await task.runBatch(ctx())).to.include({ deleted: 1, more: true });
-    expect(await task.runBatch(ctx())).to.include({ deleted: 0, more: false });
-    expect(calls.slice(2).every(([after]) => after === null)).to.equal(true);
+    const live = await task.runBatch(ctx());
+    expect(live).to.include({ deleted: 500, more: true });
+    expect(await task.runBatch(ctx({ cursor: live.cursor! }))).to.include({ deleted: 1, more: false });
+    expect(s.dated.size).to.equal(501);
+    expect(s.dated.get('s0007')).to.equal(1007);
+  });
+
+  it('a full page of rows it cannot date does not stop it: they are passed and the rows after them dated', async () => {
+    const s = store(600, 500);
+    const task = createDeletedAtBackfillTask(s.repo);
+    const first = await task.runBatch(ctx());
+    expect(first).to.include({ processed: 500, deleted: 0, skipped: 500, more: true });
+    expect(await task.runBatch(ctx({ cursor: first.cursor! }))).to.include({ deleted: 100, more: false });
+    expect(s.dated.size).to.equal(100);
   });
 });
 

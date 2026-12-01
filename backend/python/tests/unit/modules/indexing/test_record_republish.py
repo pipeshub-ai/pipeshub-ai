@@ -106,3 +106,17 @@ def test_the_predicate_without_the_pushed_rule_finds_none(monkeypatch) -> None:
     monkeypatch.setattr(record_republish, "is_pushed_revision", lambda value: False)
     for row in (_row(version=0), _row(version=2, virtualRecordId="vr")):
         assert record_republish.republish_eligible(row, "NOT_STARTED") == (False, False)
+
+
+def test_an_upload_put_back_in_line_after_its_attempt_began_is_eligible() -> None:
+    """A copy parked behind an md5 twin whose content then changed (a new version) is matched by the twin's completion no
+    more, and only the stranded sweep can release it. A new upload that never ran still waits on its file."""
+    from app.modules.indexing.record_republish import republish_eligible
+
+    parked = {"origin": "UPLOAD", "md5Checksum": "m", "indexingAttempts": 1, "isDeleted": False}
+    assert republish_eligible(parked, "QUEUED") == (True, False)
+    assert republish_eligible({**parked, "indexingAttempts": 0}, "QUEUED") == (False, False)
+    assert republish_eligible({k: v for k, v in parked.items() if k != "indexingAttempts"}, "QUEUED") == (False, False)
+    assert republish_eligible({**parked, "indexingAttempts": True}, "QUEUED") == (False, False)
+    assert republish_eligible({**parked, "isDeleted": True}, "QUEUED") == (False, False)
+    assert republish_eligible(parked, "NOT_STARTED") == (False, False)

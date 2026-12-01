@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.config.constants.arangodb import EventTypes
+from app.services.storage_documents import StorageUploadError
 
 DOC_IDS = ["65f1c0ffee0123456789abc1", "65f1c0ffee0123456789abc2"]
+MINE = SimpleNamespace(tags={"connectorId": "kb1"}, document_path="org1/PipesHub/PipesHub/KnowledgeBase/private/user1")
 
 
 def _role(service, role) -> None:
     service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
     service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
     service.kafka_service.publish_event = AsyncMock(return_value=True)
+
+
+@pytest.fixture(autouse=True)
+def storage(monkeypatch) -> MagicMock:
+    """Storage answers every id as this caller's upload to kb1, unless a test says otherwise."""
+    store = MagicMock()
+    store.info_many = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, MINE))
+    monkeypatch.setattr(
+        "app.connectors.sources.localKB.handlers.kb_service.StorageDocuments", lambda *_a, **_k: store
+    )
+    return store
 
 
 @pytest.mark.asyncio
@@ -66,3 +80,44 @@ async def test_abandon_publish_failure_asks_to_retry(service, monkeypatch) -> No
     result = await service.abandon_uploads("kb1", "user1", "org1", DOC_IDS)
 
     assert result["code"] == 503
+
+
+@pytest.mark.asyncio
+async def test_abandon_ignores_ids_that_are_not_the_callers_uploads_to_this_kb(service, storage) -> None:
+    _role(service, "WRITER")
+    other_kb, other_user, chat_file, gone, mine = (f"doc-{i}" for i in range(5))
+    storage.info_many = AsyncMock(return_value={
+        other_kb: SimpleNamespace(tags={"connectorId": "kb2"}, document_path=MINE.document_path),
+        other_user: SimpleNamespace(tags={"connectorId": "kb1"}, document_path="org1/PipesHub/PipesHub/KnowledgeBase/private/user2"),
+        chat_file: SimpleNamespace(tags={}, document_path="org1/PipesHub/PipesHub/Chat/user1"),
+        gone: None,
+        mine: MINE,
+    })
+
+    result = await service.abandon_uploads("kb1", "user1", "org1", [other_kb, other_user, chat_file, gone, mine])
+
+    assert result == {"success": True, "code": 202, "count": 1}
+    (_topic, event), _ = service.kafka_service.publish_event.await_args
+    assert event["payload"]["documentIds"] == [mine]
+
+
+@pytest.mark.asyncio
+async def test_abandon_of_only_foreign_ids_publishes_nothing(service, storage) -> None:
+    _role(service, "WRITER")
+    storage.info_many = AsyncMock(return_value={DOC_IDS[0]: SimpleNamespace(tags={"connectorId": "kb2"}, document_path=None)})
+
+    result = await service.abandon_uploads("kb1", "user1", "org1", DOC_IDS[:1])
+
+    assert result["count"] == 0
+    service.kafka_service.publish_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_abandon_storage_failure_removes_nothing(service, storage) -> None:
+    _role(service, "WRITER")
+    storage.info_many = AsyncMock(side_effect=StorageUploadError("down"))
+
+    result = await service.abandon_uploads("kb1", "user1", "org1", DOC_IDS)
+
+    assert result["code"] == 503
+    service.kafka_service.publish_event.assert_not_awaited()

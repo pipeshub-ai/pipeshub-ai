@@ -6,9 +6,9 @@
  */
 import type { Logger } from '../logger.service';
 import type { KeyValueStoreService } from '../keyValueStore.service';
-import type { OrgEraseRepository, OrgEraseRow } from '../../repositories/org-erase/types';
+import type { OrgEraseRepository } from '../../repositories/org-erase/types';
 import { parseStored } from '../janitor/state';
-import { pathOf, type OrgEraseHooks, type OrgEraseMode } from './hooks';
+import type { OrgEraseHooks, OrgEraseMode } from './hooks';
 
 const HOUR_MS = 3_600_000;
 /** The answer is missing after this long: the event was lost or is stuck. */
@@ -20,20 +20,12 @@ export const ORG_PURGED_EVENT = 'orgPurged';
 export const orgPurgeResultKey = (orgId: string): string =>
   `/services/janitor/orgPurge/results/${orgId}`;
 
-/** Where on the organisation record an erase keeps its progress (dotted paths). */
-export interface OrgEraseState {
-  requestedAt: string;
-  attempts: string;
-  zeroCheck: string;
-  erasedAt: string;
-}
-
-export const DELETED_ORG_STATE: OrgEraseState = {
-  requestedAt: 'erase.requestedAt',
-  attempts: 'erase.attempts',
-  zeroCheck: 'erase.zeroCheck',
-  erasedAt: 'erase.erasedAt',
-};
+/**
+ * Written before every live request and removed once the organisation is erased: the connectors service goes on without
+ * the organisation's graph node (removed last by an earlier pass, or lost) only when this is there.
+ */
+export const orgPurgeRequestedKey = (orgId: string): string =>
+  `/services/janitor/orgPurge/requested/${orgId}`;
 
 export interface PurgeResult {
   state: 'done' | 'busy' | 'refused' | 'failed' | 'dryRun';
@@ -51,7 +43,7 @@ export interface RedisKeys {
 
 export interface OrgEraserDeps {
   repo: OrgEraseRepository;
-  kv: Pick<KeyValueStoreService, 'get' | 'delete'>;
+  kv: Pick<KeyValueStoreService, 'get' | 'set' | 'delete'>;
   /** Null without a Redis server: nothing of the organisation is there to remove. */
   redis(): RedisKeys | null;
   publish(eventType: string, payload: Record<string, unknown>): Promise<void>;
@@ -62,19 +54,14 @@ export interface OrgEraserDeps {
 
 export interface AdvanceOptions {
   dryRun: boolean;
+  /** Also the track the progress is kept under. */
   mode: OrgEraseMode;
-  state: OrgEraseState;
   /** The event the connectors service answers; `orgPurged` unless an edition's own selection has its own. */
   eventType?: string;
 }
 
 export type AdvanceOutcome =
-  | 'requested'
-  | 'waiting'
-  | 'erased'
-  | 'residual'
-  | 'refused'
-  | 'dryRun';
+  'requested' | 'waiting' | 'erased' | 'residual' | 'refused' | 'dryRun';
 
 /**
  * The connectors service's paid-result cache leaves delete tombstones, 24 h TTL: `[<namespace>:]pc:deleted:{<org>}`
@@ -88,9 +75,23 @@ export function isPaidCacheTombstone(key: string, orgId: string): boolean {
   );
 }
 
-/** The connectors service's accessible-records cache: `[<namespace>:]pipeshub:accessible_records:v1:<kind>:<org>:<id>`. */
+/**
+ * The connectors service's accessible-records cache (`[<namespace>:]pipeshub:accessible_records:v1:<kind>:<org>:<id>`)
+ * and the org's viewer-scope version counter, which has no TTL (`[<namespace>:]pipeshub:viewer_scopes:v1:ver:<org>`).
+ * Then keys that expire but name the organisation, so the zero check would find them for up to a day: the sign-in
+ * revocations of its people and sessions (`harness:signin:revoked:<org>[:…]`, 24 h; nobody of the org is left to
+ * sign in), the agent runs' spend (`harness:spend:{<org>:<run>}`), and the paid-result cache's refresh markers
+ * (`pc:refresh:{<org>:<record>}:<event>`, `pc:refreshdone:…`; its `pc:deleted` tombstones stay and fence the late
+ * writers).
+ */
 const sharedRedisPatterns = (orgId: string): string[] => [
   `*pipeshub:accessible_records:v1:*:${orgId}:*`,
+  `*pipeshub:viewer_scopes:v1:ver:${orgId}`,
+  `*harness:signin:revoked:${orgId}`,
+  `*harness:signin:revoked:${orgId}:*`,
+  `*harness:spend:{${orgId}:*`,
+  `*pc:refresh:{${orgId}:*`,
+  `*pc:refreshdone:{${orgId}:*`,
 ];
 
 export class OrgEraser {
@@ -98,15 +99,15 @@ export class OrgEraser {
 
   /** One step for one organisation the caller selected. */
   async advance(
-    org: OrgEraseRow,
+    orgId: string,
     now: Date,
     opts: AdvanceOptions,
   ): Promise<AdvanceOutcome> {
-    const orgId = String(org._id);
     const result = await this.readResult(orgId);
     if (opts.dryRun) return this.dryRun(orgId, result, now, opts);
 
-    const requestedAt = pathOf(org, opts.state.requestedAt) as Date | undefined;
+    const progress = await this.deps.repo.getProgress(orgId, opts.mode);
+    const requestedAt = progress.requestedAt;
     if (!requestedAt) {
       await this.request(orgId, now, opts, false);
       return 'requested';
@@ -115,9 +116,9 @@ export class OrgEraser {
       case 'done':
         return this.finish(orgId, result, now, opts);
       case 'refused':
-        // The connectors service found the organisation live in its graph (undeleted by hand): nothing is erased
-        // until someone resolves it, by undeleting it here too or by marking it inactive there.
-        this.deps.logger.error('Org purge refused: the graph says the org is active', {
+        // The connectors service found the organisation live in its graph (undeleted by hand), or found data of it
+        // without its node and no request mark: nothing is erased until someone resolves it.
+        this.deps.logger.error('Org purge refused by the connectors service', {
           orgId,
           reason: result.reason,
         });
@@ -128,14 +129,16 @@ export class OrgEraser {
         await this.deps.kv.delete(orgPurgeResultKey(orgId));
         await this.request(orgId, now, opts, false);
         return 'requested';
+      case 'failed':
+      case undefined:
       default:
         break;
     }
-    const age = now.getTime() - new Date(requestedAt).getTime();
+    const age = now.getTime() - requestedAt.getTime();
     if (!result && age < (this.deps.resultWaitMs ?? RESULT_WAIT_MS))
       return 'waiting';
     // After ten tries, once a day: something needs a person.
-    const attempts = Number(pathOf(org, opts.state.attempts) ?? 0);
+    const attempts = progress.attempts ?? 0;
     if (attempts >= MAX_QUICK_ATTEMPTS) {
       this.deps.logger.error('Org purge keeps failing', { orgId, attempts });
       if (age < 24 * HOUR_MS) return 'waiting';
@@ -146,8 +149,12 @@ export class OrgEraser {
   }
 
   private async readResult(orgId: string): Promise<PurgeResult | null> {
-    const raw = parseStored(await this.deps.kv.get<string>(orgPurgeResultKey(orgId)));
-    return raw !== null && typeof raw === 'object' ? (raw as PurgeResult) : null;
+    const raw = parseStored(
+      await this.deps.kv.get<string>(orgPurgeResultKey(orgId)),
+    );
+    return raw !== null && typeof raw === 'object'
+      ? (raw as PurgeResult)
+      : null;
   }
 
   private async dryRun(
@@ -182,18 +189,17 @@ export class OrgEraser {
     opts: AdvanceOptions,
     retry: boolean,
   ): Promise<void> {
-    // Before the connectors service runs: an edition may keep the pointer to the storage settings under the
-    // organisation's keys, which that service deletes. A failure throws, so nothing is asked and the next run retries.
-    await this.deps.hooks().deleteOrgFiles(orgId);
+    // Files go in finish(), after the connectors service has confirmed the organisation is inactive.
+    await this.deps.kv.set<string>(
+      orgPurgeRequestedKey(orgId),
+      JSON.stringify({ at: now.getTime() }),
+    );
     await this.deps.publish(opts.eventType ?? ORG_PURGED_EVENT, {
       orgId,
       dryRun: false,
       requestedAt: now.getTime(),
     });
-    await this.deps.repo.updateOrg(orgId, {
-      set: { [opts.state.requestedAt]: now },
-      ...(retry ? { inc: { [opts.state.attempts]: 1 } } : {}),
-    });
+    await this.deps.repo.markRequested(orgId, opts.mode, now, retry);
   }
 
   private async finish(
@@ -204,8 +210,9 @@ export class OrgEraser {
   ): Promise<AdvanceOutcome> {
     const hooks = this.deps.hooks();
     const retained = hooks.retainedKinds(opts.mode);
-    // Files written after the request-time delete (late indexing).
-    await hooks.deleteOrgFiles(orgId);
+    // First: the storage settings it resolves through stay until afterErased, and a failure throws before any
+    // document goes.
+    const filesLeft = await hooks.deleteOrgFiles(orgId);
     // Read before the accounts go: documents keyed by email are matched by them.
     await hooks.extraDocs(
       orgId,
@@ -223,20 +230,21 @@ export class OrgEraser {
     }
 
     const residual = await this.zeroCheck(orgId, python, retained);
+    if (filesLeft > 0) residual.files = filesLeft;
     const ok = Object.keys(residual).length === 0;
-    await this.deps.repo.updateOrg(orgId, {
-      set: {
-        [opts.state.zeroCheck]: { at: now, ok, residual },
-        ...(ok ? { [opts.state.erasedAt]: now } : {}),
-      },
-      unset: ok ? hooks.scrubTombstone(opts.mode) : [opts.state.requestedAt],
-    });
+    await this.deps.repo.markChecked(
+      orgId,
+      opts.mode,
+      { at: now, ok, residual },
+      hooks.scrubTombstone(opts.mode),
+    );
     await this.deps.kv.delete(orgPurgeResultKey(orgId));
     if (!ok) {
       this.deps.logger.error('Org purge left data behind', { orgId, residual });
       return 'residual';
     }
     await hooks.afterErased(orgId);
+    await this.deps.kv.delete(orgPurgeRequestedKey(orgId));
     this.deps.logger.info('Org erased', { orgId, removed });
     return 'erased';
   }
@@ -266,9 +274,16 @@ export class OrgEraser {
     if (redis) {
       let left = 0;
       // A Redis key-value store holds these under its own prefix; they go after this check.
-      const kept = [orgPurgeResultKey(orgId), ...this.deps.hooks().keptKeys(orgId)];
+      const kept = [
+        orgPurgeResultKey(orgId),
+        orgPurgeRequestedKey(orgId),
+        ...this.deps.hooks().keptKeys(orgId),
+      ];
       for await (const key of redis.scan(`*${orgId}*`)) {
-        if (!kept.some((k) => key.endsWith(k)) && !isPaidCacheTombstone(key, orgId))
+        if (
+          !kept.some((k) => key.endsWith(k)) &&
+          !isPaidCacheTombstone(key, orgId)
+        )
           left += 1;
       }
       note('redis', left);

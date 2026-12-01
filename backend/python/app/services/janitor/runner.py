@@ -25,7 +25,7 @@ from app.telemetry.modules.janitor_metrics import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 DEFAULT_STARTUP_GRACE_SECONDS = 120.0
 DEFAULT_TICK_SECONDS = 60.0
 BACKOFF_BASE_SECONDS = 60.0
+# A run skipped on unreadable settings is tried again this soon, not a whole interval later: it may be a walk half done.
+SETTINGS_RETRY_SECONDS = 60.0
 COUNT_KEYS = ("processed", "deleted", "skipped", "failed")
 
 
@@ -45,9 +47,21 @@ class Outcome:
     NOT_DUE = "not_due"
     FINISHED = "finished"
     PAUSED = "paused"
+    RUNNING = "running"  # saved with the first batch: a run cut short (crash, lost lease) resumes on the next tick
     LOST_LEASE = "lost_lease"
     FAILED = "failed"
     SETTINGS_UNREADABLE = "settings_unreadable"
+
+
+def retention_env_overrides(env: Mapping[str, str] = os.environ) -> list[str]:
+    """Set variables that shorten a window below its floor or force a task live; meant for tests, so said loudly."""
+    return sorted(
+        k for k, v in env.items()
+        if v.strip() and (
+            (k.startswith("DATA_RETENTION_") and k.endswith("_SECONDS"))
+            or (k.startswith("JANITOR_") and k.endswith("_DRY_RUN"))
+        )
+    )
 
 
 def interval_seconds(task: JanitorTask) -> float:
@@ -58,8 +72,8 @@ def interval_seconds(task: JanitorTask) -> float:
 def _due(state: TaskState, interval_ms: float, now_ms: int) -> bool:
     if state.next_at is not None and now_ms < state.next_at:
         return False
-    if state.last_outcome in (Outcome.PAUSED, Outcome.FAILED):
-        # A paused run resumes on the next tick; a failed one once its backoff (next_at) has passed.
+    if state.last_outcome in (Outcome.PAUSED, Outcome.RUNNING, Outcome.FAILED, Outcome.SETTINGS_UNREADABLE):
+        # A paused run resumes on the next tick; a failed or skipped one once its retry time (next_at) has passed.
         return True
     return state.last_run_at is None or now_ms - state.last_run_at >= interval_ms
 
@@ -94,9 +108,17 @@ class JanitorRunner:
         self.max_batches_per_tick = max_batches_per_tick
         self.max_tick_seconds = max_tick_seconds
         self._locks: dict[str, LeaderLock] = {}
+        # An unleased task works on this host's own things, so it is due by this process's last run, not the shared one.
+        self._local_runs: dict[str, int] = {}
 
     def _now_ms(self) -> int:
         return int(self.clock() * 1000)
+
+    def _is_due(self, task: JanitorTask, state: TaskState, interval_ms: float, now_ms: int) -> bool:
+        if task.leased:
+            return _due(state, interval_ms, now_ms)
+        last = self._local_runs.get(task.name)
+        return last is None or now_ms - last >= interval_ms
 
     async def _lock(self, task: JanitorTask) -> LeaderLock:
         lock = self._locks.get(task.name)
@@ -115,7 +137,7 @@ class JanitorRunner:
         """One task: run it if it is due and this process holds its lease; return an ``Outcome``."""
         interval_ms = interval_seconds(task) * 1000
         state = await load_state(self.raw_config, task.name)
-        if not _due(state, interval_ms, self._now_ms()):
+        if not self._is_due(task, state, interval_ms, self._now_ms()):
             return Outcome.NOT_DUE
         try:
             lock = await self._lock(task)
@@ -138,15 +160,21 @@ class JanitorRunner:
         # Read again under the lease: another replica may have run the task since the first read.
         state = await load_state(self.raw_config, task.name)
         now = self._now_ms()
-        if not _due(state, interval_ms, now):
+        if not self._is_due(task, state, interval_ms, now):
             return Outcome.NOT_DUE
+        if not task.leased:
+            self._local_runs[task.name] = now
         try:
             settings_config = await self.settings_config()
             settings = await load_retention_settings(settings_config)
         except Exception as exc:
             # Nothing runs on unknown settings: the defaults could be shorter than what the admin chose.
             self.logger.error("Janitor %s skipped: the data retention settings could not be read: %s", task.name, exc)
+            retry_ms = int(min(interval_ms, SETTINGS_RETRY_SECONDS * 1000))
             state.last_outcome = Outcome.SETTINGS_UNREADABLE
+            state.next_at = now + retry_ms
+            if not task.leased:
+                self._local_runs[task.name] = now - int(interval_ms) + retry_ms
             await self._save(task, state)
             return Outcome.SETTINGS_UNREADABLE
         switches = settings.task(task.name, default_enabled=task.default_enabled, default_dry_run=task.default_dry_run)
@@ -156,10 +184,11 @@ class JanitorRunner:
             state.last_outcome = Outcome.DISABLED
             await self._save(task, state)
             return Outcome.DISABLED
-        if state.last_outcome != Outcome.PAUSED:
+        if state.last_outcome not in (Outcome.PAUSED, Outcome.RUNNING):
             state.last_counts = {}
         counts = {k: int(state.last_counts.get(k, 0)) for k in COUNT_KEYS}
         state.last_run_at = now
+        state.last_outcome = Outcome.RUNNING
         ledger = AttemptLedger(state, now_ms=now, logger=self.logger)
         deadline = self.clock() + self.max_tick_seconds
         batches = 0
@@ -247,6 +276,11 @@ class JanitorRunner:
         grace = env_seconds("JANITOR_STARTUP_GRACE_SECONDS")
         tick_seconds = env_seconds("JANITOR_TICK_SECONDS") or DEFAULT_TICK_SECONDS
         self.logger.info("Janitor started with %d task(s): %s", len(self.tasks), ", ".join(t.name for t in self.tasks))
+        if overrides := retention_env_overrides():
+            self.logger.warning(
+                "Janitor: these variables override the data retention settings, the floors and dry-run included: %s",
+                ", ".join(overrides),
+            )
         try:
             await self.sleep(DEFAULT_STARTUP_GRACE_SECONDS if grace is None else grace)
             while True:

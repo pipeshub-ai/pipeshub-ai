@@ -1623,7 +1623,7 @@
         "failed": "無法刪除專案",
         "filesDeleted": "上傳到專案的檔案將被永久刪除。",
         "membersLoseAccess": "所有分享對象都將失去存取權。",
-        "chatsKept": "對話會保留，但不再屬於任何專案。"
+        "chatsDeleted": "專案中所有人的對話也會被刪除。"
       },
       "roles": {
         "owner": "擁有者",

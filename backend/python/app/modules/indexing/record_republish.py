@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
+from app.modules.indexing.record_diagnostics import INDEXING_ATTEMPTS
 from app.modules.indexing.refresh_intent import live_intent, stored_intent, with_intent
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
@@ -140,7 +141,10 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
     A connector's record is always eligible. An upload is left alone, since a new one waits on
     its file reaching storage, except a restored one (its content is stored and the restore was
     the only thing that queued it) and a pushed one: a push writes the row only after its
-    content is stored, so a row still waiting means the publish after the commit was lost.
+    content is stored, so a row still waiting means the publish after the commit was lost. So is
+    an upload put back to QUEUED after its own attempt began (its content was read then), such as
+    a copy parked behind an md5 twin: when the twin's content changes before it finishes, the
+    twin's completion no longer matches the copy, and nothing else would release it.
     """
     live = is_live_record(record)
     restored_upload = (
@@ -152,5 +156,12 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
         and live
         and status in (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value)
     )
-    eligible = record.get("origin") == OriginTypes.CONNECTOR.value or restored_upload or pushed
+    attempts = record.get(INDEXING_ATTEMPTS)
+    requeued_upload = (
+        record.get("origin") == OriginTypes.UPLOAD.value
+        and live
+        and status == ProgressStatus.QUEUED.value
+        and isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0
+    )
+    eligible = record.get("origin") == OriginTypes.CONNECTOR.value or restored_upload or pushed or requeued_upload
     return eligible, restored_upload

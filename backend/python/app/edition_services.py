@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     )
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
+    from app.services.janitor.settings import RetentionSettings
 
 # Which indexing lane a connector is given on Redis Streams, whether an
 # administrator may move it, and which pool of lanes an org belongs in. An
@@ -238,9 +239,9 @@ def extra_retained_streams() -> tuple[str, ...]:
     return ()
 
 
-def external_stream_max_age_ms() -> dict[str, int]:
+def external_stream_max_age_ms(settings: "RetentionSettings | None" = None) -> dict[str, int]:
     """Retained streams a reader outside PipesHub consumes, with the longest an entry stays (ms) while no group reads
-    the stream. The janitor never removes their groups. OSS: none."""
+    the stream, from ``settings`` (the stored ``dataRetention``) when given. The janitor never removes their groups. OSS: none."""
     return {}
 
 

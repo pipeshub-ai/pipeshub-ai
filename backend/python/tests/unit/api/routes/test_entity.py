@@ -1798,7 +1798,7 @@ class TestDeleteTeam:
         gp.delete_all_team_permissions.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_delete_team_uses_delete_nodes_and_edges(self):
+    async def test_delete_team_uses_delete_nodes_and_edges(self) -> None:
         """A plain node delete left the team's own grants behind on ArangoDB."""
         req, gp = self._setup()
 
@@ -1810,7 +1810,7 @@ class TestDeleteTeam:
         gp.delete_nodes.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_delete_team_failure_keeps_team(self):
+    async def test_delete_team_failure_keeps_team(self) -> None:
         """The provider removes the edges and the vertex as one unit, so a failure leaves
         the team in place and the call can be retried."""
         req, gp = self._setup()

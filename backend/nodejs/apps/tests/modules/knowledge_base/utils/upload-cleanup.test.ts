@@ -135,6 +135,7 @@ describe('knowledge base upload cleanup', () => {
 
       await withinCleanupBudget(new Promise<void>(() => undefined), logger, 20)
 
+      // wall-clock-ok: the promise never settles, so without the 20 ms budget this would hang
       expect(Date.now() - started).to.be.lessThan(1000)
       expect(warn.calledOnce).to.equal(true)
     })

@@ -1364,6 +1364,7 @@ class TestDeleteConnectorInstanceDeep:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
 
         producer = req.app.container.messaging_producer
         call_count = 0
@@ -1399,7 +1400,7 @@ class TestDeleteConnectorInstanceDeep:
         )
 
         graph_provider = AsyncMock()
-        graph_provider.update_node = AsyncMock(side_effect=RuntimeError("graph DB error"))
+        graph_provider.update_nodes_if = AsyncMock(side_effect=RuntimeError("graph DB error"))
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
 
         producer = req.app.container.messaging_producer
@@ -1432,9 +1433,11 @@ class TestDeleteConnectorInstanceDeep:
 
         calls: list[str] = []
         graph_provider = AsyncMock()
-        graph_provider.update_node = AsyncMock(
-            side_effect=lambda key, collection, updates: calls.append(f"status={updates['status']}")
-        )
+        def mark(collection: str, updates_by_key: dict, conditions: list) -> list[str]:
+            calls.append(f"status={updates_by_key['c1']['status']}")
+            return ["c1"]
+
+        graph_provider.update_nodes_if = AsyncMock(side_effect=mark)
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
 
         producer = req.app.container.messaging_producer
@@ -1468,6 +1471,7 @@ class TestDeleteConnectorInstanceDeep:
         )
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
 
         async def send(topic: str, message: dict, **_: str) -> None:
             if message["eventType"].endswith(".delete"):
@@ -1482,7 +1486,7 @@ class TestDeleteConnectorInstanceDeep:
                 await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
         assert exc_info.value.status_code == 500
-        statuses = [c.args[2]["status"] for c in graph_provider.update_node.await_args_list]
+        statuses = [c.args[1]["c1"]["status"] for c in graph_provider.update_nodes_if.await_args_list]
         assert statuses == ["DELETING"]
         # Only the DELETING mark this request wrote is cleared, not a newer one.
         graph_provider.update_node_fields_if_match.assert_awaited_once_with(
@@ -1502,6 +1506,7 @@ class TestDeleteConnectorInstanceDeep:
         )
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
         graph_provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("db down"))
 
         async def send(topic: str, message: dict, **_: str) -> None:
@@ -1519,6 +1524,28 @@ class TestDeleteConnectorInstanceDeep:
 
         assert exc_info.value.status_code == 500
         assert str(exc_info.value.__cause__) == "broker down"
+
+    async def test_a_request_that_loses_the_mark_answers_409_and_sends_nothing(self) -> None:
+        from app.connectors.api.router import delete_connector_instance
+
+        req = _make_request(is_admin=True)
+        # Read before a concurrent request marked it.
+        instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True, "status": "IDLE"})
+        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=instance)
+        graph_provider = AsyncMock()
+        graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=[])
+        graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
+        producer = req.app.container.messaging_producer
+        producer.send_message = AsyncMock()
+
+        with patch(_BETA_PATCH, new_callable=AsyncMock),              patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            with pytest.raises(HTTPException) as exc_info:
+                await delete_connector_instance("c1", req, graph_provider=graph_provider)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == "Connector deletion is already in progress"
+        producer.send_message.assert_not_called()
 
 
 # ===========================================================================

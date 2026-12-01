@@ -21,7 +21,7 @@ from sqlalchemy import Connection
 from db.lib import fold, placement
 
 BATCH = 5000
-GC_LOCK, PURGE_LOCK, NIGHTLY_LOCK, COLLECTION_LOCK = 7362, 7363, 7365, 7366
+GC_LOCK, PURGE_LOCK, NIGHTLY_LOCK, COLLECTION_LOCK = 7362, 7363, 7365, 7367
 GROUP_GRACE = "1 hour"          # a group row younger than this is never collected: its writer may not have committed its points yet
 COLLECTION_GRACE_S = 3600       # a collection marked deleting keeps its rows this long: a writer that resolved it before the mark may still commit
 COLLECTION_GRACE_MIN_S = 600

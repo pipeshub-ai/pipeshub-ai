@@ -23,7 +23,7 @@ export interface GroupPurgeDeps {
 }
 
 /**
- * `groupPurge` (USER-09): hard-deletes deleted permission groups once `softDeleteGraceDays` has passed since the delete
+ * `groupPurge`: hard-deletes deleted permission groups once `softDeleteGraceDays` has passed since the delete
  * (`GROUP_PURGE_GRACE_SECONDS` overrides it for tests). `admin` and `everyone` groups are never touched. Dry-run by
  * default.
  */
@@ -33,7 +33,7 @@ export function createGroupPurgeTask(
   const deps: GroupPurgeDeps = {
     orgs: activeOrgIds,
     groups: getGroupRepository,
-    afterPurge: async () => undefined,
+    afterPurge: () => Promise.resolve(),
     ...overrides,
   };
   return {
@@ -52,8 +52,14 @@ export function createGroupPurgeTask(
         failed: 0,
         more: false,
       };
-      const after = typeof ctx.cursor.org === 'string' ? ctx.cursor.org : '';
-      const orgId = (await deps.orgs()).sort().find((id) => id > after);
+      const at = typeof ctx.cursor.org === 'string' ? ctx.cursor.org : '';
+      // `after` set: the organisation the cursor names has more due groups; otherwise the next organisation
+      const after =
+        typeof ctx.cursor.after === 'string' ? ctx.cursor.after : undefined;
+      const orgId =
+        after !== undefined && at
+          ? at
+          : (await deps.orgs()).sort().find((id) => id > at);
       if (!orgId) {
         result.cursor = {};
         return result;
@@ -64,25 +70,44 @@ export function createGroupPurgeTask(
           ? retentionMs(ctx.settings, 'softDeleteGraceDays')
           : override * 1000;
       const cutoff = new Date(ctx.now.getTime() - grace);
+      let next: string | undefined;
       await forEnumeratedOrg(orgId, `janitor.${NAME}`, async () => {
-        for (const group of await deps.groups().listPurgeDue(orgId, cutoff, BATCH)) {
+        const page = await deps
+          .groups()
+          .listPurgeDue(orgId, cutoff, BATCH, after);
+        const last = page[page.length - 1];
+        if (page.length === BATCH && last) next = last._id;
+        for (const group of page) {
+          const item = `group:${group._id}`;
+          if (ctx.attempts.blocked(item)) {
+            result.skipped += 1;
+            continue;
+          }
           result.processed += 1;
           if (ctx.task.dryRun) {
             result.deleted += 1;
             continue;
           }
           try {
-            if (await deps.groups().purgeDeleted(orgId, String(group._id), cutoff)) {
+            if (await deps.groups().purgeDeleted(orgId, group._id, cutoff)) {
               result.deleted += 1;
               await deps.afterPurge(group);
             }
-          } catch {
+            ctx.attempts.ok(item);
+          } catch (error) {
             result.failed += 1;
+            ctx.attempts.fail(item);
+            ctx.logger.warn('Group purge failed', {
+              orgId,
+              groupId: group._id,
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
         }
       });
       result.more = true;
-      result.cursor = { org: orgId };
+      result.cursor =
+        next === undefined ? { org: orgId } : { org: orgId, after: next };
       return result;
     },
   };

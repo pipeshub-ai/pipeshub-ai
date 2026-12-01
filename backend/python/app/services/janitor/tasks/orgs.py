@@ -9,12 +9,10 @@ if TYPE_CHECKING:
 
 
 async def org_ids(graph: IGraphDBProvider) -> list[str]:
-    """Every org, inactive and external ones included, in a stable order. A failed read raises: an empty answer would
-    walk nothing and still look finished."""
-    orgs = [
-        *await graph.get_all_orgs(active=False, raise_on_error=True),
-        *await graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-    ]
+    """Every org, inactive ones included, in a stable order. A failed read raises: an empty answer would walk nothing
+    and still look finished. External orgs are accounts a connector synced (one per Salesforce account); they own no
+    agents, chats or files, and walking them would multiply every pass."""
+    orgs = await graph.get_all_orgs(active=False, raise_on_error=True)
     return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
 
 

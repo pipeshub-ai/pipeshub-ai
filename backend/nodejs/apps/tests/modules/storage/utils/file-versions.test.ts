@@ -64,6 +64,16 @@ describe('file version limit', () => {
       expect(repo.markVersionsPruned.calledOnceWith('o1', 'd1', [0, 1])).to.equal(true)
     })
 
+    it('marks a version pruned only while its entry still names the file it removed', async () => {
+      const adapter = { deleteObject: sinon.stub().resolves() }
+      const repo = { markVersionsPruned: sinon.stub().resolves(true) }
+      await pruneDocumentVersions(adapter as any, repo, 'o1', docWith(4), 2, false, logger)
+      expect(repo.markVersionsPruned.firstCall.args[4]).to.deep.equal({
+        0: 'https://b/o/versions/v0.pdf',
+        1: 'https://b/o/versions/v1.pdf',
+      })
+    })
+
     it('leaves a version whose file could not be removed', async () => {
       const adapter = { deleteObject: sinon.stub() }
       adapter.deleteObject.onFirstCall().rejects(new Error('denied'))

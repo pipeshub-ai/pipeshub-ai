@@ -256,9 +256,9 @@ export async function forgetConversation(
   for (let attempt = 1; ; attempt += 1) {
     try {
       const marked = await getConversationRepository().markEphemeral(
-        user.orgId,
+        String(user.orgId),
         conversationId,
-        user.userId,
+        String(user.userId),
       );
       if (!marked)
         logger.warn('openai_compat.store_false.failed', {

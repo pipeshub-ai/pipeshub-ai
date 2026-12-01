@@ -1911,6 +1911,21 @@ export const conversationsExistSchema = z.object({
     .strict(),
 });
 
+/** As many ids as the connectors service's abandoned-upload sweep reads in one page. */
+export const CARRIED_ATTACHMENTS_MAX = 200;
+
+/** The abandoned-upload sweep's question: which of these chat uploads a message carries (the org is the token's). */
+export const carriedAttachmentsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
+});
+
 export const compareListParamsSchema = z.object({
   params: z.object(conversationIdParam),
 });

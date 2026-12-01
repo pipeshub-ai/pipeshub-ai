@@ -9,6 +9,7 @@ import {
   Outcome,
   kvLeaseFactory,
   nullLease,
+  retentionEnvOverrides,
   stateKey,
 } from '../../../../src/libs/services/janitor';
 import { FakeKv, silentLogger } from './fake-kv';
@@ -144,6 +145,32 @@ describe('JanitorRunner', () => {
     expect(l.calls.release).to.equal(1);
   });
 
+  it('a run cut short resumes on the next tick, inside its interval', async () => {
+    const { task, seen } = fakeTask([batch({ more: true, cursor: { after: 'a' } }), batch()]);
+    let refreshes = 0;
+    const l = leaseStub({ refresh: async () => (refreshes += 1) > 1 });
+    const r = runner(task, { lease: l.factory });
+    expect(await r.tick(task)).to.equal(Outcome.LOST_LEASE);
+    expect(state()).to.include({ lastOutcome: 'running' });
+    expect(await r.tick(task)).to.equal(Outcome.FINISHED);
+    expect(seen[1]!.cursor).to.deep.equal({ after: 'a' });
+  });
+
+  it('fails a batch that outlasts the tick budget, so the lease is not outrun', async () => {
+    const { task } = fakeTask([], { runBatch: () => new Promise<JanitorBatchResult>(() => undefined) });
+    expect(await runner(task, { maxTickMs: 20 }).tick(task)).to.equal(Outcome.FAILED);
+    expect(state()).to.include({ lastOutcome: 'failed', consecutiveFailures: 1 });
+  });
+
+  it('lists the variables that override the retention settings', () => {
+    expect(retentionEnvOverrides({
+      DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS: '60',
+      JANITOR_MAIL_LOG_DRY_RUN: 'false',
+      JANITOR_TICK_SECONDS: '5',
+      DATA_RETENTION_MAIL_LOG_DAYS_SECONDS: ' ',
+    })).to.deep.equal(['DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS', 'JANITOR_MAIL_LOG_DRY_RUN']);
+  });
+
   it('counts a failed batch and backs off before the next try', async () => {
     const { task } = fakeTask([new Error('boom'), new Error('boom')], { intervalMs: 3600_000 });
     const r = runner(task);
@@ -161,6 +188,30 @@ describe('JanitorRunner', () => {
     expect(await r.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
     expect(seen).to.have.length(0);
     expect(state()).to.include({ lastOutcome: 'settings_unreadable' });
+  });
+
+  it('a paused walk skipped on unreadable settings resumes from its cursor after a short retry', async () => {
+    const { task, seen } = fakeTask([
+      batch({ more: true, cursor: { after: 'a' } }),
+      batch({ cursor: { after: 'b' } }),
+    ], { intervalMs: 24 * 3600_000 });
+    let readable = true;
+    const r = runner(task, {
+      maxBatchesPerTick: 1,
+      readSettings: async () => {
+        if (!readable) throw new Error('cannot decrypt');
+        return resolveDataRetention({}, process.env);
+      },
+    });
+    expect(await r.tick(task)).to.equal(Outcome.PAUSED);
+    readable = false;
+    now += 1000;
+    expect(await r.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
+    readable = true;
+    expect(await r.tick(task)).to.equal(Outcome.NOT_DUE);
+    now += 60_000;
+    expect(await r.tick(task)).to.equal(Outcome.FINISHED);
+    expect(seen[1]!.cursor).to.deep.equal({ after: 'a' });
   });
 
   it('a state that cannot be read skips the tick', async () => {

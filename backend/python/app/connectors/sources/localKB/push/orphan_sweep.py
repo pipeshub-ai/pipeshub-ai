@@ -132,10 +132,8 @@ class PushOrphanSweep:
         return result
 
     async def _org_ids(self, graph: IGraphDBProvider) -> list[str]:
-        orgs = [
-            *await graph.get_all_orgs(active=False, raise_on_error=True),
-            *await graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-        ]
+        # External orgs are accounts a connector synced; they own no knowledge bases.
+        orgs = await graph.get_all_orgs(active=False, raise_on_error=True)
         return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
 
     async def _kb_ids(self, graph: IGraphDBProvider, org_id: str) -> list[str]:

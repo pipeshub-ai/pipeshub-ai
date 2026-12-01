@@ -69,7 +69,6 @@ import {
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
-  storedCopies,
   getStorageVendor,
   getVersionFilePath,
   hasExtension,
@@ -100,6 +99,11 @@ import { localEtagOf } from '../utils/storage-fingerprint';
 import { UploadDocumentService } from './storage.upload.service';
 import { withWriteWindow } from './storage.write-window';
 import { readDocumentWithFingerprint } from './storage.fingerprint';
+import {
+  artifactSetRootOf,
+  deleteConnectorDocuments,
+  purgeStoredDocuments,
+} from './storage.removal';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { storedServiceEndpoint } from '../utils/service-endpoint';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
@@ -201,20 +205,6 @@ function tagOf(doc: ScopedDocument, key: string): unknown {
 // Older records filed their documents at the flat `records/{id}` path.
 const flatRecordPath = (orgId: string, virtualRecordId: string): string =>
   getFullDocumentPath(orgId, `records/${virtualRecordId}`);
-
-// Rebuilt from the set's ids rather than read from the stored root, so a
-// damaged row can never point a tree delete anywhere else. `rev` is the set's
-// key, so a stored write's own set rebuilds to its own root here and in code
-// built before writes had their own sets.
-function artifactSetRootOf(document: {
-  orgId: unknown;
-  artifactSet?: { virtualRecordId: string; rev: string };
-}): string | null {
-  const set = document.artifactSet;
-  return set
-    ? getArtifactSetRoot(String(document.orgId), set.virtualRecordId, set.rev)
-    : null;
-}
 
 /** A set's key (`artifactSet.rev`): the revision, or `{rev}-{writeId}` for a stored write's own set. */
 const artifactSetKey = (rev: string, writeId: string | undefined): string =>
@@ -850,38 +840,7 @@ export class StorageController {
       return;
     }
     const adapter = await this.initializeStorageAdapter(req);
-    for (const document of documents) {
-      const artifactRoot = artifactSetRootOf(document);
-      if (artifactRoot !== null) {
-        try {
-          await adapter.deleteTree(artifactRoot);
-        } catch (error) {
-          throw storageUnavailable(
-            'Could not remove the stored files; the document was kept so the removal can be retried',
-            error,
-          );
-        }
-      }
-      for (const copy of storedCopies(document)) {
-        try {
-          await adapter.deleteObject(copy);
-        } catch (error) {
-          throw storageUnavailable(
-            'Could not remove the stored file; the document was kept so the removal can be retried',
-            error,
-          );
-        }
-      }
-      if (claims === undefined) {
-        await getDocumentRepository().remove(document._id, orgId);
-      } else {
-        await getDocumentRepository().removeClaimedArtifactSet(
-          document._id,
-          orgId,
-          claims,
-        );
-      }
-    }
+    await purgeStoredDocuments(adapter, documents, orgId, claims);
   }
 
   /**
@@ -2081,7 +2040,9 @@ export class StorageController {
         );
       }
       if (exists) {
-        throw new ConflictError('The file is in storage; the document was kept');
+        throw new ConflictError(
+          'The file is in storage; the document was kept',
+        );
       }
       if (!(await repo.removeIfWriteSeq(orgId, document._id, state.writeSeq))) {
         throw new ConflictError(
@@ -2091,10 +2052,13 @@ export class StorageController {
       try {
         await adapter.deleteObject(document);
       } catch (error) {
-        this.logger.warn('Could not clear the path of an abandoned placeholder', {
-          documentId: document._id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.logger.warn(
+          'Could not clear the path of an abandoned placeholder',
+          {
+            documentId: document._id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
       }
       res.status(HTTP_STATUS.OK).json({ deleted: true });
     } catch (error) {
@@ -2180,38 +2144,14 @@ export class StorageController {
     try {
       const orgId = String(extractOrgId(req));
       const connectorId = String(req.params.connectorId);
-      const { prefixes, scope } = connectorStorageScope(orgId, connectorId);
-      const repo = getDocumentRepository();
-
+      const { scope } = connectorStorageScope(orgId, connectorId);
       const adapter = await this.initializeStorageAdapter(req);
-
-      for (const prefix of prefixes) {
-        await adapter.deleteTree(prefix);
-      }
-
-      // A tagged document can live outside those prefixes (e.g. the flat
-      // records/<vrid> path); its files go with its row.
-      for await (const doc of repo.streamTaggedOutsidePrefixes(orgId, scope)) {
-        const root = getDocumentRootPath(
-          orgId,
-          doc._id,
-          undefined,
-          doc.documentPath,
-        );
-        try {
-          await adapter.deleteTree(root);
-        } catch (error) {
-          this.logger.warn(
-            'deleteByConnector: could not delete a tagged document outside the connector prefixes',
-            {
-              documentId: doc._id,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      const deleted = await repo.deleteByConnector(orgId, scope);
+      const deleted = await deleteConnectorDocuments(
+        adapter,
+        orgId,
+        scope,
+        this.logger,
+      );
 
       this.logger.info('Deleted storage documents for a connector', {
         connector_id: connectorId,

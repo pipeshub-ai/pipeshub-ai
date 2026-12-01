@@ -8,6 +8,7 @@ import { UserGroups } from '../../../modules/user_management/schema/userGroup.sc
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import { asQueryFilter } from '../../utils/mongo-filter';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
@@ -777,28 +778,50 @@ export class MongoUserRepository implements UserRepository {
       signedOut?: boolean;
       deletedBy?: string;
       onlyMember?: boolean;
+      onlyLive?: boolean;
       heirUserId?: string | null;
+      handedOverProjects?: string[];
     },
   ): Promise<UserDto | null> {
-    const $set: Partial<User> = { isDeleted: true, deletedAt: new Date() };
+    const $set: Partial<User> = { isDeleted: true };
     if (extra?.signedOut) $set.hasLoggedIn = false;
     const update: UpdateQuery<User> = { $set };
     if (extra && 'deletedBy' in extra) {
       if (extra.deletedBy === undefined) update.$unset = { deletedBy: '' };
       else $set.deletedBy = extra.deletedBy;
     }
+    // Only the removal of a live account starts the grace window and stores the heir: a retried or concurrent removal
+    // keeps both, and so a purge already under way.
+    const stamp: Partial<User> = { deletedAt: new Date() };
     if (extra && 'heirUserId' in extra)
-      $set.purge = extra.heirUserId ? { heirUserId: extra.heirUserId } : {};
+      stamp.purge = extra.heirUserId
+        ? {
+            heirUserId: extra.heirUserId,
+            ...(extra.handedOverProjects?.length
+              ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+          }
+        : {};
     // One conditional write: the role is judged by the store at the moment it removes the account.
     // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
-    const row = await Users.findOneAndUpdate(
-      {
-        orgId,
-        _id: id,
-        ...(extra?.onlyMember ? { role: { $ne: 'admin' } } : {}),
-      },
-      update,
+    const filter = {
+      orgId,
+      _id: id,
+      ...(extra?.onlyMember ? { role: { $ne: 'admin' } } : {}),
+    };
+    const first = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: { $ne: true } }),
+      { ...update, $set: { ...$set, ...stamp } },
       { returnDocument: 'after' },
+    ).exec();
+    if (first) return dto(first);
+    if (extra?.onlyLive) return null;
+    const row = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: true }),
+      update,
+      {
+        returnDocument: 'after',
+      },
     ).exec();
     return row ? dto(row) : null;
   }
@@ -831,7 +854,11 @@ export class MongoUserRepository implements UserRepository {
     return rows.map(dto);
   }
 
-  async stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number> {
+  async stampDeletedAt(
+    orgId: string,
+    at: Date,
+    limit: number,
+  ): Promise<number> {
     const rows = await Users.find({
       orgId,
       isDeleted: true,
@@ -856,12 +883,20 @@ export class MongoUserRepository implements UserRepository {
     orgId: string,
     cutoff: Date,
     limit: number,
+    after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]> {
     const rows = await Users.find({
       orgId,
       isDeleted: true,
       deletedAt: { $lte: cutoff },
-      ...NOT_A_SERVICE_ACCOUNT,
+      ...(after
+        ? {
+            $or: [
+              { deletedAt: { $gt: after.deletedAt } },
+              { deletedAt: after.deletedAt, _id: { $gt: after.id } },
+            ],
+          }
+        : {}),
     })
       .sort({ deletedAt: 1, _id: 1 })
       .limit(limit)
@@ -1062,7 +1097,14 @@ export class MongoUserRepository implements UserRepository {
     const restored = await Users.findOneAndUpdate(
       // Narrowed so the update cannot land on another org's row even if the
       // record changed underneath us.
-      { _id: id, orgId, kind: 'service', isDeleted: true },
+      // Never once its erasure has started.
+      {
+        _id: id,
+        orgId,
+        kind: 'service',
+        isDeleted: true,
+        'purge.requestedAt': { $exists: false },
+      },
       {
         $set: {
           fullName: input.fullName,
@@ -1079,6 +1121,8 @@ export class MongoUserRepository implements UserRepository {
         },
         $unset: {
           deletedBy: '',
+          deletedAt: '',
+          purge: '',
           // One they did not. Setting a field to undefined is a no-op in
           // Mongoose, so writing `description: undefined` would leave the
           // deleted account's old text in place.

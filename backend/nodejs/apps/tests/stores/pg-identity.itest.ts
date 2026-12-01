@@ -10,7 +10,7 @@ import { PgUnitOfWork } from '../../src/libs/repositories/pg';
 import { PgActivityRepository } from '../../src/libs/repositories/activity/pg';
 import { PgGroupRepository } from '../../src/libs/repositories/group/pg';
 import { setIdentityPort } from '../../src/libs/repositories/identity';
-import { PgIdentityPort } from '../../src/libs/repositories/identity/pg';
+import { EditionPgIdentityPort as PgIdentityPort } from '../support/edition-stores';
 import { PgOrgAuthConfigRepository } from '../../src/libs/repositories/org-auth-config/pg';
 import { PgOrgMetricsJobRepository } from '../../src/libs/repositories/org-metrics-job/pg';
 import { PgOrgRepository } from '../../src/libs/repositories/org/pg';

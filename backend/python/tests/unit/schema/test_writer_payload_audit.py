@@ -679,7 +679,7 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 _AUDITED_CYPHER_WRITERS = frozenset({
     # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
     'restore_external_memberships', 'stash_external_memberships',
-    '_delete_unlinked_taxonomy_nodes', '_move_stub_edges_query', '_record_group_link_cypher',
+    '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
     '_upsert_record_with_type_cypher', 'add_taxonomy_aliases', 'backfill_app_org_ids',
     # backfill_code_path_scope and _cypher_code_file_scope: copy a record's own connectorId and recordGroupId onto its code file, and set a
@@ -689,7 +689,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'batch_update_team_member_roles', 'batch_upsert_node_relations', 'batch_upsert_nodes', 'batch_upsert_people',
     'claim_push_record', 'update_indexing_status_for_record_ids', 'update_record_fields_for_ids', '_promote_queued_copies', 'write_attempt_start', 'compare_and_set_indexing_status', 'compare_and_set_record_fields',
     'create_edges_if_absent', 'create_node_if_absent', 'create_organization_if_absent', 'create_taxonomy_node_if_absent',
-    'delete_node_if_match', 'delete_orphan_nodes', 'delete_records_recursive', 'drop_redundant_group_edges', 'ensure_app_membership', 'ensure_nodes',
+    'delete_node_if_match', 'delete_records_recursive', 'drop_redundant_group_edges', 'ensure_app_membership', 'ensure_nodes',
     # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
     # may delete; no caller payload, nothing kept (the statement otherwise deletes)
     'hard_delete_agent',
@@ -698,16 +698,16 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'reap_stale_external_app_relations',
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
-    'lock_external_app_memberships',
+    'lock_external_app_memberships', 'delete_nodes_if',
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
-    'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'reset_stuck_purges', 'backfill_trash_timestamps', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
+    'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
     'retag_push_record', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',
     'take_back_kept_record_group', 'transition_unsupported', 'update_agent_permission', 'update_drive_sync_state', 'update_edge',
     'update_kb_permission', 'update_knowledge_base', 'update_node', 'update_node_fields_if',
-    'update_node_fields_if_match', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
+    'update_node_fields_if_match', 'update_nodes_if', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
     'update_user_sync_state', 'upsert_authenticated_as', 'upsert_person_by_email', 'upsert_person_by_source_key', 'upsert_record_under_parent',
     'upsert_sync_point'
 })
@@ -793,9 +793,10 @@ def test_known_violation_agent_hub_knowledge_migration_creates_knowledge_nodes_w
     assert _creates_missing_required("migrate_agent_hub_knowledge", CollectionNames.AGENT_KNOWLEDGE.value) == []
 
 
-def test_known_violation_app_user_upsert_creates_a_bare_app_node_missing_required_keys() -> None:
-    """batch_upsert_app_users creates `{id, name, isActive}` when the app is absent; apps requires more."""
-    assert _creates_missing_required("batch_upsert_app_users", CollectionNames.APPS.value) == []
+def test_app_user_upsert_never_creates_an_app() -> None:
+    """batch_upsert_app_users refuses a missing app: a sync that outlives its connector's delete would bring it back."""
+    with pytest.raises(AssertionError, match="no readable upsert of apps"):
+        _creates_missing_required("batch_upsert_app_users", CollectionNames.APPS.value)
 
 
 def test_known_violation_skill_status_enum_does_not_cover_every_skill_status() -> None:

@@ -55,6 +55,7 @@ import {
   kvLeaseFactory,
   readRetention,
   setJanitorRetentionReader,
+  type JanitorKv,
 } from './libs/services/janitor';
 import { docStore } from './libs/repositories/store-select';
 import { IMessageProducer } from './libs/types/messaging.types';
@@ -395,7 +396,9 @@ export class Application {
   }
 
   private startJanitor(
-    configurationManagerConfig: ReturnType<typeof loadConfigurationManagerConfig>,
+    configurationManagerConfig: ReturnType<
+      typeof loadConfigurationManagerConfig
+    >,
     appConfig: AppConfig,
   ): void {
     if (janitorDisabled()) {
@@ -404,7 +407,7 @@ export class Application {
     }
     const kv = KeyValueStoreService.getInstance(configurationManagerConfig);
     const deps = { logger: this.logger, kv, appConfig };
-    const settingsStore = async () =>
+    const settingsStore = async (): Promise<Pick<JanitorKv, 'get'>> =>
       (await editionBoot.janitorSettingsStore?.(deps)) ?? kv;
     setJanitorRetentionReader(async () => readRetention(await settingsStore()));
     this.janitor = new JanitorRunner({

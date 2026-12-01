@@ -17,8 +17,8 @@ export interface JanitorLease {
 export type LeaseFactory = (task: string, owner: string) => JanitorLease;
 
 export const nullLease: JanitorLease = {
-  tryAcquire: async () => true,
-  refresh: async () => true,
+  tryAcquire: () => Promise.resolve(true),
+  refresh: () => Promise.resolve(true),
   release: async () => {},
 };
 
@@ -53,7 +53,7 @@ export function kvLeaseFactory(
   const clock = opts.clock ?? Date.now;
   return (task, owner) => {
     const key = leaseKey(task);
-    const write = (raw: string | null, value: Held) =>
+    const write = (raw: string | null, value: Held): Promise<boolean> =>
       kv.compareAndSet<string>(key, raw, JSON.stringify(value));
     return {
       async tryAcquire() {
@@ -67,7 +67,8 @@ export function kvLeaseFactory(
         const raw = await kv.get<string>(key);
         const held = readHeld(raw);
         const now = clock();
-        if (!held || held.owner !== owner || held.expiresAt <= now) return false;
+        if (!held || held.owner !== owner || held.expiresAt <= now)
+          return false;
         return write(raw, { owner, expiresAt: now + ttlMs });
       },
       async release() {

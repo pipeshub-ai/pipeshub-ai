@@ -69,7 +69,42 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'orgRedisKeys',
   'orphanGraphNodes',
   'ungrantedPerUserRecords',
+  'orphanVectorPoints',
+  'danglingGraphEdges',
 ];
+
+/** The shared tasks the Node service runs (`ossJanitorTasks`), unavailable ones included. */
+export const NODE_JANITOR_TASKS: readonly string[] = [
+  'ttlSweep',
+  'retentionSweep',
+  'nodeHeartbeat',
+  'conversationPurge',
+  'conversationDeletedAtBackfill',
+  'legacyConversationDrop',
+  'fileVersions',
+  'userActivities',
+  'mailLog',
+  'oauthApps',
+  'userPurge',
+  'groupPurge',
+  'orgPurge',
+];
+
+const editionTaskNames = new Set<string>();
+
+/** Names of the tasks an edition adds, in either service, so their switches can be saved. */
+export function registerJanitorTaskNames(names: readonly string[]): void {
+  for (const name of names) editionTaskNames.add(name);
+}
+
+/** Whether `dataRetention.tasks` may hold switches for `name`: a task of either service, shared or the edition's. */
+export function isKnownJanitorTask(name: string): boolean {
+  return (
+    PYTHON_JANITOR_TASKS.includes(name) ||
+    NODE_JANITOR_TASKS.includes(name) ||
+    editionTaskNames.has(name)
+  );
+}
 
 export interface JanitorTaskSwitches {
   enabled?: boolean;
@@ -113,7 +148,10 @@ export function overrideEnvName(key: string): string {
   return `DATA_RETENTION_${upperSnake(key.replace(/(Days|Hours)$/, ''))}_SECONDS`;
 }
 
-export function envSeconds(name: string, env: Env = process.env): number | null {
+export function envSeconds(
+  name: string,
+  env: Env = process.env,
+): number | null {
   const raw = env[name];
   if (raw === undefined || raw.trim() === '') return null;
   const n = Number(raw);
@@ -221,7 +259,7 @@ export function resolveDataRetention(
     counts,
     tasks: readTasks(stored.tasks),
     extra,
-    env: env as NodeJS.ProcessEnv,
+    env: env,
   };
 }
 

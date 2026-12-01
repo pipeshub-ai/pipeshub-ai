@@ -1,23 +1,11 @@
 import { NextFunction, Response } from 'express';
-import { z } from 'zod/v3';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import type { AuthenticatedServiceRequest } from '../../../libs/middlewares/types';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-
-/** As many ids as the connectors service's abandoned-upload sweep reads in one page. */
-export const CARRIED_ATTACHMENTS_MAX = 200;
-
-const carriedSchema = z
-  .object({
-    recordIds: z
-      .array(z.string().min(1).max(128))
-      .min(1)
-      .max(CARRIED_ATTACHMENTS_MAX),
-  })
-  .strict();
+import { carriedAttachmentsSchema } from '../validators/es_validators';
 
 /**
- * The connectors service's abandoned-upload sweep (D14) asks which of the token's org's chat uploads a message carries,
+ * The connectors service's abandoned-upload sweep asks which of the token's org's chat uploads a message carries,
  * a deleted conversation's included (those go with its purge). The org is the token's, never the body's.
  */
 export async function carriedAttachments(
@@ -26,10 +14,10 @@ export async function carriedAttachments(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const orgId = req.tokenPayload?.orgId;
+    const orgId: unknown = req.tokenPayload?.orgId;
     if (typeof orgId !== 'string' || orgId === '')
       throw new BadRequestError('Service token must carry orgId');
-    const body = carriedSchema.safeParse(req.body);
+    const body = carriedAttachmentsSchema.shape.body.safeParse(req.body);
     if (!body.success) throw new BadRequestError('Invalid request payload');
     const carried = await getConversationRepository().listCarriedAttachments(
       orgId,

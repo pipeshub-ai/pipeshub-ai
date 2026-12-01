@@ -17,7 +17,7 @@ class TempDirsTask:
     interval_seconds = 3600.0
     leased = False  # /tmp is per host and per container
     default_enabled = True
-    default_dry_run = False
+    default_dry_run = True
     setting_keys: tuple[str, ...] = (SETTING_KEY,)
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:

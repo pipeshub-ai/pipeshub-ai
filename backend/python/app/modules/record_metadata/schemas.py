@@ -263,6 +263,7 @@ async def delete_connector_schemas(config_service: "ConfigurationService", conne
     prefix = f"{_schemas_key(connector_id)}/"
     gone = True
     for key in await config_service.list_keys_in_directory(prefix):
-        if key.startswith(prefix) and not await delete_config_confirmed(config_service, key):
+        # A store may list its keys with a prefix of its own in front; such a key is deleted as listed.
+        if prefix in key and not await delete_config_confirmed(config_service, key):
             gone = False
     return gone

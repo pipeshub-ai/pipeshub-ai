@@ -1,4 +1,4 @@
-"""A record an indexing filter change now leaves out loses its index on the next sync (E27, ISET-01)."""
+"""A record an indexing filter change now leaves out loses its index on the next sync."""
 
 from unittest.mock import AsyncMock, MagicMock
 

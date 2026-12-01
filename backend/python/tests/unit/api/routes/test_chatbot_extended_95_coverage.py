@@ -1571,7 +1571,8 @@ async def test_delete_chat_attachment_early_and_full():
 
 
 
-    await delete_chat_attachment("rid", rr, gp, MagicMock())
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())):
+        await delete_chat_attachment("rid", rr, gp, MagicMock())
 
 
 

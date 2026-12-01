@@ -81,6 +81,19 @@ async def test_batch_busy_vrids_retried_singly_then_skipped(world: World, fake: 
     assert fake.owner == {_key(W): "dedup:stays"}
 
 
+async def test_busy_vrids_share_one_wait(world: World, fake: OwnedLeases) -> None:
+    """Retries of busy virtual records wait one record lease wait in all, not one each."""
+    fake.owner[_key(W)] = "dedup:stays"
+    fake.owner[_key(Z)] = "dedup:stays"
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await world.pipeline.bulk_delete_embeddings([V, W, Z], org_id=ORG)
+    # wall-clock-ok: one shared wait is 0.3 s and two serial ones 0.6 s; the bound tells them apart
+    assert loop.time() - started < 0.5, "two serial waits would take 0.6 s"
+    assert result["success"] is True and result["virtual_record_ids_deleted"] == 1
+    assert _intact(world, W) and _intact(world, Z)
+
+
 async def test_lost_lease_before_delete_skips_that_vrid(world: World, fake: OwnedLeases) -> None:
     # Reads: V and W, then the confirming V and W. The lease on V lapses after them, before the delete.
     reached, go = world.gates.arm("holders.read.3")
@@ -171,3 +184,24 @@ async def test_purge_reclaim_under_guard_busy_kept(world: World, fake: OwnedLeas
     assert sorted(kept) == [W, Z]
     assert V not in world.graph.mapping
     assert W in world.graph.mapping and Z in world.graph.mapping
+
+
+async def test_purge_reclaim_confirms_its_leases_before_the_release(
+    world: World, fake: OwnedLeases, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lease that lapsed while the reclaim proved the points gone may now be a duplicate's attach: its content stays."""
+    world.db.collections[COLL] = {}
+    prove = world.pipeline._vrids_without_surviving_points
+
+    async def prove_then_lapse(collections: Any, ids: Any) -> list[str]:  # noqa: ANN401
+        found = await prove(collections, ids)
+        fake.owner[_key(V)] = "dedup:attach"
+        return found
+
+    monkeypatch.setattr(world.pipeline, "_vrids_without_surviving_points", prove_then_lapse)
+    with for_org(ORG, job="t"):
+        kept = await world.pipeline._reclaim_unpointed([COLL], [V, W], ORG)
+
+    assert kept == [V]
+    assert V in world.graph.mapping and V in world.envelope
+    assert W not in world.graph.mapping

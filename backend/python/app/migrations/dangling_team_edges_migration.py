@@ -38,7 +38,7 @@ class DanglingTeamEdgesMigrationService:
         except NotImplementedError:
             return {"success": True, "removed": 0, "skipped": True, "unsupported": True}
         except Exception as e:
-            self.logger.error(f"❌ Dangling team edges migration failed: {e}", exc_info=True)
+            self.logger.error(f"Dangling team edges migration failed: {e}", exc_info=True)
             return {"success": False, "removed": 0, "error": str(e)}
 
         removed = (result or {}).get("removed", 0)
@@ -48,7 +48,7 @@ class DanglingTeamEdgesMigrationService:
                 {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()},
             )
         except Exception as e:
-            self.logger.warning(f"⚠️ Failed to set the dangling team edges flag: {e}; it will re-run (harmlessly)")
+            self.logger.warning(f"Failed to set the dangling team edges flag: {e}; it will re-run (harmlessly)")
         return {"success": True, "removed": removed, "by_collection": (result or {}).get("by_collection", {})}
 
 

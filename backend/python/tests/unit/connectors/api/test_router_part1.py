@@ -1246,6 +1246,28 @@ class TestDeleteRecord:
         assert result["success"] is True
         kafka.publish_event.assert_called_once()
 
+    async def test_a_never_indexed_file_takes_its_title_point_with_it(self) -> None:
+        """No virtual record means no deleteRecord, which is what removes the title point of an indexed one."""
+        from app.connectors.api.router import delete_record
+        from app.services.messaging.config import Topic
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        for event_data, titles in ((None, 1), ({"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}}, 0)):
+            gp = AsyncMock()
+            InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+            gp.delete_record = AsyncMock(return_value={"success": True, "eventData": event_data, "connectorId": "kb-1"})
+            kafka = AsyncMock()
+            kafka.publish_event = AsyncMock()
+            kafka.publish_events = AsyncMock(return_value=[True])
+            result = await delete_record("rec-1", _mock_request(container=container), gp, kafka)
+            assert result["success"] is True
+            assert kafka.publish_events.await_count == titles
+            if titles:
+                topic, events = kafka.publish_events.await_args.args
+                assert topic == Topic.RECORD_TITLE_EVENTS.value
+                assert [e["payload"]["recordId"] for e in events] == ["rec-1"]
+
     async def test_failure_raises_with_code(self):
         from app.connectors.api.router import delete_record
 

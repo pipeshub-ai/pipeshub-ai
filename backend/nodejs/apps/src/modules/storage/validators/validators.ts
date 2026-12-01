@@ -297,12 +297,21 @@ export const UploadsPageSchema = z.object({
       prefix: z
         .string()
         .max(512)
-        .regex(/^PipesHub\/KnowledgeBase\/([^/]+\/)*$/, 'Not a knowledge base folder')
-        .refine((p) => !p.split('/').includes('..'), 'Not a knowledge base folder'),
+        .regex(
+          /^PipesHub\/KnowledgeBase\/([^/]+\/)*$/,
+          'Not a knowledge base folder',
+        )
+        .refine(
+          (p) => !p.split('/').includes('..'),
+          'Not a knowledge base folder',
+        ),
       createdAfter: epochMs,
       createdBefore: epochMs,
       afterPath: z.string().max(2048).optional(),
-      afterId: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+      afterId: z
+        .string()
+        .regex(OBJECT_ID_REGEX, 'Not a document id')
+        .optional(),
       scan: z.coerce
         .number()
         .check(integerCheck())

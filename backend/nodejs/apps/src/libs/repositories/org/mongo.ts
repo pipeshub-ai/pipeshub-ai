@@ -44,6 +44,10 @@ export class MongoOrgRepository implements OrgRepository {
     return Org.countDocuments({ pendingCreate: { $ne: true } });
   }
 
+  async countLive(): Promise<number> {
+    return Org.countDocuments({ isDeleted: { $ne: true } });
+  }
+
   async getLive(orgId: string): Promise<OrgDto | null> {
     const row = await Org.findOne({ _id: orgId, isDeleted: false });
     return row ? dto(row) : null;

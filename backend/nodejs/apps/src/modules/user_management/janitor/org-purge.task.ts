@@ -8,11 +8,7 @@ import type {
   JanitorContext,
   JanitorTask,
 } from '../../../libs/services/janitor/types';
-import { orgEraseHooks, type OrgEraseHooks } from '../../../libs/services/org-erase/hooks';
-import {
-  DELETED_ORG_STATE,
-  type OrgEraser,
-} from '../../../libs/services/org-erase/org-eraser';
+import type { OrgEraser } from '../../../libs/services/org-erase/org-eraser';
 import {
   orgLifecycleService,
   type OrgLifecycleService,
@@ -41,14 +37,12 @@ export interface OrgPurgeTaskDeps {
   repo(): OrgEraseRepository | null;
   eraser(): OrgEraser | null;
   lifecycle(): OrgLifecycleService | null;
-  hooks(): OrgEraseHooks;
 }
 
 const defaultDeps: OrgPurgeTaskDeps = {
   repo: getOrgEraseRepository,
   eraser: installedOrgEraser,
   lifecycle: orgLifecycleService,
-  hooks: orgEraseHooks,
 };
 
 /** `ORG_PURGE_GRACE_SECONDS` (tests) wins over `softDeleteGraceDays`. */
@@ -60,12 +54,14 @@ const graceMs = (ctx: JanitorContext): number => {
 };
 
 /**
- * `orgPurge` (B7, B8): first stamps `deletedAt` on organisations deleted before deletes recorded it (their grace window
+ * `orgPurge`: first stamps `deletedAt` on organisations deleted before deletes recorded it (their grace window
  * starts now), and deactivates every deleted organisation the delete could not (schedules, tokens, apps), live even in
  * dry run because it only takes access away. Then advances the erase of each deleted organisation whose grace window
  * has passed (`OrgEraser`): a dry run only asks the connectors service for counts and logs them.
  */
-export function createOrgPurgeTask(deps: OrgPurgeTaskDeps = defaultDeps): JanitorTask {
+export function createOrgPurgeTask(
+  deps: OrgPurgeTaskDeps = defaultDeps,
+): JanitorTask {
   return {
     name: ORG_PURGE_TASK,
     intervalMs: 3600_000,
@@ -73,8 +69,10 @@ export function createOrgPurgeTask(deps: OrgPurgeTaskDeps = defaultDeps): Janito
     defaultEnabled: true,
     defaultDryRun: true,
     settingKeys: ['softDeleteGraceDays'],
-    // shortcut: PostgreSQL keeps no deletedAt on organisations, so nothing is selected there; add it with a PG repository.
-    available: () => docStore() === 'mongo',
+    // None where an edition installed no repository for its store; PostgreSQL erases some tables as the jobs role.
+    available: () =>
+      deps.repo() !== null &&
+      (docStore() === 'mongo' || !!process.env.PG_JOBS_URL),
     async runBatch(ctx): Promise<JanitorBatchResult> {
       const result: JanitorBatchResult = {
         processed: 0,
@@ -91,35 +89,31 @@ export function createOrgPurgeTask(deps: OrgPurgeTaskDeps = defaultDeps): Janito
       await repo.stampMissingDeletedAt(ctx.now, STAMP_BATCH);
       for (const org of await repo.listUndeactivated(DEACTIVATE_BATCH)) {
         try {
-          await inOrg(org._id, () => lifecycle.deactivate(org._id));
+          await inOrg(org.id, () => lifecycle.deactivate(org.id));
         } catch (error: unknown) {
           result.failed += 1;
           ctx.logger.warn('Deleted org not deactivated; retried later', {
-            orgId: org._id,
+            orgId: org.id,
             errorType: error instanceof Error ? error.name : typeof error,
+            error: error instanceof Error ? error.message : String(error),
           });
         }
       }
 
       const cutoff = new Date(ctx.now.getTime() - graceMs(ctx));
-      const due = await repo.listEraseDue(
-        cutoff,
-        deps.hooks().eligible(),
-        ERASE_BATCH,
-      );
+      const due = await repo.listEraseDue(cutoff, ERASE_BATCH);
       for (const org of due) {
         result.processed += 1;
-        const item = `org:${org._id}`;
+        const item = `org:${org.id}`;
         if (ctx.attempts.blocked(item)) {
           result.skipped += 1;
           continue;
         }
         try {
-          const outcome = await inOrg(org._id, () =>
-            eraser.advance(org, ctx.now, {
+          const outcome = await inOrg(org.id, () =>
+            eraser.advance(org.id, ctx.now, {
               dryRun: ctx.task.dryRun,
               mode: 'deleted',
-              state: DELETED_ORG_STATE,
             }),
           );
           if (outcome === 'erased' || outcome === 'dryRun') result.deleted += 1;
@@ -127,8 +121,9 @@ export function createOrgPurgeTask(deps: OrgPurgeTaskDeps = defaultDeps): Janito
           ctx.attempts.fail(item);
           result.failed += 1;
           ctx.logger.warn('Org purge step failed; retried later', {
-            orgId: org._id,
+            orgId: org.id,
             errorType: error instanceof Error ? error.name : typeof error,
+            error: error instanceof Error ? error.message : String(error),
           });
         }
       }

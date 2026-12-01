@@ -2,7 +2,11 @@ import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
 import { getProjectRepository } from '../../../libs/repositories/project';
-import { getUserRepository } from '../../../libs/repositories/user';
+import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
+import {
+  getUserRepository,
+  type UserPurgeState,
+} from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
 import {
@@ -33,26 +37,26 @@ export async function pickHeir(
   const admins = (await users.listLiveByIds(orgId, adminIds)).filter(
     (a) => !a.isDisabled,
   );
-  if (actorUserId && admins.some((a) => String(a._id) === actorUserId))
+  if (actorUserId && admins.some((a) => a._id === actorUserId))
     return actorUserId;
   const time = (d?: Date): number => (d ? new Date(d).getTime() : 0);
   admins.sort(
     (a, b) =>
-      time(a.createdAt) - time(b.createdAt) ||
-      String(a._id).localeCompare(String(b._id)),
+      time(a.createdAt) - time(b.createdAt) || a._id.localeCompare(b._id),
   );
-  return admins[0] ? String(admins[0]._id) : null;
+  return admins[0] ? admins[0]._id : null;
 }
 
 /**
- * Ends every way the person could still act: their tokens under every client (personal access tokens included),
- * agent registrations, unused authorization codes, the tokens of apps acting as them, and the grants that let a
- * service account act as them.
+ * Ends every way the person could still act: their sign-ins (refresh-token families), their tokens under every client
+ * (personal access tokens included), agent registrations, unused authorization codes, the tokens of apps acting as
+ * them, and the grants that let a service account act as them.
  */
 export async function revokeUserAccess(
   orgId: string,
   userId: string,
 ): Promise<void> {
+  await revokeUserSessions(orgId, userId, 'user_removed');
   // Through the repository, not OAuthTokenService: that service is registered only once the OAuth provider is up,
   // and a removal must not go through without this.
   const tokens = getOAuthTokenRepository();
@@ -60,10 +64,8 @@ export async function revokeUserAccess(
   await tokens.revokeAgentRegistrationsForUser(userId);
   await tokens.deleteUnusedCodesForUser(userId);
 
-  const actingAsUser = await getOAuthAppRepository().listClientIdsActingAsCreator(
-    orgId,
-    userId,
-  );
+  const actingAsUser =
+    await getOAuthAppRepository().listClientIdsActingAsCreator(orgId, userId);
   const oauthTokenService = resolveOAuthTokenService();
   if (oauthTokenService) {
     for (const clientId of actingAsUser) {
@@ -81,6 +83,20 @@ export async function revokeUserAccess(
   await getDelegationRepository().revokeAllForSubject(orgId, userId);
 }
 
+/** Ends every sign-in of the person: a refresh token of an ended family is refused. */
+export async function revokeUserSessions(
+  orgId: string,
+  userId: string,
+  reason: 'user_removed' | 'user_deactivated',
+): Promise<number> {
+  return getSessionFamilyRepository().revokeForUser(
+    orgId,
+    userId,
+    reason,
+    new Date(),
+  );
+}
+
 /**
  * The OAuth apps the person registered move to the heir, so colleagues who connected through one keep working. An app
  * whose own `client_credentials` tokens act as the person is deleted instead: handing it over would make those tokens
@@ -96,31 +112,55 @@ export async function handOverUserApps(
   if (heirUserId) await apps.transferCreatedBy(orgId, userId, heirUserId);
 }
 
-/** The person's live projects become the heir's; returns how many. */
+/** The person's live projects become the heir's; returns their ids. */
 export async function transferProjects(
   orgId: string,
   userId: string,
   heirUserId: string,
-): Promise<number> {
-  return (await getProjectRepository().transferOwner(orgId, userId, heirUserId))
-    .length;
+): Promise<string[]> {
+  return getProjectRepository().transferOwner(orgId, userId, heirUserId);
 }
 
 /**
  * The shared part of removing a person. `suspend` only revokes access; `delete` also picks the heir and hands the
- * person's OAuth apps and projects over to them. Returns the heir (always null for `suspend`).
+ * person's OAuth apps and projects over to them. Returns the heir (always null for `suspend`) and the projects it took,
+ * for `markDeleted` to keep until a restore or the purge.
  */
 export async function deactivateUser(
   orgId: string,
   userId: string,
   opts: { actorUserId: string | null; reason: 'delete' | 'suspend' },
-): Promise<{ heirUserId: string | null }> {
+): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
   await revokeUserAccess(orgId, userId);
-  if (opts.reason === 'suspend') return { heirUserId: null };
+  if (opts.reason === 'suspend')
+    return { heirUserId: null, handedOverProjects: [] };
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
   await handOverUserApps(orgId, userId, heirUserId);
-  if (heirUserId) await transferProjects(orgId, userId, heirUserId);
-  return { heirUserId };
+  const handedOverProjects = heirUserId
+    ? await transferProjects(orgId, userId, heirUserId)
+    : [];
+  return { heirUserId, handedOverProjects };
+}
+
+/**
+ * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
+ * them and they are live. `purge` is the removed account's, read before the restore cleared it. Returns their ids.
+ * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
+ * comes back too. Record a content version on projects if that matters.
+ */
+export async function giveBackProjects(
+  orgId: string,
+  userId: string,
+  purge: UserPurgeState | undefined,
+): Promise<string[]> {
+  const ids = purge?.handedOverProjects ?? [];
+  if (!purge?.heirUserId || ids.length === 0) return [];
+  return getProjectRepository().transferOwner(
+    orgId,
+    purge.heirUserId,
+    userId,
+    ids,
+  );
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */
@@ -138,6 +178,6 @@ export function userDeletedEvent(
       email: user.email,
       reason,
       ...extra,
-    } as UserDeletedEvent,
+    },
   };
 }

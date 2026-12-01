@@ -20,8 +20,10 @@ from app.modules.indexing.vrid_guard import (
     guard_virtual_record,
     guard_virtual_records,
 )
+from app.services.messaging.config import messaging_env
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_registry import CollectionRegistry
+from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -85,16 +87,16 @@ MEMBERSHIP_REREAD_MAX_POINTS = 10_000
 
 @dataclass
 class _BulkDeleteOutcome:
-    deleted: List[str] = field(default_factory=list)
-    rewritten: List[str] = field(default_factory=list)
-    skipped: List[str] = field(default_factory=list)
-    busy: List[str] = field(default_factory=list)
-    refused: List[str] = field(default_factory=list)
-    storage_pending: List[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    rewritten: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
+    storage_pending: list[str] = field(default_factory=list)
 
 
-def _single_confirm(virtual_record_id: str, handle: Any) -> Callable[[], Awaitable[List[str]]]:  # noqa: ANN401
-    async def confirm() -> List[str]:
+def _single_confirm(virtual_record_id: str, handle: Any) -> Callable[[], Awaitable[list[str]]]:  # noqa: ANN401
+    async def confirm() -> list[str]:
         if handle is None or await handle.confirm():
             return [virtual_record_id]
         return []
@@ -291,8 +293,9 @@ class IndexingPipeline:
         scope = await self.collection_registry.resolve_delete_scope(ctx)
         # strict: a failed enumeration and a genuinely empty one both arrive as
         # [], and they want opposite outcomes — retry versus ack.
-        collections = list(
-            await self.collection_locator.all_collections(fresh=True, strict=True)
+        collections = await self._org_collections(
+            await self.collection_locator.all_collections(fresh=True, strict=True),
+            ctx.org_id,
         )
 
         dropped: List[str] = []
@@ -394,6 +397,20 @@ class IndexingPipeline:
             "virtual_record_ids_deleted": orphans,
             "success": True,
         }
+
+    async def _org_collections(self, names: Sequence[str], org_id: str | None) -> list[str]:
+        """Of ``names``, the records collections that can hold ``org_id``'s points (the strategy's
+        ``collections_by_org``), so a connector's purge does not read every other org's collection. A name the managed
+        list does not describe is kept, as is every name when the org is unknown."""
+        names = list(names)
+        if not org_id or not names:
+            return names
+        managed = await self.collection_registry.list_managed_collections(fresh=True, strict=True)
+        described = {m.name for m in managed}
+        allowed = set(
+            self.collection_registry.strategy.collections_by_org([org_id], CollectionType.RECORDS, managed).get(org_id, ())
+        )
+        return [n for n in names if n in allowed or n not in described]
 
     async def _drop_scope_collections(
         self, ctx: DeleteContext, scope: DeleteScope
@@ -531,7 +548,7 @@ class IndexingPipeline:
 
         return [v for v in virtual_record_ids if v not in survivors]
 
-    async def virtual_records_without_points(self, virtual_record_ids: Sequence[str]) -> List[str]:
+    async def virtual_records_without_points(self, virtual_record_ids: Sequence[str]) -> list[str]:
         """Of ``virtual_record_ids``, those with no point of the bound org in any managed collection. A collection that cannot be
         read counts as holding points; a listing of the collections that fails raises."""
         collections = await self.collection_locator.all_collections(fresh=True, strict=True)
@@ -541,16 +558,21 @@ class IndexingPipeline:
 
     async def _reclaim_unpointed(
         self, collections: Sequence[str], virtual_record_ids: Sequence[str], org_id: str
-    ) -> List[str]:
+    ) -> list[str]:
         """Forget the mapping rows of those of ``virtual_record_ids`` with no points left, proven and released under their
         guard. Returns the ids kept."""
-        kept: List[str] = []
+        kept: list[str] = []
         owner = f"reclaim:{uuid4().hex[:8]}"
         ids = list(virtual_record_ids)
         for start in range(0, len(ids), GUARD_CHUNK_SIZE):
             async with guard_virtual_records(owner, org_id, ids[start:start + GUARD_CHUNK_SIZE]) as guard:
                 kept.extend(guard.busy)
                 reclaimable = await self._vrids_without_surviving_points(collections, guard.held)
+                # The release nested below takes no lease of its own, so this guard's leases are confirmed here: one that
+                # lapsed during the proof may now be a duplicate's attach, and its stored content must stay.
+                confirmed = set(await guard.confirm()) if reclaimable else set()
+                kept.extend(v for v in reclaimable if v not in confirmed)
+                reclaimable = [v for v in reclaimable if v in confirmed]
                 kept.extend(await self._forget_virtual_record_mappings(reclaimable, org_id=org_id) or [])
         return kept
 
@@ -1162,7 +1184,7 @@ class IndexingPipeline:
                 len(unknown),
                 unknown[:20],
             )
-        failed: List[str] = list(unknown)
+        failed: list[str] = list(unknown)
         owner = f"forget:{uuid4().hex[:8]}"
         for guard_org, ids in by_org.items():
             async with guard_virtual_records(owner, guard_org, ids) as guard:
@@ -1175,7 +1197,7 @@ class IndexingPipeline:
 
     async def _guard_orgs(
         self, virtual_record_ids: Sequence[str], org_id: str | None
-    ) -> tuple[Dict[str, List[str]], List[str]]:
+    ) -> tuple[dict[str, list[str]], list[str]]:
         """The organisation each virtual record is guarded under: the given one, else the bound one, else the one its mapping
         row or stage states name. Returns those by organisation, and the ids with none."""
         ids = list(dict.fromkeys(v for v in virtual_record_ids if v))
@@ -1187,8 +1209,8 @@ class IndexingPipeline:
                 org = None
         if org:
             return {org: ids}, []
-        by_org: Dict[str, List[str]] = {}
-        unknown: List[str] = []
+        by_org: dict[str, list[str]] = {}
+        unknown: list[str] = []
         for vrid in ids:
             row = await self.graph_provider.get_document(
                 vrid, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True
@@ -1201,8 +1223,8 @@ class IndexingPipeline:
         return by_org, unknown
 
     async def _forget_guarded(
-        self, virtual_record_ids: List[str], *, org_id: str | None = None
-    ) -> List[str]:
+        self, virtual_record_ids: list[str], *, org_id: str | None = None
+    ) -> list[str]:
         if org_id:
             # One mapping row serves every org that holds the VRID (legacy shared VRIDs): while another org still has points on it,
             # the row and the stored content stay. They are that org's only handle on them.
@@ -1326,11 +1348,11 @@ class IndexingPipeline:
             # Each virtual record is decided and deleted under its guard: a duplicate
             # attaching to it is then either seen as a holder or comes after the delete
             # (and finds no points). Taken a chunk at a time, without waiting for a busy
-            # one; those are retried alone, with the bounded wait, once nothing else is
-            # held.
+            # one; those are retried alone once nothing else is held, all within one
+            # record lease wait, so many busy ones cannot stall the handler.
             outcome = _BulkDeleteOutcome()
             owner = f"delete:{uuid4().hex[:8]}"
-            busy: List[str] = []
+            busy: list[str] = []
             for start in range(0, len(normalized_virtual_record_ids), GUARD_CHUNK_SIZE):
                 chunk = normalized_virtual_record_ids[start:start + GUARD_CHUNK_SIZE]
                 async with guard_virtual_records(owner, org_id, chunk) as guard:
@@ -1339,9 +1361,12 @@ class IndexingPipeline:
                         await self._delete_guarded_chunk(
                             guard.held, org_id, guard.confirm, outcome, keep_mapping=keep_mapping
                         )
+            loop = asyncio.get_running_loop()
+            retry_deadline = loop.time() + messaging_env.record_lease_wait_seconds
             for virtual_record_id in busy:
                 try:
-                    async with guard_virtual_record(owner, org_id, virtual_record_id) as handle:
+                    wait_s = max(0.0, retry_deadline - loop.time())
+                    async with guard_virtual_record(owner, org_id, virtual_record_id, wait_s=wait_s) as handle:
                         await self._delete_guarded_chunk(
                             [virtual_record_id], org_id, _single_confirm(virtual_record_id, handle), outcome,
                             keep_mapping=keep_mapping,
@@ -1385,7 +1410,7 @@ class IndexingPipeline:
         except VirtualRecordBusy:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to bulk delete embeddings: {str(e)}")
+            self.logger.error(f"Failed to bulk delete embeddings: {str(e)}")
             raise EmbeddingDeletionError(
                 f"Bulk embedding deletion failed: {str(e)}",
                 record_id="bulk_delete",
@@ -1394,16 +1419,16 @@ class IndexingPipeline:
 
     async def _delete_guarded_chunk(
         self,
-        virtual_record_ids: List[str],
+        virtual_record_ids: list[str],
         org_id: str,
-        confirm: Callable[[], Awaitable[List[str]]],
+        confirm: Callable[[], Awaitable[list[str]]],
         outcome: "_BulkDeleteOutcome",
         *,
         keep_mapping: bool,
     ) -> None:
         """Delete the points (and, unless ``keep_mapping``, release the mapping) of the virtual records no record of the org
         holds, all under their guards. ``confirm`` gives the ones whose guard is still this task's, right before each delete."""
-        safe_virtual_record_ids: List[str] = []
+        safe_virtual_record_ids: list[str] = []
         for virtual_record_id in virtual_record_ids:
             try:
                 # Raising: the handler below skips the id "to avoid
@@ -1451,7 +1476,7 @@ class IndexingPipeline:
         # otherwise re-read milliseconds later and confirm nothing.
         await asyncio.sleep(EMPTY_CONFIRM_DELAY_SECONDS)
 
-        confirmed_virtual_record_ids: List[str] = []
+        confirmed_virtual_record_ids: list[str] = []
         for virtual_record_id in safe_virtual_record_ids:
             try:
                 if await own_record_keys(self.graph_provider, virtual_record_id, org_id):
@@ -1467,7 +1492,7 @@ class IndexingPipeline:
             except Exception as e:
                 outcome.skipped.append(virtual_record_id)
                 self.logger.error(
-                    f"❌ Failed to confirm virtual_record_id {virtual_record_id} "
+                    f"Failed to confirm virtual_record_id {virtual_record_id} "
                     f"before deletion: {e}. Skipping to avoid data loss."
                 )
 
@@ -1479,7 +1504,7 @@ class IndexingPipeline:
             return
 
         self.logger.info(
-            f"🗑️ Proceeding with bulk deletion for {len(safe_virtual_record_ids)} safe virtual record IDs"
+            f"Proceeding with bulk deletion for {len(safe_virtual_record_ids)} safe virtual record IDs"
         )
 
         # Every VRID reaching this point is provably referenced by no graph
@@ -1515,7 +1540,7 @@ class IndexingPipeline:
         # Only VRIDs whose points were actually removed may have their
         # mapping forgotten; a failed batch keeps its rows so the orphan
         # sweeper can still find what it left behind.
-        deleted_virtual_record_ids: List[str] = []
+        deleted_virtual_record_ids: list[str] = []
 
         # Process in batches to avoid filter size limits
         for i in range(0, len(safe_virtual_record_ids), QDRANT_BULK_DELETE_BATCH_SIZE):
@@ -1538,10 +1563,10 @@ class IndexingPipeline:
                         filter=filter_dict,
                     ))
                 deleted_virtual_record_ids.extend(batch)
-                self.logger.info(f"✅ Deleted embeddings for batch {batch_num}")
+                self.logger.info(f"Deleted embeddings for batch {batch_num}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to delete embeddings for batch {batch_num}: {e}")
+                self.logger.error(f"Failed to delete embeddings for batch {batch_num}: {e}")
                 # Continue with next batch even if one fails
                 continue
 

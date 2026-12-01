@@ -1161,5 +1161,18 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(await repo.pageOverVersioned(org, 2, undefined, 10)).to.have.length(1);
       expect(await repo.pageOverVersioned(org, 3, undefined, 10)).to.have.length(0);
     });
+
+    it('markVersionsPruned with storedAt leaves a version whose file moved', async () => {
+      const org = fx.newId();
+      const v = (n: number, at = `/v${n}`) => ({ version: n, local: { localPath: at, url: `file://${at}` }, createdAt: n });
+      const d = await repo.create(mk(org, { isVersionedFile: true, versionHistory: [v(0), v(1, '/moved/v1'), v(2)] as never }));
+      expect(await repo.markVersionsPruned(org, d._id, [0, 1], 123, { 0: '/v0', 1: '/v1' })).to.equal(true);
+      const after = (await repo.get(org, d._id))!.versionHistory!;
+      expect(after.map((e) => [e.version, e.prunedAt ?? null, e.local?.localPath ?? null])).to.deep.equal([
+        [0, 123, null],
+        [1, null, '/moved/v1'],
+        [2, null, '/v2'],
+      ]);
+    });
   });
 }

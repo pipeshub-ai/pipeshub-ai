@@ -8,9 +8,9 @@ SELECT kernel.allow_vetted_delete('retrieval.collections');
 
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM kernel.lock_keys WHERE class_id = 7366 AND name <> 'retrieval_collection_purge') THEN
-    RAISE EXCEPTION 'advisory-lock class 7366 is already registered as %', (SELECT name FROM kernel.lock_keys WHERE class_id = 7366);
+  IF EXISTS (SELECT 1 FROM kernel.lock_keys WHERE class_id = 7367 AND name <> 'retrieval_collection_purge') THEN
+    RAISE EXCEPTION 'advisory-lock class 7367 is already registered as %', (SELECT name FROM kernel.lock_keys WHERE class_id = 7367);
   END IF;
-  INSERT INTO kernel.lock_keys VALUES (7366, 'retrieval_collection_purge', 'one purge of a deleted collection''s rows per org at a time')
+  INSERT INTO kernel.lock_keys VALUES (7367, 'retrieval_collection_purge', 'one purge of a deleted collection''s rows per org at a time')
     ON CONFLICT (class_id) DO NOTHING;
 END $$;

@@ -225,17 +225,28 @@ def _removed(connection: UserConnection, removed_at: int) -> bool:
     return bool(removed_at) and removed_at >= connection.connected_at
 
 
+async def _connector_gone(config_service: ConfigurationService, connector_id: str) -> bool:
+    config = await config_service.get_config(
+        f"/services/connectors/{connector_id}/config", use_cache=False, keep_in_cache=False, raise_on_error=True
+    )
+    return config is None
+
+
 async def save_connection(
     config_service: ConfigurationService, connector_id: str, connection: UserConnection
 ) -> bool:
-    """Store the connection. False when it was removed after it was made (``mark_removed``): then the write is
-    undone. The removal is marked before it deletes, and checked here after the write, so whichever process
-    writes a stale connection, one of the two deletes it; the store has no conditional write to do it in one."""
+    """Store the connection. False when it was removed after it was made (``mark_removed``), or when the
+    connector is gone: then the write is undone. The removal is marked before it deletes, and checked here after
+    the write, so whichever process writes a stale connection, one of the two deletes it; the store has no
+    conditional write to do it in one. A connector delete removes its config before it sweeps the rest of its
+    keys, so the same holds for a write that races it (the removal markers go with the connector)."""
     if not await config_service.set_config(
         connection_path(connector_id, connection.user_id), connection.to_dict(), keep_in_cache=False
     ):
         raise RuntimeError(f"Could not save the connection of user {connection.user_id} to {connector_id}")
-    if _removed(connection, await _removed_at(config_service, connector_id, connection.user_id)):
+    if _removed(connection, await _removed_at(config_service, connector_id, connection.user_id)) or await _connector_gone(
+        config_service, connector_id
+    ):
         # Every read skips it already; the delete only clears the credential, and only while it is still this
         # write's (a newer connection another process stored meanwhile stays). A failed delete leaves it unread.
         stored = await config_service.get_config(

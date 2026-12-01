@@ -77,6 +77,8 @@ def test_every_interface_method_is_implemented_or_stubbed_and_a_stub_says_so() -
     assert set(unimplemented()) <= abstract
     assert {"get_document", "batch_upsert_nodes", "create_node_if_absent", "get_existing_keys", "batch_create_edges"}.isdisjoint(unimplemented())
     assert "execute_query" in unimplemented()                      # a raw query has no meaning on this store
+    # read by the skills API and the control plane's membership port, which answer 503 when it raises
+    assert "get_user_team_roles" not in unimplemented()
 
 
 @pytest.mark.asyncio

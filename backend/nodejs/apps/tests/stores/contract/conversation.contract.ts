@@ -1479,7 +1479,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
     });
   });
 
-  describe('chat lifecycle (deleted chats, D13)', () => {
+  describe('chat lifecycle (deleted chats)', () => {
     const FAR = Number.MAX_SAFE_INTEGER;
     const mine = <T extends { orgId: string }>(org: string, rows: T[]): T[] => rows.filter((r) => r.orgId === org);
 

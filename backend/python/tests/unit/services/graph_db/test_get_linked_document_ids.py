@@ -21,7 +21,7 @@ async def test_wraps_ref_link_rows() -> None:
     linked = await IGraphDBProvider.get_linked_document_ids(fake, ["b", "a", "a", ""])
 
     assert linked == {"a"}
-    fake._ref_link_rows.assert_awaited_once_with(["a", "b"])
+    fake._ref_link_rows.assert_awaited_once_with(["a", "b"], None)
 
 
 @pytest.mark.asyncio
@@ -38,3 +38,9 @@ async def test_no_ids_reads_nothing() -> None:
 
     assert await IGraphDBProvider.get_linked_document_ids(fake, []) == set()
     fake._ref_link_rows.assert_not_awaited()
+
+
+async def test_the_org_is_passed_to_the_link_read() -> None:
+    fake = _provider([{"docId": "a"}])
+    assert await IGraphDBProvider.get_linked_document_ids(fake, ["a"], org_id="o1") == {"a"}
+    fake._ref_link_rows.assert_awaited_once_with(["a"], "o1")

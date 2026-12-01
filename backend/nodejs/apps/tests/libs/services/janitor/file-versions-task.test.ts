@@ -27,6 +27,7 @@ const ctx = (cursor: Record<string, unknown> = {}, dryRun = false, attempts = ne
 
 function setup(pages: Record<string, unknown[][]>) {
   const adapter = { deleteObject: sinon.stub().resolves() };
+  const storageOf: string[] = [];
   const calls: Array<{ orgId: string; keep: number; after?: string; limit: number }> = [];
   const repo = {
     pageOverVersioned: sinon.stub().callsFake(async (orgId: string, keep: number, after: string | undefined, limit: number) => {
@@ -36,11 +37,14 @@ function setup(pages: Record<string, unknown[][]>) {
     markVersionsPruned: sinon.stub().resolves(true),
   };
   const task = createFileVersionsTask(deps, {
-    adapter: async () => adapter as never,
+    adapter: async (orgId: string) => {
+      storageOf.push(orgId);
+      return adapter as never;
+    },
     repo: () => repo as never,
     listOrgIds: async () => Object.keys(pages),
   });
-  return { task, adapter, repo, calls };
+  return { task, adapter, repo, calls, storageOf };
 }
 
 describe('fileVersions janitor task', () => {
@@ -66,7 +70,7 @@ describe('fileVersions janitor task', () => {
   });
 
   it('prunes one org page per batch and moves to the next org', async () => {
-    const { task, adapter, repo, calls } = setup({ o1: [[versioned('a', 4)]], o2: [[versioned('b', 3)]] });
+    const { task, adapter, repo, calls, storageOf } = setup({ o1: [[versioned('a', 4)]], o2: [[versioned('b', 3)]] });
     const first = await task.runBatch(ctx());
     expect(first).to.deep.include({ processed: 1, deleted: 2, failed: 0, more: true });
     expect(first.cursor).to.deep.equal({ orgIds: ['o1', 'o2'], orgIndex: 1 });
@@ -77,6 +81,8 @@ describe('fileVersions janitor task', () => {
     expect(second).to.deep.include({ processed: 1, deleted: 1, more: false });
     expect(second.cursor).to.deep.equal({});
     expect(adapter.deleteObject.callCount).to.equal(3);
+    // Each org's versions are removed from that org's own storage.
+    expect(storageOf).to.deep.equal(['o1', 'o2']);
   });
 
   it('continues within an org after a full page', async () => {
@@ -90,8 +96,9 @@ describe('fileVersions janitor task', () => {
   });
 
   it('removes nothing on a dry run and counts would-removes', async () => {
-    const { task, adapter, repo } = setup({ o1: [[versioned('a', 5)]] });
+    const { task, adapter, repo, storageOf } = setup({ o1: [[versioned('a', 5)]] });
     const result = await task.runBatch(ctx({}, true));
+    expect(storageOf).to.deep.equal([]);
     expect(result.deleted).to.equal(3);
     expect(adapter.deleteObject.called).to.equal(false);
     expect(repo.markVersionsPruned.called).to.equal(false);

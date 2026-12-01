@@ -6,6 +6,8 @@ import {
   SlackThread,
 } from './schema/slack-thread.schema';
 import type { SlackThreadRepository } from './types';
+import { getCurrentOrgId } from '../../context/orgContext';
+import { getIdentityPort } from '../identity';
 
 /** Opens this process's connection (the Slack bot runs apart from the API). */
 export const connect = async (
@@ -70,12 +72,14 @@ export class MongoSlackThreadRepository implements SlackThreadRepository {
   }
 
   async deleteByConversationIds(
-    _orgId: string,
+    orgId: string,
     conversationIds: readonly string[],
   ): Promise<number> {
     if (conversationIds.length === 0) return 0;
+    // A link saved before links named their organisation matches by conversation alone (ids are unique; it expires anyway).
     const removed = await SlackThread.deleteMany({
       conversationId: { $in: [...conversationIds] },
+      $or: [{ orgId }, { orgId: { $exists: false } }],
     });
     return removed.deletedCount;
   }
@@ -91,9 +95,11 @@ export class MongoSlackThreadRepository implements SlackThreadRepository {
     botId: string;
     email: string;
   }): Promise<void> {
+    // the bound organisation, else the install's, as the PostgreSQL store keys it
+    const orgId = getCurrentOrgId() ?? (await getIdentityPort().oldestOrgId());
     await SlackThread.updateOne(
       { threadId, botId, email },
-      { $set: { conversationId } },
+      { $set: { conversationId, ...(orgId ? { orgId } : {}) } },
       { upsert: true },
     );
   }

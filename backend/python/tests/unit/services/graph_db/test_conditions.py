@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.services.graph_db.conditions import Cond, check_conditions, holds
+from app.services.graph_db.conditions import Cond, EdgeSpec, check_conditions, holds
 
 pytestmark = pytest.mark.unit
 
@@ -31,6 +31,23 @@ pytestmark = pytest.mark.unit
     (Cond("v", "not_true"), {"v": "x"}, True),
     (Cond("v", "not_true"), {"v": 1}, True),
     (Cond("v", "not_true"), {"v": True}, False),
+    (Cond("v", "not_false"), {}, True),
+    (Cond("v", "not_false"), {"v": True}, True),
+    (Cond("v", "not_false"), {"v": 0}, True),
+    (Cond("v", "not_false"), {"v": False}, False),
+    (Cond("v", "is_true"), {"v": True}, True),
+    (Cond("v", "is_true"), {"v": 1}, False),
+    (Cond("v", "is_true"), {"v": "true"}, False),
+    (Cond("v", "is_true"), {}, False),
+    (Cond("v", "not_null"), {"v": False}, True),
+    (Cond("v", "not_null"), {"v": None}, False),
+    (Cond("v", "not_null"), {}, False),
+    (Cond("v", "ge", 5), {"v": 5}, True),
+    (Cond("v", "ge", 5), {"v": 6.5}, True),
+    (Cond("v", "ge", 5), {"v": 4}, False),
+    (Cond("v", "ge", 5), {}, False),
+    (Cond("v", "ge", 0), {"v": True}, False),
+    (Cond("v", "ge", 0), {"v": "9"}, False),
 ])
 def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     assert holds(cond, doc) is expected
@@ -47,6 +64,11 @@ def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     lambda: Cond("v", "gt", 1),
     lambda: Cond("", "eq", 1),
     lambda: Cond("v", "null_or_le", "x"),
+    lambda: Cond("v", "ge", "x"),
+    lambda: Cond("v", "ge", None),
+    lambda: Cond("v", "is_true", True),
+    lambda: Cond("v", "not_null", 1),
+    lambda: Cond("v", "not_false", False),
 ])
 def test_a_condition_cannot_be_ambiguous(make) -> None:
     with pytest.raises(ValueError):
@@ -56,3 +78,43 @@ def test_a_condition_cannot_be_ambiguous(make) -> None:
 def test_a_write_needs_a_condition() -> None:
     with pytest.raises(ValueError):
         check_conditions([])
+
+
+def test_an_edge_spec_matches_by_collection_direction_other_end_and_type() -> None:
+    parents = EdgeSpec("nodeRelations", "out", "records", ("PARENT_CHILD",))
+    assert parents.matches("nodeRelations", "out", "records", "PARENT_CHILD")
+    assert not parents.matches("nodeRelations", "in", "records", "PARENT_CHILD")
+    assert not parents.matches("nodeRelations", "out", "files", "PARENT_CHILD")
+    assert not parents.matches("nodeRelations", "out", "records", "ATTACHMENT")
+    assert not parents.matches("permission", "out", "records", "PARENT_CHILD")
+    assert EdgeSpec().matches("permission", "in", "users", None)
+
+
+@pytest.mark.parametrize("make", [
+    lambda: EdgeSpec(direction="up"),
+    lambda: EdgeSpec(relationship_types=("PARENT_CHILD",)),
+    lambda: EdgeSpec("nodeRelations", relationship_types=["x"]),
+])
+def test_an_edge_spec_says_one_thing(make) -> None:
+    with pytest.raises(ValueError):
+        make()
+
+
+def test_pg_condition_case_is_one_text() -> None:
+    """The PostgreSQL statements spell the conditions and the edge match literally (a statement is never formatted): the
+    copies must stay the same text."""
+    import re
+    from pathlib import Path
+
+    from app.services.graph_db.postgres import core
+
+    src = Path(core.__file__).read_text(encoding="utf-8")
+    cases = re.findall(r"WHERE NOT CASE(.*?)ELSE false END", src, re.S)
+    assert len(cases) == 5
+    assert len({" ".join(c.split()) for c in cases}) == 1
+    edges = re.findall(r"CROSS JOIN LATERAL \((.*?)AND \(i\.r IS NULL OR x\.rt = ANY\(i\.r\)\)", src, re.S)
+    assert len(edges) == 2
+
+    def norm(text: str) -> str:
+        return re.sub(r"= (k|n\.id) ", "= KEY ", re.sub(r"\$\d+", "$", " ".join(text.split())))
+    assert len({norm(e) for e in edges}) == 1

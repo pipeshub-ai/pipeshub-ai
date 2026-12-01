@@ -31,9 +31,11 @@ from redis.exceptions import ResponseError
 from app.services.messaging.config import MessageBrokerType, Topic
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
     from logging import Logger
 
+    from app.config.configuration_service import ConfigurationService
+    from app.services.janitor.settings import RetentionSettings
     from app.services.redis.connection_provider import RedisClient
 
 DEFAULT_INTERVAL_SECONDS = 60.0
@@ -49,24 +51,49 @@ _UNTRIMMED_TOPICS = ("health-check",)
 def retained_streams() -> list[str]:
     """Every stream a service produces and a group may consume, lanes included.
 
-    Derived from the topic and lane configuration, never SCAN, so a topic added
-    to ``Topic`` is covered; a Node-only topic must be added to ``_NODE_ONLY_TOPICS``
-    (a test cross-checks the Node ``BrokerTopic`` enum), and the edition's own streams
-    come from ``extra_retained_streams``.
+    Derived from the topic, stage and lane configuration, never SCAN, so a topic added
+    to ``Topic`` or a stage added to the indexing pipeline is covered; a Node-only topic
+    must be added to ``_NODE_ONLY_TOPICS`` (a test cross-checks the Node ``BrokerTopic``
+    enum), and the edition's own streams come from ``extra_retained_streams``.
     """
     from app.edition_services import extra_retained_streams
+    from app.modules.pipeline.registry import stage_topics
     from app.services.messaging.messaging_factory import lane_topics_for
 
-    topics = [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS] + list(_NODE_ONLY_TOPICS) + list(extra_retained_streams())
+    topics = (
+        [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS]
+        + stage_topics()
+        + list(_NODE_ONLY_TOPICS)
+        + list(extra_retained_streams())
+    )
     return [stream for topic in topics for stream in lane_topics_for(topic, MessageBrokerType.REDIS)]
 
 
-def external_streams() -> dict[str, int]:
+def external_streams(settings: RetentionSettings | None = None) -> dict[str, int]:
     """Retained streams whose groups belong to a reader outside PipesHub, with the longest an entry may stay (ms)
-    while no group reads it. Their groups are never removed by the janitor."""
+    while no group reads it, from ``settings`` (the stored ``dataRetention``) or else the env and defaults. Their groups
+    are never removed by the janitor."""
     from app.edition_services import external_stream_max_age_ms
 
-    return dict(external_stream_max_age_ms())
+    return dict(external_stream_max_age_ms(settings))
+
+
+class ExternalStreamAges:
+    """``external_streams`` from the stored ``dataRetention``, read again on every call. A failed read keeps the last
+    limits read (none before the first), so an unreadable setting never trims sooner than the stored window says."""
+
+    def __init__(self, settings_config: Callable[[], Awaitable[ConfigurationService]]) -> None:
+        self._settings_config = settings_config
+        self._last: dict[str, int] = {}
+
+    async def __call__(self) -> dict[str, int]:
+        from app.services.janitor.settings import load_retention_settings
+
+        try:
+            self._last = external_streams(await load_retention_settings(await self._settings_config()))
+        except Exception as e:
+            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", e)
+        return self._last
 
 
 class _Lease(Protocol):
@@ -232,12 +259,13 @@ async def run_retention_loop(
     retention: StreamRetention,
     streams: "Iterable[str]",
     interval: float = DEFAULT_INTERVAL_SECONDS,
-    max_age_ms: "Mapping[str, int] | None" = None,
+    max_age_ms: "Mapping[str, int] | Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
 ) -> None:
+    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart."""
     streams = list(streams)
     while True:
         try:
-            await retention.trim_once(streams, max_age_ms)
+            await retention.trim_once(streams, await max_age_ms() if callable(max_age_ms) else max_age_ms)
         except asyncio.CancelledError:
             raise
         except Exception as e:

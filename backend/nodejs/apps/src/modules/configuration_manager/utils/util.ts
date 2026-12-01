@@ -202,6 +202,22 @@ export function staleChoices(
   return stale.sort();
 }
 
+/**
+ * A `dataRetention` save without `tasks` keeps the stored task switches: a client that sends only the durations
+ * must not switch a task the admin turned off (or to dry-run) back to its default.
+ */
+export function keepTaskSwitches(
+  sent: DataRetention,
+  stored: unknown,
+): DataRetention {
+  if (sent.tasks !== undefined) return sent;
+  const tasks =
+    stored !== null && typeof stored === 'object' && !Array.isArray(stored)
+      ? (stored as DataRetention).tasks
+      : undefined;
+  return tasks === undefined ? sent : { ...sent, tasks };
+}
+
 export class PlatformSettingsChanged extends Error {
   constructor(readonly stale: string[]) {
     super(LABS_CHANGED);
@@ -244,7 +260,12 @@ export async function savePlatformSettings(
       notices: flags.notices,
       agentHarness: save.agentHarness ?? current.agentHarness,
       ...(save.dataRetention !== undefined
-        ? { dataRetention: save.dataRetention }
+        ? {
+            dataRetention: keepTaskSwitches(
+              save.dataRetention,
+              stored.dataRetention,
+            ),
+          }
         : {}),
       updatedAt: now().toISOString(),
     };

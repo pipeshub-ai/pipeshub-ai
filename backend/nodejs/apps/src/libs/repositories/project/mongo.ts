@@ -180,6 +180,7 @@ export class MongoProjectRepository implements ProjectRepository {
     const session = sessionOf(tx);
     project.isDeleted = true;
     project.deletedBy = new Types.ObjectId(deletedBy);
+    project.deletedAt = Date.now();
     return dto(await project.save(session ? { session } : undefined));
   }
 
@@ -190,14 +191,14 @@ export class MongoProjectRepository implements ProjectRepository {
     limit: number,
     afterId?: string,
   ): Promise<string[]> {
-    // A deleted project takes no more edits, so its updatedAt is when it was deleted (as on PostgreSQL).
+    // Not updatedAt: removing a person from the org's projects rewrites it on deleted ones too.
     const rows = await Project.find(
       {
         orgId: new Types.ObjectId(orgId),
         isDeleted: true,
-        updatedAt: {
-          $lte: deletedBefore,
-          ...(deletedSince ? { $gte: deletedSince } : {}),
+        deletedAt: {
+          $lte: deletedBefore.getTime(),
+          ...(deletedSince ? { $gte: deletedSince.getTime() } : {}),
         },
         ...(afterId ? { _id: { $gt: new Types.ObjectId(afterId) } } : {}),
       },
@@ -208,6 +209,19 @@ export class MongoProjectRepository implements ProjectRepository {
       .lean()
       .exec();
     return rows.map((r) => String(r._id));
+  }
+
+  async dateUndatedDeletes(orgId: string, at: Date): Promise<number> {
+    const result = await Project.updateMany(
+      {
+        orgId: new Types.ObjectId(orgId),
+        isDeleted: true,
+        deletedAt: { $exists: false },
+      },
+      { $set: { deletedAt: at.getTime() } },
+      { timestamps: false },
+    );
+    return result.modifiedCount;
   }
 
   async purge(orgId: string, id: string): Promise<boolean> {
@@ -313,25 +327,39 @@ export class MongoProjectRepository implements ProjectRepository {
     orgId: string,
     fromUserId: string,
     toUserId: string,
+    onlyIds?: string[],
   ): Promise<string[]> {
     const filter = {
       orgId: new Types.ObjectId(orgId),
       userId: new Types.ObjectId(fromUserId),
       isDeleted: false,
+      ...(onlyIds
+        ? {
+            _id: {
+              $in: onlyIds
+                .filter((id) => Types.ObjectId.isValid(id))
+                .map((id) => new Types.ObjectId(id)),
+            },
+          }
+        : {}),
     };
     const owned = await Project.find(filter).select('_id').lean();
     if (owned.length === 0) return [];
-    const ids = owned.map((p) => p._id);
     const to = new Types.ObjectId(toUserId);
-    // The owner is implicit, never a member row.
-    await Project.updateMany(
-      { _id: { $in: ids }, ...filter },
-      {
-        $set: { userId: to },
-        $pull: { members: { principalType: 'user', principalId: to } },
-      },
-    );
-    return ids.map(String);
+    const moved: string[] = [];
+    // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
+    for (const { _id } of owned) {
+      const r = await Project.updateOne(
+        { ...filter, _id },
+        {
+          $set: { userId: to },
+          // The owner is implicit, never a member row.
+          $pull: { members: { principalType: 'user', principalId: to } },
+        },
+      );
+      if (r.modifiedCount === 1) moved.push(String(_id));
+    }
+    return moved;
   }
 
   async listAccessibleIds(

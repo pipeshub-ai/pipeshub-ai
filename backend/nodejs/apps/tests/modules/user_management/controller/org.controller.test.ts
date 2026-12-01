@@ -144,6 +144,27 @@ describe('OrgController', () => {
       expect(res.status.calledWith(200)).to.be.true;
       expect(res.json.calledWith({ exists: false })).to.be.true;
     });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      expect(res.json.calledWith({ exists: false })).to.be.true;
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
+    });
   });
 
   describe('getOrganizationById', () => {

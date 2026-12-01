@@ -1,4 +1,4 @@
-"""The abandoned chat upload sweep (D14): untracked uploads no message carries, past the window, are erased."""
+"""The abandoned chat upload sweep: untracked uploads no message carries, past the window, are erased."""
 
 from __future__ import annotations
 

@@ -168,6 +168,48 @@ class TestRevokeConnectorGrant:
         await revoke_connector_grant(config, "c1", logging.getLogger("t"))
         revoke.assert_awaited_once()
 
+    async def test_connector_of_another_type_on_the_same_client_is_shared(self, registry, revoke) -> None:
+        config = _config(**{"/services/connectors/c2/config": {"auth": {**_auth(), "connectorType": "Gmail"}}})
+        await revoke_connector_grant(config, "c1", logging.getLogger("t"))
+        revoke.assert_not_awaited()
+
+    async def test_oauth_apps_are_compared_by_their_client_id(self, registry, revoke) -> None:
+        # Two OAuth apps, of two connector types, holding the same client.
+        config = _config(**{
+            "/services/oauth/gmail": [{"_id": "app-g", "config": {"clientId": "cid"}}],
+            "/services/connectors/c2/config": {"auth": {"connectorType": "Gmail", "oauthConfigId": "app-g"}},
+        })
+        await revoke_connector_grant(config, "c1", logging.getLogger("t"))
+        revoke.assert_not_awaited()
+
+    async def test_other_oauth_app_with_another_client_is_not_shared(self, registry, revoke) -> None:
+        config = _config(**{
+            "/services/oauth/gmail": [{"_id": "app-g", "config": {"clientId": "other"}}],
+            "/services/connectors/c2/config": {"auth": {"connectorType": "Gmail", "oauthConfigId": "app-g"}},
+        })
+        await revoke_connector_grant(config, "c1", logging.getLogger("t"))
+        revoke.assert_awaited_once()
+
+    @pytest.mark.parametrize(("key", "value"), [
+        ("/services/oauths/toolsets/gmail", [{"_id": "t1", "config": {"clientId": "cid"}}]),
+        ("/services/toolset-user-instances/o1/u1/i1", {"auth": {"clientId": "cid"}}),
+    ], ids=["toolset_app", "personal_toolset"])
+    async def test_toolset_on_the_same_client_is_shared(self, registry, revoke, key, value) -> None:
+        await revoke_connector_grant(_config(**{key: value}), "c1", logging.getLogger("t"))
+        revoke.assert_not_awaited()
+
+    async def test_own_key_with_a_store_prefix_is_not_another_connector(self, registry, revoke) -> None:
+        config = _config()
+        listed = Config.list_keys_in_directory
+
+        async def prefixed(self, directory) -> list[str]:
+            return [f"o1{k}" for k in await listed(self, directory)]
+
+        config.list_keys_in_directory = prefixed.__get__(config)
+        config.kv["o1/services/connectors/c1/config"] = config.kv["/services/connectors/c1/config"]
+        await revoke_connector_grant(config, "c1", logging.getLogger("t"))
+        revoke.assert_awaited_once()
+
     async def test_token_never_logged(self, registry, monkeypatch, caplog) -> None:
         session = _Session(error=RuntimeError(f"boom {TOKEN}"))
         monkeypatch.setattr(OAuthProvider, "session", property(lambda _self: _ready(session)))

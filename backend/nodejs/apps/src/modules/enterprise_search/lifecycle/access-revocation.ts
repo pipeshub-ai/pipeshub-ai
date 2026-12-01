@@ -17,7 +17,7 @@ export interface QueryServiceConfig {
   scopedJwtSecret: string;
 }
 
-/** A deleted conversation whose sharees may still read its attachments and artifacts. */
+/** A deleted conversation whose sharees, project members or other viewers may still read its attachments and artifacts. */
 export interface RevocationTarget {
   orgId: string;
   id: string;
@@ -26,8 +26,13 @@ export interface RevocationTarget {
 }
 
 /**
- * Takes away the READER grants a conversation's sharing gave on its chat attachments and artifacts, through the query
- * service's permission routes, as the owner (they only touch records the owner holds). Unlike the share and unshare
+ * Takes away the READER grants a conversation gave on its chat attachments and artifacts, through the query service's
+ * permission routes, as the owner (they only touch records the owner holds). Besides the sharees it names, it asks for
+ * every other holder of such a grant (`allReaders`): a project member or anyone else who viewed the chat got one too.
+ * An attachment another conversation also carries (the owner's fork) loses them too: a READER edge does not say which
+ * conversation gave it, so keeping them would leave this chat's sharees reading it for as long as the fork lives. The
+ * owner keeps the OWNER edge (the query service removes READER grants only), and a viewer of a live conversation that
+ * carries it gets READER back on the next page of it they load, as after an unshare. Unlike the share and unshare
  * syncs it reports failure, so the janitor can try again until it went through.
  */
 export class ConversationAccessRevoker {
@@ -38,19 +43,27 @@ export class ConversationAccessRevoker {
     const userIds = [...new Set(target.sharedWithUserIds)].filter(
       (userId) => userId !== target.ownerId,
     );
-    if (userIds.length === 0) return true;
-    const recordIds = (
-      await getConversationRepository().listSessionAttachmentRefs(
-        target.orgId,
-        target.id,
-      )
-    ).map((ref) => ref.recordId);
+    const recordIds = [
+      ...new Set(
+        (
+          await getConversationRepository().listSessionAttachmentRefs(
+            target.orgId,
+            target.id,
+          )
+        ).map((ref) => ref.recordId),
+      ),
+    ];
     const attachments =
       recordIds.length === 0 ||
-      (await this.call(target, 'attachments', { userIds, recordIds }));
+      (await this.call(target, 'attachments', {
+        userIds,
+        recordIds,
+        allReaders: true,
+      }));
     const artifacts = await this.call(target, 'artifacts', {
       conversationId: target.id,
       userIds,
+      allReaders: true,
     });
     return attachments && artifacts;
   }
@@ -110,7 +123,7 @@ export async function revokeDeletedConversationAccess(
     _id: unknown;
     orgId: unknown;
     userId: unknown;
-    sharedWith?: ReadonlyArray<{ userId?: unknown }>;
+    sharedWith?: ReadonlyArray<{ userId?: string | { toString(): string } }>;
   },
   now: () => number = Date.now,
 ): Promise<boolean> {

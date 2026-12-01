@@ -71,10 +71,38 @@ async def test_active_user_refused(dirs: list) -> None:
     assert g.docs["users"]["uk"] and kv.keys[user_result_key(ORG, "u1")]["state"] == "refused"
 
 
-async def test_missing_user_done(dirs: list) -> None:
-    kv = FakeKv({})
-    assert (await _purge(_deps(FakeGraph(), kv), key=None))["state"] == "done"
-    assert kv.keys[user_result_key(ORG, "u1")]["counts"] == {}
+@pytest.mark.parametrize("key", [None, "gone"])
+async def test_missing_graph_user_still_clears_what_the_user_id_finds(dirs: list, key: str | None) -> None:
+    g, kv = FakeGraph(), FakeKv({})
+    g.put("users", "hk", userId="admin1", isActive=True)
+    g.put("apps", "kb-1", orgId=ORG, type="KB", createdBy="u1", name="U1-kb")
+    g.put("agentInstances", "ag-1", createdBy="gone")
+    deps = _deps(g, kv)
+    result = await _purge(deps, key=key)
+    assert result["state"] == "done"
+    assert kv.keys[user_result_key(ORG, "u1")]["counts"]["personalConnectors"] == 0
+    assert dirs == [(ORG, "u1")]
+    deps.erase_user_kv.assert_awaited_once()
+    # What the user id (or a known stale key) names still passes to the heir.
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and g.edge("permission", "users", "hk", "apps", "kb-1")
+    assert g.docs["agentInstances"]["ag-1"]["createdBy"] == ("hk" if key == "gone" else "gone")
+    assert "graphUser" not in result["counts"]
+
+
+async def test_removal_markers_and_connections_go(dirs: list) -> None:
+    g = _world()
+    g.put("apps", "jira", orgId=ORG, type="Jira", scope="team")
+    kv = FakeKv({
+        "/services/connectors/jira/users/u1": {"userId": "u1"},
+        "/services/connectors/jira/removed/u1/100": {"removedAt": 100},
+        "/services/connectors/jira/removed/u2/100": {"removedAt": 100},
+        "/services/janitor/userPurge/handedOver/org-1/u1": {"heirKey": "hk", "items": []},
+    })
+    result = await _purge(_deps(g, kv))
+    assert result["state"] == "done"
+    assert "/services/janitor/userPurge/handedOver/org-1/u1" not in kv.keys  # nothing is left to give back
+    assert result["counts"]["perUserConnections"] == 1 and result["counts"]["removalMarkers"] == 2
+    assert [k for k in kv.keys if "/jira/" in k] == ["/services/connectors/jira/removed/u2/100"]
 
 
 async def test_busy_while_personal_connector_present(dirs: list) -> None:
@@ -92,6 +120,26 @@ async def test_busy_while_personal_connector_present(dirs: list) -> None:
     assert deps.producer.send_message.await_count == 2
 
 
+async def test_a_connector_delete_that_failed_is_reported_and_asked_again(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.put("apps", "c-1", orgId=ORG, type="Local Repo", scope="personal", createdBy="u1", isActive=False)
+    deps = _deps(g, kv)
+    first = await _purge(deps)
+    assert first["state"] == "busy" and first["deleting"] == ["c-1"]
+    # The delete failed: the connector is back to no status, still there.
+    g.docs["apps"]["c-1"]["status"] = None
+    again = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, connector_deletes=first["deleting"])
+    assert again["state"] == "failed" and again["error"] == "personalConnectors"
+    assert again["counts"]["connectorDeletesFailed"] == 1 and again["deleting"] == ["c-1"]
+    assert kv.keys[user_result_key(ORG, "u1")]["state"] == "failed"
+    assert g.docs["apps"]["c-1"]["status"] == "DELETING"
+    assert deps.producer.send_message.await_count == 4
+    assert "uk" in g.docs["users"]
+    # Without the earlier answer it is a first request, not a failure.
+    g.docs["apps"]["c-1"]["status"] = None
+    assert (await _purge(deps))["state"] == "busy"
+
+
 async def test_order_graph_last(dirs: list) -> None:
     g, kv = _world(), FakeKv({})
     deps = _deps(g, kv)
@@ -104,6 +152,20 @@ async def test_order_graph_last(dirs: list) -> None:
     assert "rec-shared" in g.docs["records"]
     deps.erase_user_kv.assert_awaited_once()
     assert result["counts"]["artifacts"] == 1 and result["counts"]["kbs"] == 1
+
+
+async def test_records_stop_naming_the_purged_uploader(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.put("records", "up-1", orgId=ORG, recordType="FILE", uploadedBy="u1")
+    g.put("records", "up-2", orgId=ORG, recordType="FILE", uploadedBy="someone-else")
+    g.put("records", "up-3", orgId="org-2", recordType="FILE", uploadedBy="u1")
+    result = await _purge(_deps(g, kv))
+    assert result["state"] == "done" and result["counts"]["uploaderCleared"] == 1
+    assert "uploadedBy" not in g.docs["records"]["up-1"]
+    assert g.docs["records"]["up-2"]["uploadedBy"] == "someone-else"
+    assert g.docs["records"]["up-3"]["uploadedBy"] == "u1"
+    # Again: nothing names them any more.
+    assert await user_purge.forget_uploader(g, ORG, ["u1", "uk"]) == 0
 
 
 async def test_dry_run_counts_only(dirs: list) -> None:

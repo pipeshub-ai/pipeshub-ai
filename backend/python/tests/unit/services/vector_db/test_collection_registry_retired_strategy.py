@@ -1,4 +1,4 @@
-"""A rebuild drops the records collections of a strategy that is no longer the persisted one (IDX-10)."""
+"""A rebuild drops the records collections of a strategy that is no longer the persisted one."""
 
 import pytest
 
@@ -23,12 +23,12 @@ async def _registry_with(*entries: ManagedCollection):  # noqa: ANN202
 
 @pytest.mark.asyncio
 async def test_records_collections_of_a_retired_strategy_are_dropped_and_forgotten() -> None:
-    registry, vdb = await _registry_with(_entry("records", "single"), _entry("records_org_a", "per_org"))
+    registry, vdb = await _registry_with(_entry("records", "single"), _entry("records_slack", "per_connector_type"))
 
     recreated = await registry.recreate_records_collections(records_dimension=1024, current_strategy="single")
 
     assert recreated == ["records"]
-    assert sorted(c.args[0] for c in vdb.delete_collection.await_args_list) == ["records", "records_org_a"]
+    assert sorted(c.args[0] for c in vdb.delete_collection.await_args_list) == ["records", "records_slack"]
     assert [c.kwargs["collection_name"] for c in vdb.create_collection.await_args_list] == ["records"]
     managed = {e.name: e for e in await registry.list_managed_collections(fresh=True)}
     assert set(managed) == {"records"}
@@ -38,18 +38,18 @@ async def test_records_collections_of_a_retired_strategy_are_dropped_and_forgott
 @pytest.mark.asyncio
 async def test_without_the_current_strategy_every_records_collection_is_recreated() -> None:
     """The model-change path passes no strategy: a model change never changes it."""
-    registry, vdb = await _registry_with(_entry("records", "single"), _entry("records_org_a", "per_org"))
+    registry, vdb = await _registry_with(_entry("records", "single"), _entry("records_slack", "per_connector_type"))
 
     recreated = await registry.recreate_records_collections(records_dimension=1024)
 
-    assert sorted(recreated) == ["records", "records_org_a"]
+    assert sorted(recreated) == ["records", "records_slack"]
     assert vdb.create_collection.await_count == 2
-    assert {e.name for e in await registry.list_managed_collections(fresh=True)} == {"records", "records_org_a"}
+    assert {e.name for e in await registry.list_managed_collections(fresh=True)} == {"records", "records_slack"}
 
 
 @pytest.mark.asyncio
 async def test_other_collection_types_and_entries_without_a_strategy_are_kept() -> None:
-    entities = _entry("entities", "per_org", collection_type="entities")
+    entities = _entry("entities", "per_connector_type", collection_type="entities")
     registry, vdb = await _registry_with(_entry("records", ""), entities)
 
     recreated = await registry.recreate_records_collections(records_dimension=1024, current_strategy="single")

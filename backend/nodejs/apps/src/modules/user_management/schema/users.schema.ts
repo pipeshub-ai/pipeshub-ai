@@ -110,6 +110,7 @@ export const userSchema = new Schema<User>(
         attempts: { type: Number },
         lastError: { type: String },
         heirUserId: { type: String },
+        handedOverProjects: { type: [String], default: undefined },
       },
       default: undefined,
     },

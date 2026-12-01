@@ -5,7 +5,7 @@ export interface SlackThreadDocument {
   threadId: string;
   conversationId: string;
   botId: string;
-  /** The link's organisation, for a repository that serves several (`installSlackBotEdition`); unset here. */
+  /** The link's organisation: the bot's, else the install's. Links saved before it was written have none. */
   orgId?: string;
   email: string;
   createdAt?: Date;

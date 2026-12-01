@@ -327,16 +327,22 @@ export interface DocumentRepository {
     next: { documentPath: string; _id: string } | null;
   }>;
   /** Removes the row only while its write sequence is still `writeSeq` (no write since it was read). */
-  removeIfWriteSeq(orgId: string, id: string, writeSeq: number): Promise<boolean>;
+  removeIfWriteSeq(
+    orgId: string,
+    id: string,
+    writeSeq: number,
+  ): Promise<boolean>;
   /**
    * Drops the stored-copy fields of these versions and stamps them `prunedAt`. The entries stay in `versionHistory`.
-   * False when the row is gone.
+   * With `storedAt` (version to the file location the caller removed), a version whose entry names another location
+   * now (it was moved meanwhile) is left as it is, so its file is still found. False when the row is gone.
    */
   markVersionsPruned(
     orgId: string,
     id: string,
     versions: number[],
     prunedAt: number,
+    storedAt?: Record<number, string>,
   ): Promise<boolean>;
   /** Keyset page (`_id` ascending) of versioned rows with more than `keep` entries in `versionHistory`. */
   pageOverVersioned(

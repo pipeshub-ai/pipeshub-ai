@@ -5660,6 +5660,25 @@ class TestDetachLiveChildrenOfTrashed:
         )
 
     @pytest.mark.asyncio
+    async def test_a_knowledge_base_item_with_every_folder_above_trashed_goes_to_the_root(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None, deleted=True)}
+        child = _tree_record("c-1", "ext-c1", "ext-p", group=None)
+        child.origin = OriginTypes.UPLOAD
+        tx_store = self._store(parent_doc=self._trashed_parent(), above=above, live=[child])
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 1, "children": 1}
+
+        # Under the knowledge base's app, as its root items are; it inherits from the app already.
+        assert self._hierarchy(tx_store) == [("conn-1", "c-1")]
+        edge = tx_store.batch_create_edges.await_args.args[0][0]
+        assert edge["from_collection"] == CollectionNames.APPS.value
+        tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_child_with_its_own_acl_inherits_nothing_new(self) -> None:
         proc = _make_processor()
         above = {"ext-grand": _tree_record("g-1", "ext-grand", None)}

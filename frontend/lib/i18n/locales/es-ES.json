@@ -1561,7 +1561,7 @@
         "failed": "No se pudo eliminar el proyecto",
         "filesDeleted": "Los archivos subidos al proyecto se eliminan de forma permanente.",
         "membersLoseAccess": "Todas las personas con las que se comparte pierden el acceso.",
-        "chatsKept": "Los chats se conservan, pero ya no forman parte de un proyecto."
+        "chatsDeleted": "Los chats de todos los miembros en el proyecto también se eliminan."
       },
       "roles": {
         "owner": "Propietario",

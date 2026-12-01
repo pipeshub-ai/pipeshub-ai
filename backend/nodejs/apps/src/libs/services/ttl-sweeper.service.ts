@@ -30,6 +30,11 @@ interface Target {
   cutoff: (now: Date) => Date;
   /** Takes precedence over `cutoff` when the janitor passes the `dataRetention` settings. */
   cutoffFrom?: (r: ResolvedRetention, now: Date) => Date;
+  /**
+   * Counts (`n`) what `sql` would delete, with the same parameters. Only the `retentionSweep` targets have one: rows
+   * nothing removed before, so they go only once that task's dry-run count has been checked.
+   */
+  countSql?: string;
 }
 
 // Rows of an unpartitioned table are found by ctid; a partitioned table has no usable ctid, so its primary key stands in.
@@ -93,6 +98,8 @@ const TARGETS: Target[] = [
     name: 'used_reset_links',
     sql: `/* pipeshub:identity.ttl_sweep_used_reset_links */ DELETE FROM identity.used_reset_links
             WHERE ctid IN (SELECT ctid FROM identity.used_reset_links WHERE expires_at < $1 LIMIT $2)`,
+    countSql: `/* pipeshub:identity.ttl_count_used_reset_links */ SELECT count(*)::int AS n FROM
+            (SELECT 1 FROM identity.used_reset_links WHERE expires_at < $1 LIMIT $2) h`,
     cutoff: expiredAnHourAgo,
   },
   {
@@ -101,6 +108,8 @@ const TARGETS: Target[] = [
     name: 'docstore_changes',
     sql: `/* pipeshub:platform.ttl_sweep_docstore_changes */ DELETE FROM platform.docstore_changes WHERE ctid IN
             (SELECT h.ctid FROM (SELECT ctid, at FROM platform.docstore_changes ORDER BY id LIMIT $2) h WHERE h.at < $1)`,
+    countSql: `/* pipeshub:platform.ttl_count_docstore_changes */ SELECT count(*)::int AS n FROM
+            (SELECT at FROM platform.docstore_changes ORDER BY id LIMIT $2) h WHERE h.at < $1`,
     cutoff: (now) => new Date(now.getTime() - DOCSTORE_CHANGES_KEEP_MS),
     cutoffFrom: (r, now) =>
       new Date(now.getTime() - retentionMs(r, 'docstoreChangesDays')),
@@ -122,16 +131,20 @@ const TARGETS: Target[] = [
     name: 'slack_threads',
     sql: `/* pipeshub:integrations.ttl_sweep_slack_threads */ DELETE FROM integrations.slack_threads
             WHERE ctid IN (SELECT ctid FROM integrations.slack_threads WHERE updated_at < $1 LIMIT $2)`,
-    cutoff: (now) => new Date(now.getTime() - slackThreadLinkTtlSeconds() * 1000),
+    countSql: `/* pipeshub:integrations.ttl_count_slack_threads */ SELECT count(*)::int AS n FROM
+            (SELECT 1 FROM integrations.slack_threads WHERE updated_at < $1 LIMIT $2) h`,
+    cutoff: (now) =>
+      new Date(now.getTime() - slackThreadLinkTtlSeconds() * 1000),
   },
 ];
 
 /**
  * Removes what the document store no longer shows: notifications past retention, delivered outbox rows, expired OAuth tokens,
- * codes and device authorizations, delegation events past their retention, used password-reset links (the work Mongo's TTL indexes
- * did), consumer inbox rows past the replay window, idle Slack thread links, and change log rows past
- * `dataRetention.docstoreChangesDays` (14 days without the janitor's settings). Runs as the jobs role across every org, in
- * batches so no pass holds a long lock. Sign-in history is the janitor's `userActivities` task.
+ * codes and device authorizations, delegation events past their retention (the work Mongo's TTL indexes did), and consumer
+ * inbox rows past the replay window (the `ttlSweep` task). The targets with a `countSql` (used password-reset links, idle
+ * Slack thread links, and change log rows past `dataRetention.docstoreChangesDays`, 14 days without the janitor's settings)
+ * are the `retentionSweep` task's. Runs as the jobs role across every org, in batches so no pass holds a long lock.
+ * Sign-in history is the janitor's `userActivities` task.
  */
 export class TtlSweeper {
   private timer: NodeJS.Timeout | null = null;
@@ -159,27 +172,37 @@ export class TtlSweeper {
     while (this.running) await new Promise((r) => setTimeout(r, 25));
   }
 
-  /** One pass over every target; a target that fails is logged and does not stop the others. Returns rows removed per target. */
+  /** One pass over every `ttlSweep` target; a target that fails is logged and does not stop the others. Returns rows removed per target. */
   async sweepOnce(): Promise<Record<string, number>> {
-    return (await this.sweep(undefined, true)).removed;
+    return (await this.sweep(undefined, true, false, false)).removed;
   }
 
   /**
    * One batch per target (the janitor's unit): `more` when a target removed a full batch, `failed` the targets that
    * failed.
    */
-  async sweepBatch(retention?: ResolvedRetention): Promise<{
+  async sweepBatch(
+    retention?: ResolvedRetention,
+    opts: { retentionTargets?: boolean; dryRun?: boolean } = {},
+  ): Promise<{
     removed: Record<string, number>;
     more: boolean;
     failed: number;
   }> {
-    return this.sweep(retention, false);
+    return this.sweep(retention, false, !!opts.retentionTargets, !!opts.dryRun);
   }
 
+  /** With `dryRun`, `removed` is what each target would remove (one batch's worth at most). */
   private async sweep(
     retention: ResolvedRetention | undefined,
     untilDone: boolean,
-  ): Promise<{ removed: Record<string, number>; more: boolean; failed: number }> {
+    retentionTargets: boolean,
+    dryRun: boolean,
+  ): Promise<{
+    removed: Record<string, number>;
+    more: boolean;
+    failed: number;
+  }> {
     if (this.running) return { removed: {}, more: false, failed: 0 };
     this.running = true;
     const removed: Record<string, number> = {};
@@ -188,8 +211,28 @@ export class TtlSweeper {
     try {
       const now = this.clock();
       for (const t of TARGETS) {
+        const countSql = t.countSql;
+        if ((countSql !== undefined) !== retentionTargets) continue;
         const cutoff =
-          retention && t.cutoffFrom ? t.cutoffFrom(retention, now) : t.cutoff(now);
+          retention && t.cutoffFrom
+            ? t.cutoffFrom(retention, now)
+            : t.cutoff(now);
+        if (dryRun) {
+          if (countSql === undefined) continue;
+          const counted = await this.guarded(
+            t.name,
+            removed,
+            () =>
+              this.inJobs(
+                async (k) =>
+                  (await k.query<{ n: number }>(countSql, [cutoff, BATCH]))
+                    .rows[0]?.n ?? 0,
+              ),
+            false,
+          );
+          if (!counted) failed += 1;
+          continue;
+        }
         const ok = await this.guarded(t.name, removed, async () => {
           let n: number;
           let total = 0;
@@ -206,7 +249,13 @@ export class TtlSweeper {
         if (!ok) failed += 1;
       }
       const total = Object.values(removed).reduce((a, b) => a + b, 0);
-      if (total > 0) this.logger.info('TTL sweep removed rows', removed);
+      if (total > 0)
+        this.logger.info(
+          dryRun
+            ? 'TTL sweep dry-run: rows it would remove'
+            : 'TTL sweep removed rows',
+          removed,
+        );
     } finally {
       this.running = false;
     }
@@ -217,10 +266,11 @@ export class TtlSweeper {
     name: string,
     removed: Record<string, number>,
     run: () => Promise<number>,
+    countsRemoved = true,
   ): Promise<boolean> {
     try {
       removed[name] = await run();
-      if (removed[name])
+      if (removed[name] && countsRemoved)
         docstoreMetrics.ttlSwept.inc({ target: name }, removed[name]);
       return true;
     } catch (error) {
@@ -253,7 +303,7 @@ export function createTtlSweepTask(
     leased: false,
     defaultEnabled: true,
     defaultDryRun: false,
-    settingKeys: ['docstoreChangesDays'],
+    settingKeys: [],
     available: () => docStore() === 'postgres' && !!process.env.PG_JOBS_URL,
     async runBatch(ctx) {
       if (ctx.task.dryRun)
@@ -261,6 +311,40 @@ export function createTtlSweepTask(
       const { removed, more, failed } = await sweeper.sweepBatch(ctx.settings);
       const deleted = Object.values(removed).reduce((a, b) => a + b, 0);
       return { processed: deleted, deleted, skipped: 0, failed, more };
+    },
+  };
+}
+
+/**
+ * Rows the store did not remove before: used password-reset links past their expiry, Slack thread links idle past their
+ * window, and change log rows past `docstoreChangesDays`. Starts in dry-run, where it counts one batch per target.
+ */
+export function createRetentionSweepTask(
+  logger: Logger,
+  sweeper: TtlSweeper = new TtlSweeper(logger),
+): JanitorTask {
+  return {
+    name: 'retentionSweep',
+    intervalMs: 3600_000,
+    leased: true,
+    defaultEnabled: true,
+    defaultDryRun: true,
+    settingKeys: ['docstoreChangesDays'],
+    available: () => docStore() === 'postgres' && !!process.env.PG_JOBS_URL,
+    async runBatch(ctx) {
+      const { removed, more, failed } = await sweeper.sweepBatch(ctx.settings, {
+        retentionTargets: true,
+        dryRun: ctx.task.dryRun,
+      });
+      const deleted = Object.values(removed).reduce((a, b) => a + b, 0);
+      // a dry-run count does not shrink, so it never asks for another batch
+      return {
+        processed: deleted,
+        deleted,
+        skipped: 0,
+        failed,
+        more: !ctx.task.dryRun && more,
+      };
     },
   };
 }

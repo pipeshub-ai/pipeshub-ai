@@ -98,7 +98,8 @@ export interface ProjectRepository {
   ): Promise<ProjectDto | null>;
   /**
    * Ids of the organisation's deleted projects deleted at or before `deletedBefore` (and at or after `deletedSince`
-   * when given), in id order after `afterId`.
+   * when given), in id order after `afterId`, by the delete time `markDeleted` recorded. A project deleted before that
+   * was recorded is never listed until `dateUndatedDeletes` dates it.
    */
   listPurgeable(
     orgId: string,
@@ -107,6 +108,8 @@ export interface ProjectRepository {
     limit: number,
     afterId?: string,
   ): Promise<string[]>;
+  /** Gives the organisation's deleted projects that have no delete time the time `at`; how many it dated. */
+  dateUndatedDeletes(orgId: string, at: Date): Promise<number>;
   /** Removes a deleted project of the organisation with its members; false when there is none. */
   purge(orgId: string, id: string): Promise<boolean>;
   /**
@@ -130,11 +133,15 @@ export interface ProjectRepository {
   ): Promise<ProjectDto[]>;
   /** Removes the person from every project's members in the organisation. */
   removeUserFromAll(orgId: string, userId: string): Promise<void>;
-  /** Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row); returns the ids. */
+  /**
+   * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
+   * them in `onlyIds`; returns the ids.
+   */
   transferOwner(
     orgId: string,
     fromUserId: string,
     toUserId: string,
+    onlyIds?: string[],
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of

@@ -640,6 +640,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # the janitor's purge of deleted agents and templates, and its sweep of skill versions and candidates: agent resources
     ("app/agents/agent_purge.py", "delete_nodes_and_edges"): "an agent's own tools and children, not records or groups",
     ("app/agents/agent_purge.py", "delete_node_if_match"): "a deleted agent or template, not a record or group",
+    ("app/agents/knowledge_cleanup.py", "delete_nodes_if"): "an agent knowledge source left with no limit",
+    ("app/services/janitor/tasks/dangling_graph_edges.py", "delete_dangling_edges"): (
+        "only edges with an end that no longer exists; the projector stamps from nodes, and a node that is gone has no points"
+    ),
     ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
@@ -647,6 +651,13 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ),
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
+    # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
+    # erases a deleted organisation's whole graph: no connector of it is left to be current
+    ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
+    ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",
+    ("app/services/principal_lifecycle/user_purge.py", "delete_nodes_and_edges"): "the purged user's own node, not a record or group",
     ("app/connectors/core/registry/connector_registry.py", "batch_create_edges"): "the organisation-to-app edge of a new connector instance",
     # the text is a docstring that names batch_create_edges; the edges it describes are permission and type edges
     ("app/agents/agent_loop/artifact_store.py", "batch_create_edges"): "a docstring; the edges are permission and is-of-type edges",

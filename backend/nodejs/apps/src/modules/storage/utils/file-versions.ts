@@ -15,7 +15,9 @@ export const MIN_FILE_VERSIONS_KEEP = 2;
 
 const VENDOR_KEYS = ['s3', 'azureBlob', 'local'] as const;
 
-function storedUrl(entry: Pick<Document, 's3' | 'azureBlob' | 'local'>): string | undefined {
+function storedUrl(
+  entry: Pick<Document, 's3' | 'azureBlob' | 'local'>,
+): string | undefined {
   for (const key of VENDOR_KEYS) {
     const info = entry[key];
     const url = info?.localPath ?? info?.url;
@@ -86,12 +88,12 @@ export async function pruneDocumentVersions(
     return outcome;
   }
   for (const v of candidates) {
-    const target = {
+    const target: Document = {
       ...doc,
       s3: v.s3,
       azureBlob: v.azureBlob,
       local: v.local,
-    } as Document;
+    };
     try {
       await adapter.deleteObject(target);
       outcome.pruned.push(v.version as number);
@@ -105,7 +107,17 @@ export async function pruneDocumentVersions(
     }
   }
   if (outcome.pruned.length > 0) {
-    await repo.markVersionsPruned(orgId, String(doc._id), outcome.pruned, Date.now());
+    // `doc` may be stale: a version moved meanwhile keeps its entry, so its file at the new place is pruned next time.
+    const storedAt: Record<number, string> = {};
+    for (const v of candidates)
+      storedAt[v.version as number] = storedUrl(v) as string;
+    await repo.markVersionsPruned(
+      orgId,
+      doc._id,
+      outcome.pruned,
+      Date.now(),
+      storedAt,
+    );
   }
   return outcome;
 }

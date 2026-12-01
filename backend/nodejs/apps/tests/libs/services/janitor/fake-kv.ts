@@ -9,9 +9,9 @@ export class FakeKv {
     return (this.data.get(key) ?? null) as T | null;
   }
 
-  async set<T>(key: string, value: T): Promise<void> {
-    this.data.set(key, value as unknown as string);
-    this.sets.push({ key, value: value as unknown as string });
+  async set(key: string, value: unknown): Promise<void> {
+    this.data.set(key, value as string);
+    this.sets.push({ key, value: value as string });
   }
 
   async compareAndSet<T>(key: string, expected: T | null, next: T): Promise<boolean> {

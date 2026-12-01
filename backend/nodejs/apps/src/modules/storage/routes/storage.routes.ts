@@ -633,7 +633,8 @@ export function createStorageRouter(container: Container): Router {
       next: NextFunction,
     ): Promise<void> => {
       try {
-        return await storageController.listConnectorDocuments(req, res, next);
+        await storageController.listConnectorDocuments(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }
@@ -684,7 +685,8 @@ export function createStorageRouter(container: Container): Router {
       next: NextFunction,
     ): Promise<void> => {
       try {
-        return await storageController.pageUploads(req, res, next);
+        await storageController.pageUploads(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }
@@ -844,7 +846,8 @@ export function createStorageRouter(container: Container): Router {
       next: NextFunction,
     ): Promise<void> => {
       try {
-        return await storageController.abandonUnstored(req, res, next);
+        await storageController.abandonUnstored(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }

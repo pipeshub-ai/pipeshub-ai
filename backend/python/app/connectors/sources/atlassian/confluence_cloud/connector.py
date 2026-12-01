@@ -5021,10 +5021,19 @@ class ConfluenceConnector(BaseConnector):
             return None
 
     @staticmethod
-    def _page_revision(version_number: object, comments_indexed: bool) -> str | None:
+    def _page_revision(version_number: object, *, comments_indexed: bool) -> str | None:
         """A page's revision: its Confluence version plus whether its comments are indexed, so turning that setting
         on or off reads as a content change and the page is indexed again."""
         return f"{version_number}:c{int(comments_indexed)}" if version_number else None
+
+    @staticmethod
+    def _same_revision(stored: str | None, version_number: object, revision: str | None) -> bool:
+        """Whether the stored revision is this one. A revision stored before the comment setting was part of it
+        (the bare version) counts as the same while comments are indexed, the setting's default, so an upgrade does
+        not index every page again."""
+        return bool(stored) and (
+            stored == revision or (bool(version_number) and stored == str(version_number) and revision == f"{version_number}:c1")
+        )
 
     def _comments_setting(self, record_type: RecordType) -> bool:
         key = (
@@ -5038,6 +5047,7 @@ class ConfluenceConnector(BaseConnector):
         data: dict[str, Any],
         record_type: RecordType,
         existing_record: Record | None = None,
+        *,
         comments_indexed: bool | None = None,
     ) -> WebpageRecord | None:
         """
@@ -5169,8 +5179,11 @@ class ConfluenceConnector(BaseConnector):
             record_id = str(uuid.uuid4()) if is_new else existing_record.id
             revision = self._page_revision(
                 version_number,
-                self._comments_setting(record_type) if comments_indexed is None else comments_indexed,
+                comments_indexed=self._comments_setting(record_type) if comments_indexed is None else comments_indexed,
             )
+            if not is_new and self._same_revision(existing_record.external_revision_id, version_number, revision):
+                # Kept as stored: the record processor indexes again on any change of it.
+                revision = existing_record.external_revision_id
 
             # Calculate version based on changes
             record_version = 0
@@ -7590,7 +7603,7 @@ class ConfluenceConnector(BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
-            if record.external_revision_id and self._page_revision(current_version, comments_indexed) == record.external_revision_id:
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -7657,7 +7670,7 @@ class ConfluenceConnector(BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
-            if record.external_revision_id and self._page_revision(current_version, comments_indexed) == record.external_revision_id:
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
