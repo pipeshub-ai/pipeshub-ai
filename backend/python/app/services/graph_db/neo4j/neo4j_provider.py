@@ -23326,7 +23326,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                                        transaction=transaction)
         rows = await self._kh_query(f"""
         {_cypher_by_ids("start", "App|RecordGroup|Record", "[$start_id]")}
-        WITH start WHERE start.orgId = $org_id
+        WITH start WHERE start.orgId = $org_id OR start.id = $app_id
         MATCH (app:App {{id: $app_id}})
         CALL (start) {{ MATCH (start)-[kh_ur:NODE_RELATION]->(kh_u:Record|RecordGroup) RETURN kh_ur, kh_u }}
         WITH *

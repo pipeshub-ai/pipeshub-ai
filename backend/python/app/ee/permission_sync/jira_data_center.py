@@ -471,7 +471,7 @@ class JiraDataCenterPermissionsMixin:
                     continue
 
                 else:
-                    self.logger.warning(f" {project_key}: Unknown holder type '{holder_type}' with param '{holder_param}' - skipping")
+                    self.logger.warning(f" {project_key}: Unknown holder type '{holder_type}' - skipping")
 
             return permissions
 

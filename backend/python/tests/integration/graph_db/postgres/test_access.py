@@ -126,6 +126,20 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
 
 
+async def test_entity_search_reaches_a_linked_app_only_when_it_is_the_orgs(w: World) -> None:
+    """A user-app link reaches an unlimited app in entity search only when the app is the org's: its orgId names the org, or it has none and the
+    org links it. One whose orgId names another org, or blank and linked by no one here, stays out whatever links it."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"})
+    apps = {"own": {"orgId": w.org}, "foreign": {"orgId": "elsewhere"}, "blankLinked": {"orgId": None}, "blankUnlinked": {"orgId": None}}
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "permissionModel": "APP_LEVEL", "name": k, **v} for k, v in apps.items()))
+    for app in apps:
+        await w.edge("userAppRelation", ("users", "c"), ("apps", app))
+    for app in ("own", "blankLinked"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    context = await w.p.get_entity_access_context("uid-c", w.org)
+    assert {a["id"] for a in context["apps"]} & set(apps) == {"own", "blankLinked"}
+
+
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
     await w.nodes("records", rec("r"))
     await w.child(("apps", APP), ("records", "r"))
