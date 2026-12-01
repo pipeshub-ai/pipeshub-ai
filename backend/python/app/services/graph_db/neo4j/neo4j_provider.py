@@ -493,14 +493,6 @@ def _cypher_person_of_org(user: str, org: str) -> str:
             f" WHERE kh_po.id = {org} }} WITH {user} ORDER BY CASE WHEN {user}.orgId = {org} THEN 0 ELSE 1 END LIMIT 1")
 
 
-def _cypher_app_of_org(app: str, org: str) -> str:
-    """Whether ``app`` (an App node) is org ``org``'s (a Cypher expression): its orgId names that org, or it has no
-    orgId (one the orgId backfill could not stamp) and that org holds an ORG_APP_RELATION to it, as the connector
-    listing reads it. An App whose orgId names another org is never this org's."""
-    return (f"({app}.orgId = {org} OR (coalesce({app}.orgId, '') = ''"
-            f" AND EXISTS {{ MATCH (kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) WHERE kh_ao.id = {org} }}))")
-
-
 def _cypher_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` set) lets ``user`` through, whatever edges exist: CREATOR only the user
     whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a BELONGS_TO of entityType
@@ -509,6 +501,14 @@ def _cypher_limit_admits(app: str, user: str) -> str:
     return (f"(({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)"
             f" OR ({app}.accessLimit = '{AccessLimit.ORG.value}'"
             f" AND EXISTS {{ MATCH ({user})-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(kh_o:Organization) WHERE kh_o.id = {app}.orgId }}))")
+
+
+def _cypher_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App node) is org ``org``'s (a Cypher expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an ORG_APP_RELATION to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    return (f"({app}.orgId = {org} OR (coalesce({app}.orgId, '') = ''"
+            f" AND EXISTS {{ MATCH (kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) WHERE kh_ao.id = {org} }}))")
 
 
 def _cypher_read_by_app(v: str) -> str:

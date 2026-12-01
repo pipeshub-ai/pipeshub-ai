@@ -554,16 +554,6 @@ def _aql_person_of_org(user: str, org: str) -> str:
     return f"FILTER {user}.orgId == {org} OR {edge} SORT {user}.orgId == {org} ? 0 : 1 LIMIT 1"
 
 
-def _aql_app_of_org(app: str, org: str) -> str:
-    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
-    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
-    listing reads it. An App whose orgId names another org is never this org's."""
-    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
-            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
-            f' LIMIT 1 RETURN 1) > 0')
-    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
-
-
 def _aql_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` not null) lets ``user`` (a user document) through, whatever edges exist:
     CREATOR only the user whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a
@@ -576,6 +566,16 @@ def _aql_limit_admits(app: str, user: str) -> str:
     return (f'(({app}.accessLimit == "{AccessLimit.CREATOR.value}" AND {app}.createdBy != null'
             f' AND {app}.createdBy == {user}.userId)'
             f' OR ({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member}))')
+
+
+def _aql_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
+            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
+            f' LIMIT 1 RETURN 1) > 0')
+    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
 
 
 def _aql_below_seed_vertex(v: str) -> str:
