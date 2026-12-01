@@ -70,13 +70,16 @@ export function ChatSidebarFooter() {
               boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
             }}
           >
-            {/* Org avatar — logo if available, else initial */}
-            <UserAvatar
-              fullName={orgName}
-              src={orgLogoUrl}
-              size={HEADER_ELEMENT_SIZE}
-              radius="small"
-            />
+            {/* Org avatar — logo if available, else initial. Hidden from assistive technology: its initials only repeat the name
+                beside it, and the button's visible text must be part of its accessible name. */}
+            <span aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}>
+              <UserAvatar
+                fullName={orgName}
+                src={orgLogoUrl}
+                size={HEADER_ELEMENT_SIZE}
+                radius="small"
+              />
+            </span>
 
             {/* Org name */}
             <Text
