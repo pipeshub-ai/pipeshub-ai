@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import bound_org_id
+from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping
@@ -36,6 +37,12 @@ class KnowledgePrincipal:
     user_info: Mapping[str, Any] = field(default_factory=dict[str, Any])
     user_email: str = ""
     is_service_account: bool = False
+    # Whose grants the reads are checked under when not ``user_id``: a service-account agent's own identity.
+    knowledge_user_id: str = ""
+
+    @property
+    def reader_id(self) -> str:
+        return self.knowledge_user_id or self.user_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +110,7 @@ class KnowledgeCall:
                 user_info=dict(getattr(context, "user_info", None) or {}),
                 user_email=str(getattr(context, "user_email", "") or ""),
                 is_service_account=bool(getattr(context, "is_service_account", False)),
+                knowledge_user_id=knowledge_reader_of(context),
             ),
             PinnedKnowledge(
                 filters=dict(getattr(context, "filters", None) or state.get("filters") or {}),
@@ -136,6 +144,7 @@ class KnowledgeCall:
                 user_info=dict(state.get("user_info") or {}),
                 user_email=str(state.get("user_email") or ""),
                 is_service_account=bool(state.get("is_service_account", False)),
+                knowledge_user_id=str(state.get("knowledge_user_id") or ""),
             ),
             PinnedKnowledge(
                 filters=dict(state.get("filters") or {}),
@@ -209,6 +218,7 @@ class KnowledgeService:
         fixed: dict[str, Any] = {
             "org_id": principal.org_id,
             "user_id": principal.user_id,
+            "knowledge_user_id": principal.reader_id,
             "user_email": principal.user_email,
             "user_info": dict(principal.user_info),
             "is_service_account": principal.is_service_account,
@@ -270,7 +280,7 @@ class KnowledgeService:
         context = _ReadContext(
             tool_state=state,
             org_id=call.principal.org_id,
-            user_id=call.principal.user_id,
+            user_id=call.principal.reader_id,
             user_info=dict(call.principal.user_info),
             graph_provider=self._backends.graph,
             retrieval_service=self._backends.retrieval,

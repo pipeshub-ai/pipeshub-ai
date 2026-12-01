@@ -73,6 +73,8 @@ PYTHON_APP = (
     f"{PYTHON}/.coveragerc",
     # Generated from app/config/file_types.py: the Python parity test is what catches a hand edit.
     "backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts",
+    # The token shapes Node mints: the Python principal-kind tests read them.
+    "backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -183,6 +185,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/rewrite_kit.py",
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
+    f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/scenarios/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
