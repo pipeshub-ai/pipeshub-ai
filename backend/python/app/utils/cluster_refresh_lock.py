@@ -36,7 +36,7 @@ TOKEN_REQUEST_TIMEOUT_SECONDS = 20.0
 
 class RefreshLockTimeoutError(Exception):
     """Another process held the credential's refresh lock for the whole wait: the refresh is busy, the sign-in is not
-    known to be bad."""
+    known to be bad. Worth trying again shortly."""
 
     refresh_reason = "lock_contention"
 
@@ -79,13 +79,17 @@ async def cluster_refresh_lock(
     config_service: ConfigurationService,
     key: str,
     *,
-    ttl_seconds: int = CLUSTER_LOCK_TTL_SECONDS,
-    wait_seconds: float = CLUSTER_LOCK_WAIT_SECONDS,
-    poll_seconds: float = CLUSTER_LOCK_POLL_SECONDS,
+    ttl_seconds: float | None = None,
+    wait_seconds: float | None = None,
+    poll_seconds: float | None = None,
     busy: Callable[[], Exception] | None = None,
 ) -> AsyncIterator[HeldLock]:
     """Hold ``key`` in the config store for the block. Raises ``busy()`` (default :class:`RefreshLockTimeoutError`) when
-    another holder keeps it for ``wait_seconds``. A store failure raises: it is not a free lock."""
+    another holder keeps it for ``wait_seconds``. A store failure raises: it is not a free lock. Unset times are this
+    module's constants, read at the call."""
+    ttl_seconds = CLUSTER_LOCK_TTL_SECONDS if ttl_seconds is None else ttl_seconds
+    wait_seconds = CLUSTER_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+    poll_seconds = CLUSTER_LOCK_POLL_SECONDS if poll_seconds is None else poll_seconds
     token = uuid.uuid4().hex
     deadline = time.monotonic() + wait_seconds
     while not await config_service.create_config_if_absent(key, {"owner": token}, ttl_seconds=ttl_seconds):

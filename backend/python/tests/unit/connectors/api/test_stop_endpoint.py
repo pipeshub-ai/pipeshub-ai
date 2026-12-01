@@ -233,6 +233,7 @@ class TestAnotherAppReplicaMayBeRunningIt:
     @pytest.fixture(autouse=True)
     def _two_replicas(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")  # pinned: the cases sit either side of it
 
     @staticmethod
     def _doc(*, heartbeat_age_ms: int) -> dict:
@@ -270,6 +271,18 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp = _graph(self._doc(heartbeat_age_ms=31 * 60_000))
         gp.update_node_fields_if_match = AsyncMock(return_value=False)
         body, _, _ = await _call(gp)
+        gp.update_node_fields_if_match.assert_awaited_once()  # the repair was tried, and refused
         assert body["status"] == AppStatus.SYNCING.value
         assert "another worker may be running this sync" in body["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:
+        """The person asked to stop: the cleanup a full sync owes stays, but no sync is queued to start again."""
+        doc = {**self._doc(heartbeat_age_ms=31 * 60_000), "status": AppStatus.FULL_SYNCING.value}
+        gp = _graph(doc)
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        await _call(gp)
+        updates = gp.update_node_fields_if_match.await_args.args[2]
+        assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        assert ConnectorStateKeys.PENDING_RESYNC not in updates
 

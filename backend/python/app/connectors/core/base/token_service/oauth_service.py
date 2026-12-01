@@ -748,17 +748,18 @@ class OAuthProvider:
             config['oauth'] = {
                 "used_codes": used_codes  # Keep used codes to prevent replay attacks
             }
-
-            saved = await self._save_sign_in(config)
-        except RefreshLockTimeoutError as e:
-            # Nothing was written, and the code is spent: the user signs in again.
-            raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         except Exception:
             # If token exchange fails, still mark the code as used to prevent retry loops
             used_codes.append(code)
             oauth_data["used_codes"] = used_codes
             await self._mark_code_used(oauth_data)
             raise
+        # Outside the exchange's handler: a save that fails writes nothing else, and the code's claim stops a replay.
+        try:
+            saved = await self._save_sign_in(config)
+        except RefreshLockTimeoutError as e:
+            # Nothing was written, and the code is spent: the user signs in again.
+            raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         if not saved:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved")
         return token

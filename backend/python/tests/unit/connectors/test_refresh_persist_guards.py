@@ -6,6 +6,7 @@ it was asked to spend.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -58,6 +59,21 @@ class _Store:
 
     async def delete_config(self, key: str) -> bool:
         return self.data.pop(key, None) is not None
+
+
+def _note_lock_requests(config: _Store) -> asyncio.Event:
+    """Set once a refresh lock is asked for while it is taken (a second holder waits for it)."""
+    asked = asyncio.Event()
+    create = config.create_config_if_absent
+
+    async def create_noting_a_wait(key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        created = await create(key, value, **kw)
+        if not created and "refresh-lock" in key:
+            asked.set()
+        return created
+
+    config.create_config_if_absent = create_noting_a_wait  # type: ignore[method-assign]
+    return asked
 
 
 class _FlakyRead(_Store):
@@ -305,6 +321,7 @@ class TestApiAction:
         store, config = self._seeded()
         path = "/services/api-toolsets/credentials/inst-1/user-1"
         source = self._source(store)
+        lock_asked = _note_lock_requests(config)
         reads = 0
         deletion: asyncio.Task | None = None
         read = source._load
@@ -315,7 +332,8 @@ class TestApiAction:
             reads += 1
             if reads == 2:  # the read just before the save
                 deletion = asyncio.create_task(store.delete_credentials("inst-1", "user-1"))
-                await asyncio.sleep(0.05)  # done by now, unless it waits for the renewal's lock
+                # Until the delete either asked for the renewal's lock or (without one) finished.
+                await asyncio.wait({deletion, asyncio.ensure_future(lock_asked.wait())}, return_when=asyncio.FIRST_COMPLETED)
             return stored
 
         source._load = load_then_disconnect
@@ -449,6 +467,7 @@ class TestApiActionClientCredentials:
         path = "/services/api-toolsets/credentials/inst-1/user-1"
         config = _Store({path: {"clientId": "cid", "clientSecret": "secret"}})
         store = ApiToolsetStore(config)
+        lock_asked = _note_lock_requests(config)
         scheme = AuthScheme(name="cc", type=AuthType.OAUTH2_CLIENT_CREDENTIALS, token_url="https://auth.example.com/token")
         reads = 0
         deletion: asyncio.Task | None = None
@@ -459,7 +478,8 @@ class TestApiActionClientCredentials:
             reads += 1
             if reads == 2:  # the read just before the save
                 deletion = asyncio.create_task(store.delete_credentials("inst-1", "user-1"))
-                await asyncio.sleep(0.05)  # done by now, unless it waits for the renewal's lock
+                # Until the delete either asked for the renewal's lock or (without one) finished.
+                await asyncio.wait({deletion, asyncio.ensure_future(lock_asked.wait())}, return_when=asyncio.FIRST_COMPLETED)
             return stored
 
         async def save(updated: ApiToolsetCredentials) -> None:
@@ -528,4 +548,51 @@ class TestSignIn:
             await self._provider(store).handle_callback("code-1", "s1")
 
         assert store.data[CONNECTOR_PATH]["credentials"] == EXPIRED
+
+
+async def test_a_sign_in_whose_save_fails_writes_nothing_else() -> None:
+    """The exchange worked but storing its credentials failed: nothing else is written, so a settings change made during
+    the callback is not reverted (the code's claim stops a replay)."""
+    store = TestSignIn._store()
+    set_config = store.set_config
+    saves = 0
+
+    async def failing_save(key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        nonlocal saves
+        if key == CONNECTOR_PATH:
+            saves += 1
+            raise ConnectionError("store unreachable")
+        return await set_config(key, value, **kw)
+
+    store.set_config = failing_save  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await TestSignIn._provider(store).handle_callback("code-1", "s1")
+
+    assert saves == 1
+    assert store.data[CONNECTOR_PATH]["credentials"] == EXPIRED
+
+
+async def test_an_api_action_delete_during_a_renewal_answers_503_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    from app.agents.openapi.models import ApiToolsetInstance, AuthScheme, AuthType
+    from app.api.routes import api_toolsets as routes
+    from app.utils import cluster_refresh_lock as refresh_locks
+
+    monkeypatch.setattr(refresh_locks, "CLUSTER_LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(refresh_locks, "CLUSTER_LOCK_POLL_SECONDS", 0.01)
+    store, config = TestApiAction._seeded()
+    config.data["/services/api-toolsets/refresh-locks/inst-1/user-1"] = {"owner": "a renewal"}
+    instance = ApiToolsetInstance(
+        id="inst-1", org_id="org-1", created_by="user-1", name="Acme", spec_title="Acme", openapi_version="3.0.0",
+        spec_hash="h", base_url="https://api.example.com", timeout_seconds=30, operations=[], created_at=1, updated_at=1,
+        auth_scheme=AuthScheme(name="oauth", type=AuthType.OAUTH2_AUTHORIZATION_CODE, token_url="https://auth.example.com/token"),
+    )
+
+    with pytest.raises(HTTPException) as answered:
+        await routes._delete_credentials(store, instance, "user-1")
+
+    assert answered.value.status_code == 503
+    assert answered.value.headers == {"Retry-After": "5"}
+    assert "/services/api-toolsets/credentials/inst-1/user-1" in config.data
 

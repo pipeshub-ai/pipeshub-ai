@@ -61,6 +61,8 @@ from app.utils.logging_fields import bind_log_fields, log_event, reset_log_field
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.connectors.core.base.connector.connector_service import (
         ActionItem,
         BaseConnector,
@@ -69,6 +71,7 @@ if TYPE_CHECKING:
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
 _cleanup_tasks: set[asyncio.Task] = set()
+_heartbeats: set[asyncio.Task] = set()
 
 # The stopReason of a run whose graph write timed out, or kept colliding with other writers, past its retries.
 _GRAPH_BUSY = "graph_busy"
@@ -100,7 +103,9 @@ def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Log
     return doc.get("status") in _RUNNING_STATUSES and int(doc.get("updatedAtTimestamp") or 0) < now_ms - stale_sync_after_ms(logger)
 
 
-async def repair_stale_sync(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:
+async def repair_stale_sync(
+    graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int, *, owe_resync: bool = True,
+) -> bool:
     """Mark the run ``doc`` shows as running failed and the connector IDLE, only while the stored document still shows that
     run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written."""
     updates: dict[str, Any] = {
@@ -112,8 +117,11 @@ async def repair_stale_sync(graph_provider: IGraphDBProvider, connector_id: str,
         ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
     }
     if doc.get("status") == AppStatus.FULL_SYNCING.value:
-        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed.
-        updates |= {ConnectorStateKeys.PENDING_FULL_SYNC: True, ConnectorStateKeys.PENDING_RESYNC: True}
+        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed. The resync that
+        # serves it is asked for unless a person just stopped the sync (``owe_resync=False``).
+        updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
+        if owe_resync:
+            updates[ConnectorStateKeys.PENDING_RESYNC] = True
     expected = {
         "status": doc.get("status"),
         "updatedAtTimestamp": doc.get("updatedAtTimestamp"),
@@ -123,9 +131,18 @@ async def repair_stale_sync(graph_provider: IGraphDBProvider, connector_id: str,
 
 
 async def _touch_while_running(
-    graph_provider: IGraphDBProvider, connector_id: str, started_at: int, done: asyncio.Event, logger: logging.Logger,
+    graph_provider: IGraphDBProvider,
+    connector_id: str,
+    started_at: int,
+    status: str,
+    done: asyncio.Event,
+    superseded: "Callable[[], None]",
+    logger: logging.Logger,
 ) -> None:
-    """Every SYNC_HEARTBEAT_SECONDS until ``done``: move updatedAtTimestamp, only while the document still shows this run."""
+    """Every SYNC_HEARTBEAT_SECONDS until ``done``: move updatedAtTimestamp, only while the document still shows this run
+    (its start time and its running status). A refused touch means the connector is no longer this run's: another run
+    started, or another process marked this one failed after it showed no progress. Then ``superseded()`` stops the run,
+    and nothing more is written."""
     while True:
         try:
             await asyncio.wait_for(done.wait(), timeout=SYNC_HEARTBEAT_SECONDS)
@@ -135,14 +152,16 @@ async def _touch_while_running(
         try:
             touched = await graph_provider.update_node_fields_if_match(
                 connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-                {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at},
+                {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at, "status": status},
             )
         except Exception as e:
             # The next beat tries again; only a run that misses beats for the whole stale window can be repaired under it.
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="heartbeat")
             continue
         if not touched:
-            return  # another run started since: its own heartbeat speaks for the connector now
+            log_event(logger, "sync_run.superseded", level=logging.WARNING, outcome="failure")
+            superseded()
+            return
 
 
 def _failed_run_summary(connector: "BaseConnector", error: BaseException) -> dict[str, object] | None:
@@ -338,6 +357,7 @@ async def _finalize(
     outcome: SyncRunOutcome | None = None,
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
+    superseded: bool = False,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
 
@@ -369,6 +389,9 @@ async def _finalize(
 
     ``outcome`` goes in the same write too, with the finish time, so "last synced"
     means the last run that ended rather than the last write to the app doc.
+
+    ``superseded``: the run's heartbeat found the connector no longer its own (another run started, or another
+    process marked it failed). As with a lost lease, its status is not written.
     """
     owed = {ConnectorStateKeys.PENDING_FULL_SYNC: True} if full_sync_cut_short else {}
     still_requested = (
@@ -388,7 +411,7 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
-    if lease is None or not lease.lost.is_set():
+    if not superseded and (lease is None or not lease.lost.is_set()):
         # Not over a delete: the status is an upsert, so writing it after the
         # delete removed the doc resurrected a ghost App node, and writing it
         # during one let a second DELETE through the "already deleting" guard.
@@ -927,7 +950,18 @@ async def run_sync_task(
     scope_generation: int | None = None
     start_failed = False
     heartbeat_done = asyncio.Event()
-    heartbeat: asyncio.Task | None = None
+    superseded = False
+    run_task = asyncio.current_task()
+
+    def stop_superseded_run() -> None:
+        # The connector is another run's now: abort this one, and its finalizer writes no status over the other's.
+        nonlocal superseded
+        superseded = True
+        if lease is not None:
+            lease.lost.set()
+        elif run_task is not None:
+            run_task.cancel()
+
     # One id per run, stamped on every record-event this sync publishes so
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
@@ -980,8 +1014,13 @@ async def run_sync_task(
             start_failed = True
             raise not_recorded
         heartbeat = spawn_in_request(
-            _touch_while_running(graph_provider, connector_id, run_started_at, heartbeat_done, logger), name="sync_heartbeat",
+            _touch_while_running(
+                graph_provider, connector_id, run_started_at, start_status, heartbeat_done, stop_superseded_run, logger,
+            ),
+            name="sync_heartbeat",
         )
+        _heartbeats.add(heartbeat)
+        heartbeat.add_done_callback(_heartbeats.discard)
         # A resync asked for before this run began is served by it. Left set, the
         # flag handed the finalizer a request that was already satisfied, and
         # the connector synced twice back to back. Except a full sync owed to an
@@ -1043,9 +1082,8 @@ async def run_sync_task(
         error = exc
         raise
     finally:
+        # Not awaited: a second cancel during that wait would skip the finalizer below. The heartbeat ends on its own.
         heartbeat_done.set()
-        if heartbeat is not None:
-            await asyncio.gather(heartbeat, return_exceptions=True)
         if seen is not None:
             try:
                 processor.end_full_sync_run(connector_id, seen)
@@ -1060,7 +1098,7 @@ async def run_sync_task(
         # raising, so it has to be read here or it would log as a clean finish.
         if lease is not None and lease.stop_requested.is_set():
             stopped = True
-        lease_lost = lease is not None and lease.lost.is_set()
+        lease_lost = superseded or (lease is not None and lease.lost.is_set())
         outcome = _run_outcome(
             stopped=stopped, failed=failed, skipped=skipped_code is not None, finished=finished, lost=lease_lost
         )
@@ -1139,6 +1177,7 @@ async def run_sync_task(
                 # A stopped sync is being replaced, or its connector disabled: it ends
                 # only its own mark, and the replacement or the scope keeper stamps.
                 stamp_scopes=not stopped,
+                superseded=superseded,
             ),
             name=f"sync_cleanup_{connector_id}",
         )

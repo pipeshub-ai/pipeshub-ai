@@ -5944,8 +5944,9 @@ async def stop_connector_sync(
                 # heartbeat every minute, so a status with none for the stale window is left by a worker that died, and
                 # is repaired while the document still shows that run.
                 now = get_epoch_timestamp_in_ms()
+                # Not owing a resync: the person asked to stop, and the flag was cleared above.
                 if sync_progress_is_stale(app_doc, now, logger) and await repair_stale_sync(
-                    graph_provider, connector_id, app_doc, now,
+                    graph_provider, connector_id, app_doc, now, owe_resync=False,
                 ):
                     logger.warning("Repaired a sync status with no progress for the stale window", extra={"connector_id": connector_id})
                     return {

@@ -267,9 +267,7 @@ class TestNotionConnection:
 
 
 class _StallingTokenEndpoint:
-    """A token endpoint on this host: the first request hangs for STALL_SECONDS, the rest answer at once."""
-
-    STALL_SECONDS = 2.0
+    """A token endpoint on this host: the first request hangs until the endpoint closes, the rest answer at once."""
 
     def __init__(self) -> None:
         import http.server
@@ -279,13 +277,14 @@ class _StallingTokenEndpoint:
 
         arrivals: list[float] = []
         self.arrivals = arrivals
+        released = self.released = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # the http.server hook name
                 arrivals.append(time.monotonic())
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if len(arrivals) == 1:
-                    time.sleep(_StallingTokenEndpoint.STALL_SECONDS)
+                    released.wait(30)  # a bound, not a timing: close() releases it
                 body = json.dumps({"access_token": f"at-{len(arrivals)}", "refresh_token": f"rt-{len(arrivals) + 1}",
                                    "expires_in": 3600, "token_type": "Bearer"}).encode()
                 try:
@@ -306,6 +305,7 @@ class _StallingTokenEndpoint:
         self.thread.start()
 
     def close(self) -> None:
+        self.released.set()
         self.server.shutdown()
         self.server.server_close()
 
