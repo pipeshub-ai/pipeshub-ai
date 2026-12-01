@@ -1245,7 +1245,8 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 if user_id_str.isdigit():
                     new_user_ids.add(user_id_str)
             except (ValueError, IndexError):
-                self.logger.warning(f"Could not parse user ID from audit log detail: '{detail_string}'")
+                # Not the detail itself: it carries the person's name.
+                self.logger.warning(f"Could not parse a user ID from the detail of audit event {entry.get('id')}")
 
         if not new_user_ids:
             self.logger.info("Audit log checked, but no new users were found to sync.")
