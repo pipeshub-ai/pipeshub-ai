@@ -389,6 +389,8 @@ class DropboxConnector(BaseConnector):
         self._team_emails: set[str] = set()
         # This sync's member listing: a creator it lists is never linked to the admin's account.
         self._user_listing: SourceUserListing | None = None
+        # The team_member_id of the admin the team token acts as, read at the start of each sync.
+        self._authenticated_admin_id: str | None = None
         self._external_emails: set[str] = set()
         # Folders whose stored path changed in the page being written: (external id, old path, new path).
         self._moved_folders: list[tuple[str, str, str]] = []
@@ -1756,8 +1758,13 @@ class DropboxConnector(BaseConnector):
             self._health.auth_failed(members.error)
             listing.cut(f"the member list could not be read: {members.error}")
             return []
+        admin_member_id = getattr(self, "_authenticated_admin_id", None)
         for member in members.raw:
             listing.add_row(member.profile.email, member.profile.team_member_id)
+            # A secondary email of the admin account itself means the creator is that account's owner, not a
+            # member with an account of their own: they hold the admin's token and keep its link.
+            if admin_member_id and member.profile.team_member_id == admin_member_id:
+                continue
             # A creator whose email is one of a member's secondary emails is that member.
             for secondary in getattr(member.profile, "secondary_emails", None) or []:
                 if email := getattr(secondary, "email", None):
@@ -1836,6 +1843,7 @@ class DropboxConnector(BaseConnector):
         self._team_emails = set()
         await self.drop_authenticator_link_if_listed()
         admin_email, admin_id = await self._read_authenticated_admin()
+        self._authenticated_admin_id = admin_id
         if self._health.auth_error is not None:
             return
 

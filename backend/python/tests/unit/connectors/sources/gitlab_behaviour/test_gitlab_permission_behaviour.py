@@ -31,10 +31,9 @@ async def test_project_roles_decide_which_parts_of_a_project_each_person_sees(ha
     for part in ("-confidential-work-items", "-merge-requests", "-code-repository"):
         assert "bob@example.com" not in web[part]
     for part in web.values():
-        assert "alice@example.com" in part
-        # The creator is not the token's account, and ops-bot's and dave's rows show no email, so the listing
-        # proves nothing about them: they get nothing from ops-bot's view.
-        assert "owner@example.com" not in part
+        # The listing does not show the creator, so they get ops-bot's view. ops-bot's row shows no email, so
+        # there is no account to link them to: they take over its grants as the token account's user instead.
+        assert {"alice@example.com", "owner@example.com"} <= part
     # dave has no public email, so his access is parked on a placeholder group for him.
     assert f"group:{DAVE}" in web["-code-repository"]
     # Access granted on a parent group reaches projects in its subgroups; not sideways.
@@ -161,8 +160,9 @@ async def test_an_admin_token_lists_a_creator_under_the_address_only_an_admin_is
     assert "owner@example.com" not in db.group_access("22-code-repository")
 
 
-async def test_a_token_shown_public_addresses_only_gives_an_unlisted_creator_no_view(harness, gitlab, db) -> None:
-    # alice may be the creator under an address GitLab does not show this token.
+async def test_a_token_shown_public_addresses_only_links_an_unlisted_creator_to_its_account(harness, gitlab, db) -> None:
+    # alice may be the creator under an address GitLab does not show this token, but the listing does not show
+    # the creator: they hold the token, so they read what bot reads through the link, not a grant of their own.
     gitlab.add_user(1, "bot", email="bot@example.com")
     gitlab.add_user(ALICE, "alice", email="alice@example.com")
     gitlab.token_for(1)
@@ -173,6 +173,7 @@ async def test_a_token_shown_public_addresses_only_gives_an_unlisted_creator_no_
 
     assert "alice@example.com" in db.group_access("21-code-repository")
     assert "owner@example.com" not in db.group_access("21-code-repository")
+    assert db.authenticated_as == ("creator-1", "bot@example.com", "1")
 
 
 async def test_project_listing_follows_keyset_pages_to_the_end(harness, gitlab, db) -> None:

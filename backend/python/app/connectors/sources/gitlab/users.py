@@ -691,7 +691,13 @@ class UsersSync:
         listing.finish()
         await c._decide_creator_token_view()
         stub = self._build_creator_member_stub() if c._creator_token_view else None
-        if stub is not None and stub.id not in dict_member:
+        # Also when the token account is a listed row that showed no email and GET /user gave none either: it
+        # became no user and there is no account to link the creator to, so its grants sit on its pseudo-group,
+        # and the creator, who gets its view, takes them over through the stub.
+        unlinkable_token_row = not c._token_account_email and str(stub.id if stub else "") not in {
+            u.source_user_id for u in app_users
+        }
+        if stub is not None and (stub.id not in dict_member or unlinkable_token_row):
             app_users.append(
                 AppUser(
                     app_name=c.connector_name,

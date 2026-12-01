@@ -245,16 +245,16 @@ async def test_member_with_a_private_email_is_matched_through_the_verified_domai
 # --------------------------------------------------------------- the connector's own account
 
 
-async def test_creator_gets_no_link_while_members_show_only_public_emails(world, org) -> None:
-    """The admin connected GitHub with an account whose email is not their PipesHub one. A
-    public email is one its user chose to show: any member may be the creator under another
-    address, so nothing proves the creator has no account of their own."""
+async def test_creator_reads_what_the_connected_account_reads(world, org) -> None:
+    """The admin connected GitHub with an account whose email is not their PipesHub one, and no
+    member shows the creator's email. They hold the token, so they read what that account reads,
+    through the product's authenticatedAs link."""
     gh, repo = world.gh, org["repo"]
     org["admin"].email = "admin@acme-github.example"
     gh.add_issue(repo, "Issue")
     gh.add_pull(repo, "PR")
     await world.sync()
-    assert await world.visible_to(world.creator_email) == set()
+    assert await world.visible_to(world.creator_email)
     diff = await world.diff()
     assert diff.clean(), diff
 

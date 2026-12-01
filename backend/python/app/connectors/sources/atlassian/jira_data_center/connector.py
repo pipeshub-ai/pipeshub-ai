@@ -329,21 +329,22 @@ def _is_unanswered_user_lookup(status: int, *, bulk_forbidden: bool) -> bool:
 def _parse_jira_dc_user_list_page(payload: Any) -> tuple[list[dict[str, Any]], str | None] | None:
     """Parse ``GET /rest/api/2/user/list`` JSON into ``(users, next_cursor)``.
 
-    Returns None when the payload is not a page of users (a scalar, an object with no list of
-    ``values`` or ``users``, or a list holding a row that is not a user): that says nothing about
-    whether more pages follow, and the row may be anyone.
+    Returns None when the payload is not a page of users (a scalar, or an object with no
+    list of ``values`` or ``users``): that says nothing about whether more pages follow.
+    A row that is not a user is dropped and the page still read; ``_non_user_rows`` counts
+    them, since such a row may be anyone, the authenticator too.
     """
     if isinstance(payload, list):
-        return (payload, None) if all(isinstance(u, dict) for u in payload) else None
+        return [u for u in payload if isinstance(u, dict)], None
     if not isinstance(payload, dict):
         return None
 
     raw_users = payload.get("values")
     if raw_users is None:
         raw_users = payload.get("users")
-    if not isinstance(raw_users, list) or not all(isinstance(u, dict) for u in raw_users):
+    if not isinstance(raw_users, list):
         return None
-    users = raw_users
+    users = [u for u in raw_users if isinstance(u, dict)]
 
     next_cursor = payload.get("nextCursor")
     if not next_cursor and isinstance(payload.get("nextPage"), str):
@@ -359,6 +360,14 @@ def _parse_jira_dc_user_list_page(payload: Any) -> tuple[list[dict[str, Any]], s
         next_cursor = None
 
     return users, next_cursor if isinstance(next_cursor, str) and next_cursor else None
+
+
+def _non_user_rows(payload: object) -> int:
+    """How many rows of a /user/list page are not users (the parser drops them)."""
+    rows = payload if isinstance(payload, list) else None
+    if isinstance(payload, dict):
+        rows = payload.get("values") if payload.get("values") is not None else payload.get("users")
+    return sum(1 for u in rows if not isinstance(u, dict)) if isinstance(rows, list) else 0
 
 
 # The connector's sync point holding newly listed accounts not yet handed to every project.
@@ -583,6 +592,8 @@ class JiraDataCenterConnector(BaseConnector):
         self._user_read_unfinished: bool = False
         # /user/list ended with a page that neither said it was the last nor pointed further.
         self._user_list_end_unsaid: bool = False
+        # Rows of /user/list that were not users and were dropped: whoever they were is unknown.
+        self._user_list_rows_dropped: int = 0
         # This sync's user listing, for the authenticator's link; None until _fetch_users builds one.
         self._user_listing: SourceUserListing | None = None
         self._stored_app_users: list[AppUser] = []
@@ -1907,6 +1918,8 @@ class JiraDataCenterConnector(BaseConnector):
             if not (email and email.strip()) and user_key in resolved:
                 email = resolved[user_key].email
             listing.add_row(email, user_key)
+        if self._user_list_rows_dropped:
+            listing.row_failed(f"{self._user_list_rows_dropped} user list row(s) were not users")
         if self._user_read_unfinished:
             listing.cut("the user list was not read to its end")
         elif self._user_list_end_unsaid:
@@ -2012,6 +2025,7 @@ class JiraDataCenterConnector(BaseConnector):
                 self._user_read_unfinished = True
                 break
             batch_users, next_cursor = page
+            self._user_list_rows_dropped += _non_user_rows(payload)
             users.extend(batch_users)
             if not next_cursor:
                 is_last = payload.get("isLast") if isinstance(payload, dict) else None
@@ -2152,6 +2166,7 @@ class JiraDataCenterConnector(BaseConnector):
         self._user_bulk_refused = False
         self._user_bulk_incomplete = False
         self._user_list_end_unsaid = False
+        self._user_list_rows_dropped = 0
 
         list_users = await self._fetch_users_via_list() if self._dc_profile.user_list else None
         if list_users is not None:

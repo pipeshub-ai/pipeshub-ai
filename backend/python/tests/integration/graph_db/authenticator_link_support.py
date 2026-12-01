@@ -352,7 +352,8 @@ async def a_former_authenticators_link_to_another_connector_stays(w: LinkWorld) 
     assert await link(w, connector_id=w.other_connector_id) is AuthenticatorLink.LINKED
     await authenticate_again(w, "peer")
 
-    assert await link(w, listing(w, cut=True), authenticator="peer") is AuthenticatorLink.UNLINKED
+    # The list does not show the new authenticator, so they take the link over; the former one's goes.
+    assert await link(w, listing(w, cut=True), authenticator="peer") is AuthenticatorLink.LINKED
     edges = await w.graph.get_edges_from_node(f"{USERS}/{w.creator[1]}", CollectionNames.AUTHENTICATED_AS.value)
     assert [e.get("connectorId") for e in edges or []] == [w.other_connector_id]
 
