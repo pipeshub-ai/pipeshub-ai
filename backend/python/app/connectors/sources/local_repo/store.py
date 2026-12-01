@@ -533,6 +533,10 @@ class Repo:
         than ``e1_repo_generation`` (its commit writes the generation there)."""
         stored = read_json_object(self.dir / "repo.json")
         with db.read() as conn:
+            incomplete = bool(ManifestDB.missing_objects(conn))
+        if incomplete:
+            db.prepare_nowait()  # a table the code uses is missing: made now if the write lock is free, else by the first write (never waited for)
+        with db.read() as conn:
             version = ManifestDB.get_meta(conn, "schema_version")
             seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
             epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))

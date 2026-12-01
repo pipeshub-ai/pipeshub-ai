@@ -200,3 +200,31 @@ def test_a_migration_cut_off_after_its_rows_left_the_older_staging_is_cleaned_at
     new_repo(base).manifest()
     assert not repo.staging.exists()
     new_repo(base).manifest()  # and again: nothing to do
+
+
+# Named, not read from the schema: a table dropped from the schema must make this fail, not shrink the cases.
+@pytest.mark.parametrize(
+    "missing",
+    ["files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "refs", "files_sha", "files_born", "files_sha_all", "history_died", "history_sha",
+     "files_refs_ins", "history_refs_del"],
+)
+def test_a_database_missing_a_table_is_brought_up_to_date_by_the_next_open_and_write(base, missing):
+    import sqlite3
+
+    repo = new_repo(base)
+    put(repo, **{"a.py": "x = 1\n"})
+    path = repo.dir / "manifest.db"
+    conn = sqlite3.connect(path)
+    try:
+        kind = conn.execute("SELECT type FROM sqlite_master WHERE name = ?", (missing,)).fetchone()
+        assert kind is not None, f"{missing} is not an object of the schema"
+        conn.execute(f"DROP {kind[0].upper()} {missing}")
+        conn.commit()
+    finally:
+        conn.close()
+    manifest_db._PREPARED.clear()  # a process that has not opened this database yet
+    fresh = new_repo(base)
+    fresh.file_count()
+    put(fresh, **{"b.py": "y = 2\n"})  # the first write after the open must not meet a missing table
+    with fresh._db().read() as c:
+        assert not manifest_db.ManifestDB.missing_objects(c), missing

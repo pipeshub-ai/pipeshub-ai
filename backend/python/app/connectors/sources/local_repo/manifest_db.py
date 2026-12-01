@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sqlite3
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -198,6 +199,14 @@ class ManifestDB:
         conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks * MAX(1, n_ch)), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
         conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
         conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
+
+    @staticmethod
+    def missing_objects(conn: sqlite3.Connection) -> set[str]:
+        """The tables, indexes and triggers of the schema that this database lacks (read without a lock, nothing written). The names come from the
+        schema statements themselves, so a table added to them is checked without another list to keep."""
+        wanted = {m.group(1) for part in (*_statements(_SCHEMA), *_statements(_VERSIONED), *_statements(_REFS))
+                  if (m := re.match(r"CREATE (?:TABLE|INDEX|TRIGGER) IF NOT EXISTS (\w+)", part))}
+        return wanted - {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
 
     def prepare_nowait(self) -> bool:
         """Bring a database an earlier release made up to date if the write lock is free this instant (False when it is held: nothing is waited for,
