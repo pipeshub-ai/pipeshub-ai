@@ -225,8 +225,6 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.utils import (
-    WAITING_MARKER_FIELD,
-    waiting_marked,
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
     AGENT_GATES_FIELD,
@@ -268,6 +266,7 @@ from app.services.graph_db.common.utils import (
     soft_delete_result,
     trash_purge_row,
     uploaded_document_id,
+    waiting_marked,
     within_param,
 )
 from app.services.graph_db.conditions import (
@@ -3758,8 +3757,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
         if kind != "deferral" and not connector_id:
             raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
-        name = _WAITING_SPLIT_INDEX_OF_KIND[kind]
-        fields, sparse = _WAITING_SPLIT_INDEXES[name]
+        default_name = _WAITING_SPLIT_INDEX_OF_KIND[kind]
+        fields, sparse = _WAITING_SPLIT_INDEXES[default_name]
+        # Found by definition: ensureIndex keeps the name of an equivalent index that already exists (``custom_due``), and the forced hint must name that one.
+        name = await self._index_name_by_fields(CollectionNames.RECORDS.value, list(fields), sparse=sparse)
+        if name is None:
+            raise GraphIndexNotReady(f"the index of the {kind} waiting seek is not there yet: the scan is skipped for this pass")
         clock, after_id = after if after is not None else (0, "")
         bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "status": status, "after": after_id, "limit": max(1, int(limit)), "index": name}
         hint = "OPTIONS { indexHint: @index, forceIndexHint: true }"

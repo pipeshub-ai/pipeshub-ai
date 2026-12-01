@@ -1020,7 +1020,7 @@ _SPLIT_SEEKS = {
 _SPLIT_SEEK_HINT = "USING INDEX SEEK r:{label}({props})"
 
 
-def waiting_split_query(kind: str, hinted: bool) -> str:
+def waiting_split_query(kind: str, *, hinted: bool) -> str:
     label, props, _index, predicate, _clock, order = _SPLIT_SEEKS[kind]
     hint = _SPLIT_SEEK_HINT.format(label=label, props=props) if hinted else ""
     return f"""
@@ -1105,6 +1105,11 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
 }
+# The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
+_HINTED_INDEX_DEFINITIONS.update({
+    index: (label, tuple(part.strip() for part in props.split(",")))
+    for label, props, index, *_rest in _SPLIT_SEEKS.values()
+})
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
@@ -17899,7 +17904,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         clock, after_id = after if after is not None else (0, "")
         try:
             rows = await self._execute_hinted(
-                waiting_split_query(kind, True), waiting_split_query(kind, False),
+                waiting_split_query(kind, hinted=True), waiting_split_query(kind, hinted=False),
                 {"connector_id": connector_id, "status": status, "bound": bound, "clock": clock, "after": after_id, "org_id": org_id, "limit": max(1, int(limit))},
                 None, index=_SPLIT_SEEKS[kind][2], background=True,
             )
