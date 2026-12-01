@@ -160,9 +160,13 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   as the viewer through `MemoriesApi.get`, never its id), no conversation grant or "Don't ask again" on the card. The
   step's words come from a `forgetMemory` built-in in `tool-display.json`. Every string in all ten locales.
 - **End to end.** The journey runner's `memory.forget` feature (`memory_forget_turn` in `deployment/e2e/journeys.py`,
-  alone in its group, on `assistant.agent` and `agent.quick`): `remember` keeps a fact; `forget_memory` on it is asked
-  on a card, Deny keeps it, Allow removes it from the Memories page, and the same fact said again waits for review.
-  The other loop paths are tracked as gap MEM04-FU-1 in the journey registry.
+  alone in its group): `remember` keeps a fact; `forget_memory` on it is asked on a card, Deny keeps it, Allow
+  removes it from the Memories page, and the same fact said again waits for review. It runs on every path whose turn
+  the person starts in the web app: the loop paths, the assistant's search modes and the job paths (MEM04-FU-1).
+  Deep mode is not one of them yet: its coordinator is offered only its planning tools and its sub-agents never
+  `forget_memory`, so it cannot forget from chat (gap MEM04-FU-2). On a job path the coder agent calls `forget_memory` before it hands off, and each forget
+  turn must still run its job on the path's engine. The gate runs it on the opencode and Codex jobs; the Claude Code
+  and ACP jobs run it in the full tier, since the forget is the parent's, the same code for every engine.
 
 ## Deviations
 
@@ -178,7 +182,7 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   delete is also conditional on the content it read (`MemoryStore.delete(…, {content})`), for every delete path.
 - **The end-to-end case** runs in the journey runner (`memory.forget`), not as a Playwright harness spec: the runner
   drives the decisions through the same routes the chat uses and reads the person's memories back, which is what the
-  case asserts. Its other loop paths are gap MEM04-FU-1.
+  case asserts.
 
 ## Owner amendments
 
