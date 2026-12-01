@@ -265,3 +265,98 @@ async def test_a_scan_budget_that_runs_out_during_a_top_up_hands_back_where_it_r
     assert first.get("resume") and first["hasMore"], first          # the first page stopped at the budget, inside its top-up
     assert [r["id"] for r in first["rows"]] == ["r0000", "r0003"], first["rows"]
     assert ids == expected
+
+
+async def test_a_depth_bound_total_counted_from_the_windows_never_counts_a_refused_document(pg_db, monkeypatch) -> None:
+    """A depth bound too wide to carry counts its first page's total from the windows, past the page's own rows. a2_19 is within the bound, its class admits it and its
+    document names another organisation: the total must leave it out, as the walk's does, even though no page row reads it."""
+    from .test_kh_listing_flat import _wide_world
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    await _other_org_document(org, "a2_19")
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    walked, _, walked_first = await _walk_by_walk(p, org, monkeypatch, granted_ids=every)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    ids, _, first = await walk(p, org, 7, granted_ids=every, max_depth=2)
+    assert seen["windows"] > 0, seen
+    assert "a2_19" not in ids and ids == walked
+    assert first["total"] == walked_first["total"] == len(walked) and not first.get("totalCapped"), (first["total"], walked_first["total"], len(walked))
+
+
+async def _walk_by_walk(p, org: str, monkeypatch, **kw) -> tuple:
+    with monkeypatch.context() as m:
+        m.setenv("PG_KG_READ", "0")
+        return await walk(p, org, 7, max_depth=2, **kw)
+
+
+async def test_a_class_whose_literal_kg_cannot_vouch_for_leaves_its_rows_to_the_check(pg_db, monkeypatch) -> None:
+    """Every record inherits from its group g1, which the viewer is granted, so the records' class has g1 as its literal. With g1's stamp gone (``leaf`` NULL: kg cannot vouch for it) no class
+    decides the rows: the window hands every one to the check, which admits them as the walk does."""
+    from .test_kg_derivation import edge
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=0, promote=False)
+    with ctx(org):
+        await p.batch_create_edges([edge("u1", "users", "g1", "recordGroups", type="USER", role="READER")], "permission")
+        await p.batch_create_edges([edge("g1", "recordGroups", f"r{i:04d}", "records", relationshipType="PARENT_CHILD") for i in range(12)], "nodeRelations")
+        await p.batch_create_edges([edge(f"r{i:04d}", "records", "g1", "recordGroups") for i in range(12)], "inheritPermissions")
+    await flip(pg_db, org)
+    await _admin("UPDATE kg.records SET leaf = NULL WHERE org_id = $1 AND coll = 2 AND id = 'g1'", org)
+    expected = await _walked(p, org, 50, monkeypatch, granted_ids=["g1"])
+    assert {f"r{i:04d}" for i in range(12)} <= set(expected), expected
+    ids, seen = await _by_class(p, org, 50, monkeypatch, granted_ids=["g1"])
+    assert ids == expected
+    assert seen["walked"] >= 12, seen          # every row of the window reached the check
+
+
+async def test_a_window_with_more_new_classes_than_its_bound_goes_to_the_check_and_the_next_is_still_decided_by_class(pg_db, monkeypatch) -> None:
+    """Windows of eight, at most one new class a window (CLASS_WINDOW_MAX 1). The first window holds the readable and the unreadable rows' classes: too many, so the
+    check decides it. That is no reason to stop: the next window brings one new class and is decided by it."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    expected = await _walked(p, org, 50, monkeypatch, granted=7)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 8)
+    monkeypatch.setattr(kh_listing, "CLASS_WINDOW_MAX", 1)
+    answers: list[bool] = []
+    real = kh_listing.class_sets
+
+    async def spy(tx, org_, app_sk, held, only=None, **kw) -> object:
+        got = await real(tx, org_, app_sk, held, only, **kw)
+        if kw.get("bound") == 1:
+            answers.append(got is not None)
+        return got
+    monkeypatch.setattr(kh_listing, "class_sets", spy)
+    ids, seen = await _by_class(p, org, 50, monkeypatch, granted=7)
+    assert ids == expected
+    assert answers[:2] == [False, True], answers       # the first window refused for class_max, the second decided by its classes
+    assert seen["windows"] >= 2 and seen["walked"] == 8, seen
+
+
+async def test_the_window_settings_are_put_back_when_a_window_read_fails(pg_db, monkeypatch) -> None:
+    """In a caller's own transaction a page's second window read fails after the first set the window settings: the page raises, and the transaction it leaves to the
+    caller reads with its own settings again (sorts, sequential and bitmap scans on)."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 300, readable=3)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    real = kh_listing.HeldProfile.fetch
+    calls: list[int] = []
+
+    async def fails_second(self, sql, values) -> list:
+        calls.append(1)
+        got = await real(self, sql, values)
+        if len(calls) == 2:
+            raise RuntimeError("window read failed")
+        return got
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", fails_second)
+    with ctx(org):
+        tid = await p.begin_transaction([], [])
+        try:
+            with pytest.raises(RuntimeError, match="window read failed"):
+                await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=3), limit=5, transaction=tid)
+
+            async def settings(tx) -> list[str]:
+                return [await tx.fetchval(f"SELECT current_setting('{k}')") for k in ("enable_sort", "enable_seqscan", "enable_bitmapscan")]
+            assert await p._q(settings, tid) == ["on", "on", "on"]
+        finally:
+            await p.rollback_transaction(tid)
+    assert len(calls) == 2

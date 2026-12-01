@@ -80,8 +80,8 @@ FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid, coalesce((t.doc->
 
 class Prefetch:
     """What :data:`PREFETCH` read for one check, in its snapshot, answering the walks' reads for the nodes it covers. A read covers a node only as that read asks of it:
-    parents and grants are read by id (every collection), node info and inherit edges by the node, and grants only for the holders they were read for. Anything it does not
-    cover is read from the database as before, so the cache can save statements but never change an answer."""
+    parents, inherit edges and grants are read by id (every collection, as ``_parents``, ``_inherit_pairs`` and ``Grants.see`` read them), node info by the node, and grants
+    only for the holders they were read for. Anything it does not cover is read from the database as before, so the cache can save statements but never change an answer."""
 
     def __init__(self, tx: Tx, holders: list[str] | None) -> None:
         self.tx, self.holders = tx, holders

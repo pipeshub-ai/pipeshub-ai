@@ -15,14 +15,14 @@ from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_ke
 
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}
-LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"
+LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"        # as the partial indexes spell it
 
 
 def held_elsewhere(a: str) -> str:
     """Row ``a``'s id is held by kg in another of apps, groups and records: a seek of ``records_id`` per other collection, the seek ``read.BY_ID`` reads every
     collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for."""
     return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {a}.org_id AND k.coll = o.coll "
-            f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")        # as the partial indexes spell it
+            f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")
 # The bytes of name_sort the name indexes key on (kg_0009): a name is unbounded and a btree entry is not. Ordering by (prefix, name_sort) is ordering by name_sort.
 NAME_PREFIX = 1024
 COLS = "r.sk, r.coll, r.id, r.kind, r.folder, r.placeholder, r.hide_children, r.parent_sk, r.group_sk, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk, r.deleted, r.alien"
@@ -231,10 +231,11 @@ def scan_sql(where: str, last: str) -> str:
 
 # The connector's classes as one JSON object (id -> clauses) beside how many there are: a listing reads tens of thousands of them per page, and one document decodes in a
 # fraction of the time a row each takes.
-# Counted first, up to ``$3``, by the connector's range of scope_classes_app (kg_0032; in its order, so the plan is that index): a connector with more classes than a page
-# evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
+# Counted first, then read, each up to ``$3`` by the connector's range of scope_classes_app (kg_0032) in its order, so the plan is that index whatever the statistics say
+# (read unordered, statistics after a large churn of other connectors' classes made the read a bitmap scan of the organisation's classes): a connector with more classes than
+# a page evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
 CLASSES = """/* pipeshub:kg.listing_classes */ SELECT k.n, CASE WHEN k.n < $3 THEN (SELECT coalesce(json_object_agg(c.id, c.clauses), '{}')::text
-    FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2) ELSE '{}' END AS doc
+    FROM (SELECT c.id, c.clauses FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2 ORDER BY c.app_sk, c.id LIMIT $3) c) ELSE '{}' END AS doc
     FROM (SELECT count(*) AS n FROM (SELECT 1 FROM kg.scope_classes WHERE org_id = $1 AND app_sk = $2 ORDER BY id LIMIT $3) x) k"""
 # The same for the classes ``$3`` only, those of the connector ``$2``: each by a seek of the key (as ``read.CLASSES``), so that stale statistics cannot turn it into a read of the org.
 CLASSES_OF = """/* pipeshub:kg.listing_classes_of */ SELECT count(*) AS n, coalesce(json_object_agg(c.id, c.clauses), '{}')::text AS doc FROM unnest($3::bigint[]) AS q(id)

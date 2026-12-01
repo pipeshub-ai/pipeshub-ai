@@ -184,13 +184,20 @@ async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[i
     default). ``why`` receives the reason for a None: ``class_max`` or ``distrusted``. ``known`` holds the classes the read returned (rows of this connector): an asked class
     with no row, or another connector's, is no class the sets decide, so its rows are the access check's, as ``read.decide`` sends them to the walk."""
     bound = CLASS_MAX if bound is None else bound
-    got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, bound + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
-    if got["n"] > bound:
-        if why is not None:
-            why.append("class_max")
-        return None
-    found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
-    verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held)
+    # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
+    # with sorts on, statistics that put the organisation at a few classes made it a bitmap read of the organisation's classes, then a sort.
+    was = await tx.fetchval(kg_read.SORTS_OFF) if only is None and not sorts_off_held else None
+    try:
+        got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, bound + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
+        if got["n"] > bound:
+            if why is not None:
+                why.append("class_max")
+            return None
+        found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
+        verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held or was is not None)
+    finally:
+        if was is not None:
+            await tx.fetchval(kg_read.SORTS_BACK, was)
     # after the last await: a connector distrusted while the classes were read decides nothing by class, the page's own nor one whose grants the verdicts used
     # shortcut: a distrust after this returns still leaves the sets to the statements this page runs with them; re-check before each one if a page must stop mid-read
     if distrusted(org, app_id, held):
@@ -509,8 +516,8 @@ class KhListingMixin(PgBase):
 
         def edge(r: Any) -> dict[str, Any]:  # noqa: ANN401
             return {"nullRank": 1 if r[order_col] is None else 0, "sortKey": r[value_col], "id": r["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
-        refused: set[str] = set()      # rows the classes admitted whose documents the page refused (``_kh_document_filter``): never admitted again on a re-read
-        counted: set[str] = set()
+        refused: set[str] = set()      # rows the classes admitted whose documents the page refused (``WindowClasses.refuse``): never admitted again on a re-read
+        counted: dict[str, Any] = {}      # the rows ``found`` counts, by id
         try:
             while True:
                 while len(kept) < need or counting:
@@ -534,7 +541,7 @@ class KhListingMixin(PgBase):
                     if found is not None:
                         for r in admitted:
                             if r["id"] not in counted:
-                                counted.add(r["id"])
+                                counted[r["id"]] = r
                                 found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
                     if len(got) < window:
                         whole = True
@@ -558,7 +565,7 @@ class KhListingMixin(PgBase):
                 if found is not None:
                     for r in kept:
                         if r["id"] in dropped and r["id"] in counted:
-                            counted.discard(r["id"])
+                            del counted[r["id"]]
                             found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] -= 1
                 kept = [r for r in kept if r["id"] not in dropped]
                 if not full:      # the windows kept every row they admitted (none was cut at the page's end): what they read is decided, and the page ends where they ended
@@ -568,6 +575,12 @@ class KhListingMixin(PgBase):
                 boundary = edge(kept[-1]) if kept else after
                 whole, resume = False, None
                 window = min(WINDOW_MAX, max(need * 4, 100))
+            if by_class is not None and found is not None and counted:
+                # the windows counted rows the classes admitted past the page too: their documents are read as the page's own were, so a total the windows count
+                # never includes a row the access check would refuse
+                for i in await by_class.refuse(list(counted.values())):
+                    r = counted.pop(i)
+                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] -= 1
         except BaseException:
             with contextlib.suppress(Exception):      # a failed read aborted the unit: its own error is the one to raise
                 await profile.drop()
