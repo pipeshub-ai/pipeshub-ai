@@ -367,6 +367,12 @@ fi
 if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE; }; then
   die "--ca-cert and --remove-ca-certs cannot be combined with --stop, --uninstall, --doctor or --add-claude-code."
 fi
+# On an existing install these two flags run only the engine steps, which neither build the CA bundle nor recreate
+# the app for new CAs; an app restarted there would point SSL_CERT_FILE at a bundle that was never built.
+if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } \
+    && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; then
+  die "--ca-cert and --remove-ca-certs run on their own on an existing install; run --enable-engines / --disable-engines separately."
+fi
 if $FLAG_ENABLE_ENGINES && $FLAG_DISABLE_ENGINES; then
   die "--enable-engines and --disable-engines cannot be combined."
 fi
@@ -1307,6 +1313,12 @@ engines_compose_files() {
     for entry in "${entries[@]}"; do [[ "$entry" == "$f" ]] && have=true; done
     $have || files+=(-f "$f")
   done
+  # The CA override is not in BASE_COMPOSE_FILES; without it an engine restart recreates the app with no custom CAs.
+  if (( ${#files[@]} > 0 )) && [[ -f "$CA_COMPOSE_FILE" ]]; then
+    have=false
+    for entry in "${entries[@]}"; do [[ "$entry" -ef "$CA_COMPOSE_FILE" ]] && have=true; done
+    $have || files+=(-f "$CA_COMPOSE_FILE")
+  fi
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
   COMPOSE_FILES_SHOWN="${files[*]}"
@@ -2291,8 +2303,13 @@ remove_ca_files() {
 # SSL_CERT_FILE naming a missing file breaks every HTTPS call the app makes.
 ensure_ca_bundle() { # args: image
   [[ -f "$CA_COMPOSE_FILE" ]] || return 0
+  local stale=false
+  # An existing bundle built from other CAs is what the running app loaded, so new CAs need it recreated. Checked
+  # here, not only where --ca-cert writes the file, so a retry after a failed build still recreates it.
+  [[ -f "$CA_DIR/ca-bundle.pem" ]] && ! ca_bundle_is_current "$CA_DIR" && stale=true
   info "Building the CA bundle from $1 and the custom CAs in ${CA_DIR}..."
   if build_ca_bundle "$1" "$CA_DIR"; then
+    $stale && _CA_CHANGED=true
     success "CA bundle ready (${CA_DIR}/ca-bundle.pem)"
   elif ca_bundle_is_current "$CA_DIR"; then
     warn "Could not rebuild the CA bundle; keeping the existing ${CA_DIR}/ca-bundle.pem."

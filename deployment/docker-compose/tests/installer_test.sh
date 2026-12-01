@@ -892,7 +892,47 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   if ca_bundle_is_current "$d"; then fail "dropping a CA makes the bundle stale"; else pass "dropping a CA makes the bundle stale"; fi
   docker() { return 1; }
   stale="$(ensure_ca_bundle img)" && fail "a bundle that still trusts a dropped CA is not kept" || pass "a bundle that still trusts a dropped CA is not kept"
+  # The run above failed before the app was recreated; the retry must still recreate it for the new CAs.
+  docker() { printf 'PUBLIC\n\n'; cat; }
+  _CA_CHANGED=false; ensure_ca_bundle img >/dev/null
+  [[ "$_CA_CHANGED" == true ]] && pass "a bundle rebuilt for changed CAs recreates the app, also on a retry" \
+    || fail "a bundle rebuilt for changed CAs recreates the app, also on a retry"
+  _CA_CHANGED=false; ensure_ca_bundle img >/dev/null
+  [[ "$_CA_CHANGED" == false ]] && pass "a bundle already built from these CAs does not recreate the app" \
+    || fail "a bundle already built from these CAs does not recreate the app"
+
+  eval "$(extract_fn engines_compose_files "$INNER_INSTALLER")"
+  e="$d/engines"; mkdir -p "$e"; cd "$e" || exit 1
+  : >docker-compose.yml; : >docker-compose.ca.yml
+  # shellcheck disable=SC2034  # read by engines_compose_files
+  BASE_COMPOSE_FILES=(-f docker-compose.yml) CA_COMPOSE_FILE="$e/docker-compose.ca.yml" SAVED_COMPOSE_FILE=docker-compose.yml
+  engines_compose_files
+  check "an engine restart keeps the CA override with COMPOSE_FILE set" "${COMPOSE_FILES[*]}" "-f $e/docker-compose.ca.yml"
+  # shellcheck disable=SC2034  # read by engines_compose_files
+  SAVED_COMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml
+  engines_compose_files
+  [[ "${COMPOSE_FILES[*]}" == "-f docker-compose.yml -f docker-compose.ca.yml" ]] \
+    && pass "a CA override already in COMPOSE_FILE is not added twice" || fail "a CA override already in COMPOSE_FILE is not added twice (${COMPOSE_FILES[*]})"
 )
+
+if command -v openssl >/dev/null 2>&1; then
+  echo "== In-tree installer: --ca-cert is refused with the engine steps on an existing install =="
+  (
+    work="$TMP_ROOT/ca-engines"; mkdir -p "$work/bin"
+    cp "$INNER_INSTALLER" "$work/install.sh"
+    [[ -f "$COMPOSE_DIR/docker-compose.yml" ]] && cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=x\nMONGO_PASSWORD=y\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\n' >"$work/.env"
+    openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=engines-ca -days 1 -keyout "$work/k.pem" -out "$work/ca.pem" >/dev/null 2>&1
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+    for flag in --enable-engines --disable-engines; do
+      out="$(cd "$work" && PATH="$work/bin:$PATH" timeout 120 bash ./install.sh "$flag" --ca-cert ./ca.pem </dev/null 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+      check "$flag with --ca-cert says to run them separately" "$out" "run --enable-engines / --disable-engines separately"
+      [[ -e "$work/docker-compose.ca.yml" || -e "$work/certs" ]] && fail "$flag with --ca-cert writes no CA settings" \
+        || pass "$flag with --ca-cert writes no CA settings"
+      rm -rf "$work/docker-compose.ca.yml" "$work/certs"
+    done
+  )
+fi
 
 if command -v openssl >/dev/null 2>&1; then
   eval "$(extract_fn pem_certs_parse "$INNER_INSTALLER")"
