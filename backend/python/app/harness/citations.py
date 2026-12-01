@@ -54,117 +54,162 @@ _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "rec
 _SOURCE_FIELDS = frozenset({"toolRecords", "finalResults", "records"})
 # What a trimmed web record keeps: enough to say a web page was read.
 _WEB_STUB_KEYS = ("url", "sourceKind", "origin")
+# A trimmed record or block keeps what names it (ids, connector, kind, publication, attributes), not what it says.
+_CONTENT_KEYS = frozenset({"content", "block_containers", "blocks", "data", "text"})
+_STUB_VALUE_MAX_BYTES = 1024
+# Marks an entry the trim cut down: labels read it, ``restore`` leaves it out of the tools' state.
+TRIMMED_KEY = "trimmed"
 
 
-def _cut(data: dict[str, Any]) -> tuple[set[int], dict[int, str]]:
-    """The source entries a trim must keep (by ``id``), and the record id each droppable one leaves behind.
-
-    A dropped entry's record id goes to ``knownRecordIds``, so the call's label still names it. An entry the label
-    cannot name (no readable id, or a live item without its record id) is kept, as is the smallest entry for each
-    outside-written source, so a trimmed delta names the same sources and the same integrity as the whole one.
-    """
-    from app.harness.knowledge.provenance import source_label
-    from app.harness.labels import classify_record
+def _stub(entry: dict[str, Any]) -> dict[str, Any]:
+    """``entry`` without its content: every short value but the content keys, ``metadata`` likewise."""
     from harness_core.contracts import canonical_json
 
-    keep: set[int] = set()
-    ids: dict[int, str] = {}
-    smallest: dict[str, tuple[int, int]] = {}
-    for field in _SOURCE_FIELDS:
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key in _CONTENT_KEYS:
+            continue
+        if key == "metadata" and isinstance(value, dict):
+            out[key] = _stub(cast("dict[str, Any]", value))
+        elif len(canonical_json(value)) <= _STUB_VALUE_MAX_BYTES:
+            out[key] = value
+    out[TRIMMED_KEY] = True
+    return out
+
+
+def _entries(data: dict[str, Any], field: str) -> list[tuple[Any, Any]]:
+    """``(key, entry)`` of a list or dict field, newest first."""
+    items = data.get(field)
+    if isinstance(items, dict):
+        return [(k, items[k]) for k in reversed(items)]
+    if isinstance(items, list):
+        return [(i, items[i]) for i in range(len(items) - 1, -1, -1)]
+    return []
+
+
+def _named_id(entry: object) -> str | None:
+    """The record id a bare ``knownRecordIds`` entry can stand in for ``entry`` with; ``None`` when it cannot."""
+    from app.harness.labels import classify_record
+
+    if not isinstance(entry, dict):
+        return None
+    metadata = entry.get("metadata")
+    record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
+    source = classify_record(record)
+    if source is None or source == "web" or source.kind == "live":
+        return None
+    return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
+
+
+def _first_outsiders(data: dict[str, Any]) -> set[int]:
+    """The first entry naming each outside-written source, in ``untrusted_in``'s order: kept, so it reads the same."""
+    from app.harness.knowledge.provenance import source_label
+
+    seen: set[str] = set()
+    first: set[int] = set()
+    for field in ("records", "toolRecords", "finalResults"):
         items = data.get(field)
-        entries = list(items.values()) if isinstance(items, dict) else items if isinstance(items, list) else []
-        for entry in entries:
+        for entry in items.values() if isinstance(items, dict) else items if isinstance(items, list) else ():
             if not isinstance(entry, dict):
-                keep.add(id(entry))
                 continue
             metadata = entry.get("metadata")
-            record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
-            untrusted = source_label(record) or (source_label(entry) if record is not entry else None)
-            if untrusted is not None:
-                size = len(canonical_json(entry))
-                if untrusted not in smallest or size < smallest[untrusted][1]:
-                    smallest[untrusted] = (id(entry), size)
-            source = classify_record(record)
-            record_id = next(
-                (v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v),
-                None,
-            )
-            if source == "web":
-                continue
-            if source is None or record_id is None:
-                keep.add(id(entry))
-            else:
-                ids[id(entry)] = record_id
-    keep.update(entry_id for entry_id, _ in smallest.values())
-    return keep, ids
+            label = source_label(cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry)
+            if label is None and isinstance(metadata, dict):
+                label = source_label(entry)
+            if label is not None and label not in seen:
+                seen.add(label)
+                first.add(id(entry))
+    return first
 
 
-def _bound(data: dict[str, Any]) -> int:
-    """Trims ``data`` toward ``DELTA_MAX_BYTES``: web records down to their address, then the newest entries of its
-    bounded fields, keeping what ``_cut`` keeps; how many entries were trimmed."""
+def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
+    """Trims ``data`` toward ``DELTA_MAX_BYTES`` in place; ``(entries trimmed, bytes before, bytes after)``.
+
+    In turn, while it is over: web records go down to their address; records, blocks and tool records go down to a
+    stub that names them as the whole entry did (``_stub``); the newest web links and refs go. Only if the stubs
+    still do not fit, the newest stubs go too, each leaving its record id in ``knownRecordIds``; a stub no bare id
+    can stand in for (``_named_id``), and the first stub of each outside-written source, stay.
+    """
     from harness_core.contracts import canonical_json
 
-    size = len(canonical_json(data))
+    before = size = len(canonical_json(data))
     if size <= DELTA_MAX_BYTES:
-        return 0
-    keep, ids = _cut(data)
-    known = data.get("knownRecordIds")
-    named = list(known) if isinstance(known, list) else []
-    seen = set(named)
-    dropped = 0
-    web = data.get("webRecords")
-    if isinstance(web, list):
-        for i in range(len(web) - 1, -1, -1):
-            if size <= DELTA_MAX_BYTES:
-                break
-            entry = web[i]
-            if isinstance(entry, dict):
-                stub = {k: entry[k] for k in _WEB_STUB_KEYS if k in entry}
-                if stub != entry:
-                    size -= len(canonical_json(entry)) - len(canonical_json(stub))
-                    web[i] = stub
-                    dropped += 1
+        return 0, before, size
+    trimmed = 0
+
+    def swap(field: str, key: Any, entry: Any, stub: Any) -> None:  # noqa: ANN401 - a JSON value
+        nonlocal size, trimmed
+        size += len(canonical_json(stub)) - len(canonical_json(entry))
+        data[field][key] = stub
+        trimmed += 1
+
+    def drop(field: str, key: Any, entry: Any) -> None:  # noqa: ANN401 - a JSON value
+        nonlocal size, trimmed
+        items = data[field]
+        del items[key]
+        size -= len(canonical_json(entry)) + (len(canonical_json(key)) + 1 if isinstance(items, dict) else 0)
+        size -= 1 if items else 0  # the comma that went with it
+        trimmed += 1
+
     for field in _BOUNDED_FIELDS:
-        items = data.get(field)
-        if field == "webRecords" or not isinstance(items, list | dict):
-            continue
-        keys = list(reversed(items)) if isinstance(items, dict) else list(range(len(items) - 1, -1, -1))
-        for key in keys:
+        for key, entry in _entries(data, field):
             if size <= DELTA_MAX_BYTES:
                 break
-            entry = items[key]
-            if field in _SOURCE_FIELDS and id(entry) in keep:
-                continue
-            if isinstance(items, list):
-                del items[key]
-                size -= len(canonical_json(entry))
+            if field == "webRecords" or field in _SOURCE_FIELDS:
+                if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
+                    stub = (
+                        {**{k: entry[k] for k in _WEB_STUB_KEYS if k in entry}, TRIMMED_KEY: True}
+                        if field == "webRecords"
+                        else _stub(entry)
+                    )
+                    if len(canonical_json(stub)) < len(canonical_json(entry)):
+                        swap(field, key, entry, stub)
             else:
-                del items[key]
-                size -= len(canonical_json(key)) + 1 + len(canonical_json(entry))  # and its colon
-            size -= 1 if items else 0  # the comma that went with it
-            dropped += 1
-            record_id = ids.get(id(entry)) if field in _SOURCE_FIELDS else None
-            if record_id is not None and record_id not in seen:
-                seen.add(record_id)
-                named.append(record_id)
-                size += len(canonical_json(record_id)) + (1 if len(named) > 1 else len('"knownRecordIds":[],'))
-    if len(named) > (len(known) if isinstance(known, list) else 0):
-        data["knownRecordIds"] = named
-    return dropped
+                drop(field, key, entry)
+    if size > DELTA_MAX_BYTES:
+        keep = _first_outsiders(data)
+        known = data.get("knownRecordIds")
+        named = list(known) if isinstance(known, list) else []
+        seen = set(named)
+        for field in ("toolRecords", "finalResults", "records"):
+            for key, entry in _entries(data, field):
+                if size <= DELTA_MAX_BYTES:
+                    break
+                record_id = _named_id(entry)
+                if record_id is None or id(entry) in keep:
+                    continue
+                drop(field, key, entry)
+                if record_id not in seen:
+                    seen.add(record_id)
+                    named.append(record_id)
+                    size += len(canonical_json(record_id)) + (1 if len(named) > 1 else len('"knownRecordIds":[],'))
+        if len(named) > (len(known) if isinstance(known, list) else 0):
+            data["knownRecordIds"] = named
+    return trimmed, before, size
+
+
+def _untrimmed(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` without the entries the trim cut down: they name a source for the label, not content to cite."""
+    out = dict(data)
+    for field in ("records", "finalResults", "toolRecords", "webRecords"):
+        items = data.get(field)
+        if isinstance(items, dict):
+            out[field] = {k: v for k, v in items.items() if not (isinstance(v, dict) and v.get(TRIMMED_KEY))}
+        elif isinstance(items, list):
+            out[field] = [v for v in items if not (isinstance(v, dict) and v.get(TRIMMED_KEY))]
+    return out
 
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
-    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged with its size after when it was trimmed."""
-    dropped = _bound(data)
-    if dropped:
-        from harness_core.contracts import canonical_json
-
-        after = len(canonical_json(data))
+    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged with its size after whenever it was over."""
+    trimmed, before, after = _bound(data)
+    if before > DELTA_MAX_BYTES:
         log.warning(
             "citations.delta_bounded",
             callId=call_id,
-            dropped=dropped,
+            dropped=trimmed,
             maxBytes=DELTA_MAX_BYTES,
+            bytesBefore=before,
             bytesAfter=after,
             fit=after <= DELTA_MAX_BYTES,
         )
@@ -371,6 +416,7 @@ class CitationJournal:
                 if shortener is not None:
                     shortener.restore([(s["full"], s["short"]) for s in data["shortIds"]])
                     counts["shortIds"] += len(data["shortIds"])
+            data = _untrimmed(data)
             if data.get("records"):
                 existing = state.get("virtual_record_id_to_result")
                 state["virtual_record_id_to_result"] = {
