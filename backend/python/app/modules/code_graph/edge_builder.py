@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations, RecordTypes
+from app.core.org_context import spawn_in_request
 from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.family_rules import FamilyRules, rules_for
 from app.modules.code_graph.guards import (
@@ -263,7 +264,7 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  
         answer.append(func(*arguments, **keywords))
         return answer
 
-    work = asyncio.ensure_future(asyncio.to_thread(run))
+    work = spawn_in_request(asyncio.to_thread(run), name="code-graph-off-loop")        # request child work: the caller's org context is kept
     try:
         await asyncio.shield(work)
     except asyncio.CancelledError:
