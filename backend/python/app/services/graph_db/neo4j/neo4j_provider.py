@@ -9357,7 +9357,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_cypher).
                 WITH u
                 MATCH (app:App)
-                WHERE app.orgId = $org_id AND app.accessLimit IS NOT NULL
+                WHERE app.accessLimit IS NOT NULL AND __APP_OF_ORG__
                 RETURN app
             }
             WITH u, app
@@ -9368,7 +9368,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               AND NOT app.id IN $exclude_app_ids
               // The request org's apps only: the person's node may be another org's, holding that org's edges.
               AND __APP_OF_ORG__
-              AND (app.accessLimit IS NULL OR (app.orgId = $org_id AND __LIMIT_ADMITS__))
+              AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
             RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
         }
 
@@ -19725,7 +19725,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         WHERE a2.accessLimit IS NULL AND {_cypher_app_of_org("a2", "$org_id")}
         WITH u, direct_ids, collect(DISTINCT a2.id) AS team_ids
         OPTIONAL MATCH (a3:App {{scope: $team_scope}})
-        WHERE a3.orgId = $org_id AND a3.accessLimit IS NOT NULL AND {_cypher_limit_admits("a3", "u")}
+        WHERE a3.accessLimit IS NOT NULL AND {_cypher_app_of_org("a3", "$org_id")} AND {_cypher_limit_admits("a3", "u")}
         WITH direct_ids, team_ids, collect(DISTINCT a3.id) AS limited_ids
         WITH direct_ids + team_ids + limited_ids AS all_ids
         UNWIND all_ids AS app_id

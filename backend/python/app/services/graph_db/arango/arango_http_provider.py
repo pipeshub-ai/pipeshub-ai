@@ -3025,7 +3025,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_keys = (
             FOR app IN {CollectionNames.APPS.value}
-                FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit != null
+                FILTER app.scope == @team_scope AND app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
                 FILTER {_aql_limit_admits("app", "user_doc")}
                 RETURN app._key
         )
@@ -27310,7 +27310,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_apps = (
             FOR app IN {apps}
-                FILTER app.orgId == @org_id AND app.accessLimit != null
+                FILTER app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
                 RETURN app
         )
 
@@ -27318,7 +27318,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
                 // The request org's apps only: the person's node may be another org's, holding that org's edges.
                 FILTER app != null AND {_aql_app_of_org("app", "@org_id")}
-                FILTER app.accessLimit == null OR (app.orgId == @org_id AND {_aql_limit_admits("app", "userDoc")})
+                FILTER app.accessLimit == null OR {_aql_limit_admits("app", "userDoc")}
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
