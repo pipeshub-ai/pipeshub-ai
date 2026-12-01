@@ -88,3 +88,45 @@ async def test_without_a_client_the_version_is_unknown_and_the_check_unhealthy()
 
     assert await service.server_version() is None
     assert (await service.health_check()).status == HealthStatus.UNHEALTHY
+
+
+# --- the cached server release (used to gate layouts) ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_cached_release_is_read_again_after_its_lifetime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Qdrant is upgraded in place under a running service: a release read before it must not gate layouts for ever."""
+    from app.services.vector_db.qdrant import qdrant as q
+
+    service, client = _service()
+    now = [1000.0]
+    monkeypatch.setattr(q.time, "monotonic", lambda: now[0])
+    client.info.return_value = VersionInfo(title="qdrant", version="1.18.3", commit=None)
+    assert await service._server_version() == (1, 18, 3)
+    client.info.return_value = VersionInfo(title="qdrant", version="1.20.2", commit=None)
+    now[0] += q._SERVER_VERSION_TTL_SECONDS - 1
+    assert await service._server_version() == (1, 18, 3)  # within its lifetime: not asked again
+    now[0] += 2
+    assert await service._server_version() == (1, 20, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reread_keeps_the_last_known_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.vector_db.qdrant import qdrant as q
+
+    service, client = _service()
+    now = [1000.0]
+    monkeypatch.setattr(q.time, "monotonic", lambda: now[0])
+    assert await service._server_version() == (1, 20, 0)
+    client.info.side_effect = ConnectionError(_SECRET_DETAIL)
+    now[0] += q._SERVER_VERSION_TTL_SECONDS + 1
+    assert await service._server_version() == (1, 20, 0)
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_forgets_the_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, _ = _service()
+    service._version, service._version_expires_at = (1, 18, 3), float("inf")
+    monkeypatch.setattr(service, "_get_client_for_current_loop", lambda: None)
+    await service.connect()
+    assert service._version is None

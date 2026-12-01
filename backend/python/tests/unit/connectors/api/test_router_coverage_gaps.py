@@ -378,10 +378,10 @@ class TestReindexSingleRecordGaps:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -420,9 +420,9 @@ class TestReindexSingleRecordGaps:
 
 class TestReindexRecordGroupGaps:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -1778,11 +1778,9 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
         assert result["syncFiltersChanged"] is True
         
-        # Verify update_connector_instance was called with pendingFullSync=True
-        registry.update_connector_instance.assert_called_once()
-        call_kwargs = registry.update_connector_instance.call_args[1]
-        updates = call_kwargs["updates"]
-        assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        # The marker is written first, before the filters are saved (see _owe_full_sync).
+        first = registry.update_connector_instance.call_args_list[0].kwargs["updates"]
+        assert first == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
 
     @pytest.mark.asyncio
     async def test_a_branch_change_alone_does_not_set_pending_full_sync(self) -> None:
@@ -3584,7 +3582,7 @@ class TestCleanSchemaForResponseAdditional:
 
 class TestStreamRecordAccessDenied:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
@@ -3596,7 +3594,7 @@ class TestStreamRecordAccessDenied:
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):

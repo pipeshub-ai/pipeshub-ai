@@ -160,6 +160,8 @@ class Tx:
         self.notified = False  # the unit queued a NOTIFY through notify() (COMMIT_LOCK_WAIT)
         self.kg_dirty = False  # a statement of this unit that the guard recognised writes graph.nodes or graph.edges (the capture trigger's mark is the authority)
         self.before_commit: list[Callable[[Tx], Awaitable[None]]] = []  # run last, right before COMMIT (after the pre-commit hook)
+        self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
+        self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
         self._open = True
 
     @staticmethod
@@ -554,6 +556,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
+        tx.snapshot = isolation != "read_committed"
         txn = con.transaction(isolation=isolation, readonly=not write)
         outcome = "rollback"
         try:
