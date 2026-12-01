@@ -49,6 +49,8 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(table_detector, "_sessions", {})
     monkeypatch.setenv("PDF_TABLE_MODEL", "heron")  # the unit conftest turns the detector off
     yield
+    for warn in (dm._warn_once, dm._warn_mode_once):  # so a later test still sees its first warning
+        getattr(warn, "cache_clear", lambda: None)()
     docling_processor._get_converter.cache_clear()
 
 

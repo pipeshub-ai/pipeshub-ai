@@ -139,8 +139,9 @@ heron model (ONNX and PyTorch weights) on purpose: Docling's own ONNX engine pro
 boxes but used 1.3 to 1.7 times the CPU per page, so Docling keeps the PyTorch weights.
 
 TableFormer `fast` (`PDF_DOCLING_TABLE_MODE=fast`) is not baked by default (145 MB). Without its
-weights the parser runs `accurate` and logs one warning; nothing is downloaded. To use `fast`, build with
-`--build-arg BUNDLE_TABLEFORMER_FAST=1`.
+weights the parser runs `accurate` from the baked models and logs one warning; nothing is downloaded. A
+from-source install with neither set of weights keeps `fast`, and Docling downloads them on first use. To use
+`fast` in the image, build with `--build-arg BUNDLE_TABLEFORMER_FAST=1`.
 
 The `pipeshub_hf_cache` volume still holds what is downloaded at runtime, such as an embedding
 model you choose in the UI. A model missing from the image (a from-source install) is
