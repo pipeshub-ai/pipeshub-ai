@@ -535,7 +535,7 @@ def write_run_command(code: str, language: SandboxLanguage, src_dir: str) -> lis
     if language == SandboxLanguage.PYTHON:
         name, run = "main.py", "python3 /src/main.py"
     elif language == SandboxLanguage.TYPESCRIPT:
-        name, run = "main.ts", "npx tsx /src/main.ts"
+        name, run = "main.ts", "tsx /src/main.ts"
     elif language == SandboxLanguage.SQLITE:
         name, run = "query.sql", "sqlite3 -header -csv /tmp/sandbox.db < /src/query.sql"
     elif language == SandboxLanguage.POSTGRESQL:

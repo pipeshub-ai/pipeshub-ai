@@ -773,19 +773,31 @@ class EntityEventService(BaseEventService):
             )
             # At once, not after the cleanup below: until it moves, a scope read before the delete is still served.
             await notify_principals_changed(org_id)
-            # Skills may be stamped under the graph key (REST) or the user id (run time).
-            erased, reassigned = await erase_skill_author(
-                self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
-            )
             self.logger.info("Soft-deleted graph user %s", existing_user_id)
-            self.logger.info(
-                "Skills of deleted graph user %s: erased=%s, passed to the org=%s", existing_user_id, erased, reassigned
-            )
+            # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
+            # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
+            skills_failed: Exception | None = None
+            try:
+                # Skills may be stamped under the graph key (REST) or the user id (run time).
+                erased, reassigned = await erase_skill_author(
+                    self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
+                )
+                self.logger.info(
+                    "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
+                    existing_user_id, erased, reassigned,
+                )
+            except Exception as e:
+                error_class.log_failure(
+                    self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                )
+                skills_failed = e
             if payload.get("userId"):
                 await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
                 await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
                 await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
                 await self._remove_personal_oauth_apps(org_id, user_id)
+            if skills_failed is not None:
+                raise skills_failed
             return True
 
         except SchemaValidationError:

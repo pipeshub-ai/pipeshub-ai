@@ -63,6 +63,7 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_learning import (
 from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
     skill_preloading,
 )
+from app.agent_loop_lib.modules.providers.skills.bundle import StagingSkillMaterializer
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
@@ -79,7 +80,7 @@ from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_man
 from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, MutableMapping
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
@@ -203,12 +204,16 @@ async def build_skill_manager(
     from app.modules.agents.chat_extension import get_chat_extension
 
     origins = SkillOrigins()
-    manager = await build_runtime_skill_manager(
+    built = await build_runtime_skill_manager(
         context, transport_registry, provenance=provenance, origins=origins,
         own_skills=get_chat_extension().reads_own_skills(context),
     )
-    if manager is None:
+    if built is None:
         return None
+    from app.agents.agent_loop.skills.labelled_manager import ReadableFilesSkillManager
+
+    # A file storage cannot hand out is a tool error the model reads, not a failed tool call.
+    manager = ReadableFilesSkillManager(built)
     agent_skill_names = getattr(context, "agent_skills", None)
     if agent_skill_names:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
@@ -233,7 +238,10 @@ def catalog_size(manager: Any) -> int:  # noqa: ANN401
     return size() if callable(size) else len(manager.catalog_snapshot())
 
 
-def register_skill_tools(tool_registry: "ToolRegistry", manager: SkillManager) -> None:
+def register_skill_tools(
+    tool_registry: "ToolRegistry", manager: SkillManager, *, run_skill_files: MutableMapping[str, bytes] | None = None,
+    code_execution: bool = True,
+) -> None:
     """Registers the 5 skill tools under two groups — `"skills"` (read-only,
     pinned by `factory.py`) and `"skill_authoring"` (the `skill_manage` write
     surface, fetched on demand). Swallows a name/path collision (should never
@@ -241,8 +249,12 @@ def register_skill_tools(tool_registry: "ToolRegistry", manager: SkillManager) -
     request construction over an optional feature."""
     try:
         tool_registry.register_tool(SkillsListTool(manager))
-        tool_registry.register_tool(LoadSkillTool(manager))
-        tool_registry.register_tool(LoadSkillResourceTool(manager))
+        # `run_skill_files`: the run's map of loaded skill files, which each `run_code` call stages into its sandbox.
+        # `code_execution`: whether this conversation can run code, which the skill tools say when it can't.
+        tool_registry.register_tool(LoadSkillTool(
+            manager, materializer=StagingSkillMaterializer(run_skill_files), code_execution=code_execution,
+        ))
+        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution))
         tool_registry.register_tool(SkillSearchTool(manager))
         tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):

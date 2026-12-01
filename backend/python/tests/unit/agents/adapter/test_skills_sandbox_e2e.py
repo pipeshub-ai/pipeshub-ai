@@ -33,7 +33,8 @@ from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Coroutine, Iterator
+    from typing import Any
 
     from app.agent_loop_lib.modules.providers.skills.base import Skill
 
@@ -187,3 +188,92 @@ print("round-trip complete")
         assert result.success
         assert result.data["exit_code"] == 0
         assert "clean" in result.data["stdout"]
+
+
+async def _in_own_task[T](work: Callable[[], Coroutine[Any, Any, T]]) -> T:
+    """One tool call: the agent loop runs each in its own task, on a copy of the run's context."""
+    import asyncio
+    import contextvars
+
+    return await asyncio.create_task(work(), context=contextvars.copy_context())
+
+
+class TestSkillFilesReachRunCodeInAnotherTask:
+    """`load_skill` and `run_code` are separate tool calls, so separate tasks: what one stages in its own context
+    is not seen by the other. The run keeps the loaded files on its context, and a `run_code` pre-hook stages them."""
+
+    async def test_staged_in_the_load_skill_task_alone_they_never_reach_a_later_task(
+        self, office_utils_manager: _FilesystemBackedSkillManager,
+    ) -> None:
+        async def load() -> None:
+            assert (await LoadSkillTool(office_utils_manager).execute(name="office-utils")).success
+
+        async def run_code_sees() -> dict[str, bytes] | None:
+            return peek_staged_skill_resources()
+
+        await _in_own_task(load)
+
+        assert await _in_own_task(run_code_sees) is None
+
+    async def test_the_run_keeps_them_and_run_code_gets_them_in_its_own_task(
+        self, office_utils_manager: _FilesystemBackedSkillManager, sandbox_manager: SandboxManager,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from app.agent_loop_lib.modules.providers.skills.bundle import (
+            StagingSkillMaterializer,
+        )
+        from app.agents.agent_loop.sandbox_bridge import coding_sandbox_skill_staging
+
+        context = SimpleNamespace(skill_sandbox_files={})
+        load_tool = LoadSkillTool(office_utils_manager, materializer=StagingSkillMaterializer(context.skill_sandbox_files))
+        run_tool = CodingSandboxTool(sandbox_manager)
+        stage = coding_sandbox_skill_staging(context)  # type: ignore[arg-type]
+
+        async def load() -> None:
+            assert (await load_tool.execute(name="office-utils")).success
+
+        async def run_code():  # noqa: ANN202
+            async def proceed() -> None:
+                return None
+
+            await stage(None, proceed)  # type: ignore[arg-type]  # PRE_TOOL_USE, in the call's own task
+            return await run_tool.execute(
+                code="import os; print(os.path.isfile('skills/office-utils/scripts/unpack.py'))", language="python",
+            )
+
+        await _in_own_task(load)
+        result = await _in_own_task(run_code)
+
+        assert result.data["exit_code"] == 0, result.data.get("stderr")
+        assert result.data["stdout"].strip() == "True"
+        assert "skills/office-utils/scripts/unpack.py" in result.data["input_files"]
+
+    async def test_a_run_that_loaded_no_skill_stages_nothing(self) -> None:
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.sandbox_bridge import coding_sandbox_skill_staging
+
+        stage = coding_sandbox_skill_staging(SimpleNamespace(skill_sandbox_files={}))  # type: ignore[arg-type]
+
+        async def run_code_sees() -> dict[str, bytes] | None:
+            async def proceed() -> None:
+                return None
+
+            await stage(None, proceed)  # type: ignore[arg-type]
+            return peek_staged_skill_resources()
+
+        assert await _in_own_task(run_code_sees) is None
+
+
+class TestAFailedProgramIsMarkedOnTheToolCallLine:
+    async def test_a_non_zero_exit_says_so_and_a_clean_run_says_nothing(self, sandbox_manager: SandboxManager) -> None:
+        run_tool = CodingSandboxTool(sandbox_manager)
+
+        failed = await run_tool.execute(code="raise SystemExit(3)", language="python")
+        clean = await run_tool.execute(code="print('ok')", language="python")
+
+        assert failed.success is True  # the model reads the failure from the data
+        assert failed.data["exit_code"] == 3
+        assert failed.end_fields == {"status": "code_error"}
+        assert dict(clean.end_fields) == {}

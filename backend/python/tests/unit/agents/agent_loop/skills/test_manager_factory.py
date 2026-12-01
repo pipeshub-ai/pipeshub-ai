@@ -86,7 +86,8 @@ class TestGetBuiltinSeeder:
         try:
             mf._builtin_seeder = None
             mf._builtin_seeder_load_failed = False
-            with patch.object(mf, "_BUILTIN_PACKS_ROOT", "/nonexistent/path"):
+            # No pack root at all: the in-repo one is missing and the edition adds none.
+            with patch.object(mf, "_BUILTIN_PACKS_ROOT", "/nonexistent/path"),                     patch("app.edition_services.extra_builtin_pack_roots", return_value=[]):
                 result = mf.get_builtin_seeder()
             assert result is None
             assert mf._builtin_seeder_load_failed is True

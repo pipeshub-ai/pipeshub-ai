@@ -57,6 +57,7 @@ from app.agents.agent_loop.skills.audit_governor import AuditGovernor
 from app.agents.agent_loop.skills.builtin_seeder import (
     SEED_IDENTITY,
     BuiltinSkillSeeder,
+    builtin_pack_roots,
 )
 from app.agents.agent_loop.skills.graph_store import (
     SharedSkillRights,
@@ -154,7 +155,7 @@ def get_builtin_seeder() -> BuiltinSkillSeeder | None:
     global _builtin_seeder, _builtin_seeder_load_failed
     if _builtin_seeder is None and not _builtin_seeder_load_failed:
         try:
-            _builtin_seeder = BuiltinSkillSeeder(_BUILTIN_PACKS_ROOT)
+            _builtin_seeder = BuiltinSkillSeeder(builtin_pack_roots(_BUILTIN_PACKS_ROOT))
         except Exception:
             _builtin_seeder_load_failed = True
             logger.exception("skills: failed to load builtin_packs/ — builtin skills disabled")

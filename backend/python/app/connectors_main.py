@@ -946,6 +946,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.config_service = app_container.config_service()
     await configure_envelope(app.state.config_service)
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app.state.config_service, app_container.logger()))
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
@@ -1291,6 +1298,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.flat_storage_migration_task = spawn_detached(
         run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
     )
+    # Skill files still held inline in the graph move to blob storage; one replica leads.
+    from app.migrations.skill_resources_blob_migration import (
+        run_skill_resources_blob_migration_loop,
+    )
+
+    app.state.skill_resources_blob_migration_task = spawn_detached(
+        run_skill_resources_blob_migration_loop(app_container, graph_provider),
+        name="skill_resources_blob_migration",
+    )
 
     # PostgreSQL graph: project the change log into the typed graph, restamp, and take each connector to enforce. One service runs it (this one, the owner of graph writes).
     app.state.kg_worker = None
@@ -1341,7 +1357,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task",
+        "flat_storage_migration_task", "skill_resources_blob_migration_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
