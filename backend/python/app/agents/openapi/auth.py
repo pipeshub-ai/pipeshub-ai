@@ -179,6 +179,7 @@ class OAuthTokenSource:
             # Another process may be renewing this sign-in now; storing over it could keep a spent refresh token.
             logger.warning("API toolset token renewed after its refresh lock expired; not stored")
             raise ApiCallError("The API's sign-in could not be renewed safely. Try again in a moment.")
+        stored = None
         if self._load is not None:
             # The sign-in may have been removed or replaced while the server answered: neither is overwritten.
             stored = await self._load()
@@ -191,7 +192,8 @@ class OAuthTokenSource:
                 return held.access_token
         self._credentials = self._credentials.model_copy(update={"oauth": fresh})
         if self._save is not None:
-            await self._save(self._credentials)
+            # Onto the record as stored now: a client ID or secret changed while the server answered is kept.
+            await self._save(stored.model_copy(update={"oauth": fresh}) if stored is not None else self._credentials)
         return fresh.access_token
 
     async def _newer_stored_tokens(self, held: Optional[OAuthTokens]) -> Optional[OAuthTokens]:

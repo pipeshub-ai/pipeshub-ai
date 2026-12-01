@@ -669,10 +669,17 @@ class OAuthProvider:
         ):
             return await write()
 
-    async def _save_sign_in(self, config: dict) -> bool:
+    async def _save_sign_in(self, credentials: dict, oauth: dict) -> bool:
         """Store a sign-in's credentials under the credential's refresh lock, so a refresh that read the old refresh token
-        re-reads after this write and keeps the new sign-in, instead of writing over it."""
-        return await self._under_refresh_lock(lambda: self.configuration_service.set_config(self.credentials_path, config))
+        re-reads after this write and keeps the new sign-in, instead of writing over it. The record is read again under
+        the lock: only the credentials and the sign-in state change, so a settings change made meanwhile is kept."""
+        async def write() -> bool:
+            latest = await read_oauth_config(self.configuration_service, self.credentials_path)
+            return await self.configuration_service.set_config(
+                self.credentials_path, {**latest, "credentials": credentials, "oauth": oauth},
+            )
+
+        return await self._under_refresh_lock(write)
 
     async def _mark_code_used(self, oauth_data: dict) -> None:
         """After a failed exchange or save: record the code as used, keeping the credentials that are stored now (never
@@ -756,7 +763,7 @@ class OAuthProvider:
             raise
         # Outside the exchange's handler: a save that fails writes nothing else, and the code's claim stops a replay.
         try:
-            saved = await self._save_sign_in(config)
+            saved = await self._save_sign_in(config['credentials'], config['oauth'])
         except RefreshLockTimeoutError as e:
             # Nothing was written, and the code is spent: the user signs in again.
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e

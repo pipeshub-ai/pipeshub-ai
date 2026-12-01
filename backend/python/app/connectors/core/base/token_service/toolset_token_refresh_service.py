@@ -23,6 +23,7 @@ from app.connectors.core.base.token_service.oauth_service import (
 from app.connectors.core.base.token_service.token_refresh_service import (
     CredentialRemovedError,
     CredentialSaveError,
+    adopt_stored_token,
     token_pair,
 )
 from app.core.org_context import spawn_detached
@@ -76,15 +77,8 @@ def toolset_refresh_lock_key(config_path: str) -> str:
 
 
 def _already_rotated(config: dict, refresh_token: str) -> tuple[Optional[OAuthToken], str]:
-    """``(token, refresh token to use)``: the stored token when another refresh already replaced ``refresh_token`` and its
-    access token is still good; else the stored refresh token, which is the live one even when it is not the caller's."""
-    stored = config.get("credentials") or {}
-    stored_rt = stored.get("refresh_token") or refresh_token
-    if stored_rt != refresh_token and stored.get("access_token"):
-        live = OAuthToken.from_dict(stored)
-        if not live.is_expired:
-            return live, stored_rt
-    return None, stored_rt
+    """``(token, refresh token to use)``, as :func:`adopt_stored_token` decides from the stored credentials."""
+    return adopt_stored_token(config.get("credentials"), refresh_token)
 
 
 def _once_key(config_path: str) -> str:

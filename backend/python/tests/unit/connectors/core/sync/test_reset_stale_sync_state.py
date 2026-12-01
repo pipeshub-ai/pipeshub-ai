@@ -302,6 +302,7 @@ class TestAnotherAppReplicaMaySyncIt:
     @pytest.fixture(autouse=True)
     def _two_replicas(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")  # pinned: the cases sit either side of it
 
     @staticmethod
     def _apps(**heartbeat_age_ms: int) -> dict[str, dict]:
@@ -392,6 +393,10 @@ def test_an_unreadable_replica_count_counts_as_more_than_one(raw: str, replicas:
 class TestThePeriodicCheck:
     """With other processes it cannot see, each connectors process checks every few minutes for a sync whose process died
     after start-up, so the connector does not show "syncing" until a restart or a Stop."""
+
+    @pytest.fixture(autouse=True)
+    def _stale_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")  # pinned: the cases sit either side of it
 
     async def test_each_pass_marks_failed_only_the_syncs_with_no_recent_progress(self) -> None:
         from app.connectors_main import repair_stale_syncs_forever

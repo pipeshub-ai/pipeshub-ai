@@ -596,3 +596,93 @@ async def test_an_api_action_delete_during_a_renewal_answers_503_with_retry_afte
     assert answered.value.headers == {"Retry-After": "5"}
     assert "/services/api-toolsets/credentials/inst-1/user-1" in config.data
 
+
+class TestWhatTheWaitingRefreshFinds:
+    """What is stored when a refresh that waited for the lock starts, before it calls the provider."""
+
+    SIGNED_IN = {"access_token": "at-signin", "expires_in": 3600}  # a provider that grants no refresh token
+
+    async def test_connector_a_sign_in_without_a_refresh_token_is_kept_and_nothing_is_refreshed(self) -> None:
+        store = _Store({CONNECTOR_PATH: {"auth": {}, "credentials": dict(self.SIGNED_IN)}})
+
+        token = await _refresh_connector(store)
+
+        assert token.access_token == "at-signin"
+        assert _Provider.spent == []
+        assert store.data[CONNECTOR_PATH]["credentials"] == self.SIGNED_IN
+
+    async def test_connector_a_cleared_credential_is_not_refreshed(self) -> None:
+        store = _Store({CONNECTOR_PATH: {"auth": {}, "credentials": {}}})
+
+        with pytest.raises(CredentialRemovedError):
+            await _refresh_connector(store)
+
+        assert _Provider.spent == []
+        assert store.data[CONNECTOR_PATH]["credentials"] == {}
+
+    async def test_toolset_a_sign_in_without_a_refresh_token_is_kept_and_nothing_is_refreshed(self) -> None:
+        store = _Store({TOOLSET_PATH: {"auth": {"type": "OAUTH"}, "isAuthenticated": True, "credentials": dict(self.SIGNED_IN)}})
+
+        token = await _refresh_toolset(store)
+
+        assert token.access_token == "at-signin"
+        assert _Provider.spent == []
+        assert store.data[TOOLSET_PATH]["credentials"] == self.SIGNED_IN
+
+    async def test_toolset_a_cleared_credential_is_not_refreshed(self) -> None:
+        store = _Store({TOOLSET_PATH: {"auth": {"type": "OAUTH"}, "isAuthenticated": True, "credentials": None}})
+
+        with pytest.raises(CredentialRemovedError):
+            await _refresh_toolset(store)
+
+        assert _Provider.spent == []
+
+
+async def test_a_sign_in_keeps_a_settings_change_made_during_its_exchange() -> None:
+    store = TestSignIn._store()
+    provider = TestSignIn._provider(store)
+
+    async def exchange(**_: Any) -> OAuthToken:  # noqa: ANN401
+        store.data[CONNECTOR_PATH]["filters"] = {"sync": {"folders": ["legal"]}}  # an admin saves filters meanwhile
+        return OAuthToken(access_token="at-signin", refresh_token="rt-signin", expires_in=3600)
+
+    provider.exchange_code_for_token = exchange  # type: ignore[method-assign]
+    await provider.handle_callback("code-1", "s1")
+
+    saved = store.data[CONNECTOR_PATH]
+    assert saved["credentials"]["access_token"] == "at-signin"
+    assert saved["filters"] == {"sync": {"folders": ["legal"]}}
+
+
+async def test_an_api_action_renewal_keeps_a_client_secret_changed_meanwhile() -> None:
+    from app.agents.mcp.models import OAuthTokens
+    from app.agents.openapi import auth as auth_module
+    from app.agents.openapi.auth import OAuthTokenSource
+    from app.agents.openapi.models import ApiToolsetCredentials, AuthScheme, AuthType
+    from app.agents.openapi.store import ApiToolsetStore
+
+    path = "/services/api-toolsets/credentials/inst-1/user-1"
+    config = _Store({path: {"clientId": "cid", "clientSecret": "old-secret"}})
+    store = ApiToolsetStore(config)
+    scheme = AuthScheme(name="cc", type=AuthType.OAUTH2_CLIENT_CREDENTIALS, token_url="https://auth.example.com/token")
+
+    async def save(updated: ApiToolsetCredentials) -> None:
+        await store.save_credentials("inst-1", "user-1", updated)
+
+    async def load() -> Any:  # noqa: ANN401
+        return await store.get_credentials("inst-1", "user-1")
+
+    source = OAuthTokenSource(scheme, ApiToolsetCredentials(client_id="cid", client_secret="old-secret"),
+                              token_url="https://auth.example.com/token", allow_private=True, save=save, load=load,
+                              lock_key="inst-1/user-1", shared_lock=lambda: store.refresh_lock("inst-1", "user-1"))
+
+    async def token(*_: Any, **__: Any) -> OAuthTokens:  # noqa: ANN401
+        config.data[path]["clientSecret"] = "new-secret"  # the admin rotates the secret while the server answers
+        return OAuthTokens(access_token="at-cc", expires_in=3600)
+
+    with patch.object(auth_module, "request_client_credentials_token", token):
+        assert await source.access_token() == "at-cc"
+
+    assert config.data[path]["clientSecret"] == "new-secret"
+    assert config.data[path]["oauth"]["accessToken"] == "at-cc"
+

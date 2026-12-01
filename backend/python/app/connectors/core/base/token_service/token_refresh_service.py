@@ -122,6 +122,28 @@ def token_pair(credentials: object) -> tuple[object, object]:
     return stored.get("access_token"), stored.get("refresh_token")
 
 
+def adopt_stored_token(credentials: object, requested_refresh_token: str) -> tuple[Optional[OAuthToken], str]:
+    """What a refresh that read ``credentials`` (under the lock) does instead of spending ``requested_refresh_token``:
+    ``(token to return without refreshing, or None; the refresh token to spend)``.
+
+    - Nothing stored any more (signed out): ``CredentialRemovedError``, and nothing is refreshed.
+    - A stored sign-in with no refresh token (the provider granted none) replaced the one asked for: it is the live
+      credential and there is nothing to refresh it with, so it is returned as it is.
+    - Another refresh already rotated the token: its access token is returned while still good; else the stored refresh
+      token is the one to spend, never the caller's spent one."""
+    stored = credentials if isinstance(credentials, dict) else {}
+    if not stored.get("access_token") and not stored.get("refresh_token"):
+        raise CredentialRemovedError("The credential was removed before its token was refreshed")
+    stored_rt = stored.get("refresh_token")
+    if not stored_rt:
+        return OAuthToken.from_dict(stored), requested_refresh_token
+    if stored_rt != requested_refresh_token and stored.get("access_token"):
+        live = OAuthToken.from_dict(stored)
+        if not live.is_expired:
+            return live, stored_rt
+    return None, stored_rt
+
+
 def connector_refresh_lock_key(connector_id: str) -> str:
     """The lock every process takes on refreshing the connector's stored token (see :func:`cluster_refresh_lock`)."""
     key = refresh_lock_key(f"/services/connectors/{connector_id}/config")
@@ -684,13 +706,7 @@ class TokenRefreshService:
         self, config: dict, requested_refresh_token: str
     ) -> tuple[Optional[OAuthToken], str]:
         """If store already rotated the RT, reuse the live token instead of POSTing the consumed one."""
-        credentials = config.get("credentials") or {}
-        stored_rt = credentials.get("refresh_token") or requested_refresh_token
-        if stored_rt != requested_refresh_token and credentials.get("access_token"):
-            live = OAuthToken.from_dict(credentials)
-            if not live.is_expired:
-                return live, stored_rt
-        return None, stored_rt
+        return adopt_stored_token(config.get("credentials"), requested_refresh_token)
 
     # ============================================================================
     # Core Token Refresh Logic
