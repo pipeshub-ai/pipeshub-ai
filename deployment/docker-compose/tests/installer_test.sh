@@ -876,13 +876,22 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
 
   info() { :; }; success() { :; }; warn() { :; }
   die() { echo "DIE: $*"; exit 1; }
-  CA_COMPOSE_FILE="$d/compose.ca.yml"; CA_DIR="$d"
+  # shellcheck disable=SC2034  # read by the ensure_ca_bundle extracted above
+  CA_COMPOSE_FILE="$d/compose.ca.yml" CA_DIR="$d"
   if ca_bundle_is_current "$d"; then pass "a bundle built from the custom CAs is current"; else fail "a bundle built from the custom CAs is current"; fi
   if (ensure_ca_bundle img >/dev/null); then pass "an unreadable image keeps a current bundle"; else fail "an unreadable image keeps a current bundle"; fi
   printf -- '-----BEGIN CERTIFICATE-----\nNEWCA\n-----END CERTIFICATE-----\n' >"$d/custom-ca.pem"
   if ca_bundle_is_current "$d"; then fail "changed custom CAs make the bundle stale"; else pass "changed custom CAs make the bundle stale"; fi
   stale="$(ensure_ca_bundle img)" && fail "a stale bundle is not used for changed CAs" || pass "a stale bundle is not used for changed CAs"
   check "a stale bundle says why it stopped" "$stale" "previous ones"
+  # Dropping the first of two CAs leaves a file the old bundle still ends with.
+  printf -- '-----BEGIN CERTIFICATE-----\nCA1\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nCA2\n-----END CERTIFICATE-----\n' >"$d/custom-ca.pem"
+  docker() { printf 'PUBLIC\n\n'; cat; }
+  build_ca_bundle img "$d" || fail "builds the bundle from two CAs"
+  printf -- '-----BEGIN CERTIFICATE-----\nCA2\n-----END CERTIFICATE-----\n' >"$d/custom-ca.pem"
+  if ca_bundle_is_current "$d"; then fail "dropping a CA makes the bundle stale"; else pass "dropping a CA makes the bundle stale"; fi
+  docker() { return 1; }
+  stale="$(ensure_ca_bundle img)" && fail "a bundle that still trusts a dropped CA is not kept" || pass "a bundle that still trusts a dropped CA is not kept"
 )
 
 if command -v openssl >/dev/null 2>&1; then

@@ -2270,19 +2270,20 @@ build_ca_bundle() { # args: image ca_dir
   fi
   chmod 644 "$tmp"
   mv "$tmp" "$dir/ca-bundle.pem"
+  cp "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
 }
 
-# True when ca_dir/ca-bundle.pem was built from the current custom-ca.pem: the
-# bundle ends with exactly those certificates.
+# True when ca_dir/ca-bundle.pem was built from the current custom-ca.pem.
+# Compared against a copy taken at build time, not the bundle's tail: dropping
+# the first of two CAs leaves a file the old bundle still ends with.
 ca_bundle_is_current() { # args: ca_dir
-  local dir="$1" size
+  local dir="$1"
   [[ -f "$dir/ca-bundle.pem" && -f "$dir/custom-ca.pem" ]] || return 1
-  size="$(wc -c <"$dir/custom-ca.pem" | tr -d ' ')"
-  tail -c "$size" "$dir/ca-bundle.pem" | cmp -s - "$dir/custom-ca.pem"
+  cmp -s "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
 }
 
 remove_ca_files() {
-  rm -f "$CA_DIR/custom-ca.pem" "$CA_DIR/ca-bundle.pem"
+  rm -f "$CA_DIR/custom-ca.pem" "$CA_DIR/ca-bundle.pem" "$CA_DIR/ca-bundle.src.pem"
   rmdir "$CA_DIR" 2>/dev/null || true
 }
 
@@ -4084,7 +4085,7 @@ if $FLAG_PRINT_ENV_ONLY; then
     else
       # This mode starts nothing, so it does not pull either; the bundle is
       # built by the printed command once the image is on this host.
-      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
     fi
   fi
   _build_flag=""
