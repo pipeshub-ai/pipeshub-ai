@@ -90,10 +90,9 @@ def collabs_to_permissions(collaborations: Sequence[Mapping[str, Any]], item_id:
 
 
 def link_grants(entry: Mapping[str, Any], org_id: str) -> list[Permission]:
-    """The grants an item's shared link gives, applied on every write whatever the collaborator read said: a
-    ``company`` link opens it to the organization."""
-    if ((entry.get("shared_link") or {}).get("access")) == "company":
-        return [Permission(external_id=org_id, type=PermissionType.READ, entity_type=EntityType.ORG)]
+    """The grants an item's shared link gives: none. A ``company`` link lets a member of the company open the item
+    only when they hold the link; Box does not list it in their files or search, so granting the organization would
+    let every member find it here. A link share is never an organization grant (``docs/connectors/06-permissions.md``)."""
     return []
 
 

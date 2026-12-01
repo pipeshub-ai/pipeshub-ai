@@ -98,17 +98,15 @@ def test_what_a_collaboration_grants() -> None:
     }
 
 
-def test_a_company_link_opens_the_item_to_the_organization() -> None:
-    assert [(p.external_id, p.entity_type) for p in link_grants({"shared_link": {"access": "company"}}, "org-1")] == [
-        ("org-1", EntityType.ORG)
-    ]
+def test_a_company_link_grants_no_one() -> None:
+    assert link_grants({"shared_link": {"access": "company"}}, "org-1") == []
     assert link_grants({"shared_link": {"access": "open"}}, "org-1") == []
 
 
 @pytest.mark.parametrize("status", [AclStatus.REFUSED, AclStatus.PARTIAL])
 async def test_a_read_that_did_not_list_everything_never_writes_an_empty_list(status: AclStatus) -> None:
-    """The record is written adding nothing but the link's grant, so the stored grants stay, even on a full sync's
-    first write (which the processor lets replace them unless the write only adds)."""
+    """The record is written as one that only adds, so the stored grants stay, even on a full sync's first write
+    (which the processor lets replace them unless the write only adds). A link on the item adds no grant either."""
     from app.config.constants.arangodb import Connectors
     from app.connectors.sources.box.connector import BoxConnector
     from app.connectors.sources.box.walk import KEEP_PARENT, Listing
@@ -139,4 +137,4 @@ async def test_a_read_that_did_not_list_everything_never_writes_an_empty_list(st
 
     assert update.record.rewrite_permissions is False
     assert update.record.adds_permissions is True
-    assert [p.entity_type for p in update.new_permissions] == [EntityType.ORG]
+    assert update.new_permissions == []

@@ -170,7 +170,7 @@ class TestFullSyncWalk:
 
 
 class TestSharingAndPermissions:
-    async def test_collaborators_and_shared_links_become_permissions(self, box_api, db, checkpoints) -> None:
+    async def test_collaborators_become_permissions_and_shared_links_grant_no_one(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
         box_api.add_group("g-eng", "Engineering", (BOB,))
         box_api.add_file("file-1", "plan.pdf", ALICE, shared_link_access="company")
@@ -184,7 +184,7 @@ class TestSharingAndPermissions:
         perms = {p.external_id: p for p in db.permissions["file-1"].values()}
         assert perms[BOB].type == PermissionType.WRITE
         assert perms["g-eng"].entity_type == EntityType.GROUP
-        assert perms["org-1"].entity_type == EntityType.ORG
+        assert "org-1" not in perms                                     # a company link grants no one
         assert db.records["file-1"].is_shared is True
         assert "PUBLIC" not in db.access("file-2")
         assert "g-eng" in db.user_groups
@@ -854,19 +854,20 @@ class TestDatabaseFailuresDuringAFullSync:
 
     async def test_virtual_groups_that_could_not_be_saved_leave_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
-        box_api.add_file("file-a", "a.txt", ALICE, shared_link_access="company")
+        box_api.add_file("file-a", "a.txt", ALICE)
         db.fail_group_write_for.add("PUBLIC")
         connector = await ready_connector(db, checkpoints)
 
         await connector.run_sync()
 
-        assert "ORG_org-1" not in db.access("file-a")
+        assert "ORG_org-1" not in db.user_groups
         assert checkpoints.cursor() is None
 
         db.fail_group_write_for.clear()
         await connector.run_sync()
 
-        assert "org-1" in db.access("file-a")
+        assert {"PUBLIC", "ORG_org-1"} <= set(db.user_groups)
+        assert checkpoints.cursor() is not None
 
     async def test_a_share_whose_collaborator_could_not_be_looked_up_leaves_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)

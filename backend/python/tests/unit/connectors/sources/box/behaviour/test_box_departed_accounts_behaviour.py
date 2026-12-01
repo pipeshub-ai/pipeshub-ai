@@ -167,24 +167,20 @@ def no_full_sync_retry_owed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
 
 
+def share_with_everyone(api: FakeBoxApi, item_id: str) -> None:
+    """Shares an item with every account in the enterprise, as a group collaboration (the group g-everyone holds every
+    account that exists now). A shared link, even a company one, grants no one in PipesHub; a collaboration does."""
+    if "g-everyone" not in api.groups:
+        api.add_group("g-everyone", "Everyone")
+    api.memberships["g-everyone"] = list(api.users)
+    api.collaborate(item_id, "g-everyone", kind="group")
+
+
 def box_reads_with_links(api: FakeBoxApi, user_id: str) -> set[str]:
-    """``box_reads`` and the shared links: a company link on an item or on a folder above it lets every account that can
-    sign in read the item, unless Box hides it (its owner inactive and not kept available)."""
-    reads = box_reads(api, user_id)
-    user = api.users.get(user_id)
-    if user is None or user["status"] not in SIGN_IN:
-        return reads
-
-    def linked(item_id: str) -> bool:
-        node = api.items.get(item_id)
-        while node is not None:
-            if node.get("shared_link_access") == "company":
-                return True
-            node = api.items.get(node["parent"])
-        return False
-
-    return reads | {item_id for item_id, item in api.items.items()
-                    if linked(item_id) and (item["owner"] == user_id or not api._hidden(item))}
+    """``box_reads``, shared links included. A company link on an item or on a folder above it grants no one in PipesHub:
+    in Box it opens the item only for company members who hold the link, and Box does not list it in their files or
+    search, so what an account reads comes from its own items and the collaborations that reach it alone."""
+    return box_reads(api, user_id)
 
 
 def over_with_links(api: FakeBoxApi, db: FakeBoxRecordsDb, user_ids: list[str]) -> dict[str, set[str]]:
@@ -482,12 +478,13 @@ class TestWhoIsLinked:
         assert written == {"fold-z", "file-z"}, "what alice reads, by its own grant or through its folder, is written again; the private file is not"
 
     @pytest.mark.parametrize("kind", ["incremental", "connector full", "platform full"])
-    async def test_a_returning_owner_outside_pipeshub_gets_its_company_link_back(self, box_api, db, checkpoints, kind) -> None:
+    async def test_a_returning_owner_outside_pipeshub_gets_what_it_shared_with_everyone_back(self, box_api, db, checkpoints, kind) -> None:
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
         box_api.add_folder("fold-co", "Policies", "u-zed")
-        box_api.items["fold-co"]["shared_link_access"] = "company"
+        share_with_everyone(box_api, "fold-co")
         box_api.add_file("file-in", "leave.pdf", "u-zed", parent="fold-co")   # reached only through its folder's link
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()                                       # zed's own walk writes them while zed is a PipesHub user
@@ -496,7 +493,7 @@ class TestWhoIsLinked:
         box_api.set_status("u-zed", "inactive")                          # not kept available: hidden from everyone else
         await connector.run_sync()
         assert not {"file-co", "fold-co", "file-in"} & db.readable(EMAIL[ALICE])
-        box_api.set_status("u-zed", "active")                            # back: the company link works again in Box
+        box_api.set_status("u-zed", "active")                            # back: the share with everyone works again in Box
 
         if kind == "incremental":
             await connector.run_sync()
@@ -644,7 +641,7 @@ class TestTheReread:
 
     @staticmethod
     def zed_world(box_api: FakeBoxApi, db: FakeBoxRecordsDb) -> list[str]:
-        """zed is a PipesHub user at first, so its own walk stores private, shared, group and company content."""
+        """zed is a PipesHub user at first, so its own walk stores private, shared, group and everyone-shared content."""
         for user_id in (ALICE, BOB, "u-zed"):
             add(box_api, db, user_id)
         box_api.add_group("g-sales", "Sales", (BOB,))
@@ -655,12 +652,13 @@ class TestTheReread:
         box_api.collaborate("file-zs", ALICE)
         box_api.add_file("file-zg", "sales.txt", "u-zed")
         box_api.collaborate("file-zg", "g-sales", kind="group")
-        box_api.add_file("file-zc", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-zc", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-zc")
         box_api.add_file("file-zp", "private.txt", "u-zed")
         return [ALICE, BOB]
 
     @pytest.mark.parametrize("kind", ["incremental", "connector full", "platform full"])
-    async def test_groups_the_organization_and_a_mix_of_private_and_shared_records(self, box_api, db, checkpoints, kind) -> None:
+    async def test_groups_everyone_shares_and_a_mix_of_private_and_shared_records(self, box_api, db, checkpoints, kind) -> None:
         everyone = self.zed_world(box_api, db)
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
@@ -676,18 +674,18 @@ class TestTheReread:
         await connector.run_sync()
 
         assert "file-zp" not in written_since(db, mark), "zed's private file is never written again"
-        assert {"file-zg", "file-zc"} <= written_since(db, mark)        # a group's grant and the organization's are readers
+        assert {"file-zg", "file-zc"} <= written_since(db, mark)        # a group's grant and the share with everyone are readers
         assert {u: x for u in everyone if (x := db.readable(mail(u)) - box_reads_with_links(box_api, u))} == {}
         assert {u: x for u in everyone if (x := box_reads_with_links(box_api, u) - db.readable(mail(u)))} == {}
 
     @pytest.mark.parametrize("kind", ["incremental", "connector full", "platform full"])
     async def test_what_a_folder_read_in_pipeshub_holds_comes_back_however_deep(self, box_api, db, checkpoints, kind) -> None:
-        """A company link on a folder reaches everything under it, folders inside folders included, and none of those names a
+        """A share of a folder with everyone reaches everything under it, folders inside folders included, and none of those names a
         reader of its own: each is written with the folder, listed in any order."""
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
         box_api.add_folder("fold-co", "Policies", "u-zed")
-        box_api.items["fold-co"]["shared_link_access"] = "company"
+        share_with_everyone(box_api, "fold-co")
         box_api.add_folder("fold-mid", "Leave", "u-zed", parent="fold-co")
         box_api.add_folder("fold-deep", "Deepest", "u-zed", parent="fold-mid")
         box_api.add_file("file-deep", "parental.pdf", "u-zed", parent="fold-deep")
@@ -835,8 +833,10 @@ class TestTheReread:
     async def test_a_full_sync_reread_cut_short_is_repeated_by_the_next_run(self, box_api, db, checkpoints, kind) -> None:
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")                                        # a PipesHub user at first: its walk stores both
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -857,13 +857,15 @@ class TestTheReread:
         assert drive_grant(db, "u-zed")
 
     @staticmethod
-    async def zed_returns_with_two_company_files(box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore) -> BoxConnector:
-        """zed, a PipesHub user at first, stored two company-link files and left PipesHub; it was hidden and is active again.
+    async def zed_returns_with_two_shared_files(box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore) -> BoxConnector:
+        """zed, a PipesHub user at first, stored two files shared with everyone and left PipesHub; it was hidden and is active again.
         alice owns a file of her own."""
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         box_api.add_file("file-old", "old.txt", ALICE)
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
@@ -878,7 +880,7 @@ class TestTheReread:
     ) -> None:
         """One of zed's records answers 500 on every read. A platform full run sees the return, the scheduled runs follow,
         then another platform full run: the connector gets back to incremental runs and to unlinking what Box deleted."""
-        connector = await self.zed_returns_with_two_company_files(box_api, db, checkpoints)
+        connector = await self.zed_returns_with_two_shared_files(box_api, db, checkpoints)
         box_api.fail("GET", "/2.0/files/file-co2", 500, times=100_000, as_user="u-zed")
 
         await platform_full_sync_unlinking(connector, checkpoints, db)   # sees the return; file-co2 cannot be read
@@ -895,7 +897,7 @@ class TestTheReread:
         assert not drive_grant(db, "u-zed")                              # so zed is still read again each run
 
     async def test_a_record_that_always_fails_leaves_incremental_runs_and_the_next_full_sync_whole(self, box_api, db, checkpoints) -> None:
-        connector = await self.zed_returns_with_two_company_files(box_api, db, checkpoints)
+        connector = await self.zed_returns_with_two_shared_files(box_api, db, checkpoints)
         box_api.fail("GET", "/2.0/files/file-co2", 500, times=100_000, as_user="u-zed")
         incremental = []
         for _ in range(3):
@@ -913,7 +915,7 @@ class TestTheReread:
         self, box_api, db, checkpoints,
     ) -> None:
         """When the records the re-read did not get to cannot be looked up to be kept, nothing may be unlinked."""
-        connector = await self.zed_returns_with_two_company_files(box_api, db, checkpoints)
+        connector = await self.zed_returns_with_two_shared_files(box_api, db, checkpoints)
         box_api.fail("GET", "/2.0/files/file-co2", 500, times=100, as_user="u-zed")
         db.fail_lookup_softly_for.add("file-co2")
 
@@ -927,7 +929,7 @@ class TestTheReread:
     async def test_a_full_sync_reread_a_store_failure_cuts_short_unlinks_nothing(self, box_api, db, checkpoints, fault) -> None:
         """A re-read that cannot tell which records it left unread (its read of the stored records failed), or that lost a
         write, keeps nothing it can vouch for: the full sync is incomplete, so nothing is unlinked."""
-        connector = await self.zed_returns_with_two_company_files(box_api, db, checkpoints)
+        connector = await self.zed_returns_with_two_shared_files(box_api, db, checkpoints)
         if fault == "stored records read":
             db.failing.add("get_records_owned_by")
         else:
@@ -949,7 +951,8 @@ class TestTheReread:
         add(box_api, db, ALICE)
         for user_id in ("u-zed", "u-yan"):
             add(box_api, db, user_id)
-            box_api.add_file(f"file-{user_id}", "handbook.pdf", user_id, shared_link_access="company")
+            box_api.add_file(f"file-{user_id}", "handbook.pdf", user_id)
+            share_with_everyone(box_api, f"file-{user_id}")
         box_api.add_folder("fold-a", "Plans", ALICE)
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
@@ -971,7 +974,8 @@ class TestTheReread:
         sync can be an incremental one: it finds zed linked without its drive grant and restores it."""
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -996,7 +1000,8 @@ class TestTheReread:
     ) -> None:
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -1017,7 +1022,8 @@ class TestTheReread:
     async def test_a_full_sync_that_cannot_tell_who_is_owed_a_read_unlinks_nothing(self, box_api, db, checkpoints) -> None:
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -1051,18 +1057,20 @@ class TestWhatACutShortRereadDecides:
         await connector.run_sync()
         box_api.set_status(user_id, "active")
 
-    async def zed_company_world(self, box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *,
+    async def zed_shared_world(self, box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *,
                                 folder: bool) -> BoxConnector:
-        """zed, a PipesHub user at first, stored company-link content, left PipesHub, was hidden and is active again."""
+        """zed, a PipesHub user at first, stored content shared with everyone, left PipesHub, was hidden and is active again."""
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
         if folder:
             box_api.add_folder("fold-co", "Policies", "u-zed")
-            box_api.items["fold-co"]["shared_link_access"] = "company"
+            share_with_everyone(box_api, "fold-co")
             box_api.add_file("file-in", "leave.pdf", "u-zed", parent="fold-co")
         else:
-            box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+            box_api.add_file("file-co", "handbook.pdf", "u-zed")
+            share_with_everyone(box_api, "file-co")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -1071,8 +1079,8 @@ class TestWhatACutShortRereadDecides:
         box_api.set_status("u-zed", "active")
         return connector
 
-    async def test_a_company_file_whose_collaborators_cannot_be_listed_survives_the_return_run(self, box_api, db, checkpoints) -> None:
-        connector = await self.zed_company_world(box_api, db, checkpoints, folder=False)
+    async def test_a_shared_file_whose_collaborators_cannot_be_listed_survives_the_return_run(self, box_api, db, checkpoints) -> None:
+        connector = await self.zed_shared_world(box_api, db, checkpoints, folder=False)
         box_api.fail("GET", "/2.0/files/file-co/collaborations", 503, times=100_000, as_user="u-zed")
 
         _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
@@ -1084,8 +1092,8 @@ class TestWhatACutShortRereadDecides:
         assert {"file-co", "file-co2"} <= db.readable(EMAIL[ALICE])
         assert over_with_links(box_api, db, [ALICE]) == {}
 
-    async def test_a_file_under_a_company_folder_whose_read_fails_survives_the_return_run(self, box_api, db, checkpoints) -> None:
-        connector = await self.zed_company_world(box_api, db, checkpoints, folder=True)
+    async def test_a_file_under_a_shared_folder_whose_read_fails_survives_the_return_run(self, box_api, db, checkpoints) -> None:
+        connector = await self.zed_shared_world(box_api, db, checkpoints, folder=True)
         box_api.fail("GET", "/2.0/folders/fold-co", 503, times=100_000, as_user="u-zed")
 
         _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
@@ -1097,12 +1105,12 @@ class TestWhatACutShortRereadDecides:
         assert {"fold-co", "file-in", "file-co2"} <= db.readable(EMAIL[ALICE])
         assert over_with_links(box_api, db, [ALICE]) == {}
 
-    async def test_a_company_folder_whose_collaborators_cannot_be_listed_keeps_itself_and_what_is_under_it(
+    async def test_a_shared_folder_whose_collaborators_cannot_be_listed_keeps_itself_and_what_is_under_it(
         self, box_api, db, checkpoints,
     ) -> None:
         """Box answered the folder but listed its collaborators only in part: the read cannot vouch for the folder's
-        grants, its company link included, so the folder and what is under it stay as stored until a read lists them."""
-        connector = await self.zed_company_world(box_api, db, checkpoints, folder=True)
+        grants, the share with everyone included, so the folder and what is under it stay as stored until a read lists them."""
+        connector = await self.zed_shared_world(box_api, db, checkpoints, folder=True)
         box_api.fail("GET", "/2.0/folders/fold-co/collaborations", 503, times=100_000, as_user="u-zed")
 
         _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
@@ -1145,7 +1153,8 @@ class TestWhatACutShortRereadDecides:
         add(box_api, db, "u-zed", pipeshub=False)
         box_api.add_file("file-zs", "shared.txt", "u-zed")
         box_api.collaborate("file-zs", BOB)
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         await self.away_and_back(box_api, connector, "u-zed", keep=True)
@@ -1160,17 +1169,20 @@ class TestWhatACutShortRereadDecides:
                                           company: bool) -> BoxConnector:
         for user_id in (ALICE, BOB, "u-zed"):
             add(box_api, db, user_id)
-        box_api.add_file("file-gone", "old-plan.txt", "u-zed", shared_link_access="company" if company else None)
-        if not company:
+        box_api.add_file("file-gone", "old-plan.txt", "u-zed")
+        if company:
+            share_with_everyone(box_api, "file-gone")
+        else:
             box_api.collaborate("file-gone", BOB)
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
         await self.away_and_back(box_api, connector, "u-zed", keep=True)
         return connector
 
-    @pytest.mark.parametrize("company", [False, True], ids=["shared with bob", "company link"])
+    @pytest.mark.parametrize("company", [False, True], ids=["shared with bob", "shared with everyone"])
     async def test_a_record_box_deleted_is_not_kept_by_a_reread_cut_short_elsewhere(self, box_api, db, checkpoints, company) -> None:
         """Box answers 404 for it: its final answer, which leaves it to the unlink, as on main."""
         connector = await self.zed_with_a_file_box_deletes(box_api, db, checkpoints, company=company)
@@ -1270,7 +1282,8 @@ class TestWhatACutShortRereadDecides:
             box_api.add_folder("fold-sub", "Sub", "u-zed", parent="fold-team")
             box_api.add_file("file-in", "in.txt", "u-zed", parent="fold-sub")
             moved = "fold-sub"
-        box_api.add_file("file-co2", "policy.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co2", "policy.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.active_emails.discard(mail("u-zed"))
@@ -2015,11 +2028,12 @@ class TestInactiveOwnersContent:
         assert checkpoints.kv.get(MARKER, {}).get("complete") is True and asked == []
 
     async def test_a_connector_full_sync_that_hides_nobody_notes_nothing(self, box_api, db, checkpoints) -> None:
-        # A company-link file of an account that leaves PipesHub, stored as before owners were kept and outside a drive:
+        # A file shared with everyone of an account that leaves PipesHub, stored as before owners were kept and outside a drive:
         # no PipesHub user's walk lists it, so a connector full sync never sees it.
         add(box_api, db, ALICE)
         add(box_api, db, "u-zed")
-        box_api.add_file("file-co", "handbook.pdf", "u-zed", shared_link_access="company")
+        box_api.add_file("file-co", "handbook.pdf", "u-zed")
+        share_with_everyone(box_api, "file-co")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         assert "file-co" in db.readable(EMAIL[ALICE])

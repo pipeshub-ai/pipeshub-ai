@@ -419,7 +419,7 @@ class TestProcessBoxEntry:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_shared_link_company(self):
+    async def test_shared_link_company_grants_no_one(self):
         connector = _make_connector()
         connector.data_source = MagicMock()
         connector.data_source.collaborations_get_file_collaborations = AsyncMock(
@@ -431,7 +431,7 @@ class TestProcessBoxEntry:
         entry = _make_box_entry(shared_link={"access": "company"})
         result = await connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=connector.data_source)
         assert result is not None
-        assert [(p.external_id, p.entity_type) for p in result.new_permissions] == [("org-box-1", EntityType.ORG)]
+        assert result.new_permissions == []
 
     @pytest.mark.asyncio
     async def test_shared_link_open(self):

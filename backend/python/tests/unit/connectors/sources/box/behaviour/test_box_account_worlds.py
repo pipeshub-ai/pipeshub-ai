@@ -110,16 +110,11 @@ def box_reads(api: FakeBoxApi, user_id: str) -> set[str]:
 
 
 def over(api: FakeBoxApi, db: FakeBoxRecordsDb, users: list[str]) -> dict[str, list[str]]:
-    """What each account reads in PipesHub that Box does not let it read; a company link opens a file to everyone in the
-    enterprise unless its owner is hidden."""
-    company = {item_id for item_id, item in api.items.items() if item.get("shared_link_access") == "company"}
+    """What each account reads in PipesHub that Box does not let it read. A company link opens a file to no one here: in
+    Box it works only for company members who hold the link, and Box does not list the file for them."""
     out = {}
     for user_id in users:
-        allowed = box_reads(api, user_id)
-        user = api.users.get(user_id)
-        if user is not None and user["status"] in SIGN_IN:
-            allowed |= {item_id for item_id in company if not api._hidden(api.items[item_id])}
-        extra = db.readable(email(user_id)) - allowed
+        extra = db.readable(email(user_id)) - box_reads(api, user_id)
         if extra:
             out[user_id] = sorted(extra)
     return out
@@ -411,9 +406,7 @@ def own_grant_keys(api: FakeBoxApi, db: FakeBoxRecordsDb, item_id: str) -> set[s
     for c in api.collaborations.get(item_id, []):
         by = c["accessible_by"]
         keys.add(f"GROUP:{by['id']}" if by["type"] == "group" else by["login"].lower())
-    if api.items[item_id].get("shared_link_access") == "company":
-        keys.add(f"ORG:{db.org_id}")
-    return keys
+    return keys                                                          # a company link lists no grant
 
 
 def stored_grant_keys(db: FakeBoxRecordsDb, item_id: str) -> set[str]:

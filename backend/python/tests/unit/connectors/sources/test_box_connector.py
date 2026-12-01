@@ -315,7 +315,9 @@ class TestProcessBoxEntry:
         assert result.is_new is False
         assert result.is_updated is True
 
-    async def test_shared_link_company_adds_org_permission(self, box_connector):
+    async def test_shared_link_company_grants_no_one(self, box_connector):
+        """A company link only opens the item for company members who hold the link; Box does not list it in their
+        files or search, so it must not make the whole organization able to read the item here."""
         entry = _make_box_entry(shared_link={"access": "company", "url": "https://box.com/s/123"})
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=True, data={"entries": []})
@@ -324,14 +326,12 @@ class TestProcessBoxEntry:
             entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
             ds=box_connector.data_source,
         )
-        org_id = box_connector.data_entities_processor.org_id
-        assert [(p.external_id, p.entity_type, p.type) for p in result.new_permissions] == [
-            (org_id, EntityType.ORG, PermissionType.READ)
-        ]
+        assert result.new_permissions == []
+        assert all(p.entity_type != EntityType.ORG for p in result.new_permissions)
 
-    async def test_shared_link_company_is_added_when_collaborators_are_unreadable(self, box_connector) -> None:
-        """The link's grant does not depend on the collaborator list, so it is applied; it is added to the stored grants,
-        never put in their place, since the unread list says nothing about who else may read the item."""
+    async def test_shared_link_company_adds_nothing_when_collaborators_are_unreadable(self, box_connector) -> None:
+        """With the collaborator list unread and a link that grants no one, nothing is written, and the stored grants
+        stay: the unread list says nothing about who else may read the item."""
         entry = _make_box_entry(shared_link={"access": "company", "url": "https://box.com/s/123"})
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=False, error="None")
@@ -340,7 +340,7 @@ class TestProcessBoxEntry:
             entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
             ds=box_connector.data_source,
         )
-        assert [p.entity_type for p in result.new_permissions] == [EntityType.ORG]
+        assert result.new_permissions == []
         assert result.record.adds_permissions is True and result.record.rewrite_permissions is False
         assert result.permissions_known is False
 

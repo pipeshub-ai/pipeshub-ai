@@ -259,18 +259,12 @@ class TestWhatAWalkSees:
 
 
 class TestOpenedBeyondUsers:
-    @pytest.mark.parametrize("reader", ["company link", "group"])
-    async def test_a_set_aside_record_opened_to_the_organization_or_a_group_comes_back(
-        self, box_api, db, checkpoints, reader,
-    ) -> None:
-        """file-plan's own list names only the organization (a company link) or g-1 (erin, a
-        PipesHub user here). A complete platform run would leave it to the unlink, and no walk lists such a record, so it
-        would never come back. It is written at the top with only its own grants, so nobody reads more than Box allows:
-        erin reads it (for the link, everyone does), alice and bob read it only through the link. After the fault the
-        sweep puts it back in fold-dest."""
-        top, inside = await world(box_api, db, item="file", carol="none", group="kept" if reader == "group" else "none")
-        if reader == "company link":
-            box_api.items[top]["shared_link_access"] = "company"
+    async def test_a_set_aside_record_opened_to_a_group_comes_back(self, box_api, db, checkpoints) -> None:
+        """file-plan's own list names only g-1 (erin, a PipesHub user here). A complete platform run would leave it to
+        the unlink, and no walk lists such a record, so it would never come back. It is written at the top with only its
+        own grants, so nobody reads more than Box allows: erin reads it, alice and bob do not. After the fault the sweep
+        puts it back in fold-dest."""
+        top, inside = await world(box_api, db, item="file", carol="none", group="kept")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         await away_and_move(box_api, db, connector, top)
@@ -281,10 +275,7 @@ class TestOpenedBeyondUsers:
         assert connector.full_sync_coverage().complete and top not in unlinked
         assert db.records[top].parent_external_record_id is None
         got = reads(db, inside)
-        if reader == "group":
-            assert got[ALICE] == [] and got[BOB] == [] and got[ERIN] == inside, got
-        else:                                                           # the company link: everyone in the organization
-            assert all(v == inside for v in got.values()), got
+        assert got[ALICE] == [] and got[BOB] == [] and got[ERIN] == inside, got
         for uid in (ALICE, BOB, CAROL, ERIN):
             assert over(box_api, db, uid) == set(), (uid, got)
         box_api.faults.clear()
@@ -295,3 +286,21 @@ class TestOpenedBeyondUsers:
             assert over(box_api, db, uid) == set(), (uid, sorted(db.readable(mail(uid))))
             if mail(uid) in db.active_emails:
                 assert under(box_api, db, uid) & set(inside) == set(), uid
+
+    async def test_a_set_aside_record_with_only_a_company_link_is_unlinked_and_read_by_no_one(self, box_api, db, checkpoints) -> None:
+        """file-plan's own list names no one: its only share is a company link, which grants nothing. No walk lists the
+        record and nothing grants it, so a complete platform run leaves it to the unlink, and nobody reads it."""
+        top, inside = await world(box_api, db, item="file", carol="none", group="none")
+        box_api.items[top]["shared_link_access"] = "company"
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await away_and_move(box_api, db, connector, top)
+        db.active_emails.add(mail(ERIN))
+
+        _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
+
+        assert connector.full_sync_coverage().complete and top in unlinked
+        got = reads(db, inside)
+        assert all(v == [] for v in got.values()), got
+        for uid in (ALICE, BOB, CAROL, ERIN):
+            assert over(box_api, db, uid) == set(), (uid, got)

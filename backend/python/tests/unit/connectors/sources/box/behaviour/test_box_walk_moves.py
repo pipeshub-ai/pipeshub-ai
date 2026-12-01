@@ -608,8 +608,8 @@ class TestWhoTheSweepAsks:
         assert await complete_full_sync(connector, checkpoints, db) == [True]
         assert unlinked(db, {"file-f"}) == {"file-f"}
 
-    async def test_a_record_shared_by_a_company_link_is_asked_about_like_any_other(self, box_api, db, checkpoints) -> None:
-        """f.txt, with a company link (read by the whole organization in PipesHub), moves into the folder
+    async def test_a_record_shared_with_a_group_of_everyone_is_asked_about_like_any_other(self, box_api, db, checkpoints) -> None:
+        """f.txt, shared with a group holding every account (a company link would grant no one), moves into the folder
         of an account outside the enterprise. Its owner and bob answer 404, so the sweep leaves it as it is, and the
         platform full sync unlinks it: nobody reads it, as on base."""
         box_api.reports_has_collaborations = True
@@ -617,12 +617,14 @@ class TestWhoTheSweepAsks:
         add(box_api, db, "u-bob")
         add(box_api, db, "u-zoe")
         box_api.add_folder("fold-t", "Team", "u-ann")
-        box_api.add_file("file-f", "f.txt", "u-ann", parent="fold-t", shared_link_access="company")
+        box_api.add_group("g-all", "Everyone", ("u-ann", "u-bob", "u-zoe"))
+        box_api.add_file("file-f", "f.txt", "u-ann", parent="fold-t")
+        box_api.collaborate("file-f", "g-all", kind="group")
         box_api.collaborate("fold-t", "u-bob")
         box_api.add_folder("fold-x", "Ext's", "u-ext")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
-        assert db.org_id in db.access("file-f")
+        assert "g-all" in db.access("file-f")
         move_across_owners(box_api, "file-f", "fold-x")
 
         assert await complete_full_sync(connector, checkpoints, db) == [True]

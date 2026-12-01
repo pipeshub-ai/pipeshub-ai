@@ -235,9 +235,9 @@ class TestRefusedReads:
 
 
 class TestCompanyLinks:
-    async def test_company_link_without_acl_read(self, live_fields, db, checkpoints) -> None:
-        """An item Box shows unshared is written with no collaborator read, and its company link still
-        opens it to the organization."""
+    async def test_company_link_without_acl_read_grants_no_one(self, live_fields, db, checkpoints) -> None:
+        """An item Box shows unshared is written with no collaborator read, and its company link opens it to no one: in
+        Box the link works only for company members who hold it, and Box does not list the item for them."""
         box_api = live_fields
         add(box_api, db, "u-ann")
         add(box_api, db, "u-bob")
@@ -247,8 +247,8 @@ class TestCompanyLinks:
         await connector.run_sync()
 
         assert acl_reads(box_api, "doc") == []
-        assert db.access("doc") == {db.org_id}
-        assert "doc" in db.readable(mail("u-bob"))
+        assert db.access("doc") == set()
+        assert "doc" not in db.readable(mail("u-bob"))
 
 
 class TestPaging:
@@ -800,7 +800,8 @@ class TestCollaboratorReads:
 
     async def test_no_collaborations_replaces_grants_an_earlier_read_added(self, box_api, db, checkpoints) -> None:
         """A folder's grants were stored by an earlier read; Box now says it has no collaboration (all removed, no
-        event): the walk replaces them with only the link's grants, even in an ordinary run."""
+        event): the walk replaces them with none, even in an ordinary run; a company link on a file under it adds no
+        grant."""
         add(box_api, db, "u-ann")
         add(box_api, db, "u-bob")
         box_api.reports_has_collaborations = True
@@ -816,8 +817,8 @@ class TestCollaboratorReads:
         await connector.run_sync()
 
         assert db.access("fold-t") == set()
-        assert db.access("doc") == {db.org_id}                           # the company link still opens doc
-        assert db.readable(mail("u-bob")) == {"doc"}
+        assert db.access("doc") == set()                                 # the company link grants no one
+        assert db.readable(mail("u-bob")) == set()
 
 
 class TestVisited:
