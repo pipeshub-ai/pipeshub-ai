@@ -1027,7 +1027,7 @@ def waiting_split_query(kind: str, *, hinted: bool, branch: str = "") -> str:
     label, props, _index, predicate, clock, order = _SPLIT_SEEKS[kind]
     if kind != "upload":
         if branch == "at_clock":
-            predicate += f" AND {clock} = $clock AND {clock} <= $bound AND r.id > $after"
+            predicate += f" AND {clock} = $clock AND r.id > $after"   # no bound here: with float clocks a range on the seek makes it read the whole range
         elif branch == "after_clock":
             predicate += f" AND {clock} > $clock AND {clock} <= $bound AND r.id >= ''"
         else:
@@ -17918,6 +17918,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             rows: list[Any] = []
             for branch in ("",) if kind == "upload" else _SPLIT_BRANCHES:
+                if branch == "at_clock" and clock > bound:
+                    continue                                # the cursor's clock is past the bound: no row at it is due (the bound is not in this branch's seek)
                 if branch == "after_clock" and clock >= bound:
                     break                                   # nothing is left after the cursor's clock within the bound
                 if len(rows) >= n:

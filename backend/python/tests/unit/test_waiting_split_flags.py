@@ -43,6 +43,7 @@ def test_the_upload_flag_is_written_by_a_restore_and_a_push_only() -> None:
         "schema/arango/documents.py",
         "services/graph_db/neo4j/neo4j_provider.py",
         "services/graph_db/arango/arango_http_provider.py",
+        "services/graph_db/postgres/records.py",          # the plain fallback's read of the flag (a long connector id), never a write
     }
 
 

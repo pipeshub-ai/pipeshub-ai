@@ -450,6 +450,10 @@ async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_c
     clock = bound - 1_000
     keys = [world.key(f"t{i:05d}") for i in range(3000)]
     await world.seed([record_doc(k, world.org, c, QUEUED, queuedAtTimestamp=clock) for k in keys])
+    if world.store == "neo4j":
+        # The due index is keyed on the RecordWaiting label, which the provider's own write path sets (a raw seed does not).
+        with for_org(world.org, job="test"):
+            assert await world.provider.mark_waiting_records(world.org, [(k, float(clock)) for k in keys]) == len(keys)
     assert await _walk_split(world, "due", QUEUED, c, float(bound), 100) == sorted(keys)
     if world.store != "neo4j":
         return

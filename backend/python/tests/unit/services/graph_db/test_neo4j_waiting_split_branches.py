@@ -28,6 +28,7 @@ def test_each_branch_has_no_or_and_one_range_on_the_index(kind: str, hinted: boo
         assert " OR " not in text, "an OR is a filter: the seek could not start at the cursor"
         assert ("USING INDEX SEEK" in text) is hinted
     assert f"{clock} = $clock" in at and "r.id > $after" in at and f"{clock} > $clock" not in at
+    assert "$bound" not in at, "a range beside the equality makes the seek read the whole range when the clocks are floats"
     assert f"{clock} > $clock" in after and f"{clock} <= $bound" in after and "r.id > $after" not in after
 
 
@@ -71,3 +72,10 @@ async def test_an_upload_is_one_read() -> None:
     provider, execute = _provider([[]])
     await provider.get_waiting_split_page("org-1", "upload", "NOT_STARTED", "c1", 0.0, None, 5)
     assert execute.await_count == 1
+
+
+async def test_nothing_is_read_for_a_cursor_past_the_bound() -> None:
+    """The first branch has no bound of its own, so a cursor past the bound must not read it (nothing at that clock is due)."""
+    provider, execute = _provider([])
+    page = await provider.get_waiting_split_page("org-1", "due", "QUEUED", "c1", 100.0, (101.5, "0"), 5)
+    assert len(page) == 0 and execute.await_count == 0

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.org_context import for_org
 from tests.integration.graph_db import test_waiting_record_pages_real_backends as shared
 from tests.integration.graph_db.waiting_pages_support import (
     analyze_as_owner,
@@ -150,11 +151,12 @@ async def test_a_connector_id_and_a_cursor_of_more_than_200_characters_are_read_
     docs += [record_doc(world.key(f"u{i}"), world.org, long_connector, "NOT_STARTED", queuedAtTimestamp=now, strandRepublish=True, origin="UPLOAD") for i in range(3)]
     await world.seed(docs)
 
-    async def walk(kind: str, status: str, limit: int) -> list[str]:
+    async def walk(kind: str, status: str, limit: int, connector: str | None = long_connector) -> list[str]:
         got: list[str] = []
         cursor = None
         while True:
-            page = await world.provider.get_waiting_split_page(world.org, kind, status, long_connector, float(now - 3_600_000), cursor, limit)
+            with for_org(world.org, job="test"):
+                page = await world.provider.get_waiting_split_page(world.org, kind, status, connector, float(now - 3_600_000), cursor, limit)
             got += [d["_key"] for d in page]
             if len(page) < limit:
                 return got
@@ -163,3 +165,18 @@ async def test_a_connector_id_and_a_cursor_of_more_than_200_characters_are_read_
     for limit in (1, 2, 10):
         assert await walk("due", "QUEUED", limit) == sorted(keys), limit
         assert await walk("upload", "NOT_STARTED", limit) == sorted(world.key(f"u{i}") for i in range(3)), limit
+
+    # A short connector with a long cursor id: the walk switches from the function to the plain statement mid-walk.
+    short = world.connector("short")
+    short_keys = [world.key(f"{'s' * 195}{i:02d}") for i in range(4)]
+    await world.seed([record_doc(k, world.org, short, "QUEUED", queuedAtTimestamp=now - 7_200_000 + i) for i, k in enumerate(short_keys)])
+    for limit in (1, 2, 10):
+        assert await walk("due", "QUEUED", limit, short) == sorted(short_keys), limit
+
+    # The deferral kind: waits that end before the bound, with ids past 200 characters.
+    wait_keys = [world.key(f"{'d' * 195}{i:02d}") for i in range(4)]
+    await world.seed([
+        record_doc(k, world.org, short, "QUEUED", queuedAtTimestamp=now, retryNotBefore=now - 7_200_000 + i, deferralPending=True) for i, k in enumerate(wait_keys)
+    ])
+    for limit in (1, 2, 10):
+        assert await walk("deferral", "QUEUED", limit, None) == sorted(wait_keys), limit
