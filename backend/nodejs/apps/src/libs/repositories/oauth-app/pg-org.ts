@@ -23,6 +23,21 @@ export const clientOrg = installOrg;
 export const accessOrg = installOrg;
 export const refreshOrg = installOrg;
 
+const sameAsInstall = (): Promise<string | null> => Promise.resolve(null);
+let instanceClients: () => Promise<string | null> = sameAsInstall;
+/**
+ * The organisation that stores instance clients (dynamically registered clients and the first-party device app):
+ * `dynamicClientOrg` of src/config.ts, which the OAuth provider sets at start-up. Null until then: none apart from the
+ * organisation a lookup already reads.
+ */
+export const instanceClientOrg = (): Promise<string | null> =>
+  instanceClients();
+export const setInstanceClientOrg = (
+  find?: () => Promise<string | null>,
+): void => {
+  instanceClients = find ?? sameAsInstall;
+};
+
 /** Runs `fn` for the org a trusted caller names (an org the server itself chose); a different ambient org is a bug and throws. */
 export function inOrgUnit<T>(
   orgId: string,

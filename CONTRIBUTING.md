@@ -139,7 +139,7 @@ docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
 **Qdrant** (vectors). The API key must match `QDRANT_API_KEY` in `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.15.5
+docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graph). The password must match `NEO4J_PASSWORD` in `.env`. Neo4j Desktop is fine instead of the container; Bolt stays on `localhost:7687`.
@@ -291,6 +291,10 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
+One exception: two paid features may live in this repository, permission sync's readers and the licence check.
+Their code goes in named `ee/` directories (listed under the edition guard below), and shared code may import from
+those directories and no other `ee/` directory.
+
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
 | Python | `backend/python/app/edition.py` | Import-free constants | This build's values |
@@ -322,9 +326,21 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
+Those two paid features, each in its own named `ee/` directory, are turned on by a licence key: permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
+`backend/python/tests/unit/ee/permission_sync/`) and the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
+tests in `backend/nodejs/apps/tests/ee/modules/license/`). The guard admits only these directories and imports that
+resolve into them (`OPEN_EE_ROOTS`), plus the `LICENSE` file at the top of each of those `ee/` directories. Every
+other `ee/` path fails as before, and so does every other import of an `ee/` directory, whether absolute or relative.
+
+Code in these `ee/` directories is under the PipesHub Enterprise License (the `LICENSE` file in each), not Apache 2.0:
+it is free to develop, test, evaluate and prototype with, and production use needs a licence key. Each file there
+starts with a short header saying so, and the guard fails a file there without it: the header, not the folder, is what
+puts a file under that licence. The root `NOTICE` explains the split. Contributions to it are accepted under the
+[Contributor License Agreement](#contributor-license-agreement), like the rest of the repository.
+
 `scripts/edition_guard.py` keeps the repository neutral (CI: `.github/workflows/edition-guard.yml`). It fails a
-change that adds a file under an `ee/` directory or an edition-only build file, adds an import of an `ee` package
-or directory, adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
+change that adds a file under an `ee/` directory (other than those above) or an edition-only build file, adds an
+import of an `ee` package or directory (other than one that resolves into those directories), adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
 project-tracking document under `docs/agent-harness-v2/`. Run it
 before you push; `scripts/verify.sh` runs it on what you have not committed yet:
 
@@ -362,9 +378,44 @@ runs the full suite on a reviewed commit using *Run workflow* on
 `integration-tests.yml` with that commit's hash (see
 [integration-tests/README.md](integration-tests/README.md)).
 
+### Heavy CI and `ci:` labels
+
+The fast checks (lint and type checks, unit tests, the edition guard, contract and OpenAPI validation, workflow
+lint, supply chain and dependency review) need no `ci:` label. The heavy suites run on a pull request only when
+it carries one of these labels. They still run on their nightly or weekly schedule, from *Run
+workflow*, and (where the workflow has a push trigger) on every push to `main`.
+
+| Label | Runs |
+| --- | --- |
+| `ci:full` | Every heavy workflow below |
+| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends |
+| `ci:harness` | Agent harness infrastructure, harness E2E and the harness fault suite |
+| `ci:e2e` | E2E smoke, Published Hub and ARM64 first-run, integration and SDK tests, the Helm install, desktop and native bundle builds |
+| `ci:security` | CodeQL |
+| (only `ci:full`) | Graph explorer tests |
+
+Adding a label starts its workflows on the current commit, and a push re-runs them while a label that starts
+them is still on the pull request. Where CI removes the label once its run starts, add it again to re-run.
+The workflows' own labels still start them too (`harness-fault`; `it-all`, `it-arango`, `it-neo4j`,
+`it-both` and `it-parallel` on the integration tests). Other labels do not re-run anything and do not cancel a
+running suite. Add the label that matches what you changed, or `ci:full` for a
+change that crosses areas, before asking for a merge. A maintainer adds labels on pull requests from forks.
+On a pull request from a fork a label does not start the full integration suite, which needs repository
+secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
+*Run workflow* on `integration-tests.yml`, as described above.
+**Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
+protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so
+don't make a heavy job a required check; a check that runs only when someone adds a label can't gate every
+merge. A reviewer who needs a heavy suite adds its label and reads the run that label (or a push while it is
+on) started, where the suite's heavy jobs actually ran. A later run on the same commit whose heavy jobs were
+skipped, for example after an unrelated label, does not replace that suite's result. The cheap jobs a heavy
+workflow runs on every event (the chart lint, the integration helper tests) report a real result each time. The nightly and `main` runs are authoritative.
+`scripts/test_ci_label_gate.py` checks that every heavy job carries the same gate, and that every listed check
+runs on every pull request and is not a heavy suite.
+
 ## Contributor License Agreement
 
-Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it.
+Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it. A contribution to an `ee/` directory is released under the PipesHub Enterprise License in that directory, not Apache 2.0.
 
 Signing takes a minute. The CLA Assistant bot comments on your pull request with a link; follow it, sign in with GitHub and select **I agree**. You only sign once.
 
