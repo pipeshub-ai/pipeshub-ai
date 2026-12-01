@@ -54,7 +54,8 @@ _HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
 _CHUNK = 10_000
 
 
-PREFETCH_MAX = 10_000       # nodes one check's prefetch reads up the hierarchy at most; past it the walks read level by level, as without it
+PREFETCH_MAX = 5_000        # nodes one check's prefetch reads up the hierarchy at most; past it the walks read level by level, as without it. Measured at 10M records over
+# the listing, browse and navigate paths: p99 1,191 nodes a check, max 2,431, so this holds every one measured with room, and a check past it wastes at most this read
 # What the walks up of one check (``_up``: ``_parents``, ``_info``, ``_inherit_pairs``, ``Grants.see``) read, read once for every node above the check's starts: each start and
 # everything above it over hierarchy edges (the starts' own record groups too), and per node what each of those reads asks of it, read the same way (each a seek on a key,
 # fenced by OFFSET 0, as ``CHILDREN`` reads going down). The recursion keeps a node once (a cycle ends there); the outer LIMIT stops it at PREFETCH_MAX + 1 nodes.

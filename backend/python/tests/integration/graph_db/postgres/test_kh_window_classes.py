@@ -235,3 +235,33 @@ async def test_a_row_no_class_decides_is_asked_of_the_check(pg_db, monkeypatch, 
     assert ids == expected and "r0002" in ids and "r0009" not in ids
     assert {"r0002", "r0009"} <= set(asked), asked
     assert seen["walked"] >= 2, seen
+
+
+async def test_a_scan_budget_that_runs_out_during_a_top_up_hands_back_where_it_reached(pg_db, monkeypatch) -> None:
+    """Pages of 3 (4 asked), windows of two. Of the readable r0000-r0006 the documents of all but r0000 and r0003 are refused. The page is cut at r0003, two refused
+    rows are dropped, and the page tops up after r0003; the scan budget runs out (a clock that jumps once the first refusal is read) while the top-up still lacks rows,
+    so the page hands back the position it reached. The listing, paged on from there, is exactly the walk's: nothing skipped, nothing twice, in order."""
+    from types import SimpleNamespace
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    for rec in ("r0001", "r0002", "r0004", "r0005", "r0006"):
+        await _other_org_document(org, rec)
+    expected = await _walked(p, org, 3, monkeypatch, granted=7)
+    assert expected == ["r0000", "r0003"]
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 2)
+    late = [False]
+    real = kh_listing.WindowClasses.refuse
+
+    async def refuse(self, rows) -> set:
+        got = await real(self, rows)
+        late[0] = late[0] or bool(got)
+        return got
+    monkeypatch.setattr(kh_listing.WindowClasses, "refuse", refuse)
+    monkeypatch.setattr(kh_listing, "time", SimpleNamespace(monotonic=lambda: 1e9 if late[0] else 0.0))
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    ids, _, first = await walk(p, org, 3, granted=7)
+    assert seen["windows"] > 0, seen
+    assert first.get("resume") and first["hasMore"], first          # the first page stopped at the budget, inside its top-up
+    assert [r["id"] for r in first["rows"]] == ["r0000", "r0003"], first["rows"]
+    assert ids == expected
