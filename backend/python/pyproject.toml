@@ -9,6 +9,7 @@ extend-exclude = [
     "app/control_plane/contracts/generated",
     # frozen copies of earlier releases, pinned by the digest of their syntax tree (tests/support/ast_pin.py): a lint pass must not touch them
     "tests/support/old_release",
+    "tests/support/release_before_versioned_rows",
 ]
 
 [tool.ruff.lint]

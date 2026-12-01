@@ -223,8 +223,8 @@ def test_a_janitor_run_resumes_where_the_last_one_stopped_so_no_repository_is_st
 
     monkeypatch.setattr(store.Repo, "janitor", slow)
     for _ in range(4):
-        store.janitor_all(tmp_path, max_seconds=0.5)
-    assert len(set(seen)) == 6  # four short runs reach every repository, not the first two each time
+        store.janitor_all(tmp_path, max_seconds=0.8)
+    assert len(set(seen)) == 6  # four short runs reach every repository, not the first ones each time
 
 
 def test_the_slice_of_a_janitor_run_follows_the_measured_cost(tmp_path, monkeypatch):

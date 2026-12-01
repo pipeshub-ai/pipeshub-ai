@@ -97,7 +97,7 @@ def test_a_commit_puts_the_generation_and_the_switch_on_disk_before_any_row_is_c
     monkeypatch.setattr(store.os, "rename", lambda a, b, *k: (events.append(("rename", str(b).rsplit("/", 1)[-1])), real_rename(a, b, *k))[1])
     real_point, real_mark = store.Repo._point_at, store.Repo._mark_committed
     monkeypatch.setattr(store.Repo, "_point_at", lambda self, name: (events.append(("switch", name)), real_point(self, name))[1])
-    monkeypatch.setattr(store.Repo, "_mark_committed", lambda self, *a: (events.append(("mark",)), real_mark(self, *a))[1])
+    monkeypatch.setattr(store.Repo, "_mark_committed", lambda self, *a, **k: (events.append(("mark",)), real_mark(self, *a, **k))[1])
     repo.commit()
     order = [ev[0] for ev in events]
     folders_before_rename = next(i for i, ev in enumerate(events) if ev[0] == "folders" and any(n.startswith(".build-") for n in ev[1]))
