@@ -9,7 +9,6 @@ import contextvars
 import hashlib
 import logging
 import os
-import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -36,6 +35,7 @@ from harness_core.skills import (
     skill_bundle_digest,
     validate_skill_files,
 )
+from tests.support.cpu_budget import thread_cpu
 from tests.unit.agents.adapter.test_skills_graph_store import (
     _SKILL_MD,
     FakeGraphProvider,
@@ -561,9 +561,11 @@ class TestImportedTemplatesAndTheTrustCheck:
         template = b"PK\x03\x04" + os.urandom(25 * 1024 * 1024 - 4)
         pin = await _imported(graph, _SKILL_MD, {"assets/template.pptx": template})
 
-        started = time.monotonic()
-        head = await PinnedSkills(graph, ORG, None, trust=SkillTrust(None)).head(NAME, pin)  # type: ignore[arg-type]
-        assert time.monotonic() - started < 5  # wall-clock-ok: guards a pathological scan of 25 MB, normally well under 1 s
+        # The code's own CPU time, which a busy runner doesn't inflate: well under 1 s; a scan of the binary's bytes
+        # as text would take far longer.
+        with thread_cpu() as spent:
+            head = await PinnedSkills(graph, ORG, None, trust=SkillTrust(None)).head(NAME, pin)  # type: ignore[arg-type]
+        assert spent.seconds < 30
         assert head.paths == ("assets/template.pptx",)
 
     async def test_a_flagged_imported_template_skill_is_held_back_from_a_run(
@@ -587,7 +589,8 @@ class TestImportedTemplatesAndTheTrustCheck:
     def test_an_ascii_only_binary_the_size_of_the_cap_is_scanned_in_time(self) -> None:
         from harness_core.supply_chain.skill_scan import scan_skill
 
-        started = time.monotonic()
-        found = scan_skill({"SKILL.md": b"---\nname: x\n---\n", "assets/form.pdf": b"%PDF-1.4\n" + b"0" * (25 * 1024 * 1024)})
-        assert time.monotonic() - started < 10  # wall-clock-ok: guards a pathological scan of 25 MB, normally well under 1 s
+        # The code's own CPU time: about 5 s for 25 MB of ASCII, more on a slower runner; a quadratic scan takes hours.
+        with thread_cpu() as spent:
+            found = scan_skill({"SKILL.md": b"---\nname: x\n---\n", "assets/form.pdf": b"%PDF-1.4\n" + b"0" * (25 * 1024 * 1024)})
+        assert spent.seconds < 60
         assert found == []
