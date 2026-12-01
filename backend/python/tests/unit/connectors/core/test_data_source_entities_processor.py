@@ -4292,6 +4292,7 @@ class TestProcessRecordSQLTypes:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.weburl = "https://existing-url.com/page"
+        existing.hide_weburl = False
         existing.external_revision_id = "rev-old"
         existing.record_group_id = None
         tx_store.get_record_by_external_id.return_value = existing
@@ -4304,6 +4305,30 @@ class TestProcessRecordSQLTypes:
 
         assert result is not None
         assert result.weburl == "https://existing-url.com/page"
+
+    @pytest.mark.asyncio
+    async def test_a_stored_link_carried_over_keeps_its_stored_visibility(self) -> None:
+        """A record sent without a link takes the stored one, hidden if the stored record hides it."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+
+        existing = MagicMock()
+        existing.id = "existing-id"
+        existing.weburl = "https://console.example.com/bucket/item.pdf"
+        existing.hide_weburl = True
+        existing.external_revision_id = "rev-old"
+        existing.record_group_id = None
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record()
+        record.weburl = ""
+        record.external_revision_id = "rev-new"
+
+        result, _ = await proc._process_record(record, [], tx_store)
+
+        assert result is not None
+        assert result.weburl == "https://console.example.com/bucket/item.pdf"
+        assert result.hide_weburl is True
 
     @pytest.mark.asyncio
     async def test_existing_record_weburl_updated_when_incoming_set(self):

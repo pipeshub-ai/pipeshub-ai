@@ -81,6 +81,22 @@ def test_a_record_stored_without_the_setting_loads_visible(
 
 
 @pytest.mark.parametrize(("cls", "record_type", "extra"), _TYPED, ids=_IDS)
+def test_a_record_stored_with_a_null_setting_loads_visible(
+    cls: type[E.Record], record_type: E.RecordType, extra: dict[str, Any]
+) -> None:
+    type_doc, record_doc = _stored(cls, record_type, extra, hidden=True)
+    record_doc["hideWeburl"] = None
+    assert cls.from_arango_record(type_doc, record_doc).hide_weburl is False
+
+
+def test_the_base_builder_and_the_converter_load_a_null_setting_visible() -> None:
+    _, record_doc = _stored(E.FileRecord, E.RecordType.FILE, {"is_file": True}, hidden=True)
+    record_doc["hideWeburl"] = None
+    assert E.Record.from_arango_base_record(record_doc).hide_weburl is False
+    assert convert_record_dict_to_record(record_doc).hide_weburl is False
+
+
+@pytest.mark.parametrize(("cls", "record_type", "extra"), _TYPED, ids=_IDS)
 def test_the_model_context_leaves_a_hidden_link_out(
     cls: type[E.Record], record_type: E.RecordType, extra: dict[str, Any]
 ) -> None:
