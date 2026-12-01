@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 __all__ = [
+    "INVALID_CALL",
     "agent_today_start",
     "parse_iso_to_epoch_ms",
     "parse_time_range",
@@ -59,8 +60,12 @@ _TIME_RANGE_KEYS = {
 }
 
 
+# A tool error the model caused and can fix by calling again; the person reads "called incorrectly".
+INVALID_CALL = "invalid_call"
+
+
 def _error(message: str) -> str:
-    return json.dumps({"status": "error", "message": message})
+    return json.dumps({"status": "error", "message": message, "error_code": INVALID_CALL})
 
 
 def _calendar_date(value: str, *, is_upper_bound: bool) -> datetime | None:

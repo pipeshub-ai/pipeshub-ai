@@ -577,7 +577,9 @@ async def list_selected_nodes(
     hint = (
         "Pass one of these ids to knowledgegraph__navigate to see what is inside it, "
         "to knowledgegraph__list_files(query=..., source_ids=[<id>]) to find something in it by name, "
-        "or use knowledgegraph__search to search inside all of them."
+        "or use knowledgegraph__search to search inside all of them; to search inside just one "
+        "record group, pass its id as entity_ids to knowledgegraph__search or "
+        "knowledgegraph__search_timeline."
     )
     if more or cursor:
         header = (

@@ -50,6 +50,7 @@ from app.agents.actions.knowledge_graph.ops.results import (
     tool_output,
 )
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
+from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     response_format_error,
     run_response_format,
@@ -77,6 +78,7 @@ from app.modules.retrieval.context.targeted import (
 )
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.entity_permissions import (
+    RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCH_SCOPE_MAX_ENTITIES,
     EntityAccessError,
@@ -142,10 +144,18 @@ NARROWED_SEARCH_EMPTY_MESSAGE = (
 )
 
 UNKNOWN_ENTITY_IDS_MESSAGE = (
-    "None of the entity_ids {ids} came from knowledgegraph__search_entities in this "
-    "turn, so nothing was searched. Entity ids only work in the turn that returned "
-    "them, and record ids cannot scope a search. Call knowledgegraph__search_entities "
-    "again, or search without entity_ids."
+    "None of the entity_ids {ids} can scope a search in this turn, so nothing was searched. "
+    "entity_ids takes the ids knowledgegraph__search_entities returned in this turn, or a record "
+    "group this conversation is limited to or knowledgegraph__navigate showed in this turn. To "
+    "search one connector or knowledge base, pass its id as source_ids instead; a record id scopes "
+    "nothing, so read that record with knowledgegraph__fetch_record. Otherwise call "
+    "knowledgegraph__search_entities, or search without entity_ids."
+)
+
+# The entity_ids named every record group the conversation is limited to.
+SELECTION_IS_THE_SCOPE_NOTE = (
+    "Note: the entity_ids are the record groups this conversation is already limited "
+    "to, so the whole of them was searched; entity_ids is not needed for them."
 )
 
 # A record-group/subcategory scope that stopped at a cap or scan budget.
@@ -393,15 +403,44 @@ def resolve_record_scoped_entities(
     """
     if not entity_ids:
         return []
-    known: dict[str, str] = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    known = _record_scoped_known(state)
     return [(entity_id, known[entity_id]) for entity_id in entity_ids if entity_id in known]
 
 
+def _selected_record_groups(state: "ChatState") -> list[str]:
+    filters = state.get("filters") or {}
+    return [group for group in filters.get("recordGroups") or [] if isinstance(group, str) and group]
+
+
+def _record_scoped_known(state: "ChatState") -> dict[str, str]:
+    """Record-scoped entity ids this turn knows: those ``search_entities`` or
+    ``navigate`` returned, and the record groups the conversation is limited
+    to, which the prompt lists by id. ``resolve_entity_virtual_ids`` checks
+    access to every record of each either way."""
+    known = dict.fromkeys(_selected_record_groups(state), RECORD_GROUP_ENTITY_TYPE)
+    known.update(state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {})
+    return known
+
+
+def names_the_whole_selection(state: "ChatState", entity_ids: list[str] | None) -> bool:
+    """Whether ``entity_ids`` are exactly the record groups the conversation is
+    limited to, with nothing else selected. The selection filter then already
+    searches all of them, without the resolver's record cap."""
+    requested = {entity_id for entity_id in entity_ids or [] if entity_id}
+    if not requested or requested != set(_selected_record_groups(state)):
+        return False
+    scope = search_scope(state)
+    return not (
+        scope.app_ids or scope.kb_ids
+        or scope.passthrough.get("records") or scope.passthrough.get("recordsExact")
+    )
+
+
 def unresolved_entity_ids(state: "ChatState", entity_ids: list[str] | None) -> list[str]:
-    """``entity_ids`` that can scope nothing: never returned by
-    ``search_entities`` in this request, or record ids, which have no scope."""
+    """``entity_ids`` that can scope nothing: not returned by ``search_entities``
+    or ``navigate`` in this request nor selected, or record ids, which have no scope."""
     name_filtered: dict[str, Any] = state.get(ENTITY_ID_FILTER_KEY_CACHE_KEY) or {}
-    record_scoped: dict[str, str] = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    record_scoped = _record_scoped_known(state)
     return [
         entity_id
         for entity_id in dict.fromkeys(entity_ids or [])
@@ -416,13 +455,13 @@ def _entity_notes(
     record_scope_applied: bool,
     scope_truncated: bool,
     entities_skipped: int = 0,
+    selection_named: bool = False,
 ) -> str:
-    notes: list[str] = []
+    notes: list[str] = [SELECTION_IS_THE_SCOPE_NOTE] if selection_named else []
     if unknown_entity_ids:
         notes.append(
-            f"Note: entity_ids {unknown_entity_ids} were not returned by "
-            "search_entities in this turn and were ignored; the other entity_ids "
-            "still scope these results."
+            f"Note: entity_ids {unknown_entity_ids} can scope nothing in this turn and "
+            "were ignored; the other entity_ids still scope these results."
         )
     if filter_dropped:
         scope_left = (
@@ -519,11 +558,21 @@ async def _outside_dates_found(
     )
 
 
+def unknown_entity_ids_error(unknown: list[str]) -> str:
+    """None of the ``entity_ids`` can scope a search: an invalid call."""
+    return json.dumps({
+        "status": "error",
+        "message": UNKNOWN_ENTITY_IDS_MESSAGE.format(ids=unknown),
+        "error_code": INVALID_CALL,
+    })
+
+
 def unknown_sources_error(requested: list[str], scope: KnowledgeScope) -> str:
     """KN-04: none of the ``source_ids`` is one of the scope's sources; the error names the ones it has."""
     known = [*scope.app_ids, *scope.kb_ids]
     return json.dumps({
         "status": "error",
+        "error_code": INVALID_CALL,
         "message": (
             f"None of the source_ids {requested} is one of this agent's knowledge sources, so nothing was "
             f"searched. Use IDs from the Knowledge Sources section ({', '.join(known)}), or omit source_ids "
@@ -739,15 +788,15 @@ async def _execute_search(
         resolved_apps = list(narrowed_scope.app_ids) if narrowed_scope else []
         resolved_kbs = list(narrowed_scope.kb_ids) if narrowed_scope else []
 
+        selection_named = names_the_whole_selection(state, entity_ids)
+        if selection_named:
+            entity_ids = None
         requested_entity_ids = [e for e in dict.fromkeys(entity_ids or []) if e]
         unknown_entity_ids = unresolved_entity_ids(state, requested_entity_ids)
         if requested_entity_ids and len(unknown_entity_ids) == len(requested_entity_ids):
             # Searching anyway would return unscoped results the model would
             # present as the entity's.
-            return json.dumps({
-                "status": "error",
-                "message": UNKNOWN_ENTITY_IDS_MESSAGE.format(ids=unknown_entity_ids),
-            })
+            return unknown_entity_ids_error(unknown_entity_ids)
 
         entity_filter_groups = resolve_entity_filter_groups(state, entity_ids)
 
@@ -846,6 +895,7 @@ async def _execute_search(
                 message = NARROWED_SEARCH_EMPTY_MESSAGE
             notes = _entity_notes(
                 unknown_entity_ids=unknown_entity_ids,
+                selection_named=selection_named,
                 filter_dropped=False,
                 record_scope_applied=bool(virtual_record_ids_from_tool),
                 scope_truncated=entity_scope_truncated,
@@ -1301,6 +1351,7 @@ async def _execute_search(
             titles_failed=title_lookup_failed,
         ) + _entity_notes(
             unknown_entity_ids=unknown_entity_ids,
+            selection_named=selection_named,
             filter_dropped=entity_filter_dropped,
             record_scope_applied=bool(virtual_record_ids_from_tool),
             scope_truncated=entity_scope_truncated,

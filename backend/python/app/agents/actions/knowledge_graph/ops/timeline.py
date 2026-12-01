@@ -80,13 +80,15 @@ from app.agents.actions.knowledge_graph.ops.results import (
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
-    UNKNOWN_ENTITY_IDS_MESSAGE,
+    SELECTION_IS_THE_SCOPE_NOTE,
+    names_the_whole_selection,
     normalize_source_ids,
     resolve_entity_filter_groups,
     resolve_record_scoped_entities,
+    unknown_entity_ids_error,
     unresolved_entity_ids,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL, parse_time_range
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
@@ -305,8 +307,10 @@ def span_of(records: dict[str, Any], date_field: str) -> tuple[int, int] | None:
     return (min(dates), max(dates)) if dates else None
 
 
-def _json(status: str, message: str) -> str:
+def _json(status: str, message: str, *, error_code: str | None = None) -> str:
     payload: dict[str, Any] = {"status": status, "message": message}
+    if error_code:
+        payload["error_code"] = error_code
     if status == "success":
         payload.update({"results": [], "result_count": 0})
     return json.dumps(payload)
@@ -345,10 +349,14 @@ async def _resolve_scope(
     # allow-list, which the retrieval service turns into its access check.
     scope = search_scope(state).narrow_to(normalize_source_ids(source_ids))
 
+    notes: list[str] = []
+    if names_the_whole_selection(state, entity_ids):
+        notes.append(SELECTION_IS_THE_SCOPE_NOTE)
+        entity_ids = None
     requested = [e for e in dict.fromkeys(entity_ids or []) if e]
     unknown = unresolved_entity_ids(state, requested)
     if requested and len(unknown) == len(requested):
-        return _json("error", UNKNOWN_ENTITY_IDS_MESSAGE.format(ids=unknown))
+        return unknown_entity_ids_error(unknown)
 
     controls: dict[str, Any] = {}
     if agent_filters.get(STRICT_SCOPE_FILTER_KEY):
@@ -356,12 +364,8 @@ async def _resolve_scope(
     if agent_filters.get("entityFilters"):
         controls["entityFilters"] = agent_filters["entityFilters"]
 
-    notes: list[str] = []
     if unknown:
-        notes.append(
-            f"Note: entity_ids {unknown} were not returned by search_entities in this "
-            "turn and were ignored."
-        )
+        notes.append(f"Note: entity_ids {unknown} can scope nothing in this turn and were ignored.")
     virtual_record_ids: list[str] | None = None
     record_scoped = resolve_record_scoped_entities(state, entity_ids)
     if record_scoped:
@@ -586,12 +590,12 @@ async def execute_timeline_search(
     note: str | None = None,
 ) -> str | list[Part]:
     if not query or not query.strip():
-        return _json("error", "No search query provided")
+        return _json("error", "No search query provided", error_code=INVALID_CALL)
     if not state:
         return _json("error", "Tool state not initialized")
     date_field = (date_field or "created").strip().lower()
     if date_field not in _DATE_FIELDS:
-        return _json("error", "date_field must be 'created' or 'modified'.")
+        return _json("error", "date_field must be 'created' or 'modified'.", error_code=INVALID_CALL)
     after_arg, before_arg, after_key, before_key, _ = _DATE_FIELDS[date_field]
 
     bounds, bounds_error = parse_time_range(**{after_arg: start, before_arg: end})
@@ -602,7 +606,7 @@ async def execute_timeline_search(
     if end_ms is not None:
         end_ms = min(end_ms, _now_ms())
     if start_ms is not None and end_ms is not None and start_ms > end_ms:
-        return _json("error", "start must be on or before end — got an inverted range.")
+        return _json("error", "start must be on or before end — got an inverted range.", error_code=INVALID_CALL)
 
     log = state.get("logger", logger)
     retrieval_service = state.get("retrieval_service")
