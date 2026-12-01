@@ -7,6 +7,8 @@ import { retentionCutoff } from '../../modules/notification/utils/notification-a
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
 import { slackThreadLinkTtlSeconds } from '../repositories/slack-thread/types';
+import { getIdentityPort } from '../repositories/identity';
+import { asOrg, inUnit } from '../repositories/pg-util';
 import { retentionMs, type ResolvedRetention } from '../janitor/data-retention';
 import type { JanitorTask } from './janitor/types';
 
@@ -22,6 +24,7 @@ const DOCSTORE_CHANGES_KEEP_MS = 14 * 24 * HOUR_MS;
 
 // a row stays an hour past its expiry so that a caller can still say "expired" rather than "unknown"
 const expiredAnHourAgo = (now: Date): Date => new Date(now.getTime() - HOUR_MS);
+const sum = (ns: number[]): number => ns.reduce((a, b) => a + b, 0);
 
 interface Target {
   name: string;
@@ -35,6 +38,11 @@ interface Target {
    * nothing removed before, so they go only once that task's dry-run count has been checked.
    */
   countSql?: string;
+  /**
+   * A table the background login holds nothing on: `sql` and `countSql` also take the organisation (`$3`) and run in each
+   * organisation's own unit, as the application role its row policy admits.
+   */
+  perOrg?: true;
 }
 
 // Rows of an unpartitioned table are found by ctid; a partitioned table has no usable ctid, so its primary key stands in.
@@ -129,10 +137,11 @@ const TARGETS: Target[] = [
   {
     // a link read refreshes updated_at, so only threads idle for the whole window go
     name: 'slack_threads',
+    perOrg: true,
     sql: `/* pipeshub:integrations.ttl_sweep_slack_threads */ DELETE FROM integrations.slack_threads
-            WHERE ctid IN (SELECT ctid FROM integrations.slack_threads WHERE updated_at < $1 LIMIT $2)`,
+            WHERE ctid IN (SELECT ctid FROM integrations.slack_threads WHERE org_id = $3 AND updated_at < $1 LIMIT $2)`,
     countSql: `/* pipeshub:integrations.ttl_count_slack_threads */ SELECT count(*)::int AS n FROM
-            (SELECT 1 FROM integrations.slack_threads WHERE updated_at < $1 LIMIT $2) h`,
+            (SELECT 1 FROM integrations.slack_threads WHERE org_id = $3 AND updated_at < $1 LIMIT $2) h`,
     cutoff: (now) =>
       new Date(now.getTime() - slackThreadLinkTtlSeconds() * 1000),
   },
@@ -143,7 +152,8 @@ const TARGETS: Target[] = [
  * codes and device authorizations, delegation events past their retention (the work Mongo's TTL indexes did), and consumer
  * inbox rows past the replay window (the `ttlSweep` task). The targets with a `countSql` (used password-reset links, idle
  * Slack thread links, and change log rows past `dataRetention.docstoreChangesDays`, 14 days without the janitor's settings)
- * are the `retentionSweep` task's. Runs as the jobs role across every org, in batches so no pass holds a long lock.
+ * are the `retentionSweep` task's. Runs as the jobs role across every org (Slack thread links: in each org's own unit), in
+ * batches so no pass holds a long lock.
  * Sign-in history is the janitor's `userActivities` task.
  */
 export class TtlSweeper {
@@ -222,11 +232,15 @@ export class TtlSweeper {
           const counted = await this.guarded(
             t.name,
             removed,
-            () =>
-              this.inJobs(
-                async (k) =>
-                  (await k.query<{ n: number }>(countSql, [cutoff, BATCH]))
-                    .rows[0]?.n ?? 0,
+            async () =>
+              sum(
+                await this.each(
+                  t,
+                  cutoff,
+                  async (k, params) =>
+                    (await k.query<{ n: number }>(countSql, params)).rows[0]
+                      ?.n ?? 0,
+                ),
               ),
             false,
           );
@@ -234,16 +248,18 @@ export class TtlSweeper {
           continue;
         }
         const ok = await this.guarded(t.name, removed, async () => {
-          let n: number;
+          let full: boolean;
           let total = 0;
           do {
-            n = await this.inJobs(
-              async (k) =>
-                (await k.query(t.sql, [cutoff, BATCH])).rowCount ?? 0,
+            const counts = await this.each(
+              t,
+              cutoff,
+              async (k, params) => (await k.query(t.sql, params)).rowCount ?? 0,
             );
-            total += n;
-          } while (untilDone && n === BATCH);
-          if (n === BATCH) more = true;
+            total += sum(counts);
+            full = counts.some((n) => n === BATCH);
+          } while (untilDone && full);
+          if (full) more = true;
           return total;
         });
         if (!ok) failed += 1;
@@ -283,8 +299,40 @@ export class TtlSweeper {
     }
   }
 
+  /** One batch of `t`: as the jobs role across organisations, or (`perOrg`) one per organisation in its own unit. */
+  private async each(
+    t: Target,
+    cutoff: Date,
+    run: (k: Tx, params: unknown[]) => Promise<number>,
+  ): Promise<number[]> {
+    if (!t.perOrg) return [await this.inJobs((k) => run(k, [cutoff, BATCH]))];
+    const counts: number[] = [];
+    for (const org of await this.orgIds())
+      counts.push(await this.inOrg(org, (k) => run(k, [cutoff, BATCH, org])));
+    return counts;
+  }
+
   private inJobs<T>(fn: (k: Tx) => Promise<T>): Promise<T> {
     return system('ttl-sweeper', () => withJobsUow({ write: true }, fn));
+  }
+
+  private inOrg<T>(orgId: string, fn: (k: Tx) => Promise<T>): Promise<T> {
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: true, fresh: true }, fn),
+    );
+  }
+
+  /** Every organisation, removed ones included: what they left lapses too. */
+  private async orgIds(): Promise<string[]> {
+    const port = getIdentityPort();
+    const ids: string[] = [];
+    for (
+      let o = await port.nextOrgId(null, true);
+      o !== null;
+      o = await port.nextOrgId(o, true)
+    )
+      ids.push(o);
+    return ids;
   }
 }
 

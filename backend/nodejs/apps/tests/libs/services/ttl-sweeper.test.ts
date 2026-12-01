@@ -15,19 +15,21 @@ describe('TtlSweeper targets', () => {
   beforeEach(() => {
     calls = [];
     answer = () => 0;
-    sinon
-      .stub(TtlSweeper.prototype as unknown as { inJobs: unknown }, 'inJobs')
-      .callsFake(async (fn: unknown) => {
-        const k = {
-          query: async (sql: string, params: unknown[] = []) => {
-            calls.push({ sql, params });
-            const n = answer(sql, calls.filter((c) => c.sql === sql).length);
-            if (n instanceof Error) throw n;
-            return { rows: [], rowCount: n };
-          },
-        };
-        return (fn as (k: unknown) => Promise<unknown>)(k);
-      });
+    const unit = async (fn: unknown) => {
+      const k = {
+        query: async (sql: string, params: unknown[] = []) => {
+          calls.push({ sql, params });
+          const n = answer(sql, calls.filter((c) => c.sql === sql).length);
+          if (n instanceof Error) throw n;
+          return { rows: [], rowCount: n };
+        },
+      };
+      return (fn as (k: unknown) => Promise<unknown>)(k);
+    };
+    const proto = TtlSweeper.prototype as unknown as { inJobs: unknown; inOrg: unknown; orgIds: unknown };
+    sinon.stub(proto, 'inJobs').callsFake(unit);
+    sinon.stub(proto, 'inOrg').callsFake((_org: unknown, fn: unknown) => unit(fn));
+    sinon.stub(proto, 'orgIds').resolves(['o1']);
   });
   afterEach(() => sinon.restore());
 
@@ -62,7 +64,8 @@ describe('TtlSweeper targets', () => {
       expect((await retentionBatch()).slack_threads).to.equal(4);
       const call = calls.find((c) => tableOf(c.sql) === 'integrations.slack_threads')!;
       expect((call.params[0] as Date).getTime()).to.equal(now.getTime() - 90 * 24 * HOUR);
-      expect(call.sql).to.match(/updated_at < \$1 LIMIT \$2/);
+      expect(call.sql).to.match(/org_id = \$3 AND updated_at < \$1 LIMIT \$2/);
+      expect(call.params[2], 'each organisation in its own unit').to.equal('o1');
 
       process.env.SLACK_THREAD_MAP_TTL_SECONDS = '60';
       calls = [];

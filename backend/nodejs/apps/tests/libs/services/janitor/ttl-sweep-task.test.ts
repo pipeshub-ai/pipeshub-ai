@@ -10,7 +10,7 @@ const BATCH = 5000;
 function sweeperWith(rowsFor: (sql: string) => number) {
   const sweeper = new TtlSweeper(silentLogger(), 60_000, () => new Date(1_700_000_000_000));
   const statements: string[] = [];
-  (sweeper as unknown as { inJobs: unknown }).inJobs = async (fn: (k: unknown) => Promise<unknown>) =>
+  const unit = async (fn: (k: unknown) => Promise<unknown>) =>
     fn({
       query: async (sql: string) => {
         statements.push(sql);
@@ -18,6 +18,10 @@ function sweeperWith(rowsFor: (sql: string) => number) {
         return { rowCount: n, rows: [{ n }] };
       },
     });
+  const s = sweeper as unknown as { inJobs: unknown; inOrg: unknown; orgIds: unknown };
+  s.inJobs = unit;
+  s.inOrg = (_org: string, fn: (k: unknown) => Promise<unknown>) => unit(fn);
+  s.orgIds = async () => ['o1'];
   return { sweeper, statements };
 }
 
@@ -125,10 +129,10 @@ describe('janitor registry', () => {
     expect(names).to.include.members(['userActivities', 'mailLog', 'oauthApps', 'userPurge', 'groupPurge', 'orgPurge']);
   });
 
-  it('on PostgreSQL without the jobs role, only the tasks that need no cross-organisation reads run', () => {
+  it('on PostgreSQL without the jobs role, only the tasks that need no cross-organisation reads run (mailLog works org by org)', () => {
     delete process.env.PG_JOBS_URL;
     process.env.DOC_STORE = 'postgres';
-    expect(buildJanitorTasks(deps).map((t) => t.name)).to.deep.equal(['nodeHeartbeat']);
+    expect(buildJanitorTasks(deps).map((t) => t.name)).to.deep.equal(['nodeHeartbeat', 'mailLog']);
   });
 
   it('on PostgreSQL without the jobs role, warns at start naming the tasks that do not run; not on MongoDB', () => {

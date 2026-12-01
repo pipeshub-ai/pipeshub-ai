@@ -3384,7 +3384,6 @@ policy identity.users restore_insert cmd=a permissive=true roles=pipeshub_restor
 policy identity.users vetted_read cmd=r permissive=true roles=pipeshub_vetted_identity using=true check=-
 policy integrations.slack_threads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy integrations.slack_threads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
-policy integrations.slack_threads jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
 policy integrations.slack_threads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy integrations.slack_threads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy integrations.slack_threads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
@@ -4840,8 +4839,6 @@ relacl integrations.slack_threads pipeshub_import DELETE grantable=false
 relacl integrations.slack_threads pipeshub_import INSERT grantable=false
 relacl integrations.slack_threads pipeshub_import SELECT grantable=false
 relacl integrations.slack_threads pipeshub_import UPDATE grantable=false
-relacl integrations.slack_threads pipeshub_jobs DELETE grantable=false
-relacl integrations.slack_threads pipeshub_jobs SELECT grantable=false
 relacl integrations.slack_threads pipeshub_node DELETE grantable=false
 relacl integrations.slack_threads pipeshub_node INSERT grantable=false
 relacl integrations.slack_threads pipeshub_node SELECT grantable=false
@@ -5488,7 +5485,6 @@ schemaacl identity pipeshub_restore USAGE grantable=false
 schemaacl identity pipeshub_vetted_identity USAGE grantable=false
 schemaacl integrations pipeshub_backup USAGE grantable=false
 schemaacl integrations pipeshub_import USAGE grantable=false
-schemaacl integrations pipeshub_jobs USAGE grantable=false
 schemaacl integrations pipeshub_node USAGE grantable=false
 schemaacl integrations pipeshub_restore USAGE grantable=false
 schemaacl kernel pipeshub_app USAGE grantable=false
