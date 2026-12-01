@@ -642,6 +642,20 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                 (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
                 self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
 
+    def test_every_form_of_clause_text_is_read_as_part_of_the_clause(self) -> None:
+        """A ``*`` glued to a comment, a quoted export name and a ``\\u`` escape in a name are clause text, so a deletion
+        that is not next to ``from`` still touches the import."""
+        path = "backend/nodejs/apps/src/x.ts"
+        glued = "import*/**c*/{\n  other,\n} from '@/ee/billing';\n"
+        (error,) = edition_guard.check([], f"+++ b/{path}\n@@ -2 +1,0 @@\n-  secret,\n", read=lambda _p: glued).errors
+        self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+        unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -6 +4,0 @@\n-*/\n"
+        for name in ('"secret" as secret', "'sec\\'ret' as secret", "\\u0061 as secret", "\\u{61} as secret"):
+            with self.subTest(name=name):
+                source = f"import {{\n  {name},\n}} from '@/ee/billing';\nrun(secret);\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
     def test_a_deletion_above_a_re_export_comment_is_judged(self) -> None:
         path = "backend/nodejs/apps/src/x.ts"
         source = "export {\n  // re-export: keep the public name\n  secret as name,\n} from '@/ee/billing';\n"
@@ -658,10 +672,13 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         import time
 
         path = "backend/nodejs/apps/src/x.ts"
-        source = "import {\n  a, " + "/* c */ " * 200 + "b: 1,\n} from '@/ee/billing';\n"
-        began = time.monotonic()
-        self.assertEqual(edition_guard._closed_script_imports(path, source), [(3, 3, False)])
-        self.assertLess(time.monotonic() - began, 1.0)
+        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n"):
+            with self.subTest(piece=piece):
+                source = "import {\n  a, " + piece * 200 + "b: 1,\n} from '@/ee/billing';\n"
+                last = source.count("\n")
+                began = time.monotonic()
+                self.assertEqual(edition_guard._closed_script_imports(path, source), [(last, last, False)])
+                self.assertLess(time.monotonic() - began, 1.0)
 
     def test_a_clause_with_anything_else_after_a_comment_starts_at_from(self) -> None:
         path = "backend/nodejs/apps/src/x.ts"

@@ -931,10 +931,17 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     return True, i
 
 
-# What may stand between an import or export declaration's keyword and its ``from``: names, ``*``, braces, commas and
-# comments. Read for at most _CLAUSE_LIMIT characters back. A block comment ends at its first ``*/`` and a lone ``*``
-# never starts one, so each position has one reading and a failed match does not backtrack over every split.
-_CLAUSE = re.compile(r"(?:[\w$\s{},]|\*(?!/)|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*")
+# What may stand between an import or export declaration's keyword and its ``from``: names (``\\u`` escapes included),
+# quoted export names, ``*``, braces, commas and comments. Read for at most _CLAUSE_LIMIT characters back. Every
+# alternative starts with its own character and a block comment ends at its first ``*/``, so each position has one
+# reading and a failed match does not backtrack over every split. A ``*`` is either followed by a comment or is not the
+# start of ``*/``.
+_BLOCK_COMMENT = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/"
+_LINE_COMMENT = r"//[^\n]*\n"
+_CLAUSE = re.compile(
+    rf"(?:[\w$\s{{}},]|\*(?:{_BLOCK_COMMENT}|{_LINE_COMMENT}|(?!/))|{_LINE_COMMENT}|{_BLOCK_COMMENT}"
+    r"""|'(?:[^'\\\n]|\\[\s\S])*'|"(?:[^"\\\n]|\\[\s\S])*"|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\}))*"""
+)
 _CLAUSE_LIMIT = 20000
 _DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
 
