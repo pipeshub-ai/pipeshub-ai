@@ -1841,6 +1841,8 @@ def _connector_pipeline_ready():
     c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+    # A failed lookup keeps the thread's sync point, so the helper answers "nothing stored".
+    c.data_entities_processor.get_slack_message_records_in_span = AsyncMock(return_value=[])
     return c
 
 

@@ -2402,6 +2402,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         bursts = bursts_to_write(self._detect_bursts(all_msgs), replies_complete=replies_complete)
         burst_recs_batch: list[tuple[Record, list[Permission]]] = []
         thread_unsaved: set[str] = set()
+        deletions_done = True
 
         for burst in bursts:
             burst_file_children: dict[str, list[ChildRecord]] = {}
@@ -2468,7 +2469,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 f"[ThreadProcess] Creating {burst_msg_count} burst records and "
                 f"{burst_file_count} file records for thread ts={ts}"
             )
-            await self._save_and_delete_regrouped(
+            deletions_done = await self._save_and_delete_regrouped(
                 burst_recs_batch, all_msgs, lambda mts: thread_record_ids(ctx.channel_id, ts, mts),
                 thread_group_id(ctx.channel_id, ts), unsaved=thread_unsaved, delete=bool(replies_complete),
             )
@@ -2477,18 +2478,22 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
 
         if replies_complete:
             try:
-                await self._reconcile_thread_group(
+                deletions_done = await self._reconcile_thread_group(
                     ctx.channel_id, ts, all_msgs,
                     {
                         thread_burst_id(ctx.channel_id, ts, b.messages[0].get("ts", ""))
                         for b in bursts
                     },
                     thread_unsaved,
-                )
+                ) and deletions_done
             except Exception as exc:
+                deletions_done = False
                 self.logger.warning(
                     f"Deleted replies of thread ts={ts} in {ctx.channel_id} not reconciled: {exc}"
                 )
+            if not deletions_done:
+                # The thread's sync point stays as it is, so the next scan reads it again.
+                replies_complete = False
 
         self.logger.info(
             f"[ThreadProcess] Completed thread processing for ts={ts}, "
@@ -3489,7 +3494,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
     ) -> bool:
         """
         Paginate through channel history within [oldest_ts, now] and call
-        ``_handle_new_thread()`` for every thread-root message (reply_count > 0).
+        ``_handle_new_thread()`` for every thread-root message (reply_count > 0),
+        and for one read before with replies that has none left.
 
         Returns True when the whole range was scanned, False when Slack refused
         or failed a page, or a thread's replies could not all be read, so the
@@ -3598,13 +3604,20 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 if md.get("thread_ts") and md.get("thread_ts") != ts:
                     continue
 
-                if md.get("reply_count", 0) > 0 and md.get("thread_ts") == ts:
+                if md.get("thread_ts") == ts:
                     # Bot-parent threads: skip when filter is off
                     # (no parent record, no thread RG, no replies).
                     if not bot_messages_enabled and self._is_bot_message(md):
                         continue
                     try:
-                        result = await self._handle_new_thread(md, channel_id, ts)
+                        parent = md
+                        if md.get("reply_count", 0) <= 0:
+                            # Slack lists a thread that lost its last reply without a reply
+                            # count. Only one read before with replies is read again, in full.
+                            if not await self._thread_had_replies(channel_id, ts):
+                                continue
+                            parent = {**md, "reply_count": 0}
+                        result = await self._handle_new_thread(parent, channel_id, ts)
                         if result is None:
                             await self._add_pending_thread(channel_id, ts)
                         elif not result:
@@ -3709,6 +3722,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
             await self._save_and_delete_regrouped(
                 records, changed_msgs, lambda ts: channel_record_ids(channel_id, ts), channel_id,
                 unsaved=unsaved,
+                before_delete=lambda record: self._delete_gone_children(record, window),
             )
 
         gone = [r.external_record_id for r in stored if r.external_record_id not in burst_ids]
@@ -3721,20 +3735,22 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
     async def _reconcile_thread_group(
         self, channel_id: str, thread_ts: str, msgs: list[dict[str, Any]],
         written_ids: set[str], unsaved: set[str],
-    ) -> None:
+    ) -> bool:
         """After every reply of a thread was read and saved, delete its stored records that
         no burst of the read is named after (a deleted reply, a deleted parent), unless they
-        span a message read that no record now holds."""
+        span a message read that no record now holds. Returns False when one of them could
+        not be deleted."""
         group = thread_group_id(channel_id, thread_ts)
         stored = await self.data_entities_processor.get_slack_message_records_in_span(
             self.connector_id, group, _ts_ms(thread_ts), int(time.time() * 1000),
         )
         gone = [r.external_record_id for r in stored if r.external_record_id not in written_ids]
-        if gone:
-            await self._delete_regrouped_records(
-                gone, group, unsaved,
-                before_delete=lambda record: self._delete_gone_children(record, msgs),
-            )
+        if not gone:
+            return True
+        return await self._delete_regrouped_records(
+            gone, group, unsaved,
+            before_delete=lambda record: self._delete_gone_children(record, msgs),
+        )
 
     async def _delete_gone_children(self, record: Record, live_msgs: list[dict[str, Any]]) -> None:
         """Delete the link and file records of a message record whose messages are gone
@@ -4420,6 +4436,14 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if isinstance(parent.get("reply_count"), int):
             value["reply_count"] = parent["reply_count"]
         return value
+
+    async def _thread_had_replies(self, channel_id: str, ts: str) -> bool:
+        """Whether the thread's sync point says an earlier read saw replies in it."""
+        sp_data = await self.audit_log_sync_point.read_sync_point(generate_record_sync_point_key(
+            RecordType.MESSAGE.value, "slack_thread", f"{channel_id}_{ts}"
+        ))
+        stored_count = (sp_data or {}).get("reply_count")
+        return isinstance(stored_count, int) and stored_count > 0
 
     @staticmethod
     def _thread_lost_messages(parent: dict[str, Any], sync_point: dict[str, Any]) -> bool:

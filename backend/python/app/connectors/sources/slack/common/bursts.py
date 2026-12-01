@@ -155,18 +155,23 @@ class SlackRegroupMixin:
         *,
         unsaved: set[str],
         delete: bool = True,
-    ) -> None:
+        before_delete: Callable[[Record], Awaitable[None]] | None = None,
+    ) -> bool:
         """Save a batch built from ``msgs``, then (``delete``) delete the records a regroup
         left behind in this group. ``unsaved`` gathers, across the batches of one read, the
         messages no saved record holds; a stored record spanning one of them is neither
-        overwritten nor deleted, and a full sync in progress notes it kept."""
+        overwritten nor deleted, and a full sync in progress notes it kept. Returns False
+        when a record to delete could not be looked up or deleted (see
+        ``_delete_regrouped_records``)."""
         records = await self._hold_back_overwrites(records, external_record_group_id, unsaved)
         saved = saved_records(records, await self.data_entities_processor.on_new_records(records)) if records else []
         unsaved |= unsaved_ts(msgs, saved)
-        if delete:
-            await self._delete_regrouped_records(
-                regrouped_record_ids(msgs, saved, stored_ids), external_record_group_id, unsaved,
-            )
+        if not delete:
+            return True
+        return await self._delete_regrouped_records(
+            regrouped_record_ids(msgs, saved, stored_ids), external_record_group_id, unsaved,
+            before_delete=before_delete,
+        )
 
     async def _hold_back_overwrites(
         self, records: list[tuple[Record, Any]], external_record_group_id: str, unsaved: set[str],
@@ -233,7 +238,7 @@ class SlackRegroupMixin:
     async def _delete_regrouped_records(
         self, external_ids: Iterable[str], external_record_group_id: str, unsaved: Iterable[str] = (),
         *, before_delete: Callable[[Record], Awaitable[None]] | None = None,
-    ) -> None:
+    ) -> bool:
         """Delete the stored message records under these ids in this group (a channel or a
         thread). Call it only after the records now holding their messages were saved, with
         ids found from the saved ones (``saved_records``). A stored record is deleted only
@@ -244,9 +249,11 @@ class SlackRegroupMixin:
         A single's id is its bare ts, which is unique
         only within a channel, so a record of another group is never deleted.
         ``before_delete`` runs on each record about to be deleted; if it raises, the
-        record is kept."""
+        record is kept. Returns False when any record failed this way, so a caller with a
+        checkpoint can keep it and try again."""
         unsaved_ms = [_ts_ms(ts) for ts in unsaved]
         processor = self.data_entities_processor
+        all_done = True
         for external_id in external_ids:
             try:
                 stored = await processor.get_record_by_external_id(
@@ -278,3 +285,5 @@ class SlackRegroupMixin:
                 self.logger.warning(
                     f"Could not delete message record {external_id} left by a regroup; it is kept: {exc}"
                 )
+                all_done = False
+        return all_done
