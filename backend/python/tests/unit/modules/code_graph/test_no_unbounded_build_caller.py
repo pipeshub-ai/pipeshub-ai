@@ -1,4 +1,4 @@
-"""No product code may run the resident (whole-repo-in-memory) edge build unguarded (G-43).
+"""No product code may run the resident (whole-repo-in-memory) edge build unguarded.
 
 ``edge_builder.build_code_graph_edges`` holds every block of a repo in one process. It is the fast path for a repo whose
 working set fits the reservation, and the oracle the tests compare the bounded build to. Every product caller goes

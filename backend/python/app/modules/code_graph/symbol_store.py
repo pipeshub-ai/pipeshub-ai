@@ -1,4 +1,4 @@
-"""Mappings that keep their entries in a scratch sqlite file and only a byte-bounded cache in memory (G-43).
+"""Mappings that keep their entries in a scratch sqlite file and only a byte-bounded cache in memory.
 
 ``SpillDict`` and ``SpillSet`` answer the dict and set calls the resolution ladder makes on a ``SymbolIndex``
 (``[]``, ``get``, ``in``, ``items``, ``values``, ``len``, iteration, ``setdefault``), so the ladder is unchanged. While
@@ -14,6 +14,7 @@ import contextlib
 import fcntl
 import os
 import pickle
+import re
 import secrets
 import sqlite3
 import sys
@@ -23,7 +24,7 @@ from collections import deque
 from collections.abc import ItemsView, Iterator, KeysView
 from typing import Any
 
-__all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "Table", "reserve_disk",
+__all__ = ["DiskReservation", "scratch_limit", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "Table", "reserve_disk",
            "scratch_dir", "sweep_stale"]
 
 _MISSING = object()
@@ -104,6 +105,19 @@ def _claimed_by_others(directory: str) -> int:
     return claimed
 
 
+_QUANTITY = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)?$")
+_UNITS = {"": 1, "k": 10**3, "K": 10**3, "M": 10**6, "G": 10**9, "T": 10**12, "P": 10**15, "E": 10**18,
+          "Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40, "Pi": 1 << 50, "Ei": 1 << 60}
+
+
+def scratch_limit(env: str = "CODE_GRAPH_SCRATCH_LIMIT") -> int | None:
+    """The size limit of the scratch volume where the platform enforces one (a Kubernetes ``emptyDir`` ``sizeLimit``, which the node
+    enforces by evicting the pod, and which ``shutil.disk_usage`` does not show: it reports the node's free space), as a Kubernetes quantity
+    in the environment; None when there is none or it does not parse."""
+    match = _QUANTITY.match(os.environ.get(env, "").strip())
+    return int(float(match.group(1)) * _UNITS[match.group(2) or ""]) if match else None
+
+
 def reserve_disk(directory: str, need: int, free: int) -> DiskReservation:
     """Claim ``need`` bytes of ``free``, or raise ``ScratchDiskUnavailable`` when the live builds' claims leave less."""
     gate = os.open(os.path.join(directory, ".ledger.lock"), os.O_CREAT | os.O_RDWR, 0o600)
@@ -161,11 +175,22 @@ class ScratchStore:
             os.close(self._lock_fd)      # a sweep unlinked the file between creating and locking it: lock a fresh one
         else:
             raise RuntimeError(f"could not lock a scratch file in {directory}")
-        self.db = sqlite3.connect(self.path, check_same_thread=False, factory=_CountingConnection)   # implicit transactions: writes batch up
-        self._pending = 0
-        self.statements = 0
-        for pragma in ("journal_mode=OFF", "synchronous=OFF", "temp_store=FILE"):
-            self.db.execute(f"PRAGMA {pragma}")
+        try:
+            self.db = sqlite3.connect(self.path, check_same_thread=False, factory=_CountingConnection)   # implicit transactions: writes batch up
+            self._pending = 0
+            self.statements = 0
+            for pragma in ("journal_mode=OFF", "synchronous=OFF", "temp_store=FILE"):
+                self.db.execute(f"PRAGMA {pragma}")
+        except BaseException:
+            # A store that never opened is never closed: its lock descriptor and files go now, or the sweep could not remove them (it skips a
+            # file whose lock is held, and this process holds it for as long as it lives).
+            with contextlib.suppress(Exception):
+                self.db.close()
+            for suffix in ("", "-journal", ".lock"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(self.path + suffix)
+            os.close(self._lock_fd)
+            raise
         self.lock = threading.RLock()
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
@@ -438,7 +463,7 @@ class Table(dict):
 
 
 class SpillDict(dict):
-    """A mapping whose own storage is the hot tier (G-43 S2 item 1).
+    """A mapping whose own storage is the hot tier.
 
     ``t[k]`` is a C-speed lookup on a hit. On a miss CPython calls ``__missing__``, which reads the cold table (sqlite) once
     and caches the answer: the value, or ``None`` for a key that is absent. So the ladder reads ``t[k]`` and treats ``None``

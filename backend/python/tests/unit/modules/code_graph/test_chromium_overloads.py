@@ -1,4 +1,4 @@
-"""A slice of real Chromium that triggered a G-43 regression: overloaded methods must not multiply OVERRIDES edges."""
+"""A slice of real Chromium that triggered a regression of the bounded build: overloaded methods must not multiply OVERRIDES edges."""
 from pathlib import Path
 
 import pytest

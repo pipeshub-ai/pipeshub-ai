@@ -1,6 +1,6 @@
 """Every BuildOutcome the bounded build writes can be read by every status consumer.
 
-G43 adds outcomes partial / waiting_on_memory / deferred_disk. The agent toolset's graph note, the graph-view status and
+The bounded build adds outcomes partial / waiting_on_memory / deferred_disk. The agent toolset's graph note, the graph-view status and
 the local-repo route must accept them.
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ async def test_attach_graph_status_does_not_raise(outcome, monkeypatch):  # noqa
 
 
 def test_every_outcome_the_build_writes_is_a_graph_status():  # noqa: ANN201
-    """A new BuildOutcome that no GraphStatus carries would be unreadable by every consumer (G-43)."""
+    """A new BuildOutcome that no GraphStatus carries would be unreadable by every consumer."""
     assert {o.value for o in BuildOutcome} <= {s.value for s in GraphStatus}
 
 

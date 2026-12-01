@@ -1,6 +1,6 @@
 """Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'
 
-G-43 (QA-G43-25): the code graph's scratch tables get a volume of their own, sized from the largest repository's blocks or by a
+the code graph's scratch tables get a volume of their own, sized from the largest repository's blocks or by a
 quantity, and nothing changes unless an operator asks. Every check renders the chart (skipped when helm is not on PATH).
 """
 
@@ -40,9 +40,9 @@ def scratch_volume(pod: dict) -> dict | None:
     return next((v for v in pod["volumes"] if v["name"] == "code-graph-scratch"), None)
 
 
-def scratch_env(pod: dict) -> str | None:
+def scratch_env(pod: dict, name: str = "CODE_GRAPH_SCRATCH_DIR") -> str | None:
     app = next(c for c in pod["containers"] if c["name"] == "pipeshub-ai")
-    return next((e.get("value") for e in app["env"] if e["name"] == "CODE_GRAPH_SCRATCH_DIR"), None)
+    return next((e.get("value") for e in app["env"] if e["name"] == name), None)
 
 
 @unittest.skipUnless(HELM, "helm is not installed")
@@ -51,6 +51,7 @@ class CodeGraphScratch(unittest.TestCase):
         pod = app_pod(render().stdout)
         self.assertIsNone(scratch_volume(pod))
         self.assertIn(scratch_env(pod), ("", None))
+        self.assertIsNone(scratch_env(pod, "CODE_GRAPH_SCRATCH_LIMIT"))
         app = next(c for c in pod["containers"] if c["name"] == "pipeshub-ai")
         self.assertNotIn("code-graph-scratch", [m["name"] for m in app["volumeMounts"]])
         self.assertNotIn("PIPESHUB_DATA_DIR", [e["name"] for e in app["env"]])
@@ -64,9 +65,16 @@ class CodeGraphScratch(unittest.TestCase):
                 self.assertEqual(volume["emptyDir"]["sizeLimit"], limit)
                 self.assertNotIn("persistentVolumeClaim", volume)
                 self.assertEqual(scratch_env(pod), "/data/code-graph-scratch")
+                # the process is told the limit the node enforces, so it admits against it (shutil.disk_usage shows the node's free space)
+                self.assertEqual(scratch_env(pod, "CODE_GRAPH_SCRATCH_LIMIT"), limit)
                 app = next(c for c in pod["containers"] if c["name"] == "pipeshub-ai")
                 self.assertIn({"name": "code-graph-scratch", "mountPath": "/data/code-graph-scratch"}, app["volumeMounts"])
                 self.assertEqual(claims(out), claims(render().stdout), "the data volume is unchanged")
+
+    def test_the_explicit_size_is_the_limit_the_process_is_told(self) -> None:
+        pod = app_pod(render("codeGraph.scratch.size=20G").stdout)
+        self.assertEqual(scratch_volume(pod)["emptyDir"]["sizeLimit"], "20G")
+        self.assertEqual(scratch_env(pod, "CODE_GRAPH_SCRATCH_LIMIT"), "20G")
 
     def test_an_explicit_size_in_any_quantity_wins(self) -> None:
         for quantity in ("20Gi", "500Mi", "1Ti", "10G", "750M", "2.5Gi", "100Ki"):

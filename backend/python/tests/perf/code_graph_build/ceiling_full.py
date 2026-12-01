@@ -1,4 +1,4 @@
-"""The reservation ceiling at full size (G-43): 3,400 modules, a 256 MiB headroom (128 MiB reserved), 32 MiB of fixed overhead allowed.
+"""The reservation ceiling at full size: 3,400 modules, a 256 MiB headroom (128 MiB reserved), 32 MiB of fixed overhead allowed.
 
 The unit tier proves the same property on a world of a few seconds (``test_reservation_is_a_ceiling.py``): it is about the ratio of
 growth to reservation, and a traced build under coverage is minutes at this size. Run here, outside coverage:

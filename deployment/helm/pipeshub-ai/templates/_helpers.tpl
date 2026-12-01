@@ -1590,6 +1590,11 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_GRAPH_SCRATCH_DIR
               value: {{ if (include "pipeshub-ai.codeGraphScratchSize" . | trim) }}"/data/code-graph-scratch"{{ else }}{{ .Values.config.codeGraphScratchDir | quote }}{{ end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The volume's own limit: the node evicts the pod at it, and the pod cannot see it as free space, so the build admits against it.
+            - name: CODE_GRAPH_SCRATCH_LIMIT
+              value: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+            {{- end }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED

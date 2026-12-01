@@ -1,4 +1,4 @@
-"""R2-2 (G-43): a retry builds the union of what the dead build selected and what it selects itself.
+"""A retry builds the union of what the dead build selected and what it selects itself.
 
 A build that died in its final pass has deleted some of the edges its selection was taken from, so a fresh selection
 alone can miss a file whose stale edges are still there. The selection is written before the first edge (a sync-point

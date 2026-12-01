@@ -122,7 +122,7 @@ class BlockRow:
 
 
 class Cand(str):
-    """A candidate block key that carries what the ladder's filters read about it (S2 item 2), so a candidate the filters
+    """A candidate block key that carries what the ladder's filters read about it , so a candidate the filters
     reject is never loaded: its family, its kind, whether it is a constructor, whether it is a forward declaration. It is the
     key (a ``str``), so every site that takes a block key takes it unchanged."""
 
@@ -210,7 +210,7 @@ class KindFlag:
 
 
 class MethodsByOwner:
-    """owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
+    """Owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
 
     def __init__(self, table: Any = None, current: Any = None) -> None:  # noqa: ANN401
         self._table = table

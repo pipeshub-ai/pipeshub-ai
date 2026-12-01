@@ -1,4 +1,4 @@
-"""The bounded build's incremental runs leave the graph a full rebuild leaves (G-43 TC-8).
+"""The bounded build's incremental runs leave the graph a full rebuild leaves.
 
 Same worlds as ``test_incremental_equivalence`` (random edits applied as a sync would), but every build, the first full
 one and each incremental one, is the bounded build (bindings pre-pass + partitions, selection taken once from the

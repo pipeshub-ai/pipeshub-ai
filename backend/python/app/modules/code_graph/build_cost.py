@@ -1,4 +1,4 @@
-"""When an incremental build stops paying: the selection size at which a full build is cheaper (G-43).
+"""When an incremental build stops paying: the selection size at which a full build is cheaper.
 
 Both costs are measured on this repo's previous builds and kept on its sync point: how long the last full build took,
 and how long the last incremental one took per selected record. No constant: a repo that has not been built both ways

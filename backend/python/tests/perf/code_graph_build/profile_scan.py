@@ -1,4 +1,4 @@
-"""cProfile the scan of a replayed repo into the scratch store (the bounded build's first phase).
+"""CProfile the scan of a replayed repo into the scratch store (the bounded build's first phase).
 
     python -m tests.perf.code_graph_build.profile_scan --db corpus.db --files 4316 --scratch DIR [--cache-mb 150]
 """

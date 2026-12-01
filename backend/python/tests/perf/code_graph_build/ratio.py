@@ -1,4 +1,4 @@
-"""Bounded / in-process CPU in one window (G-43 S0, TC-10), with the no-store and perfect-cache modes (S2 item 5).
+"""Bounded / in-process CPU in one window, with the no-store and perfect-cache modes .
 
 Runs the in-process build, then the bounded build of the same replayed repo, back to back in this unit (so both see the same
 host load), each in its own process through ``measure.py --runner``, and reports the ratios the gates name. A control run

@@ -1,4 +1,4 @@
-"""cProfile one measured build and write the stats and a text summary (the plain ``-m cProfile -o`` left a corrupt file).
+"""CProfile one measured build and write the stats and a text summary (the plain ``-m cProfile -o`` left a corrupt file).
 
     python -m tests.perf.code_graph_build.profile_run OUT_PREFIX <measure.py arguments>
 """

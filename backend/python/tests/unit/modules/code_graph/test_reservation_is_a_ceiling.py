@@ -1,4 +1,4 @@
-"""The reservation a build takes is a ceiling on how far the process grows (G-43).
+"""The reservation a build takes is a ceiling on how far the process grows.
 
 A synthetic repo whose resident index would need far more than the reservation is built through the runner's own path
 (``build_repo_edges``) with a small budget; tracemalloc watches the process while it runs. The growth must stay within

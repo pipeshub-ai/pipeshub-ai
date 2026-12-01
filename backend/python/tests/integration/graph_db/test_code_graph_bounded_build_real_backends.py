@@ -1,4 +1,4 @@
-"""The bounded build (G-43) and the delete it ends with, on real Neo4j and ArangoDB.
+"""The bounded build and the delete it ends with, on real Neo4j and ArangoDB.
 
 Runs in backend-matrix beside ``test_code_graph_real_backends.py`` (same environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD,
 ARANGO_IT_URL/ARANGO_IT_PASSWORD). What it pins:
@@ -152,7 +152,7 @@ def _as_lapsed(edge: dict, when: int) -> dict:
 
 
 async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(repo: _Repo) -> None:  # noqa: F811
-    """G-43: a lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
+    """A lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
     await _bounded(repo)
     stored = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _edge_docs(repo)}
     assert stored
@@ -168,7 +168,7 @@ async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(rep
 
 
 async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(repo: _Repo) -> None:  # noqa: F811
-    """G-43 end to end: A's chunk lands between B's writes and B's final delete, on the product path."""
+    """A's chunk lands between B's writes and B's final delete, on the product path."""
     flags: list[bool] = []
     real_upsert = repo.graph.batch_upsert_node_relations
 
@@ -241,7 +241,7 @@ async def test_the_final_pass_removes_what_an_older_generation_wrote_and_keeps_a
     assert {k for k in await _all_edges(repo)} >= set(mine)  # noqa: C416
 
 
-# -- both builds, on every store: the lapsed-owner protections (QA-G43-22), clock skew (QA-G43-15), the product path ---------
+# -- both builds, on every store: the lapsed-owner protections, clock skew, the product path ---------
 
 async def _in_process(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202, F811
     return await build_code_graph_edges(
@@ -272,7 +272,7 @@ async def test_a_lapsed_owner_that_runs_after_the_new_owner_changes_nothing(repo
 @pytest.mark.parametrize("path", sorted(PATHS))
 async def test_a_host_clock_far_ahead_keeps_no_stale_edge_and_no_stale_data(
         repo: _Repo, path: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """QA-G43-15: B1 ran on a host whose clock is an hour ahead; B2, on a right clock, builds after a file changed.
+    """B1 ran on a host whose clock is an hour ahead; B2, on a right clock, builds after a file changed.
     Edges are ordered by generation, so what B2 leaves is what a whole build leaves."""
     from app.modules.code_graph.block_projection import (
         BlockProjectionContext,
@@ -322,7 +322,7 @@ async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_s
 
 @pytest.mark.parametrize("path", sorted(PATHS))
 async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generation(repo: _Repo, path: str) -> None:  # noqa: F811
-    """QA-G43-23, on each store and both builds: ``delete_sync_points_by_connector_id`` takes the build state; the next build's
+    """``delete_sync_points_by_connector_id`` takes the build state; the next build's
     generation starts above the edges' (one aggregate statement), and what it writes replaces what the earlier builds wrote."""
     from app.modules.code_graph.build_state import BuildStateStore
     build = PATHS[path]

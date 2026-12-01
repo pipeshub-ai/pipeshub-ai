@@ -1,4 +1,4 @@
-"""QA-G43-34: the two lines the table rewrite changed that no test pinned: the live-endpoint check of `prune_dangling`, and the
+"""The two lines the table rewrite changed that no test pinned: the live-endpoint check of `prune_dangling`, and the
 Python module-by-suffix rung (an import resolved only through a source root that is not the repo root)."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""TC-3 (G-43): a path-ordered partitioned build leaves the edges a whole build leaves, in every family.
+"""A path-ordered partitioned build leaves the edges a whole build leaves, in every family.
 
 Compares every edge field the gate names (key, confidence, resolution, line, context), from an empty graph and from a
 graph holding a different state of the same repo (a crash-retry). Seeds: ``CODE_GRAPH_PARTITION_SEEDS`` (default 3 per
@@ -44,7 +44,7 @@ async def test_the_prepass_build_writes_the_edges_a_whole_build_writes(family: s
 
 @pytest.mark.asyncio
 async def test_a_per_unit_go_vote_writes_a_wrong_edge(monkeypatch) -> None:
-    """Negative control (R2-1): with the repo-wide vote not pinned, 1-file units vote alone and the oracle sees it."""
+    """Negative control: with the repo-wide vote not pinned, 1-file units vote alone and the oracle sees it."""
     from app.modules.code_graph.import_resolution import ImportResolution
 
     from .partition_worlds import prepass_problems
@@ -85,7 +85,7 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
 
     class Source:
         def available(self):  # noqa: ANN202
-            return (4096 << 20) if len(units) < 2 else (130 << 20)    # a co-tenant takes the memory after two units
+            return (4096 << 20) if len(units) < 2 else (130 << 20)    # another process takes the memory after two units
 
     async def nosleep(_):  # noqa: ANN202
         return None
@@ -103,7 +103,7 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
     await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
                                   batch_files=1, partition_files=1, budget=budget)
     assert edge_rows(graph) == want
-    assert len(units) >= 3 and units[-1] < units[0], units   # the unit allowance shrank once the co-tenant took memory
+    assert len(units) >= 3 and units[-1] < units[0], units   # the unit allowance shrank once the other process took memory
 
 
 @pytest.mark.asyncio

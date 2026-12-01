@@ -38,7 +38,7 @@ def test_an_empty_value_from_compose_means_the_default(monkeypatch) -> None:
 
 def test_the_scratch_directory_resolves_to_the_data_volume_each_deployment_mounts(monkeypatch, tmp_path) -> None:
     """Without it the scratch file lands in the container's writable layer, which Kubernetes counts as ephemeral storage
-    (G-43). Both deployments name the data volume's mount point as PIPESHUB_DATA_DIR, and the code reads it."""
+   . Both deployments name the data volume's mount point as PIPESHUB_DATA_DIR, and the code reads it."""
     from app.modules.code_graph.symbol_store import scratch_dir
 
     compose = (ROOT / "deployment/docker-compose/docker-compose.yml").read_text()
@@ -60,7 +60,7 @@ def _compose(path) -> dict:
 
 
 def test_every_compose_file_that_mounts_the_data_volume_sets_the_data_dir() -> None:
-    """QA-G43-20: scratch in the writable layer on the files that did not say where the volume is. Parsed, not grepped: the
+    """Scratch in the writable layer on the files that did not say where the volume is. Parsed, not grepped: the
     first version mixed list and mapping entries in one ``environment`` and broke four files' YAML."""
     missing = []
     for path in sorted((ROOT / "deployment" / "docker-compose").rglob("*.yml")):

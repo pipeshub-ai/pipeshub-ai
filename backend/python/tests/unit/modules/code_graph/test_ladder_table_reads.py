@@ -1,4 +1,4 @@
-"""S2 item 1: the resolution ladder reads its tables with ``t[key]`` (``None`` for absent), never ``.get`` / ``in``.
+"""The resolution ladder reads its tables with ``t[key]`` (``None`` for absent), never ``.get`` / ``in``.
 
 A table (``SpillDict`` and its kin, or the in-memory ``Table``) answers ``t[key]`` at C speed on a hit and on a remembered
 absence; ``.get`` and ``in`` are a Python call each. One ``index.rows.get(x)`` in a hot loop costs what the tier saved, so

@@ -1,4 +1,4 @@
-"""Generated worlds and a reference partitioned build for the G-43 parity oracle (TC-3).
+"""Generated worlds and a reference partitioned build for the parity oracle.
 
 Per family (py, ts/js, go, rust, java/kotlin, c#, php, c/cpp) a small repo whose cross-file references straddle partition
 boundaries: definitions after their use in path order, the same name in two directories, re-exports and barrels, split
@@ -6,8 +6,7 @@ packages, impls in another file, inheritance chains through imported bases, incl
 
 ``partitioned_build`` is the reference for the bounded build's resolution core: path-ordered partitions of K files, the
 incremental branch of ``build_code_graph_edges`` per partition (facts for the partition only), one shared build id.
-Written first by the design reviewer (design/G43-review-r1-probes/partition_parity.py); it stays here until the product
-code has a partition loop, which the same tests then drive.
+The reference the product's partition loop is checked against.
 """
 from __future__ import annotations
 

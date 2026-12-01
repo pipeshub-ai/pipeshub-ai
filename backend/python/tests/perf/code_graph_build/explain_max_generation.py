@@ -1,4 +1,4 @@
-"""Is ``max_edge_generation`` index-backed, and what does it cost on a large repo? (G-43 QA-G43-23 follow-up)
+"""Is ``max_edge_generation`` index-backed, and what does it cost on a large repo?
 
 Loads N code-graph edges of one repo and N of other repos into a real store, then times the statement ``begin()`` runs after a
 sync reset, and prints the store's plan for it.

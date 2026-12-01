@@ -1,4 +1,4 @@
-"""Which build the runner's entry point runs (G-43).
+"""Which build the runner's entry point runs.
 
 A repo whose measured working set fits the reservation is built in process, at the speed it always had; only a repo
 that does not fit takes the bounded path. A build that starts in process and grows past the reservation while it loads
@@ -102,7 +102,7 @@ async def test_the_in_process_build_writes_the_edges_the_bounded_build_writes(tm
 
 @pytest.mark.asyncio
 async def test_the_in_process_build_keeps_its_selection_and_a_retry_takes_the_union(tmp_path) -> None:
-    """R2-2 holds in process too: the selection is written before the first edge, and a retry resolves the union of it,
+    """The retry rule holds in process too: the selection is written before the first edge, and a retry resolves the union of it,
     the files an earlier build left out, and a fresh selection."""
     from app.modules.code_graph.build_state import BuildState
     files = {**FILES, "c.py": "def lonely():\n    return 0\n"}
@@ -158,7 +158,7 @@ def _modules(n: int) -> dict[str, str]:
 
 @pytest.mark.asyncio
 async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bounded_build_starts(tmp_path, monkeypatch) -> None:
-    """QA-G43-17: the traceback of the tripped build held its frames (index, builder, facts) while memory was released."""
+    """The traceback of the tripped build held its frames (index, builder, facts) while memory was released."""
     import tracemalloc
 
     from app.modules.code_graph import edge_builder as eb
@@ -232,7 +232,7 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
 
 @pytest.mark.asyncio
 async def test_the_guard_trips_while_the_facts_load_not_after_the_resolution(tmp_path, monkeypatch) -> None:
-    """QA-G43-18: a fact-heavy file overshot the reservation several times before the guard looked."""
+    """A fact-heavy file overshot the reservation several times before the guard looked."""
     functions, calls = 400, 120
     files = {"gen/huge.py": "\n\n".join(f"def h{k}(x):\n    return " + " + ".join(f"h{(k * 31 + j) % functions}(x)" for j in range(calls)) + "\n"
                                          for k in range(functions))}

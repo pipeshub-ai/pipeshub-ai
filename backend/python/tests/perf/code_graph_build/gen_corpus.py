@@ -1,4 +1,4 @@
-"""Parse a real source tree into the rows the code graph stores, for the build benchmark (G-43).
+"""Parse a real source tree into the rows the code graph stores, for the build benchmark.
 
 Runs the production path: CodeFileParser -> write_code_file_blocks_to_graph (against the in-memory fake
 provider, one file at a time) -> the block documents, codeFiles row and blob facts that provider ended up

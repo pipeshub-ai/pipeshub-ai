@@ -252,7 +252,7 @@ class CodeEdgeBuildRunner:
                        else BuildOutcome.DEFERRED_DISK)
             self._log.warning("Code edge build for org=%s record_group=%s waits: %s", org_id, record_group_id, exc)
             await self._state.settle_waiting(org_id, record_group_id, lease_token=token, now_ms=_now_ms(),
-                                             outcome=waiting, reason=str(exc))
+                                             outcome=waiting, reason=str(exc), waited=start.owed_attempts)
             code_graph_metrics.record_build(waiting.value)
             return False, started_at_ms, start.request_id
         if result.facts_missing:

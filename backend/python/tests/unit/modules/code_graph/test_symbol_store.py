@@ -1,4 +1,4 @@
-"""The spilled symbol index answers like the in-memory one (G-43 TC-2), and its scratch file is well behaved."""
+"""The spilled symbol index answers like the in-memory one, and its scratch file is well behaved."""
 import os
 import random
 
@@ -116,7 +116,7 @@ def test_the_cache_is_charged_in_live_bytes_not_pickled_bytes(scratch) -> None:
 
 
 def test_a_rebalance_brings_every_table_down_to_its_new_cap(tmp_path) -> None:
-    """A table filled before the shares were fixed keeps no more than its new cap afterwards (G-43)."""
+    """A table filled before the shares were fixed keeps no more than its new cap afterwards."""
     store = ScratchStore(str(tmp_path), cache_bytes=400_000)
     try:
         first = store.dict(0.9)            # filled while it was entitled to nearly everything
@@ -138,7 +138,7 @@ def test_a_rebalance_brings_every_table_down_to_its_new_cap(tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family", sorted(GENERATORS))
 async def test_the_kind_flags_of_a_spilled_index_are_the_membership_tables_of_the_in_memory_one(family, tmp_path) -> None:
-    """S1: ``type_blocks`` and ``callable_blocks`` are read off the row; for every block they say what the sets said
+    """``type_blocks`` and ``callable_blocks`` are read off the row; for every block they say what the sets said
     (C++ forward declarations included), and they iterate (a real corpus found a caller that does)."""
     graph = FakeGraphProvider()
     await project(graph, GENERATORS[family](random.Random(7701)))
@@ -156,7 +156,7 @@ async def test_the_kind_flags_of_a_spilled_index_are_the_membership_tables_of_th
 
 
 def test_a_sweeper_holding_the_new_lock_does_not_fail_the_build(tmp_path, monkeypatch) -> None:
-    """QA-G43-19: the owner's non-blocking lock loses a race with a sweeper once; it retries instead of raising."""
+    """The owner's non-blocking lock loses a race with a sweeper once; it retries instead of raising."""
     import fcntl
 
     from app.modules.code_graph import symbol_store
@@ -179,7 +179,7 @@ def test_a_sweeper_holding_the_new_lock_does_not_fail_the_build(tmp_path, monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family", sorted(GENERATORS))
 async def test_a_candidate_carries_what_the_filters_read_about_its_row(family, tmp_path) -> None:
-    """S2 item 2: for every name, the spilled candidates are the in-memory ones in the same order, and each carries the family,
+    """For every name, the spilled candidates are the in-memory ones in the same order, and each carries the family,
     kind, constructor and declaration flags its row gives, so a filter never has to load a candidate it rejects."""
     from app.modules.code_graph.guards import lang_family
     from app.modules.code_graph.symbol_index import Cand, is_constructor_row
@@ -206,7 +206,7 @@ async def test_a_candidate_carries_what_the_filters_read_about_its_row(family, t
         store.close()
 
 
-# -- S2 item 1: the table is its own hot tier ------------------------------------------------------------------------
+# -- the table is its own hot tier ------------------------------------------------------------------------
 
 
 def _spilled_dict(scratch, n=300):  # noqa: ANN202
@@ -380,7 +380,7 @@ def test_a_key_written_after_the_filter_was_built_is_found(scratch) -> None:
 
 
 def test_a_write_to_a_pinned_key_is_a_write(scratch) -> None:
-    """QA-G43-32: the write replaces the pin; it is not lost when the unit's pins are dropped."""
+    """The write replaces the pin; it is not lost when the unit's pins are dropped."""
     scratch.cache_bytes = 100_000
     t = scratch.dict()
     t["k"] = "v0"
@@ -457,3 +457,73 @@ def test_the_unrolled_key_filter_decides_exactly_as_the_original_did() -> None:
     assert answers == [original(bloom, k) for k in probes]
     assert all(bloom.maybe(k) for k in held), "a held key is never ruled out"
     assert 0 < sum(answers[:60_000]) < 60_000 * 0.05, "some false positives, few: the filter is not trivially true or false"
+
+
+@pytest.mark.parametrize(("text", "want"), [("14Gi", 14 << 30), ("20G", 20 * 10**9), ("500Mi", 500 << 20), ("1.5Gi", 3 << 29), ("100", 100),
+                                             ("", None), ("lots", None), ("12 GB", None)])
+def test_the_scratch_limit_reads_a_kubernetes_quantity(monkeypatch, text, want) -> None:
+    from app.modules.code_graph.symbol_store import scratch_limit
+    monkeypatch.setenv("CODE_GRAPH_SCRATCH_LIMIT", text)
+    assert scratch_limit() == want
+
+
+@pytest.mark.asyncio
+async def test_a_build_admits_its_scratch_against_the_volumes_limit_not_the_nodes_free_space(tmp_path, monkeypatch) -> None:
+    """An emptyDir with a sizeLimit is enforced by evicting the pod, and shutil.disk_usage shows the node's free space: a build needing more
+    than the limit must settle as deferred_disk, not fill the volume and get the pod evicted."""
+    import random
+
+    from app.modules.code_graph import bounded_build
+    from app.modules.code_graph.bounded_build import (
+        ScratchDiskUnavailable,
+        build_repo_edges,
+    )
+    from app.modules.code_graph.build_budget import BuildBudget
+
+    from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
+    from .partition_worlds import GENERATORS, project
+
+    class Plenty:
+        def available(self) -> int:
+            return 1 << 30
+
+    monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)           # the bounded path
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS["py"](random.Random(11)))
+    monkeypatch.setenv("CODE_GRAPH_SCRATCH_LIMIT", "1Ki")
+    with pytest.raises(ScratchDiskUnavailable):
+        await build_repo_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None, deleted_names=set(),
+                               facts_source=graph, budget=BuildBudget(source=Plenty(), share=0.5, floor_bytes=1 << 20), directory=str(tmp_path))
+    monkeypatch.delenv("CODE_GRAPH_SCRATCH_LIMIT")
+    await build_repo_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None, deleted_names=set(),
+                           facts_source=graph, budget=BuildBudget(source=Plenty(), share=0.5, floor_bytes=1 << 20), directory=str(tmp_path))
+
+
+def test_a_store_that_fails_to_open_leaves_no_descriptor_and_no_files(tmp_path, monkeypatch) -> None:
+    """The lock descriptor of a store whose sqlite file could not be opened was never closed: the sweep skips a file whose lock is held,
+    and this process held it for as long as it lived."""
+    import sqlite3
+
+    from app.modules.code_graph import symbol_store
+
+    seen: list[int] = []
+    real_open = symbol_store.os.open
+
+    def spy(path, *a, **k):  # noqa: ANN202
+        fd = real_open(path, *a, **k)
+        if str(path).endswith(".lock"):
+            seen.append(fd)
+        return fd
+
+    def refuse(*a, **k):  # noqa: ANN202
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(symbol_store.os, "open", spy)
+    monkeypatch.setattr(symbol_store.sqlite3, "connect", refuse)
+    with pytest.raises(sqlite3.OperationalError):
+        ScratchStore(str(tmp_path), 1_000)
+    assert seen, "the lock was never taken"
+    for fd in seen:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(fd)
+    assert list(tmp_path.iterdir()) == []

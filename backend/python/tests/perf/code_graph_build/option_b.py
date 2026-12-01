@@ -1,4 +1,4 @@
-"""Option B measured on one table (G-43 row-store review R1-11): the rows table kept in sqlite, bulk-loaded in key order, with a
+"""Option B measured on one table: the rows table kept in sqlite, bulk-loaded in key order, with a
 larger page cache and mmap, against today's ``SpillDict`` and a plain dict. Same rows (a replayed repo's), same access order.
 
     python -m tests.perf.code_graph_build.option_b --db corpus.db --files 4316 --scratch DIR [--cache-mb 64]

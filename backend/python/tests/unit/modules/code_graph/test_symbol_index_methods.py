@@ -1,4 +1,4 @@
-"""``methods_by_owner`` answers like ``method_index``: one method per (owner, name), the last one added (G-43).
+"""``methods_by_owner`` answers like ``method_index``: one method per (owner, name), the last one added.
 
 Found on 100k real C++ blocks: overloads share a name, ``method_index`` keeps the last, and a list of every method added
 extra OVERRIDES edges (81,587 against 81,567).

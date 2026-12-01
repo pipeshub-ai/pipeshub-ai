@@ -1,4 +1,4 @@
-"""QA-G43-30: an edge that several files' facts write (a Rust type's heritage, written from each of its impls) carries the
+"""An edge that several files' facts write (a Rust type's heritage, written from each of its impls) carries the
 metadata of the first fact in the whole build's order, in a bounded build too.
 
 `impl Show for Item` sits in several files, each naming the one edge Item -IMPLEMENTS-> Show with its own line. Whichever fact is

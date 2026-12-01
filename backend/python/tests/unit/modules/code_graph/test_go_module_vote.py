@@ -1,4 +1,4 @@
-"""A Go module path is voted over the repo's imports, so every build step must vote over all of them (G-43, R2-1).
+"""A Go module path is voted over the repo's imports, so every build step must vote over all of them.
 
 ``cmd/a`` imports a module outside the repo whose tail names a repo folder (``github.com/other/lib/pkg/util``); the
 repo's own imports (``example.com/app/pkg/util``) outvote it. A build that resolves only ``cmd/a`` used to vote over

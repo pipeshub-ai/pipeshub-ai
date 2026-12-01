@@ -1,4 +1,4 @@
-"""The incremental/full crossover comes from measured costs, not a constant (G-43)."""
+"""The incremental/full crossover comes from measured costs, not a constant."""
 from app.modules.code_graph.build_cost import BuildCosts, crossover, prefer_full
 
 

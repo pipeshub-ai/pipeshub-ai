@@ -58,6 +58,7 @@ REQUEST_IN_FLIGHT_MS = 60_000
 _DEFER_MS = 30 * 60_000
 _SETTLE_ATTEMPTS = 3
 _OWED_FILES_RETRY_MS = 10 * 60_000
+_WAITING_RETRY_MAX_MS = 10 * 60_000        # a build waiting for memory or scratch disk is tried again within this
 _OWED_FILES_RETRY_MAX_MS = 6 * 3_600_000
 
 
@@ -114,7 +115,7 @@ class BuildState(NamedTuple):
     # EDGE_RULES_VERSION of the last full build; another means rebuild in full.
     build_version: str | None = None
     # The records the running build selected, written before its first edge. A retry builds the union of this and a
-    # fresh selection: the previous edges it was chosen from may be partly deleted after a crash (G-43).
+    # fresh selection: the previous edges it was chosen from may be partly deleted after a crash.
     selection: tuple[str, ...] | None = None
     # Files a build could not process; they keep their edges and join every later selection until one builds.
     skipped: tuple[str, ...] = ()
@@ -383,7 +384,7 @@ class BuildStateStore:
         if generation <= 0:
             # No state, or none that counts: a full sync deletes a connector's sync points, this one with them, while the
             # repo's edges stay. The counter starts above what those edges already say, or every edge the earlier builds
-            # wrote would outrank the next builds (QA-G43-23).
+            # wrote would outrank the next builds.
             generation = await self._highest_edge_generation(org_id, record_group_id)
         # Only the holder of the repo's lease gets here, so the counter needs no compare-and-set: the next owner reads
         # what this one wrote.
@@ -410,12 +411,17 @@ class BuildStateStore:
         await self._upsert(org_id, connector_id, record_group_id, {"edgeBuildSelection": sorted(set(records))})
 
     async def settle_waiting(self, org_id: str, record_group_id: str, *, lease_token: str, now_ms: int,
-                             outcome: BuildOutcome, reason: str, retry_after_ms: int = 60_000) -> bool:
-        """No memory or scratch disk for a build now: it stays owed and is tried again, never counted as a failure."""
+                             outcome: BuildOutcome, reason: str, retry_after_ms: int = 60_000, waited: int = 0) -> bool:
+        """No memory or scratch disk for a build now: it stays owed and is tried again, never counted as a failure.
+
+        ``waited`` is how many times in a row it has waited: the gap doubles each time (a minute, then 2, 4, 8, 10 at most), so a host
+        that stays full is not asked every minute, and a build that gets in resets it (``settle_built`` zeroes the count)."""
+        gap_ms = min(_WAITING_RETRY_MAX_MS, retry_after_ms * 2 ** min(max(waited, 0), 10))
         return await self._settle(org_id, record_group_id, lease_token, lambda _: {
             "edgeBuildStatus": outcome.value,
             "edgeBuildPending": True,
-            "edgeBuildNextAttemptAt": now_ms + retry_after_ms,
+            "edgeBuildOwedAttempts": max(waited, 0) + 1,
+            "edgeBuildNextAttemptAt": now_ms + gap_ms,
             "edgeBuildLastError": reason[:500],
         })
 

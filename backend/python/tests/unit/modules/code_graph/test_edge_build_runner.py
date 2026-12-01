@@ -315,7 +315,7 @@ async def test_a_cancelled_build_releases_its_lock_and_stays_owed() -> None:
 
 @pytest.mark.asyncio
 async def test_a_partial_build_leaves_the_repo_owed() -> None:
-    """Nothing else retries the skipped files until some file changes (G-43)."""
+    """Nothing else retries the skipped files until some file changes."""
     runner, graph = _runner(OWED)
     await _run(runner, AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-big"], edges_written=3)))
     point = _point(graph)
@@ -325,7 +325,7 @@ async def test_a_partial_build_leaves_the_repo_owed() -> None:
 
 @pytest.mark.asyncio
 async def test_a_request_that_finds_nothing_new_still_builds_the_skipped_files() -> None:
-    """The no-change shortcut must not report ready and drop the skipped list without building them (G-43)."""
+    """The no-change shortcut must not report ready and drop the skipped list without building them."""
     runner, graph = _runner(OWED | {"edgeBuildStatus": "partial", "edgeBuildSkipped": ["rec-big"]}, touched=())
     build = AsyncMock(return_value=EdgeBuildResult(edges_written=2))
     await _run(runner, build)
@@ -368,7 +368,7 @@ async def test_each_build_gets_a_higher_generation_than_the_last_and_edges_carry
 
 @pytest.mark.asyncio
 async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> None:
-    """QA-G43-16: left-out files are retried with a growing gap (counted, bounded), not every 10 minutes for good."""
+    """Left-out files are retried with a growing gap (counted, bounded), not every 10 minutes for good."""
     runner, graph = _runner(OWED)
     gaps = []
     for _ in range(9):
@@ -389,7 +389,7 @@ async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> Non
 
 @pytest.mark.asyncio
 async def test_a_build_state_deleted_by_a_full_sync_restarts_above_the_generation_of_the_edges() -> None:
-    """QA-G43-23/-28: ``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
+    """``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
     must start above what the edges say; a counter that restarts at 1 leaves every older edge outranking the next builds."""
     _, graph = _runner({})
     store = BuildStateStore(graph)

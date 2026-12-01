@@ -1,4 +1,4 @@
-"""``delete_edges_by_source_keys(older_than=...)`` on PostgreSQL (G-43): the cut-off that keeps a lapsed build owner from
+"""``delete_edges_by_source_keys(older_than=...)`` on PostgreSQL: the cut-off that keeps a lapsed build owner from
 deleting what a newer build wrote. Same contract as Neo4j and ArangoDB (tests/integration/graph_db/test_code_graph_bounded_build_real_backends.py).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.

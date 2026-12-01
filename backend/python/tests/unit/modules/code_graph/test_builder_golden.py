@@ -1,4 +1,4 @@
-"""TC-4 (G-43): the edges of every build equal the ones recorded from the builder before this change.
+"""The edges of every build equal the ones recorded from the builder before this change.
 
 ``fixtures/golden_digests.json`` holds, per family and seed, the number of edges and a digest of every edge's key,
 confidence, resolution, line and context, taken from base 44e9aa0d0 (the last commit without the bounded build) over the

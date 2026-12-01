@@ -1,13 +1,16 @@
-"""A file whose facts do not fit a unit is split block by block, never skipped (G-43, G-43, G-43).
+"""A file whose facts do not fit a unit is split block by block, never skipped.
 
-The world is the one QA found: one generated file at the parser's own maximum of calls, and files that read it. The
+The world: one generated file at the parser's own maximum of calls, and files that read it. The
 bounded build used to skip the file (and with it every file reading it) and write no edge at all.
 """
+
+import random
 
 import pytest
 
 from app.modules.code_graph import bounded_build
 from app.modules.code_graph.build_budget import BuildBudget
+from app.modules.code_graph.partitioned_build import build_partitioned_edges
 
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 from .partition_worlds import (
@@ -122,7 +125,7 @@ async def test_a_fact_heavy_file_costs_the_reservation_plus_its_own_facts_and_no
 
 @pytest.mark.asyncio
 async def test_near_the_ceiling_small_files_are_not_split_into_steps(tmp_path, monkeypatch) -> None:
-    """QA-G43-21: RSS sits at the ceiling (the allocator keeps what it freed): the unit allowance used to fall to one byte and
+    """RSS sits at the ceiling (the allocator keeps what it freed): the unit allowance used to fall to one byte and
     every file, however small, went through the step path. A floor of whole small files keeps them in ordinary units."""
     from app.modules.code_graph import partitioned_build
     from app.modules.code_graph.symbol_store import ScratchStore
@@ -149,3 +152,28 @@ async def test_near_the_ceiling_small_files_are_not_split_into_steps(tmp_path, m
         store.close()
     assert not steps, f"{len(steps)} small files were split into steps"
     assert edge_rows(graph) == want
+
+
+@pytest.mark.asyncio
+async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(tmp_path) -> None:
+    """The delete-side generation fence on the fake store (the real-store tests pin it on each backend): a lapsed owner of generation 4
+    runs its final pass after generation 5 wrote its edges, and removes none of them; the same pass of a newer owner removes the stale."""
+    from app.modules.code_graph import edge_builder as eb
+    from app.modules.code_graph.partitioned_build import _delete_stale
+
+    from .partition_worlds import GENERATORS, edge_rows, project
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS["py"](random.Random(31)))
+    await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                  batch_files=2, partition_files=2, generation=5)
+    written = edge_rows(graph)
+    assert written and {e["buildGeneration"] for e in graph.code_edges()} == {5}
+    index = await eb._index_blocks(graph, ORG_ID, GROUP_ID, await eb._scan_repo_files(graph, ORG_ID, GROUP_ID))
+
+    async def no_fence() -> None:
+        return None
+
+    removed = await _delete_stale(graph, ORG_ID, GROUP_ID, index, set(index.blocks_by_record), "a-lapsed-owner", 5, no_fence)
+    assert removed == 0 and edge_rows(graph) == written, "a build of generation 4 (deletes below 5) removed a generation-5 edge"
+    removed = await _delete_stale(graph, ORG_ID, GROUP_ID, index, set(index.blocks_by_record), "the-next-owner", 6, no_fence)
+    assert removed == len(written) and not edge_rows(graph), "a build of generation 6 removes what generation 5 left"

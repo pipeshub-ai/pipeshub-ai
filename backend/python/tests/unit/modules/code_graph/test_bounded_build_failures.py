@@ -1,9 +1,8 @@
-"""TC-6 (G-43): failures of the bounded build on the product path (``build_repo_edges``).
+"""Failures of the bounded build on the product path (``build_repo_edges``).
 
 A scratch disk that fills mid-build, headroom that collapses mid-build, two builds that ask for the same free disk, a
 live build's scratch file during another's sweep. Each checks the outcome type, that nothing was deleted, that the
-scratch file is gone, and that a retry with the persisted selection gives the whole build's edges. (From QA's round 1
-probes, qa/G43-probes/qa_failure_probe.py.)
+scratch file is gone, and that a retry with the persisted selection gives the whole build's edges.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""S2 item 1: what the tier promises while the partitions run, and the controls that prove the checks can fail.
+"""What the tier promises while the partitions run, and the controls that prove the checks can fail.
 
 The partitions only read the repo-sized tables: no cold-table read but through ``__missing__`` / ``prefetch`` (a whole-table
 read, which asks the cold table directly, is counted as ``bypassed``) and no write (``unit_writes``). And the answer a
