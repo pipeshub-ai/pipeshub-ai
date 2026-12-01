@@ -115,6 +115,73 @@ describe('handleBackendError', () => {
     })
   })
 
+  describe("another Node service's error body ({ error: { code, message } })", () => {
+    const nodeAnswer = (status: number, error: unknown, extra: Record<string, unknown> = {}) => ({
+      response: { status, data: { error, ...extra } },
+    })
+
+    it("keeps a 400's sentence", () => {
+      const sentence = 'Uploaded file extension .docx does not match the original document extension pdf'
+      const result = handleBackendError(nodeAnswer(400, { code: 'HTTP_BAD_REQUEST', message: sentence }), 'save this file')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal(sentence)
+    })
+
+    it("keeps a 409's sentence", () => {
+      const result = handleBackendError(
+        nodeAnswer(409, { code: 'HTTP_CONFLICT', message: 'That name is already taken.' }),
+        'save this file',
+      )
+      expect(result).to.be.instanceOf(ConflictError)
+      expect(result.message).to.equal('That name is already taken.')
+    })
+
+    it("reads it from a service command's answer before the status text the command keeps", () => {
+      const result = handleBackendError(
+        { statusCode: 400, data: { error: { message: 'This document cannot be versioned' } }, msg: 'Bad Request' },
+        'delete the conversation files',
+      )
+      expect(result.message).to.equal('This document cannot be versioned')
+    })
+
+    it('a top-level detail still wins over error.message', () => {
+      const result = handleBackendError(
+        nodeAnswer(400, { message: 'node words' }, { detail: 'Pick at least one folder to sync.' }),
+        'create connector',
+      )
+      expect(result.message).to.equal('Pick at least one folder to sync.')
+    })
+
+    it('a top-level message or reason still wins over error.message', () => {
+      for (const key of ['message', 'reason']) {
+        const result = handleBackendError(nodeAnswer(400, { message: 'node words' }, { [key]: 'top' }), 'save this file')
+        expect(result.message, key).to.equal('top')
+      }
+    })
+
+    it('a plain-string error is not read as the sentence', () => {
+      const result = handleBackendError(nodeAnswer(400, 'invalid_grant'), 'save this file')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal('Bad Request')
+    })
+
+    it('an error.message that is not a string is ignored', () => {
+      const result = handleBackendError(nodeAnswer(400, { message: { text: 'nested' } }), 'save this file')
+      expect(result.message).to.equal('Bad Request')
+    })
+
+    it("a 5xx still gets our sentence, never the service's words", () => {
+      const result = handleBackendError(
+        nodeAnswer(500, { code: 'INTERNAL_ERROR', message: 'disk /var/lib/storage full' }),
+        'save this file',
+      )
+      expect(result).to.be.instanceOf(BadGatewayError)
+      expect(result.message).to.equal(
+        'Something went wrong while PipesHub tried to save this file. Please try again in a moment; if it keeps happening, ask your admin to check the services page.',
+      )
+    })
+  })
+
   describe('a validation array never reads as "[object Object]"', () => {
     it('joins the messages a FastAPI 422 sends', () => {
       const result = handleBackendError(
