@@ -42,13 +42,19 @@ class FakeKernel {
   readonly rows = new Map<string, Row>()
   readonly statements: Array<{ text: string; params: unknown[] }> = []
   private nextSeq = 0
+  private rev = 0
 
   async query(text: string, params: unknown[] = []): Promise<{ rows: Row[]; rowCount: number }> {
     this.statements.push({ text, params })
     const tag = /pipeshub:conversation\.(\w+)/.exec(text)?.[1]
-    if (tag === 'allocate_seq') {
+    if (tag === 'allocate_rows') {
       this.nextSeq += params[2] as number
-      return { rows: [{ next_seq: this.nextSeq }], rowCount: 1 }
+      this.rev += params[2] as number
+      return { rows: [{ next_seq: this.nextSeq, rev: this.rev }], rowCount: 1 }
+    }
+    if (tag === 'reserve_change_revs') {
+      this.rev += params[2] as number
+      return { rows: [{ rev: this.rev }], rowCount: 1 }
     }
     if (tag === 'insert_message') {
       const cols = (/\(([^)]*)\)\s*VALUES/.exec(text)?.[1] ?? '').split(',').map((c) => c.trim())

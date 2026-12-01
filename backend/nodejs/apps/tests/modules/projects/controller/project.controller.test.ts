@@ -189,7 +189,7 @@ describe('project.controller', () => {
       expect(listStub.firstCall.args[2]).to.deep.include({
         includeArchived: false,
         isArchived: true,
-        visibleConversations: LIST_FILTER,
+        visibleConversations: { editionFilter: LIST_FILTER },
       })
     })
 
@@ -742,7 +742,8 @@ describe('project.controller', () => {
       const filter = findStub.firstCall.args[0] as any
       expect(Object.keys(filter)).to.deep.equal(['$and'])
       expect(filter.$and[0]).to.equal(listFilter)
-      expect(filter.$and[1].projectId.toString()).to.equal(PROJECT_ID)
+      const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
+      expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
       expect(countStub.firstCall.args[0]).to.equal(filter)
     })
 

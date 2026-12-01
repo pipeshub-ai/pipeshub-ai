@@ -1,4 +1,7 @@
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ListScope,
+} from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
@@ -82,8 +85,12 @@ export interface ListProjectsOptions {
   scope: 'mine' | 'shared' | 'all';
   includeArchived: boolean;
   isArchived?: boolean;
-  /** Conversations the caller may list; each project's count covers only these. */
-  visibleConversations: Record<string, unknown>;
+  /**
+   * Under an access policy of its own, the conversations the caller may list (its condition, in the document store's
+   * terms); each project's count covers only these. Absent, the store's own rule: the caller's chats and those shared
+   * to the project.
+   */
+  visibleConversations?: ListScope;
 }
 
 const ROLE_RANK: Record<ProjectRole, number> = {

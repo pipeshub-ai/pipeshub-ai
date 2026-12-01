@@ -102,6 +102,9 @@ export function sessionRow(d: NeutralDoc): Row | null {
     erasure_requested_at:
       typeof d.erasureRequestedAt === 'number' ? d.erasureRequestedAt : null,
     harness_seen: obj(d.harnessSeen),
+    // The session's change counter and who asked the run it failed on (conversation_0008).
+    rev: typeof d.rev === 'number' ? d.rev : 0,
+    failed_run_by: idText(d.failedRunBy),
     version: typeof d.__v === 'number' ? d.__v : 0,
     nulls: nullsOf(d),
     created_at: d.createdAt,
@@ -184,6 +187,13 @@ export function messageRow(d: NeutralDoc): Row | null {
     consent_to: arr(d.consentTo),
     share_requests: arr(d.shareRequests),
     unavailable_tools: arr(d.unavailableTools),
+    // Who asked a row, the question an answer replies to, its change stamp, and a removal (conversation_0008).
+    author_user_id: idText(d.authorUserId),
+    requested_by: idText(d.requestedBy),
+    in_reply_to: idText(d.inReplyTo),
+    change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
+    removed_at: d.removedAt ?? null,
+    removed_by: idText(d.removedBy),
   };
 }
 

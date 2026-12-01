@@ -5,8 +5,8 @@
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
 import { expect } from 'chai';
-import { MAX_ANSWER_LOOKUP } from '../../../src/libs/repositories/conversation';
-import type { ConversationRepository, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
+import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
+import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 
@@ -19,6 +19,8 @@ export interface ConversationFixture {
   stripsNul?: boolean;
   /** False on a store that refuses the answer-share writes (PostgreSQL keeps no change stamps, which they take). */
   answerShares: boolean;
+  /** True on a store that applies an access policy's own conditions and changes (`EditionSessionFilter`); else refused. */
+  editionPolicies?: boolean;
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
   aclVersions: boolean;
   newId(): string;
@@ -430,7 +432,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(counts.get(p1)).to.equal(2);
       expect(counts.get(p2)).to.equal(1);
       // The default list guard's filter counts the same chats.
-      const visible = { orgId: org, isDeleted: false, $or: [{ userId: user }, { projectVisibility: 'project', projectId: { $in: [p1, p2] } }] };
+      const visible = { access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [p1, p2] } };
       expect([...(await repo.countByProject(org, user, [p1, p2], visible))]).to.have.deep.members([...counts]);
       expect(await repo.unlinkProject(p1)).to.have.members([a._id, b._id, gone._id]);
       expect((await repo.countByProject(org, user, [p1])).get(p1)).to.equal(undefined);
@@ -1057,6 +1059,313 @@ export function describeConversationContract(fx: ConversationFixture): void {
       ) as [MessageDto, MessageDto];
       expect(question.labelVer).to.equal(undefined);
       expect(failure.labelVer).to.match(HEX);
+    });
+  });
+
+  describe('turn writes: change stamps, removal, authorship', () => {
+    const stampsOf = async (org: string, sessionId: string): Promise<Array<number | undefined>> =>
+      (await repo.listMessages(sessionId, { orgId: org })).map((r) => r.dto.changeRev);
+
+    it('appendMessages takes one change stamp per row from the session and keeps who asked', async () => {
+      const org = fx.newId(), user = fx.newId(), asker = fx.newId();
+      const s = await open(org, user);
+      const [q] = await repo.appendMessages(s._id, org, [{ ...userMsg('q2'), authorUserId: asker }]);
+      const [a] = await repo.appendMessages(s._id, org, [botMsg('a2', { requestedBy: asker, inReplyTo: q!._id })]);
+      expect(q).to.include({ authorUserId: asker });
+      expect(a).to.include({ requestedBy: asker, inReplyTo: q!._id });
+      const stamps = await stampsOf(org, s._id);
+      expect(stamps).to.have.length(3);
+      expect(stamps[1]).to.equal((stamps[0] as number) + 1);
+      expect(stamps[2]).to.equal((stamps[1] as number) + 1);
+      const first = await repo.reserveChangeRevs(s._id, org, 2);
+      expect(first).to.equal((stamps[2] as number) + 1);
+      expect(await repo.reserveChangeRevs(s._id, org, 1)).to.equal(first + 2);
+    });
+
+    it('a row changed in place takes a newer stamp and keeps its place', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const [a] = await repo.appendMessages(s._id, org, [botMsg('old')]);
+      const replaced = await repo.replaceMessage(a!._id, org, botMsg('new'));
+      expect(replaced).to.include({ _id: a!._id, seq: a!.seq, content: 'new' });
+      expect(replaced!.changeRev).to.be.greaterThan(a!.changeRev as number);
+      const q = (await repo.listMessages(s._id, { orgId: org, limit: 1 }))[0]!.dto;
+      const edited = await repo.updateUserQueryContent(q._id, org, s._id, 'edited');
+      expect(edited).to.include({ content: 'edited', seq: q.seq });
+      expect(edited!.changeRev).to.be.greaterThan(replaced!.changeRev as number);
+    });
+
+    it('retireMessages keeps an emptied marker that no read shows, counts or edits', async () => {
+      const org = fx.newId(), user = fx.newId(), by = fx.newId();
+      const s = await open(org, user);
+      const [a, b] = await repo.appendMessages(s._id, org, [botMsg('a'), userMsg('b')]);
+      expect(await repo.retireMessages(s._id, fx.newId(), [a!._id], by)).to.equal(0);
+      expect(await repo.retireMessages(fx.newId(), org, [a!._id], by)).to.equal(0);
+      expect(await repo.retireMessages(s._id, org, [a!._id, b!._id, 'bad'], by)).to.equal(2);
+      expect(await repo.retireMessages(s._id, org, [a!._id], by)).to.equal(0);
+      expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content)).to.deep.equal(['hi']);
+      expect(await repo.countMessages(s._id, org)).to.equal(1);
+      expect(await repo.findMessage(s._id, org, a!._id)).to.equal(null);
+      expect(await repo.updateUserQueryContent(b!._id, org, s._id, 'again')).to.equal(null);
+      expect((await repo.listMessagesOfSessions([s._id], { orgId: org })).get(s._id)).to.have.length(1);
+    });
+
+    it('appendFeedback replaces the entry the same person gave before', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user);
+      const [a] = await repo.appendMessages(s._id, org, [botMsg('a')]);
+      await repo.appendFeedback(a!._id, org, { isHelpful: true, feedbackProvider: user, timestamp: 1 });
+      await repo.appendFeedback(a!._id, org, { isHelpful: true, feedbackProvider: other, timestamp: 2 });
+      const fb = await repo.appendFeedback(a!._id, org, { isHelpful: false, feedbackProvider: user, timestamp: 3 });
+      expect(fb!.feedback!.map((f) => [String(f.feedbackProvider), f.isHelpful])).to.deep.equal([
+        [other, true],
+        [user, false],
+      ]);
+    });
+
+    it('patchTurnSession writes only what it names, keeps the newest errors and never a deleted chat', async () => {
+      const org = fx.newId(), user = fx.newId(), asker = fx.newId();
+      const s = await open(org, user, { title: 't' });
+      expect(
+        await repo.patchTurnSession(s._id, org, {
+          lastActivityAt: 1234,
+          status: 'Failed',
+          failReason: 'why',
+          failedRunBy: asker,
+          modelInfo: { modelKey: 'k2', modelName: undefined },
+          appendError: { message: 'e1', errorType: 't', requestedBy: asker },
+        }),
+      ).to.equal(true);
+      let row = (await repo.findById(s._id))!;
+      expect(row).to.include({ title: 't', status: 'Failed', failReason: 'why', lastActivityAt: 1234 });
+      expect(row.modelInfo).to.include({ modelKey: 'k2' });
+      expect(row.conversationErrors!.map((e) => e.message)).to.deep.equal(['e1']);
+      for (let i = 0; i < MAX_CONVERSATION_ERRORS; i += 1) {
+        await repo.patchTurnSession(s._id, org, { lastActivityAt: 1, appendError: { message: `n${String(i)}` } });
+      }
+      await repo.patchTurnSession(s._id, org, { lastActivityAt: 2, clearFailReason: true, title: 't2' });
+      row = (await repo.findById(s._id))!;
+      expect(row.conversationErrors).to.have.length(MAX_CONVERSATION_ERRORS);
+      expect(row.conversationErrors![0]!.message).to.equal('n0');
+      expect(row.conversationErrors![MAX_CONVERSATION_ERRORS - 1]!.message).to.equal(`n${String(MAX_CONVERSATION_ERRORS - 1)}`);
+      expect(row.failReason).to.equal(undefined);
+      expect(row.title).to.equal('t2');
+      expect(await repo.patchTurnSession(s._id, fx.newId(), { lastActivityAt: 3 })).to.equal(false);
+      expect(await repo.patchTurnSession(fx.newId(), org, { lastActivityAt: 3 })).to.equal(false);
+      // A run that holds no lease on the chat writes nothing, on a store that keeps leases or one that refuses them.
+      const fenced = await repo
+        .patchTurnSession(s._id, org, { lastActivityAt: 4, leaseRunId: 'not-held', title: 'fenced' })
+        .catch(() => false);
+      expect(fenced).to.equal(false);
+      expect((await repo.findById(s._id))!.title).to.equal('t2');
+      await repo.softDelete(s._id, actor(org, user));
+      expect(await repo.patchTurnSession(s._id, org, { lastActivityAt: 5 })).to.equal(false);
+    });
+
+    it('findLive: a live session of the org and kind, whoever owns it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const a = await open(org, user, { sessionType: 'agent', agentKey: 'k' });
+      expect((await repo.findLive(CHAT, s._id, org))!._id).to.equal(s._id);
+      expect(await repo.findLive(CHAT, s._id, fx.newId())).to.equal(null);
+      expect(await repo.findLive(CHAT, a._id, org)).to.equal(null);
+      expect((await repo.findLive(agent('k'), a._id, org))!._id).to.equal(a._id);
+      expect(await repo.findLive(agent('other'), a._id, org)).to.equal(null);
+      expect(await repo.findLive(CHAT, 'bad', org)).to.equal(null);
+      await repo.softDelete(s._id, actor(org, user));
+      expect(await repo.findLive(CHAT, s._id, org)).to.equal(null);
+    });
+
+    it('createCitations keeps an id the caller allocated', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o' };
+      const [c] = await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      expect(c!._id).to.equal(id);
+      expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
+    });
+  });
+
+  describe('conversation lists and per-conversation reads and writes', () => {
+    const access = (over: Partial<ListAccess> = {}): ListAccess => ({ kind: 'chat', owned: true, shareRows: false, projectIds: [], ...over });
+    const list = async (org: string, user: string, part: ConversationListPart, over: { skip?: number; limit?: number; countCap?: number } = {}) =>
+      repo.listConversations({ ...part, orgId: org, userId: user, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 50, countCap: 0, ...over });
+    const titles = (rows: Array<{ title?: string }>) => rows.map((r) => r.title).sort();
+
+    it('listConversations: the default rule (own, share rows, project), the archive states and the request constraints', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
+      const t = Date.now();
+      await open(org, owner, { title: 'own', lastActivityAt: t - 3 });
+      const shared = await open(org, owner, { title: 'shared', lastActivityAt: t - 2 });
+      await repo.setSharing(CHAT, shared._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      await open(org, owner, { title: 'in project', projectId: project, projectVisibility: 'project', lastActivityAt: t - 1 });
+      await open(org, owner, { title: 'agent', sessionType: 'agent', agentKey: 'k' });
+      const archived = await open(org, reader, { title: 'archived' });
+      await repo.setArchived(CHAT, archived._id, { by: reader });
+
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no' })).rows)).to.deep.equal(['in project', 'own', 'shared']);
+      const readerScope = { access: access({ owned: false, shareRows: true, projectIds: [project] }) };
+      expect(titles((await list(org, reader, { scope: readerScope, archived: 'no' })).rows)).to.deep.equal(['in project', 'shared']);
+      expect(titles((await list(org, reader, { scope: { access: access({ owned: false, shareRows: true }) }, archived: 'no' })).rows)).to.deep.equal(['shared']);
+      expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'no' })).rows)).to.deep.equal(['agent', 'in project', 'own', 'shared']);
+      expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'no', chatsOnly: true })).rows)).to.deep.equal(['in project', 'own', 'shared']);
+      expect(titles((await list(org, owner, { scope: { access: access({ kind: 'agent', agentKey: 'k' }) }, archived: 'notTrue' })).rows)).to.deep.equal(['agent']);
+      expect(titles((await list(org, reader, { scope: { access: access() }, archived: 'only' })).rows)).to.deep.equal(['archived']);
+      expect((await list(org, reader, { scope: { access: access() }, archived: 'no' })).rows).to.deep.equal([]);
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', projectFilter: { kind: 'unassigned' } })).rows)).to.deep.equal(['own', 'shared']);
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', projectFilter: { kind: 'project', id: project } })).rows)).to.deep.equal(['in project']);
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', isSharedFilter: true })).rows)).to.deep.equal(['shared']);
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', id: shared._id })).rows)).to.deep.equal(['shared']);
+      expect(titles((await list(org, owner, { scope: { access: access() }, archived: 'no', search: { escaped: 'proj', contentMatchIds: [shared._id] } })).rows)).to.deep.equal(['in project', 'shared']);
+      // Newest first, one page, and the count capped.
+      const page = await list(org, owner, { scope: { access: access() }, archived: 'no' }, { skip: 1, limit: 1, countCap: 2 });
+      expect(titles(page.rows)).to.deep.equal(['shared']);
+      expect(page.total).to.equal(2);
+      expect((await list(org, owner, { scope: { access: access({ owned: false }) }, archived: 'no' }, { countCap: 10 })).total).to.equal(0);
+      expect((await list(fx.newId(), owner, { scope: { access: access() }, archived: 'no' })).rows).to.deep.equal([]);
+    });
+
+    it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {
+      const org = fx.newId(), owner = fx.newId(), other = fx.newId();
+      const mine = await open(org, owner, {}, { ...userMsg('budget for q3'), authorUserId: owner });
+      const answered = await open(org, owner, {}, userMsg('nothing here'));
+      const [a] = await repo.appendMessages(answered._id, org, [botMsg('the budget is 12', { requestedBy: owner })]);
+      await repo.appendMessages(answered._id, org, [{ messageType: 'tool_call', content: 'budget tool output', createdAt: new Date(), updatedAt: new Date() }]);
+      await open(org, other, {}, userMsg('budget too'));
+      const archivedChat = await open(org, owner, {}, userMsg('budget archived'));
+      await repo.setArchived(CHAT, archivedChat._id, { by: owner });
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any', shareRows: true }) }, archived: 'no' };
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10 });
+      expect(found.sessionIds).to.deep.equal([mine._id]);
+      expect(found.truncated).to.equal(false);
+      expect(found.answers.map((x) => [x._id, x.sessionId, x.messageType])).to.deep.equal([[a!._id, answered._id, 'bot_response']]);
+      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ ...part, archived: 'any' }] }, 'budget', { sessions: 1, answers: 10 });
+      expect(capped.sessionIds).to.have.length(1);
+      expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
+    });
+
+    it('listConversationUnion: one page over several parts, tagged by kind, with each part\'s count', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const t = Date.now();
+      const c = await open(org, user, { title: 'chat', lastActivityAt: t - 2 });
+      const g = await open(org, user, { title: 'agent', sessionType: 'agent', agentKey: 'k', lastActivityAt: t - 1 });
+      await repo.setArchived(CHAT, c._id, { by: user });
+      await repo.setArchived(agent('k'), g._id, { by: user });
+      const res = await repo.listConversationUnion({
+        orgId: org,
+        userId: user,
+        parts: [
+          { scope: { access: access() }, archived: 'only' },
+          { scope: { access: access({ kind: 'agent' }) }, archived: 'only' },
+        ],
+        skip: 0,
+        limit: 10,
+        editionFieldsShown: false,
+      });
+      expect(res.counts).to.deep.equal([1, 1]);
+      expect(res.rows.map((r) => [r.title, r.source])).to.deep.equal([['agent', 'agent'], ['chat', 'assistant']]);
+    });
+
+    it('findDetail, renameSession: a live session\'s detail with its counter, and a rename that moves it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { title: 'first' });
+      await repo.patchTurnSession(s._id, org, { lastActivityAt: 1, status: 'Failed', failReason: 'x', failedRunBy: user, appendError: { message: 'e1' } });
+      await repo.patchTurnSession(s._id, org, { lastActivityAt: 2, appendError: { message: 'e2' } });
+      const before = (await repo.findDetail(CHAT, s._id, org, { liveOnly: true }))!;
+      expect(before).to.include({ _id: s._id, title: 'first', failReason: 'x', failedRunBy: user });
+      expect(before.conversationErrors!.map((e) => e.message)).to.deep.equal(['e2']);
+      expect(before.rev).to.be.a('number');
+      const updatedAt = (await repo.findById(s._id))!.updatedAt;
+      const renamed = await repo.renameSession(CHAT, s._id, org, 'second');
+      expect(renamed).to.include({ _id: s._id, title: 'second' });
+      // A rename is no activity: the chat keeps its `updatedAt`.
+      expect(new Date((await repo.findById(s._id))!.updatedAt!).getTime()).to.equal(new Date(updatedAt!).getTime());
+      expect((await repo.findDetail(CHAT, s._id, org))!.rev).to.equal(before.rev + 1);
+      expect(await repo.renameSession(agent('k'), s._id, org, 'x')).to.equal(null);
+      expect(await repo.findDetail(CHAT, s._id, fx.newId())).to.equal(null);
+      await repo.setArchived(CHAT, s._id, { by: user });
+      expect(await repo.findDetail(CHAT, s._id, org, { liveOnly: true })).to.equal(null);
+      expect(await repo.findDetail(CHAT, s._id, org)).to.not.equal(null);
+      expect(await repo.findLive(CHAT, s._id, org, undefined, { liveOnly: true })).to.equal(null);
+    });
+
+    it('softDeleteGranted: the chat the guard authorised, with its citations, once', async () => {
+      const org = fx.newId(), user = fx.newId(), by = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o' };
+      const [cit] = await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const s = await open(org, user);
+      await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: cit!._id }] })]);
+      const deleted = await repo.softDeleteGranted(s._id, org, by, {});
+      expect(deleted!.session).to.include({ _id: s._id, isDeleted: true });
+      expect(deleted!.citationIds).to.deep.equal([cit!._id]);
+      expect(await repo.softDeleteGranted(s._id, org, by, {})).to.equal(null);
+      const a = await open(org, user, { sessionType: 'agent', agentKey: 'k' });
+      expect(await repo.softDeleteGranted(a._id, org, by, {})).to.equal(null);
+    });
+
+    it('countByProject and listVisibleSummaries follow a list scope when given one', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
+      const visible = await open(org, owner, { title: 'visible', projectId: project, projectVisibility: 'project' });
+      const own = await open(org, reader, { title: 'own', projectId: project, projectVisibility: 'private' });
+      await open(org, owner, { title: 'private', projectId: project, projectVisibility: 'private' });
+      const scope = { access: { kind: 'any' as const, owned: true, shareRows: true, projectIds: [project] } };
+      expect((await repo.countByProject(org, reader, [project], scope)).get(project)).to.equal(2);
+      expect((await repo.countByProject(org, reader, [project], { access: { ...scope.access, projectIds: [] } })).get(project)).to.equal(1);
+      expect((await repo.listVisibleSummaries(org, reader, [visible._id, own._id], [project], scope)).map((r) => r.title).sort()).to.deep.equal(['own', 'visible']);
+    });
+
+    it('listVisibleSummaries applies every part of a non-default list rule, not only its projects', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
+      const own = await open(org, reader, { title: 'own' });
+      const ownAgent = await open(org, reader, { title: 'own agent', sessionType: 'agent', agentKey: 'k' });
+      const otherAgent = await open(org, reader, { title: 'other agent', sessionType: 'agent', agentKey: 'j' });
+      const shared = await open(org, owner, { title: 'shared' });
+      await repo.setSharing(CHAT, shared._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      const inProject = await open(org, owner, { title: 'in project', projectId: project, projectVisibility: 'project' });
+      const ids = [own._id, ownAgent._id, otherAgent._id, shared._id, inProject._id];
+      const titles = async (access: ListAccess) =>
+        (await repo.listVisibleSummaries(org, reader, ids, [project], { access })).map((r) => r.title).sort();
+      const all: ListAccess = { kind: 'any', owned: true, shareRows: true, projectIds: [project] };
+      expect(await titles(all)).to.deep.equal(['in project', 'other agent', 'own', 'own agent', 'shared']);
+      expect(await titles({ ...all, owned: false })).to.deep.equal(['in project', 'shared']);
+      expect(await titles({ ...all, shareRows: false })).to.deep.equal(['in project', 'other agent', 'own', 'own agent']);
+      expect(await titles({ ...all, projectIds: [] })).to.deep.equal(['other agent', 'own', 'own agent', 'shared']);
+      expect(await titles({ ...all, kind: 'chat' })).to.deep.equal(['in project', 'own', 'shared']);
+      expect(await titles({ ...all, kind: 'agent', agentKey: 'k' })).to.deep.equal(['own agent']);
+      expect(await titles({ kind: 'any', owned: false, shareRows: false, projectIds: [] })).to.deep.equal([]);
+    });
+
+    it('listMessages narrows to the message types asked for', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      await repo.appendMessages(s._id, org, [botMsg('a'), userMsg('q2'), botMsg('b')]);
+      const rows = await repo.listMessages(s._id, { orgId: org, messageTypes: ['bot_response'], order: 'desc', limit: 1 });
+      expect(rows.map((r) => r.dto.content)).to.deep.equal(['b']);
+      const before = await repo.listMessages(s._id, { orgId: org, messageTypes: ['user_query'], maxSeq: 2 });
+      expect(before.map((r) => r.dto.content)).to.deep.equal(['hi']);
+    });
+
+    it('an access policy\'s own conditions and changes: applied where the store keeps them, else refused', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { title: 'mine' });
+      const editionFilter = { $and: [{ userId: user }] };
+      if (fx.editionPolicies) {
+        expect((await repo.findLive(CHAT, s._id, org, undefined, { editionFilter }))!._id).to.equal(s._id);
+        expect((await list(org, user, { scope: { editionFilter }, archived: 'any' })).rows.map((r) => r.title)).to.deep.equal(['mine']);
+        expect(await repo.applyEditionUpdate(CHAT, s._id, org, { $set: { title: 'policy' } })).to.include({ title: 'policy' });
+      } else {
+        await Promise.resolve().then(() => repo.findLive(CHAT, s._id, org, undefined, { editionFilter })).then(
+          () => expect.fail('expected a refusal'),
+          (e: Error) => expect(e.message).to.match(/not supported/),
+        );
+        await Promise.resolve().then(() => list(org, user, { scope: { editionFilter }, archived: 'any' })).then(
+          () => expect.fail('expected a refusal'),
+          (e: Error) => expect(e.message).to.match(/not supported/),
+        );
+        await Promise.resolve().then(() => repo.applyEditionUpdate(CHAT, s._id, org, { $set: { title: 'policy' } })).then(
+          () => expect.fail('expected a refusal'),
+          (e: Error) => expect(e.message).to.match(/not supported/),
+        );
+      }
     });
   });
 

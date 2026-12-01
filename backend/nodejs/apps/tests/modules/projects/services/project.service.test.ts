@@ -5,7 +5,6 @@ import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
-import { readFilter } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
@@ -40,7 +39,8 @@ const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const MEMBER_ID = new mongoose.Types.ObjectId().toString();
 const OUTSIDER_ID = new mongoose.Types.ObjectId().toString();
-const VISIBLE = { $and: [{ userId: new mongoose.Types.ObjectId(OWNER_ID) }] };
+/** The project chat list's scope as a policy of its own gives it (its document-store condition). */
+const VISIBLE = { editionFilter: { $and: [{ userId: new mongoose.Types.ObjectId(OWNER_ID) }] } };
 
 function makeProjectDoc(overrides: Record<string, any> = {}): any {
   const doc: any = {
@@ -289,11 +289,9 @@ describe('ProjectService', () => {
         return matched.length > 0 ? [{ _id: projectId, count: matched.length }] : []
       }) as never);
       // The project list's own list scope (`shareRows: 'extendedOnly'`): owned chats and those of projects the caller sees.
-      const visibleConversations = readFilter(
-        { userId: MEMBER_ID, orgId: ORG_ID, teamIds: [] },
-        { kind: 'any' },
-        { accessibleProjectIds: [String(projectId)], includeOwned: true, includeShared: true, includeShareRows: false },
-      ) as never;
+      const visibleConversations = {
+        access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [String(projectId)] },
+      };
 
       const { projects } = await ProjectService.list(ORG_ID, MEMBER_ID, {
         page: 1,
@@ -492,7 +490,7 @@ describe('ProjectService', () => {
         limit: 20,
         scope: 'mine',
         includeArchived: false,
-        visibleConversations: { $and: [{ orgId: ORG_ID, isDeleted: false, $or: [{ userId: OWNER_ID }] }] },
+        visibleConversations: { editionFilter: { $and: [{ orgId: ORG_ID, isDeleted: false, $or: [{ userId: OWNER_ID }] }] } },
       });
 
       const match = (aggregateStub.firstCall.args[0][0] as any).$match;

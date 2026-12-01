@@ -89,6 +89,10 @@ export interface MessageSqlRow {
   updated_at: Date;
   sender_id?: string | null;
   harness?: Record<string, unknown> | null;
+  author_user_id?: string | null;
+  requested_by?: string | null;
+  in_reply_to?: string | null;
+  change_rev?: number | null;
   /** Only when the read asked for labels. */
   label?: unknown;
 }
@@ -316,6 +320,10 @@ export function messageDto(
   put(o, 'label', r.label);
   // The answer's provenance and its label history stay in their columns: a row read back never carries them.
   put(o, 'labelVer', r.label_ver);
+  put(o, 'authorUserId', r.author_user_id);
+  put(o, 'requestedBy', r.requested_by);
+  put(o, 'inReplyTo', r.in_reply_to);
+  put(o, 'changeRev', r.change_rev);
   return { dto: o as unknown as MessageDto };
 }
 

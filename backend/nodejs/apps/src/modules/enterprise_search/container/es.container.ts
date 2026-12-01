@@ -137,7 +137,7 @@ import { MongoUserDirectory } from '../../user_management/services/user-director
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
-import { MongoConversationHistory } from '../services/conversation/persistence/message-history';
+import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
 
@@ -227,7 +227,7 @@ export class EnterpriseSearchAgentContainer {
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
         .toConstantValue({
-          feed: new MongoConversationHistory(),
+          feed: new RepositoryConversationHistory(),
           users: new MongoUserDirectory(),
           appConfig,
         });

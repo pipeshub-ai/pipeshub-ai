@@ -78,6 +78,7 @@ import Citation from '../../../../src/modules/enterprise_search/schema/citation.
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
@@ -2634,8 +2635,10 @@ describe('Enterprise Search Controller', () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      const mockDoc = createMockConversationDoc({ title: 'Old title' })
-      stubMongooseFind(ChatSession, 'findOne', mockDoc)
+      // The rename and its `rev` bump (readers of a shared chat learn of it by `rev`) are the repository's, contract-tested.
+      const rename = sinon
+        .stub(getConversationRepository(), 'renameSession')
+        .resolves({ _id: VALID_OID, orgId: VALID_OID2, userId: VALID_OID, title: 'New title', rev: 1 } as never)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -2647,18 +2650,17 @@ describe('Enterprise Search Controller', () => {
 
       await updateTitle(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        // Readers of a shared chat learn of a rename by its `rev`.
-        expect(mockDoc.$inc.calledOnceWithExactly('rev', 1)).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      expect(rename.calledOnce).to.be.true
+      expect(rename.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, 'New title'])
     })
 
     it('should call next with NotFoundError when conversation not found', async () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      stubMongooseFind(ChatSession, 'findOne', null)
+      sinon.stub(getConversationRepository(), 'renameSession').resolves(null)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -2671,6 +2673,7 @@ describe('Enterprise Search Controller', () => {
       await updateTitle(req, res, next)
 
       expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
     })
   })
 
@@ -8990,9 +8993,7 @@ describe('Enterprise Search Controller', () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      const mockDoc = createMockConversationDoc({ title: 'Old title' })
-      mockDoc.save.rejects(new Error('Save failed'))
-      stubMongooseFind(ChatSession, 'findOne', mockDoc)
+      sinon.stub(getConversationRepository(), 'renameSession').rejects(new Error('Save failed'))
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -9815,10 +9816,12 @@ describe('Enterprise Search Controller', () => {
 
       expectRefusedWithoutStartingARun(res, executeStream)
       expect(markFailed.called).to.be.false
-      const filter = (searchUtils.reserveRun as sinon.SinonStub).firstCall.args[0]
-      expect(String(filter._id)).to.equal(VALID_OID)
-      expect(String(filter.orgId)).to.equal(VALID_OID2)
-      expect(String(filter.userId)).to.equal(VALID_OID)
+      // reserveRun(scope, id, actor): the caller's own chat, in their org.
+      const [scope, id, actor] = (searchUtils.reserveRun as sinon.SinonStub).firstCall.args
+      expect(scope).to.deep.equal({ kind: 'chat' })
+      expect(String(id)).to.equal(VALID_OID)
+      expect(String(actor.orgId)).to.equal(VALID_OID2)
+      expect(String(actor.userId)).to.equal(VALID_OID)
     })
 
     it('addMessageStreamToAgentConversation refuses the message and never starts a second run', async () => {
@@ -15097,8 +15100,7 @@ describe('Enterprise Search Controller', () => {
     })
 
     it('updateTitle scopes the lookup to sessionType chat', async () => {
-      const mockConversation = createMockConversationDoc({ title: 'old title' })
-      const findOne = stubThenableFindOne(ChatSession, mockConversation)
+      const rename = sinon.stub(getConversationRepository(), 'renameSession').resolves(null)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -15109,7 +15111,7 @@ describe('Enterprise Search Controller', () => {
       const next = createMockNext()
       await updateTitle(req, res, next)
 
-      expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
+      expect(rename.firstCall.args[0]).to.deep.equal({ kind: 'chat' })
     })
 
     it('unarchiveConversation scopes both the lookup and the update to sessionType chat', async () => {
@@ -15338,18 +15340,16 @@ describe('Enterprise Search Controller', () => {
       // Content search: matched chatSessionMessages ids feed into the $match.
       const matchStage = (aggregate.firstCall.args[0][0] as any).$match
       expect((messageAggregate.firstCall.args[0][0] as any).$match.sessionId).to.deep.equal({ $in: [accessibleId] })
-      // Every access branch of the assistant predicate carries the search.
-      expect(matchStage.$or[0].$or).to.not.be.empty
-      for (const branch of matchStage.$or[0].$or) {
-        expect(branch.$and.at(-1).$or[1]).to.deep.equal({ _id: { $in: [contentMatchId] } })
+      // One part per kind, each an $or of access branches: every branch carries the search, and the parts stay
+      // mutually exclusive by sessionType even though merged into one aggregation (cross-type isolation).
+      const [assistantPart, agentPart] = matchStage.$or
+      for (const [part, kind] of [[assistantPart, 'chat'], [agentPart, 'agent']] as const) {
+        expect(part.$or).to.not.be.empty
+        for (const branch of part.$or) {
+          expect(branch.$and.at(-1).$or[1]._id.$in.map(String)).to.deep.equal([String(contentMatchId)])
+          expect(branch.$and[0].sessionType).to.equal(kind)
+        }
       }
-      expect(matchStage.$or[1].$and.at(-1).$or[1]).to.deep.equal({ _id: { $in: [contentMatchId] } })
-      // Cross-type isolation: assistant/agent predicates stay mutually
-      // exclusive by sessionType even though merged into one aggregation.
-      for (const branch of matchStage.$or[0].$or) {
-        expect(branch.$and[0].sessionType).to.equal('chat')
-      }
-      expect(matchStage.$or[1].$and[0].sessionType).to.equal('agent')
     })
   })
 
