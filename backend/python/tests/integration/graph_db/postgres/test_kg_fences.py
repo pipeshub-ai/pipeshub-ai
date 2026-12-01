@@ -760,15 +760,15 @@ async def test_a_batch_slower_than_the_staleness_keeps_its_claim_by_heartbeat(pg
     real = stamp_mod.stamp_keys
 
     async def slow(*a: object, **k: object) -> object:
-        await asyncio.sleep(4.5)                                  # more than four times the staleness below
+        await asyncio.sleep(1.5)                                  # five times the staleness below
         return await real(*a, **k)
     monkeypatch.setattr(stamp_mod, "stamp_keys", slow)
-    job = await restamp.claim(pg_db, org, "w1", stale_ms=1000)
+    job = await restamp.claim(pg_db, org, "w1", stale_ms=300)
     assert job is not None
-    task = asyncio.get_running_loop().create_task(restamp.run_batch(pg_db, org, job, "w1", batch=50, stale_ms=1000))
-    await asyncio.sleep(2.5)                                             # the beat touches every third of a second: a stall of up to 0.66 s still keeps the claim
-    assert await restamp.claim(pg_db, org, "w2", stale_ms=1000) is None                     # w1's heartbeat has kept the claim fresh while its batch runs
-    done, _ = await asyncio.wait_for(task, 60)
+    task = asyncio.get_running_loop().create_task(restamp.run_batch(pg_db, org, job, "w1", batch=50, stale_ms=300))
+    await asyncio.sleep(0.9)
+    assert await restamp.claim(pg_db, org, "w2", stale_ms=300) is None                     # w1's heartbeat has kept the claim fresh while its batch runs
+    done, _ = await asyncio.wait_for(task, 30)
     assert done and await marks(p, org) == 0
 
 
