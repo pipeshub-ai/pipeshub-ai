@@ -118,15 +118,16 @@ def _identity(path: Path) -> tuple[int, int]:
 class ManifestDB:
     """Short-lived connections (one per call, one transaction per ``tx``): safe across threads, nothing held open between calls."""
 
-    def __init__(self, path: Path, guard: Callable[[sqlite3.Connection], Callable[[], None] | None] | None = None) -> None:
+    def __init__(self, path: Path, guard: Callable[[sqlite3.Connection], Callable[[], None] | None] | None = None, *, create: bool = True) -> None:
         self.path = path
+        self.create = create  # False: a write finds the database gone (its repository was removed) and raises FileNotFoundError instead of making a new one
         self.guard = guard  # run on the write connection once it holds the write lock: None to go on, or what must be repaired first (outside the transaction)
 
     def exists(self) -> bool:
         return self.path.is_file()
 
     def _open(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None) if self.create else self._connect_existing()
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         return conn
@@ -141,6 +142,8 @@ class ManifestDB:
         """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection.
         A writer may wait for another writer here, so nothing process-wide is held while it does."""
         if not self.path.exists():
+            if not self.create:
+                raise FileNotFoundError(str(self.path))
             self._create()  # leaves it prepared
         prepared = self._prepared()  # before the connection can create the file
         conn = self._open()
@@ -200,6 +203,10 @@ class ManifestDB:
         conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
         conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
 
+    # Tables whose rows are the repository's state and cannot be derived: a database without one is damaged, never made again empty. (``history`` is
+    # not there before the versioned rows: a database that has no ``schema_version`` yet may lack it.)
+    STATE_TABLES = ("files", "meta")
+
     @staticmethod
     def missing_objects(conn: sqlite3.Connection) -> set[str]:
         """The tables, indexes and triggers of the schema that this database lacks (read without a lock, nothing written). The names come from the
@@ -216,6 +223,7 @@ class ManifestDB:
             conn.execute("PRAGMA busy_timeout = 0")
             conn.execute("BEGIN IMMEDIATE")
             try:
+                had_refs = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'refs'").fetchone() is not None
                 for part in _statements(_SCHEMA):  # DDL is transactional: all of it or none
                     conn.execute(part)
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
@@ -224,17 +232,17 @@ class ManifestDB:
                         conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
                 for part in (*_statements(_VERSIONED), *_statements(_REFS)):
                     conn.execute(part)
+                if not had_refs:
+                    conn.execute("DELETE FROM meta WHERE k = 'refs_built'")  # the table is derived: counted again from the rows
                 self._count_objects(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
         except sqlite3.OperationalError as exc:
-            if "locked" in str(exc) or "busy" in str(exc):
-                return False
             if not self.path.is_file():
                 raise FileNotFoundError(str(self.path)) from exc
-            raise
+            return False  # held by a writer, or the file cannot be written (read-only, I/O): the read goes on with what is there
         finally:
             conn.close()
         with contextlib.suppress(OSError):

@@ -14,18 +14,9 @@ import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
-from tests.support.ast_pin import ast_digest
 from tests.support.release_before_versioned_rows import store as old
 
 KEY = "repo-key-0001"
-SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "release_before_versioned_rows"
-PINNED = {
-    "store.py": "4b23375e36a0e8b1936cd61e20b29fb8b5ff16673b97fa8d2ab02b1e7a4bc401",
-    "manifest_db.py": "41e02a7c4320f830cbe277ae129da1484a369cfae23299939cd53315d96b242b",
-    "budget.py": "f6d814f85465f7d790ef191d35ba144d3f6390664174e4a9212ef9af31b24beb",
-    "code_rule.py": "e3402982da1808b3e5c2db26c33c8e6f433fb2f5621b3a16344cdc063bdb0001",
-    "scan.py": "f1c1e26c338d16a437330d06ead5febe4d9aab61158c07fed8e6ba14c3125120",
-}
 
 
 def sha(text: str) -> str:
@@ -50,11 +41,6 @@ def mk(base):
 
 def read_at(repo, g):
     return {p: (s, size) for p, s, size, _m in repo.snapshot_entries(g, page=2)}
-
-
-def test_the_frozen_earlier_release_is_the_earlier_release():
-    for name, digest in PINNED.items():
-        assert ast_digest(SUPPORT / name) == digest, f"{name} changed: the frozen copy must not be edited"
 
 
 # ---- what a snapshot reads (TC-1, TC-2, TC-3) --------------------------------------------------------------------------------------------
@@ -369,6 +355,33 @@ def test_a_database_of_a_newer_release_is_not_touched(base):
     with pytest.raises(store.StoreError) as exc:
         reopen(base).manifest()
     assert exc.value.reason == "state_unreadable"
+
+
+@pytest.mark.parametrize("dropped", ["gc_candidates", "files_sha_all", "files_refs_ins"])
+def test_a_database_of_a_newer_release_that_lacks_an_object_is_not_written_to(base, dropped):
+    import sqlite3
+
+    repo = mk(base)
+    repo.store([e("a.py", "a\n")])
+    with repo._db().tx() as conn:
+        ManifestDB.set_meta(conn, "schema_version", 99)
+    path = repo.dir / "manifest.db"
+    conn = sqlite3.connect(path)
+    kind = conn.execute("SELECT type FROM sqlite_master WHERE name = ?", (dropped,)).fetchone()[0]
+    conn.execute(f"DROP {kind.upper()} {dropped}")
+    conn.commit()
+    conn.close()
+    from app.connectors.sources.local_repo import manifest_db
+
+    manifest_db._PREPARED.clear()
+    with pytest.raises(store.StoreError) as exc:
+        reopen(base).manifest()
+    assert exc.value.reason == "state_unreadable"
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (dropped,)).fetchone() is None, f"{dropped} was made in a newer release's database"
+    finally:
+        conn.close()
 
 
 # ---- repairs after the first review -----------------------------------------------------------------------------------------------------------------

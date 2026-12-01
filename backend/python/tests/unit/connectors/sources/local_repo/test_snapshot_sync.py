@@ -484,3 +484,14 @@ def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_d
             world.open_object(sha("abc\n"), 4)
     monkeypatch.undo()
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_repository_removed_mid_sync_is_not_made_again_by_its_lease_or_its_bookkeeping(world):
+    push(world, **{"a.py": "abc\n"})
+    lease_id, _g = world.pin_lease(60)
+    world.destroy()
+    assert world.renew_lease(lease_id, 60) is False
+    world.release_lease(lease_id)
+    world.note_lease_gap(5)
+    world.note_sync_cost(1)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))

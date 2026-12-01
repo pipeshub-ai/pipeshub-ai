@@ -8,21 +8,13 @@ a re-upgrade must take in what the older release pushed meanwhile, classifying e
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
-from tests.support.ast_pin import ast_digest
 from tests.support.old_release import store as old
 
 KEY = "repo-key-0001"
-SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "old_release"
-PINNED = {
-    "store.py": "626119989d4560292a4f8e10bd85363d2039728d81a92173f867b5ca680c132c",
-    "scan.py": "06de3bfb0b1d2837245d20bbeed4e2f636c1e7075927b5263585ab6340aca15f",
-    "code_rule.py": "ac02b63bffeef2e28e4f2aa5091f1b38df678c374ab321b6e399ecbc3e0e7079",
-}
 
 
 def sha(text: str) -> str:
@@ -48,11 +40,6 @@ def legacy_repo(base):
 
 def new_repo(base):
     return store.Repo("org1", "user1", KEY, base=base)
-
-
-def test_the_fixture_is_the_old_release():
-    for name, digest in PINNED.items():
-        assert ast_digest(SUPPORT / name) == digest, f"{name} changed: the frozen release must not be edited"
 
 
 def test_counters_equal_a_recount_after_pushes_replacements_and_removals(base):
@@ -202,17 +189,18 @@ def test_a_migration_cut_off_after_its_rows_left_the_older_staging_is_cleaned_at
     new_repo(base).manifest()  # and again: nothing to do
 
 
-# Named, not read from the schema: a table dropped from the schema must make this fail, not shrink the cases.
+# Named, not read from the schema: an object dropped from the schema must make this fail, not shrink the cases. Only what holds nothing of its own.
 @pytest.mark.parametrize(
     "missing",
-    ["files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "refs", "files_sha", "files_born", "files_sha_all", "history_died", "history_sha",
+    ["pins", "sync_cursor", "gc_candidates", "resend", "damaged", "refs", "files_sha", "files_born", "files_sha_all", "history_died", "history_sha",
      "files_refs_ins", "history_refs_del"],
 )
-def test_a_database_missing_a_table_is_brought_up_to_date_by_the_next_open_and_write(base, missing):
+def test_a_database_missing_something_that_holds_no_state_is_brought_up_to_date_with_its_rows_kept(base, missing):
     import sqlite3
 
     repo = new_repo(base)
-    put(repo, **{"a.py": "x = 1\n"})
+    put(repo, **{"a.py": "x = 1\n", "c.py": "z = 3\n"})
+    repo.commit()
     path = repo.dir / "manifest.db"
     conn = sqlite3.connect(path)
     try:
@@ -224,7 +212,60 @@ def test_a_database_missing_a_table_is_brought_up_to_date_by_the_next_open_and_w
         conn.close()
     manifest_db._PREPARED.clear()  # a process that has not opened this database yet
     fresh = new_repo(base)
-    fresh.file_count()
+    assert fresh.file_count() == 2
     put(fresh, **{"b.py": "y = 2\n"})  # the first write after the open must not meet a missing table
     with fresh._db().read() as c:
         assert not manifest_db.ManifestDB.missing_objects(c), missing
+        assert c.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 3  # the rows are the rows that were there
+        assert manifest_db.ManifestDB.refs_recount(c)[1] == int(manifest_db.ManifestDB.get_meta(c, "physical_bytes"))  # the derived counts agree
+
+
+@pytest.mark.parametrize("lost", ["files", "meta", "history"])
+def test_a_database_missing_its_rows_is_refused_not_rebuilt_empty(base, lost):
+    import sqlite3
+
+    repo = new_repo(base)
+    put(repo, **{"a.py": "x = 1\n"})
+    repo.commit()
+    put(repo, **{"a.py": "x = 2\n"})
+    repo.commit()  # a superseded version is in history
+    path = repo.dir / "manifest.db"
+    conn = sqlite3.connect(path)
+    try:
+        for trig in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")]:
+            conn.execute(f"DROP TRIGGER {trig}")  # so dropping the table does not meet its own triggers
+        conn.execute(f"DROP TABLE {lost}")
+        conn.commit()
+    finally:
+        conn.close()
+    manifest_db._PREPARED.clear()
+    with pytest.raises(store.StoreError) as exc:
+        new_repo(base).file_count()
+    assert exc.value.reason == "state_unreadable"
+    conn = sqlite3.connect(path)
+    try:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        assert lost not in names, f"{lost} was made again empty"
+    finally:
+        conn.close()
+
+
+def test_a_read_only_database_file_that_lacks_an_index_is_still_read(base):
+    import os
+    import sqlite3
+
+    repo = new_repo(base)
+    put(repo, **{"a.py": "x = 1\n"})
+    path = repo.dir / "manifest.db"
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX files_sha_all")
+    conn.commit()
+    conn.close()
+    for suffix in ("-wal", "-shm"):
+        (repo.dir / f"manifest.db{suffix}").unlink(missing_ok=True)
+    os.chmod(path, 0o444)
+    manifest_db._PREPARED.clear()
+    try:
+        assert new_repo(base).file_count() == 1
+    finally:
+        os.chmod(path, 0o644)

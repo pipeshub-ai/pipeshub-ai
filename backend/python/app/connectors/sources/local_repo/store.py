@@ -482,7 +482,7 @@ class Repo:
 
         None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
         legacy = self.dir / "files.json"
-        db = ManifestDB(self.dir / "manifest.db", guard=self._guard)
+        db = ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False)
         if db.exists() and not legacy.is_file():
             try:
                 if not self._versioned_work(db):
@@ -491,13 +491,21 @@ class Repo:
                 pass  # removed since: the locked path below decides
         with self._lock:
             if legacy.is_file():
-                self._take_in_legacy(db, legacy)
+                db.create = True  # the database of a legacy repository is made from its files.json
+                try:
+                    self._take_in_legacy(db, legacy)
+                finally:
+                    db.create = False
             elif not db.exists():
                 if not create:
                     return None
                 self.dir.mkdir(parents=True, exist_ok=True)
-                with db.tx():  # the database is made by a write, never by a read
-                    pass
+                db.create = True
+                try:
+                    with db.tx():  # the database is made by a write, never by a read
+                        pass
+                finally:
+                    db.create = False
             if db.exists():
                 self._open_versioned(db)  # an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
@@ -520,7 +528,7 @@ class Repo:
             return None
 
         def repair() -> None:
-            self._rederive(ManifestDB(self.dir / "manifest.db", guard=self._guard), read_json_object(self.dir / "repo.json"))
+            self._rederive(ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False), read_json_object(self.dir / "repo.json"))
 
         return repair
 
@@ -533,17 +541,21 @@ class Repo:
         than ``e1_repo_generation`` (its commit writes the generation there)."""
         stored = read_json_object(self.dir / "repo.json")
         with db.read() as conn:
-            incomplete = bool(ManifestDB.missing_objects(conn))
-        if incomplete:
-            db.prepare_nowait()  # a table the code uses is missing: made now if the write lock is free, else by the first write (never waited for)
-        with db.read() as conn:
+            missing = ManifestDB.missing_objects(conn)
+            if missing & set(ManifestDB.STATE_TABLES):
+                raise StoreError("state_unreadable")  # the rows of the repository are gone: never made again empty (a sync would take every file for removed)
             version = ManifestDB.get_meta(conn, "schema_version")
+        if version is not None and int(version) > SCHEMA_VERSION:
+            raise StoreError("state_unreadable")  # written by a release newer than this one: not touched, nothing is written to it
+        if version is not None and "history" in missing:
+            raise StoreError("state_unreadable")  # the superseded versions are gone from a database that has them
+        if missing:
+            db.prepare_nowait()  # an index, a trigger or a table that holds nothing of its own is missing: made now if the write lock is free, else by the first write
+        with db.read() as conn:
             seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
             epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
             e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
             counted = ManifestDB.get_meta(conn, "refs_built") is not None
-        if version is not None and int(version) > SCHEMA_VERSION:
-            raise StoreError("state_unreadable")  # written by a release newer than this one: not touched, nothing is written to it
         if not counted and version is not None and db.prepare_nowait():  # a database made before the counts: counted now if nobody holds the write lock, else by the first write
             counted = True
         work: list[str] = []
@@ -1477,16 +1489,21 @@ class Repo:
 
     def renew_lease(self, lease_id: int, seconds: float) -> bool:
         """Extend a lease that has not expired. A lease that has expired is not renewed: what it read may already have been collected."""
-        db = self._db(create=True)
-        with db.tx() as conn:
-            now = time.time()
-            done = conn.execute("UPDATE pins SET lease_until = ? WHERE id = ? AND lease_until >= ?", (now + seconds, lease_id, now)).rowcount
+        db = self._db()  # not created: a repository removed under the sync stays removed, and its lease is gone with it
+        if db is None:
+            return False
+        try:
+            with db.tx() as conn:
+                now = time.time()
+                done = conn.execute("UPDATE pins SET lease_until = ? WHERE id = ? AND lease_until >= ?", (now + seconds, lease_id, now)).rowcount
+        except FileNotFoundError:
+            return False
         return bool(done)
 
     def release_lease(self, lease_id: int) -> None:
         db = self._db()
         if db is not None:
-            with db.tx() as conn:
+            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
                 conn.execute("DELETE FROM pins WHERE id = ?", (lease_id,))
 
     def set_cursor(self, connector_id: str, g_synced: int, fingerprint: str = "") -> None:
@@ -1619,7 +1636,7 @@ class Repo:
         long would fail every time."""
         db = self._db()
         if db is not None:
-            with db.tx() as conn:
+            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
                 kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
                 ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
 
@@ -1628,7 +1645,7 @@ class Repo:
         db = self._db()
         if db is None:
             return
-        with db.tx() as conn:
+        with contextlib.suppress(FileNotFoundError), db.tx() as conn:
             files = max(ManifestDB.counters(conn)[0], 1)
             ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
 

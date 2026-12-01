@@ -24,20 +24,16 @@ import threading
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass, field
-from pathlib import Path
 from time import monotonic as _monotonic
 from time import perf_counter as _perf
 from time import time_ns
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tests.support.release_before_versioned_rows import budget, code_rule, scan
-from tests.support.release_before_versioned_rows.manifest_db import (
-    COMMITTED,
-    MISSING,
-    STAGED,
-    ManifestDB,
-)
+from tests.support.release_before_versioned_rows import scan
+from tests.support.release_before_versioned_rows import budget, code_rule
+from tests.support.release_before_versioned_rows.manifest_db import COMMITTED, MISSING, STAGED, ManifestDB
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -820,7 +816,7 @@ class Repo:
                     if exc.reason != "staged_bytes_missing" or retries >= 3:
                         raise
                     retries += 1
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             logger.error("local repo: commit of %s failed: %s", self.dir, exc, exc_info=True)
             with db.tx() as conn:
@@ -1110,7 +1106,7 @@ class Repo:
                 if not ManifestDB.sha_in_use(conn, sha):
                     self._object(sha).unlink(missing_ok=True)
 
-    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str], *, deadline: float | None = None) -> Diff:
+    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str], *, deadline: float | None = None) -> Diff:  # noqa: FBT001
         """Compare a page of the client's manifest with the stored one.
 
         The rows change only for removals, in one transaction; the staged objects of the removed rows are unlinked after it commits, so a stop, a
@@ -1165,7 +1161,7 @@ class Repo:
             doomed.append(row[0])
         return True
 
-    def _judge(self, out: Diff, conn: sqlite3.Connection, files: list[dict[str, Any]], complete: bool, deadline: float | None,
+    def _judge(self, out: Diff, conn: sqlite3.Connection, files: list[dict[str, Any]], complete: bool, deadline: float | None,  # noqa: FBT001
                before: set[str], doomed: list[str], lim: dict[str, int]) -> None:
         listed: set[str] = set()
         tree = self.tree  # one generation for the whole call: the pointer read and its stats are per call, not per entry

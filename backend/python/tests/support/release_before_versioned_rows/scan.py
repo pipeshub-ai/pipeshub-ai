@@ -337,7 +337,7 @@ class IgnoreStack:
         parts = rel.split("/")
         return any(self.ignored("/".join(parts[:i]), True) for i in range(1, len(parts))) or self.ignored(rel, False)
 
-    def ignored(self, rel: str, is_dir: bool) -> bool:
+    def ignored(self, rel: str, is_dir: bool) -> bool:  # noqa: FBT001
         verdict = False
         for base, rules in self.layers:
             if base and not rel.startswith(base + "/"):
@@ -362,7 +362,7 @@ class _PathIndex:
         alit: dict[bool, set[str]] = {True: set(), False: set()}
         asuf: dict[bool, list[str]] = {True: [], False: []}
         for r in rules:
-            assert r.simple is not None
+            assert r.simple is not None  # noqa: S101
             kind, text = r.simple
             if kind == "lit":
                 (alit if r.anchored else lit)[r.dir_only].add(text)
@@ -399,7 +399,7 @@ def walk(
     root: Path,
     user_patterns: list[str] | None = None,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    use_gitignore: bool = True,
+    use_gitignore: bool = True,  # noqa: FBT001, FBT002
     defaults: list[str] | None = None,
     max_links: int = 1,
 ) -> Iterator[Entry]:

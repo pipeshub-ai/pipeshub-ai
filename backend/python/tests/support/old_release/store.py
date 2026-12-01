@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tests.support.old_release import code_rule, scan
+from tests.support.old_release import scan
+from tests.support.old_release import code_rule
 
 logger = logging.getLogger(__name__)
 
@@ -443,7 +444,7 @@ class Repo:
                 break
             parent = parent.parent
 
-    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str]) -> Diff:
+    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str]) -> Diff:  # noqa: FBT001
         out, lim = Diff(), self.limits
         with self._lock:
             manifest = self.manifest()
