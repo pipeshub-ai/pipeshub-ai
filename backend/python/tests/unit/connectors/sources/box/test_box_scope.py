@@ -85,6 +85,19 @@ def test_saved_values_are_checked_by_position_never_quoted() -> None:
     assert not any("Finance" in p or "secret-person" in p for p in problems)
 
 
+def test_an_object_entry_is_refused_at_save_as_the_sync_cannot_read_it() -> None:
+    """The sync loads saved values strictly as strings, so a folder saved as an object would stop every run."""
+    problems = value_problems({
+        "folder_ids": {"operator": "not_in", "type": "list", "value": ["101", {"id": "123", "label": "Team"}]},
+        "owner_ids": {"operator": "in", "type": "list", "value": ["7", {"id": "8"}]},
+    })
+
+    assert problems == [
+        "Folders: entry 2 is not a Box folder ID or a folder link (app.box.com/folder/<ID>).",
+        "Owners: entry 2 is not a Box user ID or a login email.",
+    ]
+
+
 def test_a_value_that_is_not_one_of_its_kind_cannot_be_read() -> None:
     with pytest.raises(FilterSettingsUnavailableError):
         scope(folder_ids=("not_in", ["101", "Finance"]))

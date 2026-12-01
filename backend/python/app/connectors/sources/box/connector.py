@@ -1999,7 +1999,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         shared_with_me_record_group = RecordGroup(
             name=f"{user.full_name or user.email}'s Shared with Me",
             org_id=self.data_entities_processor.org_id,
-            external_group_id=f"0S:{user.email}",
+            # Lowercase, as every record that links to it builds the key: the stores compare it as exact text.
+            external_group_id=f"0S:{user.email.lower()}",
             connector_name=self.connector_name,
             connector_id=self.connector_id,
             group_type=RecordGroupType.DRIVE,
@@ -3603,12 +3604,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self.logger.error(f"❌ [Run Sync] Error in Box connector run: {ex}", exc_info=True)
             raise
 
-    async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> None:
+    async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> bool:
         """Owe these users a read of their root (an event added them to a group that holds a share, say): the next run
-        walks what it shows that the graph does not hold."""
+        walks what it shows that the graph does not hold. Whether the store now holds what is owed."""
         marks = await self._walk_state.read_marks()
         if marks is None:
-            return
+            return False
         had_any = bool(marks)
         for box_id in map(str, box_ids):
             held = marks.get(box_id)
@@ -3617,7 +3618,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             elif LEFT_TRIGGER in (held, trigger):
                 # Owed both: the walk of what the graph lacks, and the check of what their "Shared with Me" holds.
                 marks[box_id] = WALK_AND_LEFT_TRIGGER
-        await self._walk_state.save_marks(marks, had_any=had_any)
+        return await self._walk_state.save_marks(marks, had_any=had_any)
 
     async def _run_seer_marks(self, users: list[AppUser]) -> None:
         """Each user owed a read of their root (newly in scope since the last run, or raised by ``raise_seer_marks``):
@@ -3637,15 +3638,19 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if marks is None:
             return
         had_any = bool(marks)
+        newly_owed: set[str] = set()
         if previous is not None:
             # An account linked anew is read by its restore (_restore_newly_linked).
             for box_id in sorted(scope_now - previous - set(self._newly_linked_ids)):
+                if box_id not in marks:
+                    newly_owed.add(box_id)
                 marks.setdefault(box_id, "in_scope")
         for box_id in [b for b in marks if b not in scope_now]:
             # No longer a PipesHub user who can be acted as: nobody to read for.
             marks.pop(box_id)
+        marks_saved = False
         if marks:
-            await self._walk_state.save_marks(marks, had_any=had_any)
+            marks_saved = await self._walk_state.save_marks(marks, had_any=had_any)
             had_any = True
             service_account_id = await self.data_source.service_account_id()
             for user in sorted(in_scope, key=lambda u: u.source_user_id):
@@ -3676,7 +3681,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     )
                 finally:
                     self._read_complete = run_complete
-        await self._walk_state.save_marks(marks, had_any=had_any)
+        marks_saved = await self._walk_state.save_marks(marks, had_any=had_any) or marks_saved
+        if newly_owed & marks.keys() and not marks_saved:
+            # The new scope would hide that these are owed a read: the next run owes them again from the old scope.
+            return
         await self._walk_state.save_scope(scope_now)
 
     async def _settle_shared_with_me(self, user: AppUser, walk: BoxWalk, *, unlink: bool) -> bool:
@@ -3897,6 +3905,11 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 if not response.success:
                     self.logger.warning("box.replay.page_failed", extra={"status": response.status})
                     self._mark_read_incomplete(response)
+                    # Even a refusal Box settles (a 403) leaves the page unread: a later run reads it again.
+                    await self.box_cursor_sync_point.update_sync_point(
+                        self.SHARE_HISTORY_KEY, {"position": stream_position, "pending": True},
+                    )
+                    pending = True
                     break
                 data = self._to_dict(response.data)
                 events = [e for e in data.get('entries') or [] if (e or {}).get('event_type') in SHARE_HISTORY_TYPES]

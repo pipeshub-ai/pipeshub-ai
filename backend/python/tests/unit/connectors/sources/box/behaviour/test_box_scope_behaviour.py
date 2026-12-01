@@ -667,6 +667,36 @@ class TestMoves:
         assert NOTES not in db.records and deleted(db, ids) == [NOTES]
         assert NOTES not in reads(db, ALICE)
 
+    async def test_a_shared_file_moved_into_an_excluded_folder_with_no_event_is_removed_by_its_owners_path(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """notes.txt, in Private and shared with carol, moves to Docs with no event. carol's root still shows it; the
+        owner's read places it in Docs, and the walk keeps that place for the removal, not the stored one under
+        Private: it holds before the sweep runs, which may not read the item again."""
+        company(box_api, db)
+        box_api.items[NOTES]["parent"] = PRIV
+        box_api.collaborate(NOTES, CAROL)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("not_in", DOCS))
+        await connector.run_sync()
+        assert NOTES in reads(db, CAROL)
+        ids = record_ids(db)
+        box_api.items[NOTES]["parent"] = DOCS
+        again_as_a_full_sync(checkpoints)
+        sweep = connector._sweep_unreached
+        before_sweep: list = []
+
+        async def noted_sweep(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            before_sweep.append(connector._seen.get(NOTES, (None, None))[0])
+            return await sweep(*args, **kwargs)
+
+        connector._sweep_unreached = noted_sweep
+
+        await connector.run_sync()
+
+        assert NOTES not in db.records and deleted(db, ids) == [NOTES]
+        assert NOTES not in reads(db, CAROL)
+        assert before_sweep and before_sweep[0] is not None and DOCS in before_sweep[0].parents
+
     async def test_a_folder_moved_into_an_excluded_folder_is_removed_with_its_contents(self, box_api, db, checkpoints) -> None:
         connector = await self.synced(box_api, db, checkpoints)
         ids = record_ids(db)

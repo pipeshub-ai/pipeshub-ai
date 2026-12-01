@@ -18,13 +18,14 @@ import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.box import events as box_events
+from app.connectors.sources.box import governor
 from app.sources.client.box import box as box_client
-from app.sources.external.box import box as box_data_source
 
 from ..write_path_support import ORG, TS, _seed_app, _suffix
 from .test_box_walk_write_path import (  # noqa: F401
     Enterprise,
     FakeBoxApi,
+    VirtualClock,
     move_across_owners,
     no_full_sync_retry_owed,
 )
@@ -37,14 +38,11 @@ async def box(backend: Any, monkeypatch: pytest.MonkeyPatch) -> Enterprise:  # n
     """As ``test_box_walk_write_path``'s: the fake Box API mounted, and a Box app seeded in ``backend``."""
     api = FakeBoxApi()
     monkeypatch.setattr(box_client, "HTTPAdapter", lambda **_pool: api)
-
-    async def no_wait(_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(box_data_source, "_wait", no_wait)
+    clock = VirtualClock()
+    monkeypatch.setattr(governor, "default_clock", lambda: clock)
     connector_id = f"box-{_suffix()}"
     await _seed_app(backend, connector_id, name="Box", app_type=Connectors.BOX.value, app_group="Box")
-    return Enterprise(backend, api, connector_id)
+    return Enterprise(backend, api, connector_id, clock)
 
 
 def collab_event(box: Enterprise, event_type: str, item_id: str, *, user: str | None = None,

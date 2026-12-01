@@ -849,6 +849,23 @@ class TestVisited:
         assert db.access("doc") == set()
         assert differences(box_api, db, ["u-1", "u-2"]) == {}
 
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_an_unread_all_files_root_leaves_the_full_sync_incomplete(self, box_api, db, checkpoints, status) -> None:
+        """u-1's root listing is refused: only u-1 reaches its Team, so a full sync that unlinked would take it."""
+        add(box_api, db, "u-1")
+        add(box_api, db, "u-2")
+        box_api.add_folder("fold-t", "Team", "u-1")
+        box_api.add_file("doc", "doc.txt", "u-1", parent="fold-t")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.fail("GET", "/2.0/folders/0/items", status, times=100, as_user="u-1")
+
+        graph = await platform_full_sync(connector, checkpoints, db)
+
+        assert connector.full_sync_coverage().complete is False
+        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+        assert db.live("doc")
+
     async def test_a_sub_folder_one_lister_loses_is_listed_by_another(self, box_api, db, checkpoints) -> None:
         """R1-1c below the top: an external owner's Team (u-1 and u-2) holds Specs, whose listing answers u-1 404. The
         root's other lister lists Specs, so the platform full sync is complete and unlinks nothing anyone reads."""
@@ -881,6 +898,17 @@ class CheckpointKvDown(FakeConfigService):
 
     async def set_config(self, path: str, value: object, **kw: object) -> bool:
         if path.endswith("/box/walk"):
+            return False
+        return await super().set_config(path, value, **kw)
+
+
+class MarksKvDown(FakeConfigService):
+    """While ``down``, KV refuses writes of the seer marks (every other key works)."""
+
+    down = False
+
+    async def set_config(self, path: str, value: object, **kw: object) -> bool:
+        if self.down and path == MARKS_KEY:
             return False
         return await super().set_config(path, value, **kw)
 
@@ -1110,6 +1138,30 @@ class TestSeerMarks:
 
         assert MARKS_KEY not in checkpoints.kv
         assert db.readable(mail("u-bob")) == {"fold-z", *(f"z-{n}" for n in range(4))}
+
+    async def test_a_new_reader_whose_mark_could_not_be_saved_is_owed_again(self, box_api, db, checkpoints) -> None:
+        """bob becomes a PipesHub user; the budget cuts his mark's walk and KV refuses the mark. The saved scope stays
+        the old one, so the next run owes him the read again and he gets the folder shared with him."""
+        add(box_api, db, "u-ann", pipeshub=False)
+        add(box_api, db, "u-bob", pipeshub=False)
+        box_api.add_folder("fold-z", "Zed's", "u-ann")
+        box_api.add_file("z-0", "z-0.txt", "u-ann", parent="fold-z")
+        box_api.collaborate("fold-z", "u-bob")
+        config = MarksKvDown(CONNECTOR_ID, ccg_config(), checkpoints.kv)
+        connector = await ready_connector(db, checkpoints, config_service=config)
+        await connector.run_sync()
+        db.active_emails.add(mail("u-bob"))
+        config.down = True
+        connector._walk_budget = calls_allowed(1)
+        await connector.run_sync()
+        assert MARKS_KEY not in checkpoints.kv
+        config.down = False
+        connector._walk_budget = None
+
+        await connector.run_sync()
+
+        assert db.readable(mail("u-bob")) == {"fold-z", "z-0"}
+        assert MARKS_KEY not in checkpoints.kv
 
     async def test_a_returning_account_with_a_nested_share_it_alone_sees(self, box_api, db, checkpoints) -> None:
         """A restore: an account linked anew, in scope, whose root shows a nested share only it sees; the share keeps

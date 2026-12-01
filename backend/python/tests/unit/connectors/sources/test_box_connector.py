@@ -877,6 +877,23 @@ class TestBoxSyncRecordGroups:
         await box_connector._sync_record_groups([user])
         box_connector.data_entities_processor.on_new_record_groups.assert_awaited_once()
 
+    async def test_shared_with_me_key_is_lowercase_as_records_link_to_it(self, box_connector):
+        """Records join "0S:<login lowercased>"; a group keyed by the login as Box spells it is never found."""
+        user = MagicMock()
+        user.source_user_id = "u1"
+        user.email = "Ann.Lee@Test.com"
+        user.full_name = "Ann Lee"
+        box_connector.data_source.folders_get_folder_by_id = AsyncMock(
+            return_value=MagicMock(success=True, data={"id": "0", "name": "All Files"})
+        )
+        box_connector._to_dict = MagicMock(return_value={"id": "0", "name": "All Files"})
+
+        await box_connector._sync_record_groups([user])
+
+        groups = [g for call in box_connector.data_entities_processor.on_new_record_groups.await_args_list
+                  for g, _ in call.args[0]]
+        assert [g.external_group_id for g in groups] == ["u1", "0S:ann.lee@test.com"]
+
     async def test_skips_user_context_error(self, box_connector):
         user = MagicMock()
         user.source_user_id = "u1"

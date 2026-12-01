@@ -155,7 +155,7 @@ async def test_reindex_reads_saved_filters() -> None:
     assert world.deleted == ["x1", "k1"]
     assert _queued(service, connector, world, "status") == [r.id for r in keep]
     reads = [c for c in config.get_config.await_args_list if c.args == (CONFIG_PATH,)]
-    assert len(reads) == 2
+    assert len(reads) == 4, "each batch reads them to classify, then again before it removes"
     assert all(c.kwargs["raise_on_error"] is True and c.kwargs["use_cache"] is False for c in reads)
 
 
@@ -206,6 +206,29 @@ async def test_while_a_sync_runs_records_outside_are_left_to_it(app_status: str)
     await _reindex(service, connector, "status")
 
     assert world.deleted == []
+    assert _queued(service, connector, world, "status") == ["rec-k1"]
+
+
+async def test_filters_saved_again_after_the_check_remove_nothing() -> None:
+    """An exclusion lifted while the batch was being classified: the record it covered is no longer outside."""
+    world = _world()
+    config = config_service({CONFIG_PATH: saved_config("not_in", ["x"])})
+    connector = ScopedConnector(world, config)
+    check = connector.records_outside_sync_filters
+
+    async def lifted_during_check(records: list, sync_filters: FilterCollection) -> SyncFilterCheck:
+        result = await check(records, sync_filters)
+        config.stored[CONFIG_PATH] = saved_config("not_in", ["k"])
+        return result
+
+    connector.records_outside_sync_filters = lifted_during_check
+    service = reindex_service()
+    serve_batches(service, "status", [_batch(world)])
+
+    await _reindex(service, connector, "status")
+
+    assert world.deleted == []
+    assert "rec-x1" in world.records
     assert _queued(service, connector, world, "status") == ["rec-k1"]
 
 

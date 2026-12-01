@@ -634,6 +634,7 @@ class TestARefusalStopsEachPass:
         await connector.run_sync()
 
         assert "f-old" not in db.records and all(f"f-{n}" in db.records for n in range(10))
+        assert "f-shared" in db.readable(BOB_EMAIL) and pending_marks(checkpoints) == []
         assert checkpoints.cursor()["cursor"] == box_api.stream_head
 
 
@@ -976,6 +977,7 @@ class TestContentEvents:
         connector = await synced_connector(box_api, db, checkpoints)
         box_api.add_event("DELETE", item_event("file-1"), created_by=by(ALICE, box_api))
         await connector.run_sync()
+        assert "file-1" not in db.records
         box_api.add_event("UNDELETE", item_event("file-1"), created_by=by(ALICE, box_api))
 
         await connector.run_sync()

@@ -171,6 +171,10 @@ async def _records_in_scope(
         # where it now finds them, so they are left for it.
         held_for_sync = len(outside)
         outside = []
+    if outside and (await read_saved_filters(connector.config_service, connector_id, logger))[0] != sync_filters:
+        # Saved again since they were classified: the save's own sync removes what the new filters leave out.
+        held_for_sync = len(outside)
+        outside = []
     # The sync's removal deletes the same way: never a record with anything still stored under it, files first.
     done = await remove_contents_first(
         connector.data_entities_processor, connector_id, sorted(outside, key=_is_folder), logger,

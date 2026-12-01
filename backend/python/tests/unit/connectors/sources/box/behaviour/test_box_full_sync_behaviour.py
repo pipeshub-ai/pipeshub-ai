@@ -1047,6 +1047,27 @@ class TestShareHistoryLimit:
         assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
         assert len(box_api.calls("GET", f"/2.0/folders/{ROOT_ID}/items")) == walks
 
+    async def test_a_refused_history_page_stays_pending_for_the_next_run(self, box_api, db, checkpoints) -> None:
+        """Box refuses the paged-on history once (403): the position stays pending, and the next run reads it."""
+        enterprise(box_api, db)
+        db.active_emails.discard(BOB_EMAIL)
+        box_api.page_cap["/2.0/events"] = 1
+        for _ in range(200):
+            box_api.add_event("COLLABORATION_INVITE", {})
+        box_api.add_file("file-1", "plan.pdf", ALICE)
+        share_history(box_api, "file-1", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert history_position(checkpoints) == "200"
+        box_api.fail("GET", "/2.0/events", 403, times=1, query={"stream_type": "admin_logs", "stream_position": "200"})
+
+        await connector.run_sync()
+        assert f"0S:{BOB_EMAIL}" not in db.shared_links.get("file-1", set())
+
+        await connector.run_sync()
+
+        assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
+
     async def test_a_later_full_sync_resumes_the_history_instead_of_starting_over(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
         box_api.add_file("file-1", "plan.pdf", ALICE)

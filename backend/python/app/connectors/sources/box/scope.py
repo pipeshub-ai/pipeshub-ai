@@ -120,8 +120,8 @@ def value_problems(sync_values: Mapping[str, Any]) -> list[str]:
         entry = sync_values.get(key)
         raw = entry.get("value") if isinstance(entry, dict) else None
         items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-        for n, item in enumerate(items, start=1):
-            value = item.get("id") if isinstance(item, dict) else item
+        for n, value in enumerate(items, start=1):
+            # Only text: the sync reads the saved list strictly as strings, so an object entry would stop every run.
             if isinstance(value, str) and not value.strip():
                 continue
             if parse(value) is None:

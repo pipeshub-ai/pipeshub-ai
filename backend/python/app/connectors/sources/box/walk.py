@@ -290,6 +290,11 @@ class BoxWalk:
         if self.c._is_sign_in_refusal(response):
             self.c._mark_read_incomplete(response)
             return Listed.STOPPED
+        if folder_id == ROOT_ID:
+            # Nobody else lists this account's All Files: what only it reaches goes unread, so the read is not complete.
+            self.c.logger.warning("box.walk.root_listing_failed", extra={"status": getattr(response, "status", None)})
+            self.c._read_complete = False
+            return Listed.FAILED
         if isinstance(response, BoxResponse) and response.status in (403, 404):
             owner = self._owner_of.get(folder_id, "")
             return Listed.GONE if owner and lister == owner and not others_may_see else Listed.NOT_VISIBLE
@@ -434,7 +439,7 @@ class BoxWalk:
                 if check is None or check.outcome.in_scope or check.walk_through:
                     kept.append(root)
                 else:
-                    await self._out_of_scope(root.entry, check)
+                    await self._out_of_scope(root.entry, check, root.place)
             roots = kept
         roots.sort(key=lambda r: (
             (0, box_order(r.owner)) if self.can_act_as(r.owner) else (1, (0, "")), box_order(r.item_id),
@@ -460,9 +465,11 @@ class BoxWalk:
         if not scope.owners.exclude and scope.owners.missing:
             self.c._scope = scope.locate_owners(e.get("owned_by") for e in self.entries.values())
 
-    async def _out_of_scope(self, entry: dict, check: "Check") -> None:
+    async def _out_of_scope(self, entry: dict, check: "Check", place: Optional[Ancestry] = None) -> None:
+        """``place``: where the exclusion found it, kept for the removal when it reaches the top; stored parents may
+        predate a move."""
         self.report.out_of_scope += 1
-        await self.c._left_scope(entry, check)
+        await self.c._left_scope(entry, check, place if place is not None and place.complete else None)
 
     def listers(self, root: Root, tried: frozenset[str] | set[str] = frozenset()) -> list[str]:
         """Who lists the root, read again at each use and leaving out ``tried``: an owner found unable to sign in part
@@ -685,7 +692,7 @@ class BoxWalk:
         if not scope.is_everything:
             check = scope.check(entry.get("owned_by"), place)
             if not check.outcome.in_scope and not check.walk_through:
-                await self._out_of_scope(entry, check)
+                await self._out_of_scope(entry, check, place)
                 return True, None
             if check.outcome.in_scope:
                 self.c._saw(entry, place)

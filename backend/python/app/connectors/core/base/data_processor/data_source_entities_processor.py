@@ -7592,7 +7592,9 @@ class DataSourceEntitiesProcessor:
         membership is published again. Reads raise, so a failed read removes nothing. Returns how many left."""
         keep = set(keep_external_ids)
         refreshes: list[tuple[str, str]] = []
-        async with self.data_store_provider.transaction() as tx_store:
+        # explicit: on Neo4j each statement commits alone otherwise, and a membership
+        # delete that landed without the other two hides the record from the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
             group = await tx_store.get_record_group_by_external_id(
                 connector_id=connector_id, external_id=external_group_id,
             )
@@ -7635,7 +7637,9 @@ class DataSourceEntitiesProcessor:
         Returns how many were linked."""
         records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
         refreshes: list[tuple[str, str]] = []
-        async with self.data_store_provider.transaction() as tx_store:
+        # explicit: a membership edge committed without its hierarchy edge would read
+        # as already linked on the retry.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
             group = await tx_store.get_record_group_by_external_id(
                 connector_id=connector_id, external_id=external_group_id,
             )

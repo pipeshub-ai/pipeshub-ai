@@ -21,7 +21,6 @@ keeps its grants. Each lookup starts at an index with the production schema (the
 
 from __future__ import annotations
 
-import os
 import uuid
 from typing import TYPE_CHECKING
 
@@ -433,9 +432,11 @@ async def _neo4j_plan_operators(p, call: Callable[[], Awaitable[object]]) -> lis
     finally:
         p.client.execute_query = original
     query, parameters = sent[-1]
-    driver = AsyncGraphDatabase.driver(os.environ["NEO4J_IT_URI"], auth=("neo4j", os.environ.get("NEO4J_IT_PASSWORD", "")))
+    # The fixture's resolved endpoint and credentials, not the raw environment.
+    client = p.client
+    driver = AsyncGraphDatabase.driver(client.uri, auth=(client.username, client.password))
     try:
-        async with driver.session(database="neo4j") as session:
+        async with driver.session(database=client.database) as session:
             plan = (await (await session.run("EXPLAIN " + query, parameters)).consume()).plan
     finally:
         await driver.close()

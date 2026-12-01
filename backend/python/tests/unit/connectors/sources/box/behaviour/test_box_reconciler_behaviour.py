@@ -590,6 +590,30 @@ class TestGroupsAndUsers:
         assert walks(box_api, "u-cat") == before + 1
         assert f"/services/connectors/{CONNECTOR_ID}/box/seer_marks" not in checkpoints.kv
 
+    async def test_a_leavers_root_read_that_could_not_be_stored_holds_the_stream(self, box_api, db, checkpoints) -> None:
+        """cat leaves Engineering while KV refuses the root read that event owes: the stream stays before the event,
+        and the next run, with KV back, reads it again and Team leaves cat's "Shared with Me", with its access."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "g-eng", kind="group")
+        store = SeerMarksRefused(CONNECTOR_ID, ccg_config(), checkpoints.kv)
+        connector = await ready_connector(db, checkpoints, config_service=store)
+        await connector.run_sync()
+        box_api.memberships["g-eng"].remove("u-cat")
+        box_api.add_event("GROUP_REMOVE_USER", mini(box_api, "u-cat"),
+                          additional_details={"group_id": "g-eng", "group_name": "Engineering"})
+        store.refusing = True
+
+        await connector.run_sync()
+
+        assert checkpoints.cursor()["cursor"] != box_api.stream_head
+        store.refusing = False
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" not in db.shared_links["fold-t"]
+        assert not {"fold-t", "doc"} & db.readable(mail("u-cat"))
+        assert checkpoints.cursor()["cursor"] == box_api.stream_head
+
     async def test_a_member_who_leaves_a_group_keeps_a_folder_also_shared_with_them(self, box_api, db, checkpoints) -> None:
         """cat leaves Engineering but has their own share of Team: Team is still at cat's root, so it stays in their
         "Shared with Me"."""
@@ -949,6 +973,17 @@ class TestUpgrade:
         assert "plan" in db.readable(mail("u-bob")) and "plan" in db.readable(mail("u-ann"))
 
 
+class SeerMarksRefused(FakeConfigService):
+    """While ``refusing``, KV refuses writes of the seer marks (every other key works)."""
+
+    refusing = False
+
+    async def set_config(self, path: str, value: object, **kw: object) -> bool:
+        if self.refusing and path.endswith("/box/seer_marks"):
+            return False
+        return await super().set_config(path, value, **kw)
+
+
 def test_box_reads_is_the_oracle_used() -> None:
     """The oracle these tests compare with is the walk tests' one (an uploader reads nothing)."""
     api = FakeBoxApi()
@@ -1234,6 +1269,28 @@ class TestRemovalsUnderFaults:
             assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
         await connector.run_sync()
         assert differences(box_api, db, PEOPLE) == {} and pending(checkpoints) == []
+
+    async def test_a_removal_kept_through_a_delete_and_restore_on_one_page_is_retried(self, box_api, db, checkpoints) -> None:
+        """bob's share of Team is removed while the graph refuses the removal; Team is then deleted and restored on the
+        same page, and Box answers 503 for it. The restore's mark keeps the removal, so it is applied once the graph
+        answers, even while Box still cannot be read."""
+        team(box_api, db)
+        box_api.collaborate("fold-t", "u-bob")
+        connector = await synced(box_api, db, checkpoints)
+        uncollaborate(box_api, "fold-t", "u-bob")
+        collab_event(box_api, "COLLABORATION_REMOVE", "fold-t", user="u-bob")
+        item_event(box_api, "DELETE", "fold-t")
+        item_event(box_api, "UNDELETE", "fold-t")
+        box_api.fail("GET", "/2.0/folders/fold-t", 503, times=15)
+        db.failing.add("remove_principal_grant")
+
+        await connector.run_sync()
+
+        db.failing.discard("remove_principal_grant")
+        marks = (checkpoints.kv.get(MARKS) or {}).get("marks") or []
+        assert [(m["revocations"], m["narrowing"]) for m in marks if m["id"] == "fold-t"] == [([["USER", "u-bob"]], True)]
+        await connector.run_sync()
+        assert not {"fold-t", "doc"} & db.readable(mail("u-bob"))
 
     async def test_a_grantee_lookup_that_comes_back_empty_is_not_taken_as_done(self, box_api, db, checkpoints) -> None:
         """bob's share of Team is removed while the grantee lookup comes back empty and Box answers 503 for Team: the

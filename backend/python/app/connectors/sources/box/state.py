@@ -255,9 +255,11 @@ class WalkState:
         return OwedWalk.from_doc(await self.sync_point.read_sync_point(V2_KEY))
 
     async def owe(self, owed: OwedWalk) -> None:
-        """A walk is owed: say why, and take the v1 position away so an older build walks too."""
-        await self.sync_point.update_sync_point(V2_KEY, owed.as_doc())
+        """A walk is owed: say why, and take the v1 position away so an older build walks too. v1 goes first: the two
+        writes commit apart, and a v1 position left beside the v2 record would let an older build resume without the
+        walk."""
         await self.sync_point.delete_sync_point(V1_KEY)
+        await self.sync_point.update_sync_point(V2_KEY, owed.as_doc())
 
     async def settle(self, anchor: Anchor, scope_key: str = "", *, marks_pending: bool = False) -> None:
         """The walk is done: the stream goes on from its anchor, and no walk is owed. While marks that narrow access are
@@ -271,10 +273,11 @@ class WalkState:
         filters the last walk read under (``scope_key``) are written when given; the store merges, so otherwise the
         saved ones are kept."""
         if marks_pending:
+            # v1 first, as in ``owe``: an older build that finds a v1 position never applies the pending marks.
+            await self.sync_point.delete_sync_point(V1_KEY)
             await self.sync_point.update_sync_point(
                 V2_KEY, OwedWalk({V2_MARKS}, position=position, scope_key=scope_key or "").as_doc(),
             )
-            await self.sync_point.delete_sync_point(V1_KEY)
             return
         await self.sync_point.update_sync_point(
             V1_KEY, {**position.as_v1(scope_key), "held_attempts": held_attempts},
@@ -355,14 +358,22 @@ class WalkState:
             return None
         return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
-    async def save_marks(self, marks: dict[str, str], *, had_any: bool) -> None:
+    async def save_marks(self, marks: dict[str, str], *, had_any: bool) -> bool:
+        """Whether the store now holds ``marks``."""
         try:
             if marks:
-                await self.config.set_config(self.marks_path, marks, keep_in_cache=False)
+                saved = await self.config.set_config(self.marks_path, marks, keep_in_cache=False)
             elif had_any:
-                await self.config.delete_config(self.marks_path)
+                saved = await self.config.delete_config(self.marks_path)
+            else:
+                return True
         except Exception as e:
             error_class.log_failure(self.logger, "box.walk.marks_write_failed", e, include_error_text=False)
+            return False
+        if saved is False:
+            self.logger.warning("box.walk.marks_write_refused")
+            return False
+        return True
 
     async def read_asks(self) -> SweepAsks:
         """Raises when the store cannot be read: a sweep that cannot tell how often an ask failed spares nothing on a

@@ -219,6 +219,15 @@ class TestUnlinkSharedRecordsExcept:
         assert all(c.kwargs == {"raise_on_error": True} for c in tx_store.get_record_by_key.await_args_list)
 
     @pytest.mark.asyncio
+    async def test_the_three_edge_deletes_commit_together(self) -> None:
+        """Without one transaction, a membership delete that commits alone hides the record from the retry."""
+        proc, _tx_store = self._setup({"r1": {"recordGroupId": "drive-ann", "externalRecordId": "a"}})
+
+        await proc.unlink_shared_records_except("conn-1", "0S:cat@acme.test", set())
+
+        proc.data_store_provider.transaction.assert_called_once_with(explicit=True)
+
+    @pytest.mark.asyncio
     async def test_a_record_whose_own_group_it_is_or_with_no_other_group_stays(self) -> None:
         proc, tx_store = self._setup(
             {
@@ -294,6 +303,15 @@ class TestLinkSharedRecords:
         proc._create_hierarchy_edge.assert_awaited_once_with(tx_store, "0s-cat", GROUPS, "r1", RECORDS)
         proc._publish_membership_sync.assert_awaited_once_with([("v1", "conn-1")])
         assert all(c.kwargs == {"raise_on_error": True} for c in tx_store.get_record_by_external_id.await_args_list)
+
+    @pytest.mark.asyncio
+    async def test_membership_and_hierarchy_commit_together(self) -> None:
+        """A membership edge committed alone would read as linked on the retry, so the hierarchy edge never comes."""
+        proc, _tx_store = self._setup({"a": self._stored("r1", "drive-ann", "v1")}, {})
+
+        await proc.link_shared_records("conn-1", "0S:cat@acme.test", ["a"])
+
+        proc.data_store_provider.transaction.assert_called_once_with(explicit=True)
 
     @pytest.mark.asyncio
     async def test_a_record_whose_own_group_it_is_is_not_linked(self) -> None:

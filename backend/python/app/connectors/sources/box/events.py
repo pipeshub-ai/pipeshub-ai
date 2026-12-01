@@ -323,6 +323,7 @@ class EventReconciler:
         # (applying a mark is idempotent), so nothing about it is kept.
         self.seen: set[str] = set()
         self._stored = False
+        self._seer_marks_unsaved = False
         self.unparsable: Counter[str] = Counter()
         self.replay_reads = 0
         self.revoked = 0
@@ -358,8 +359,12 @@ class EventReconciler:
         return True
 
     async def save(self) -> bool:
-        """False when the marks could not be stored: the stream position must not move past them then."""
+        """False when the marks could not be stored, or a root read an event owed could not: the stream position must
+        not move past them then."""
         if not self._loaded:
+            return False
+        if self._seer_marks_unsaved:
+            self.c.logger.warning("box.events.seer_marks_not_saved")
             return False
         try:
             if not self.marks:
@@ -450,6 +455,10 @@ class EventReconciler:
                     if mark.id in deletes:
                         # Restored after its delete on this page: read it again instead.
                         deletes = [d for d in deletes if d != mark.id]
+                        if carried.get(mark.id):
+                            # The removals the delete carried stay owed until applied or the read writes Box's state.
+                            mark.revocations.extend(carried.pop(mark.id))
+                            mark.narrowing = True
                     if mark.replay and reached is not None and mark.id in reached:
                         continue
                 self._add(mark)
@@ -539,10 +548,15 @@ class EventReconciler:
         if not wanted:
             return
         try:
-            await self.c.raise_seer_marks(wanted, trigger or ("shared_with" if now else "group_joined"))
-            self.c._seers_raised = True
+            stored = await self.c.raise_seer_marks(wanted, trigger or ("shared_with" if now else "group_joined"))
         except Exception as e:
             error_class.log_failure(self.c.logger, "box.events.seer_marks_failed", e, include_error_text=False)
+            stored = False
+        if stored is False:
+            # Not stored: the page stays unsaved, so the stream does not move past the event that owed the read.
+            self._seer_marks_unsaved = True
+            return
+        self.c._seers_raised = True
 
     async def _settles(self, work: Any) -> bool:  # noqa: ANN401
         """Run one mark's work with its own read flag: whether it read everything it needed. The run's flag is left as
