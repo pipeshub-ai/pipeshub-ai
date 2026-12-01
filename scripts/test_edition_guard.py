@@ -643,16 +643,19 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                 self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
 
     def test_every_form_of_clause_text_is_read_as_part_of_the_clause(self) -> None:
-        """A ``*`` glued to a comment, a quoted export name and a ``\\u`` escape in a name are clause text, so a deletion
-        that is not next to ``from`` still touches the import."""
+        """A ``*`` glued to a comment, a quoted export name (continued over CRLF too), a ``\\u`` escape and a joiner or
+        combining mark in a name are clause text, so a deletion that is not next to ``from`` still touches the import."""
         path = "backend/nodejs/apps/src/x.ts"
         glued = "import*/**c*/{\n  other,\n} from '@/ee/billing';\n"
         (error,) = edition_guard.check([], f"+++ b/{path}\n@@ -2 +1,0 @@\n-  secret,\n", read=lambda _p: glued).errors
         self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
-        unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -6 +4,0 @@\n-*/\n"
-        for name in ('"secret" as secret', "'sec\\'ret' as secret", "\\u0061 as secret", "\\u{61} as secret"):
+        for name in ('"secret" as secret', "'sec\\'ret' as secret", "\\u0061 as secret", "\\u{61} as secret",
+                     # A string continued over CRLF; a joiner, a non-joiner and a combining mark inside a name.
+                     '"sec\\\r\nret" as secret', "secre\u200dt", "secre\u200ct", "cafe\u0301"):
             with self.subTest(name=name):
                 source = f"import {{\n  {name},\n}} from '@/ee/billing';\nrun(secret);\n"
+                lines = source.count("\n")  # the */ was the line after them, one more for the /* above
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
                 (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
                 self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
 
@@ -672,7 +675,7 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         import time
 
         path = "backend/nodejs/apps/src/x.ts"
-        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n"):
+        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n", "'c\\\r\n' e\u0301\u200d "):
             with self.subTest(piece=piece):
                 source = "import {\n  a, " + piece * 200 + "b: 1,\n} from '@/ee/billing';\n"
                 last = source.count("\n")
