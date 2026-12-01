@@ -227,6 +227,7 @@ CLASSIFICATION: dict[str, str] = {
     "update_node_if_match": _R,
     # ---- targeted raw writes of one schema'd field
     "compare_and_set_indexing_status": _T, "transition_unsupported": _T, "compare_and_set_record_fields": _T, "stamp_external_org_parents": _T,
+    "flatten_named_entity_redirects": _T,
     "update_indexing_status_for_record_ids": _T, "update_record_fields_for_ids": _T, "reset_indexing_status_for_connector": _T,
     "batch_update_connector_status": _T, "update_drive_sync_state": _T, "update_user_sync_state": _T,
     "update_queued_duplicates_status": _T, "claim_push_record": _T, "retag_push_record": _T,
@@ -240,7 +241,8 @@ CLASSIFICATION: dict[str, str] = {
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
     "replace_record_permissions": _E, "link_record_to_group": _E, "batch_update_team_member_roles": _E,
     "update_agent_permission": _E, "update_kb_permission": _E, "copy_document_relationships": _E,
-    "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
+    "copy_named_entity_mentions": _E, "restore_named_entity_mentions": _E, "sync_named_entity_org_links": _E,
+    "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
     "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl",
@@ -251,6 +253,8 @@ CLASSIFICATION: dict[str, str] = {
     # a note on existing permission edges (a list of principal ids), set and cleared: no document field the validator owns
     "stash_external_memberships": _I,
     "restore_external_memberships": _I,
+    # folds/repoints mention edges and sameAs links with provider-built metadata only
+    "move_named_entity_mentions": _I,
 }
 
 # Names filled in below from the first run of the classification test (deletes and maintenance).
@@ -260,8 +264,9 @@ CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_nam
 # Names a method must start with to count as a write when its body holds no Cypher write keyword
 # (it delegates to another method). A write method that matches neither is missed: keep this list wide.
 _WRITE_NAME = re.compile(
-    r"^(add_|batch_|clear_|clone_|copy_|create_|delete_|ensure_|apply_|kh_scope_(?!enabled)|mark_|migrate_|name_knowledge|"
-    r"reindex_|remove_|replace_|schedule_|stamp_|unlink_|update_|upsert_)"
+    r"^(add_|batch_|clear_|clone_|copy_|create_|delete_|ensure_|apply_|flatten_|kh_scope_(?!enabled)|"
+    r"mark_|migrate_|move_|name_knowledge|reindex_|remove_|replace_|restore_|schedule_|stamp_|sync_|"
+    r"unlink_|update_|upsert_)"
 )
 
 
@@ -1008,8 +1013,36 @@ COVERED = (
         "update_indexing_status_for_record_ids", "update_record_fields_for_ids", "reset_indexing_status_for_connector",
         "batch_update_connector_status", "update_drive_sync_state", "update_user_sync_state", "update_edge",
         "create_organization_if_absent", "clone_agent_template",
+        "flatten_named_entity_redirects", "restore_named_entity_mentions", "sync_named_entity_org_links",
     }
 )
+
+
+async def test_named_entity_consolidation_helpers_validate_before_writing() -> None:
+    p = _provider()
+    await _rejected(p, p.flatten_named_entity_redirects("o1", "n1", 123))  # type: ignore[arg-type]
+    await _rejected(
+        p,
+        p.restore_named_entity_mentions(
+            "o1",
+            [{
+                "from_id": "r1",
+                "from_collection": "records",
+                "to_id": "n1",
+                "to_collection": "namedEntities",
+                "orgId": "o1",
+                "createdAtTimestamp": 1,
+                "mentionCount": "bad",
+            }],
+        ),
+    )
+    await _rejected(
+        p,
+        p.sync_named_entity_org_links(
+            "o1",
+            [{"entityId": "n1", "organizationId": "org1", "normalizedName": 123}],  # type: ignore[dict-item]
+        ),
+    )
 
 
 async def test_a_template_copy_the_schema_refuses_reaches_the_caller() -> None:

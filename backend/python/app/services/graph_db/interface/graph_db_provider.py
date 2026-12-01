@@ -9723,8 +9723,10 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def find_named_entities(self, org_id: str, kind: str, norm_keys: list[str]) -> list[dict]:
-        """Look up live named-entity nodes in ``org_id`` matching ``kind`` and ``norm_keys``.
+        """Look up named-entity nodes in ``org_id`` matching ``kind`` and ``norm_keys``.
 
+        Returned nodes may carry ``mergedInto`` when already consolidated; callers that require
+        surviving canonical nodes must resolve redirects.
         Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
 
         Raises:
@@ -9967,8 +9969,10 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def delete_dangling_named_entity_mentions(self, entity_ids: list[str]) -> int:
-        """Delete ``mentionsEntity`` edges targeting vanished entities (or all dangling mentions) and return count.
+        """Delete ``mentionsEntity`` edges targeting missing nodes among ``entity_ids`` and return count.
 
+        Only the explicitly supplied ``entity_ids`` are checked; an empty list returns ``0`` without
+        querying the store.
         Does not accept ``raise_on_error``: store failures propagate cleanly.
 
         Raises:
@@ -10056,8 +10060,10 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def resolve_named_entity_redirects(self, org_id: str, ids: list[str]) -> dict[str, str]:
-        """Each named-entity id mapped to the canonical node id it resolves to.
+        """Map each requested entity id to its resolved redirect target (or to itself if unmerged/absent).
 
+        Traversal stops cleanly at a cycle or after ``MAX_MERGE_REDIRECT_HOPS``. A returned id does not
+        guarantee that a live canonical node exists at the target.
         Does not accept ``raise_on_error``: store query failures propagate rather than returning ``{}``,
         allowing callers to distinguish a failed resolution query from unmerged nodes.
 
@@ -10127,12 +10133,15 @@ class IGraphDBProvider(ABC):
     ) -> int:
         """Move ``mentionsEntity`` edges of ``org_id``'s records from ``from_key`` to ``to_key``, folding collisions.
 
+        Dry runs count matching source mentions without validating ``to_key``, so a positive dry-run count
+        does not establish that ``to_key`` is valid for a forward move. Non-dry-run selective undo
+        (``only_merged_from`` set) permits an already-merged ``to_key``; forward moves reject it.
         Does not accept ``raise_on_error``: validation, target-state, and store errors propagate.
 
         Raises:
             ValueError: when ``org_id``/``from_key``/``to_key`` are empty, ``from_key == to_key``,
-                ``set_merged_from`` is omitted on a forward move, or ``to_key`` is missing, belongs
-                to another org, or is already merged.
+                ``set_merged_from`` is omitted on a forward move, or (on non-dry-run) ``to_key`` is
+                missing, belongs to another org, or is already merged without ``only_merged_from``.
             OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
             MissingOrgContext: on PostgreSQL when no ambient org context is bound.
             Exception: on store query/write/transaction failure.
@@ -10145,6 +10154,8 @@ class IGraphDBProvider(ABC):
         org_id: str,
         edges: list[dict],
         transaction: str | None = None,
+        *,
+        expected_edges: list[dict] | None = None,
     ) -> int:
         """Replace stored ``mentionsEntity`` edges with snapshot documents, dropping absent optional keys.
 

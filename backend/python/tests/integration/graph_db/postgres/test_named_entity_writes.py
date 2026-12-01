@@ -27,7 +27,7 @@ from app.schema.node_validator import SchemaValidationError
 from .test_grants import failing, in_org
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
@@ -787,7 +787,7 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
         },
     ], "organizations")
 
-    # Lock order 1: sync holds KEY SHARE on entity -> orphan sweep (FOR UPDATE SKIP LOCKED) skips it.
+    # Lock order 1: sync holds FOR UPDATE on entity -> orphan sweep (FOR UPDATE SKIP LOCKED) skips it.
     tid_sync = await w.p.begin_transaction([], [])
     try:
         written = await w.p.sync_named_entity_org_links(
@@ -809,11 +809,12 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
     # Lock order 2: concurrent deletion holds exclusive lock -> waiting sync inserts no edge after delete commits.
     tid_del = await w.p.begin_transaction([], [])
     sync_task: asyncio.Task[int] | None = None
+    real_q = w.p._q
     try:
         await w.p.update_node("orph2", "namedEntities", {"updatedAtTimestamp": 2}, transaction=tid_del)
-        await w.p._q(
-            lambda tx: tx.execute(
-                "/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE",
+        holder_pid = await real_q(
+            lambda tx: tx.fetchval(
+                "/* pipeshub:graph.lock_node */ SELECT pg_backend_pid() FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE",
                 w.org,
                 "namedEntities",
                 "orph2",
@@ -821,13 +822,43 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
             tid_del,
             write=True,
         )
+        sync_started = asyncio.Event()
+
+        async def track_sync_lock(
+            fn: Callable[[object], Awaitable[object]],
+            transaction: str | None = None,
+            **kwargs: object,
+        ) -> object:
+            if transaction is None:
+                async def tracked_fn(tx: object) -> object:
+                    sync_started.set()
+                    return await fn(tx)
+                return await real_q(tracked_fn, transaction, **kwargs)
+            return await real_q(fn, transaction, **kwargs)
+
+        w.p._q = track_sync_lock
         sync_task = asyncio.create_task(
             w.p.sync_named_entity_org_links(
                 w.org,
                 [{"entityId": "orph2", "organizationId": "crm-orph", "normalizedName": "orph", "linkSource": "normalized_name"}],
             ),
         )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(sync_started.wait(), 5)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while True:
+            blocked = await real_q(
+                lambda tx: tx.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    holder_pid,
+                ),
+                None,
+            )
+            if int(blocked or 0) >= 1:
+                break
+            if loop.time() >= deadline:
+                raise AssertionError("sync_task did not block on delete transaction's DB lock within timeout")
+            await asyncio.sleep(0.01)
         assert not sync_task.done()
         await w.p.delete_nodes(["orph2"], "namedEntities", transaction=tid_del)
         await w.p.commit_transaction(tid_del)
@@ -836,6 +867,8 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
         if sync_task is not None and not sync_task.done():
             sync_task.cancel()
         raise
+    finally:
+        w.p._q = real_q
 
     assert await asyncio.wait_for(sync_task, 5) == 0
     assert await w.node("namedEntities", "orph2") is None

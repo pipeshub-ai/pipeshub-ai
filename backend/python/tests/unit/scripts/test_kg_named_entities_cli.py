@@ -79,6 +79,7 @@ async def test_candidates_is_read_only() -> None:
         "shared_records": 1,
         "shared_comentions": 0,
     }]
+    assert c.find_candidate_pairs.await_args.kwargs["persist_cursor"] is False
     c.merge.assert_not_awaited()
 
 
@@ -234,3 +235,38 @@ async def test_execute_returns_exit_codes_and_disconnects() -> None:
         io.StringIO(),
     )
     assert code_partial == EXIT_PARTIAL
+
+
+async def test_main_wires_config_service_into_consolidator(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    from app.scripts import kg_named_entities
+
+    cfg = MagicMock()
+    graph = MagicMock()
+    graph.disconnect = AsyncMock()
+    store = MagicMock()
+    container = MagicMock()
+    container.logger.return_value = logging.getLogger("cli-main-test")
+    container.graph_provider = AsyncMock(return_value=graph)
+    container.config_service.return_value = cfg
+    container.entity_vector_store = AsyncMock(return_value=store)
+
+    created: dict[str, object] = {}
+    orig_consolidator = kg_named_entities.NamedEntityConsolidator
+
+    def capture_consolidator(**kwargs: object) -> object:
+        created.update(kwargs)
+        return orig_consolidator(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(kg_named_entities, "NamedEntityConsolidator", capture_consolidator)
+    fake_cls = MagicMock()
+    fake_cls.init.return_value = container
+    with (
+        patch("app.containers.indexing.IndexingAppContainer", fake_cls),
+        patch.object(kg_named_entities, "execute", AsyncMock(side_effect=lambda _a, _g, make, *_r: (make(store), 0)[1])) as exec_mock,
+    ):
+        rc = await kg_named_entities._main(["candidates", "--org", ORG])
+    assert rc == 0
+    exec_mock.assert_awaited_once()
+    assert created["config_service"] is cfg

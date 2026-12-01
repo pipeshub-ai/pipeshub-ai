@@ -534,8 +534,19 @@ async def execute_search_entities(
     other_hits, other_unlisted = _listable_hits(others.hits, nameable)
     unlisted += other_unlisted
     try:
-        linked_orgs, linked_nes = await _same_as_links(
-            graph_provider, context, [*hits, *other_hits], enabled=enabled,
+        linked_orgs, linked_nes = await asyncio.wait_for(
+            _same_as_links(graph_provider, context, [*hits, *other_hits], enabled=enabled),
+            timeout=SEARCH_DEADLINE_SECONDS,
+        )
+    except (EntitySearchTimedOut, TimeoutError):
+        logger.warning(
+            "search_entities linked lookup timed out",
+            extra={"error_type": "TimeoutError"},
+        )
+        return False, _error(
+            "Entity search timed out before it could confirm which matches you can access — "
+            "this is not an empty result. Try again, or use knowledgegraph__search.",
+            retryable=True,
         )
     except EntityAccessError as exc:
         logger.warning(

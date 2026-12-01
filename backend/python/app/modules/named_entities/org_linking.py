@@ -155,18 +155,20 @@ async def link_resolved_organizations(
         return 0
 
 
-async def reconcile_org_links_for_entities(
-    graph_provider: IGraphDBProvider,
+def _prepare_org_link_batch(
     org_id: str,
     entities: Iterable[dict[str, Any]],
-    *,
-    dry_run: bool = False,
-) -> OrgLinkResult:
-    """Reconcile and prune ``sameAs`` edges for an explicit batch of entity rows."""
+) -> tuple[
+    list[tuple[str, str, Sequence[str]]],
+    list[str],
+    list[str],
+    dict[str, tuple[str, tuple[str, ...]]],
+]:
     org_items: list[tuple[str, str, Sequence[str]]] = []
     entity_ids: list[str] = []
     all_keys: list[str] = []
     seen_keys: set[str] = set()
+    snapshot: dict[str, tuple[str, tuple[str, ...]]] = {}
     for row in entities:
         eid = str(row.get("id") or row.get("_key") or "").strip()
         kind = str(row.get("kind") or "")
@@ -180,7 +182,9 @@ async def reconcile_org_links_for_entities(
             continue
         name = str(row.get("name") or "")
         aliases = [str(a) for a in row.get("aliases") or [] if a]
-        entity_ids.append(eid)
+        if eid not in snapshot:
+            entity_ids.append(eid)
+        snapshot[eid] = (name, tuple(aliases))
         keys = entity_organization_keys(name, aliases)
         if keys:
             org_items.append((eid, name, aliases))
@@ -188,7 +192,18 @@ async def reconcile_org_links_for_entities(
                 if key not in seen_keys:
                     seen_keys.add(key)
                     all_keys.append(key)
+    return org_items, entity_ids, all_keys, snapshot
 
+
+async def reconcile_org_links_for_entities(
+    graph_provider: IGraphDBProvider,
+    org_id: str,
+    entities: Iterable[dict[str, Any]],
+    *,
+    dry_run: bool = False,
+) -> OrgLinkResult:
+    """Reconcile and prune ``sameAs`` edges for an explicit batch of entity rows."""
+    org_items, entity_ids, all_keys, snapshot = _prepare_org_link_batch(org_id, entities)
     if not org_id or not entity_ids:
         return OrgLinkResult(dry_run=dry_run)
 
@@ -201,6 +216,28 @@ async def reconcile_org_links_for_entities(
             dry_run=True,
             planned_links=tuple(links),
         )
+
+    get_nodes = getattr(graph_provider, "get_nodes_by_field_in", None)
+    if inspect.iscoroutinefunction(get_nodes):
+        for attempt in range(3):
+            fresh_rows = await get_nodes(
+                CollectionNames.NAMED_ENTITIES.value,
+                "id",
+                list(entity_ids),
+                return_fields=_NODE_FIELDS,
+                raise_on_error=True,
+            )
+            live_items, live_ids, live_keys, live_snapshot = _prepare_org_link_batch(org_id, fresh_rows or [])
+            if live_snapshot == snapshot:
+                break
+            if attempt == 2:
+                raise RuntimeError("named entities changed concurrently before org-link pruning")
+            org_items, entity_ids, all_keys, snapshot = live_items, live_ids, live_keys, live_snapshot
+            if not entity_ids:
+                return OrgLinkResult(dry_run=False)
+            orgs = await graph_provider.find_organizations(org_id, all_keys) if all_keys else []
+            links = _build_links_for_entities(org_items, orgs or [])
+
     written = await retry_named_entity_write(
         graph_provider,
         lambda: graph_provider.sync_named_entity_org_links(

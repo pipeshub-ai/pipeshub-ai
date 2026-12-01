@@ -1503,7 +1503,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Reported to the caller when not applied (it retries): an older schema refuses every write of the
             # fields a newer one adds, and nothing else applies these later.
             reported = {
-                CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.APPS.value,
+                CollectionNames.AGENT_SKILLS.value,
+                CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.SAME_AS.value,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS}
             for name in [*(col.value for col in CollectionNames), *extra_node_collections()]:

@@ -128,16 +128,17 @@ class EntityMixin(PgBase):
                 return
             doc = _doc(r["doc"])
             shown, forms = list(doc.get("aliases") or []), list(doc.get("normalizedAliases") or [])
-            if len(shown) == len(forms):
-                kept_pairs = [
-                    (a, n) for a, n in zip(shown, forms, strict=True)
-                    if n not in drop_norms and a not in drop_displays
-                ]
-                new_shown = [a for a, _ in kept_pairs]
-                new_forms = [n for _, n in kept_pairs]
-            else:
-                new_shown = [a for a in shown if a not in drop_displays]
-                new_forms = [n for n in forms if n not in drop_norms]
+            new_shown: list[str] = []
+            new_forms: list[str] = []
+            for idx in range(max(len(shown), len(forms))):
+                has_a = idx < len(shown)
+                has_n = idx < len(forms)
+                if (has_a and shown[idx] in drop_displays) or (has_n and forms[idx] in drop_norms):
+                    continue
+                if has_a:
+                    new_shown.append(shown[idx])
+                if has_n:
+                    new_forms.append(forms[idx])
             if new_shown == shown and new_forms == forms:
                 return
             change = {"aliases": new_shown, "normalizedAliases": new_forms, "updatedAtTimestamp": now}
@@ -410,7 +411,60 @@ class EntityMixin(PgBase):
                         FROM fold_inputs f
                         WHERE d.org_id = f.org_id AND d.coll = f.coll AND d.from_id = f.from_id
                           AND d.from_coll = f.from_coll AND d.to_id = $4 AND d.to_coll = 'namedEntities' AND d.ekey = f.dst_ekey
-                        RETURNING f.org_id, f.coll, f.from_id, f.from_coll, f.src_ekey
+                        RETURNING f.org_id, f.coll, f.from_id, f.from_coll, f.src_ekey, f.dst_doc, f.src_doc
+                    ),
+                    fold_provenance AS (
+                        UPDATE graph.nodes n
+                        SET doc = jsonb_set(
+                            n.doc,
+                            '{mergeProvenanceJson}',
+                            to_jsonb((
+                                jsonb_set(
+                                    coalesce(
+                                        CASE
+                                            WHEN jsonb_typeof(n.doc->'mergeProvenanceJson') = 'string'
+                                             AND (n.doc->>'mergeProvenanceJson') ~ '^[[:space:]]*[{]'
+                                            THEN (n.doc->>'mergeProvenanceJson')::jsonb
+                                        END,
+                                        jsonb_build_object('winnerKey', $4::text)
+                                    ),
+                                    '{collisions}',
+                                    (
+                                        SELECT coalesce(jsonb_agg(item ORDER BY item->>'recordId'), '[]'::jsonb)
+                                        FROM (
+                                            SELECT elem AS item
+                                            FROM jsonb_array_elements(
+                                                coalesce(
+                                                    CASE
+                                                        WHEN jsonb_typeof(n.doc->'mergeProvenanceJson') = 'string'
+                                                         AND (n.doc->>'mergeProvenanceJson') ~ '^[[:space:]]*[{]'
+                                                         AND jsonb_typeof(((n.doc->>'mergeProvenanceJson')::jsonb)->'collisions') = 'array'
+                                                        THEN ((n.doc->>'mergeProvenanceJson')::jsonb)->'collisions'
+                                                    END,
+                                                    '[]'::jsonb
+                                                )
+                                            ) AS elem
+                                            WHERE NOT EXISTS (
+                                                SELECT 1 FROM fold_update fu WHERE fu.from_id = elem->>'recordId'
+                                            )
+                                            UNION ALL
+                                            SELECT jsonb_build_object(
+                                                'recordId', fu.from_id,
+                                                'winner', fu.dst_doc,
+                                                'loser', fu.src_doc
+                                            ) AS item
+                                            FROM fold_update fu
+                                        ) combined
+                                    ),
+                                    true
+                                )
+                            )::text),
+                            true
+                        )
+                        FROM (SELECT 1 FROM fold_update LIMIT 1) has_folds
+                        WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = $3
+                          AND n.doc->>'orgId' = $2 AND $5::text IS NULL
+                        RETURNING 1
                     ),
                     fold_delete AS (
                         DELETE FROM graph.edges e USING fold_update f
@@ -438,7 +492,8 @@ class EntityMixin(PgBase):
                           )
                         RETURNING 1
                     )
-                    SELECT (SELECT count(*) FROM fold_delete) + (SELECT count(*) FROM repoint_rows)""",
+                    SELECT (SELECT count(*) FROM fold_delete) + (SELECT count(*) FROM repoint_rows)
+                         + 0 * coalesce((SELECT count(*) FROM fold_provenance), 0)""",
                     org, org_id, from_key, to_key, only_merged_from, _MOVE_MENTIONS_BATCH, set_merged_from,
                 )
                 step = int(moved or 0)
@@ -492,6 +547,8 @@ class EntityMixin(PgBase):
         org_id: str,
         edges: list[dict],
         transaction: str | None = None,
+        *,
+        expected_edges: list[dict] | None = None,
     ) -> int:
         """Replace stored ``mentionsEntity`` edges with snapshot payloads, dropping absent optional keys."""
         org = current_org_id()
@@ -502,17 +559,58 @@ class EntityMixin(PgBase):
         if any(isinstance(e, dict) and e.get(_ORG) is not None and e.get(_ORG) != org for e in edges or ()):
             raise OrgMismatch("an edge names an org other than the ambient org")
         prepared = _ne_graph_ops.prepare_restore_mention_edges(org_id, edges, validator=_VALIDATOR)
+        expected = (
+            _ne_graph_ops.prepare_restore_mention_edges(org_id, expected_edges, validator=_VALIDATOR, validate_schema=False)
+            if expected_edges
+            else []
+        )
         if not prepared:
             return 0
 
         async def _run(tx: Tx) -> int:
+            if expected:
+                lock_rids = sorted({rid for rid, _, _ in prepared} | {rid for rid, _, _ in expected})
+                exp_fis = [rid for rid, _, _ in expected]
+                exp_tis = [eid for _, eid, _ in expected]
+                live_rows = await tx.fetch(
+                    """/* pipeshub:graph.restore_named_entity_mentions_verify */
+                    WITH held AS (
+                        SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
+                        FROM (SELECT DISTINCT u.fi FROM unnest($3::text[]) AS u(fi) ORDER BY 1 COLLATE "C") l
+                    )
+                    SELECT e.from_id, e.to_id, e.doc
+                    FROM unnest($4::text[], $5::text[]) AS p(fi, ti)
+                    JOIN graph.edges e
+                      ON e.org_id = $1 AND e.coll = 'mentionsEntity'
+                     AND e.from_coll = 'records' AND e.from_id = p.fi
+                     AND e.to_coll = 'namedEntities' AND e.to_id = p.ti
+                     AND e.doc->>'orgId' = $2
+                    WHERE (SELECT n FROM held) >= 0
+                    ORDER BY e.from_id COLLATE "C", e.to_id COLLATE "C"
+                    FOR UPDATE OF e""",
+                    org, org_id, lock_rids, exp_fis, exp_tis,
+                )
+                live_by_pair = {
+                    (str(r["from_id"]), str(r["to_id"])): _doc(r["doc"])
+                    for r in live_rows or ()
+                }
+                _ne_graph_ops.verify_expected_mention_edges(org_id, expected, live_by_pair)
+
             total = 0
             for idx in range(0, len(prepared), _MOVE_MENTIONS_BATCH):
                 chunk = prepared[idx : idx + _MOVE_MENTIONS_BATCH]
                 payload = _j([{"fi": rid, "ti": eid, "doc": props} for rid, eid, props in chunk])
                 restored = await tx.fetchval(
                     """/* pipeshub:graph.restore_named_entity_mentions */
-                    WITH r AS (
+                    WITH held AS (
+                        SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || l.fi, 0))) AS n
+                        FROM (
+                            SELECT DISTINCT x.fi
+                            FROM jsonb_to_recordset($3::jsonb) AS x(fi text)
+                            ORDER BY 1 COLLATE "C"
+                        ) l
+                    ),
+                    r AS (
                         INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                         SELECT $1, 'mentionsEntity', 'records', x.fi, 'namedEntities', x.ti, '', x.doc
                         FROM jsonb_to_recordset($3::jsonb) AS x(fi text, ti text, doc jsonb)
@@ -520,6 +618,7 @@ class EntityMixin(PgBase):
                           ON rec.org_id = $1 AND rec.coll = 'records' AND rec.id = x.fi AND rec.doc->>'orgId' = $2
                         JOIN graph.nodes ent
                           ON ent.org_id = $1 AND ent.coll = 'namedEntities' AND ent.id = x.ti AND ent.doc->>'orgId' = $2
+                        WHERE (SELECT n FROM held) >= 0
                         ORDER BY x.fi COLLATE "C", x.ti COLLATE "C"
                         ON CONFLICT (org_id, coll, from_id, from_coll, to_id, to_coll, ekey)
                         DO UPDATE SET doc = EXCLUDED.doc
@@ -588,14 +687,14 @@ class EntityMixin(PgBase):
             if not entity_id or not organization_id or (entity_id, organization_id) in seen_pairs:
                 continue
             seen_pairs.add((entity_id, organization_id))
-            normalized_name = str(link.get("normalizedName") or "")
-            link_source = str(link.get("linkSource") or "normalized_name")
+            raw_normalized = link.get("normalizedName")
+            raw_source = link.get("linkSource")
             edge_doc = {
                 "_from": f"{_NE_COLL}/{entity_id}",
                 "_to": f"{_ORGS_COLL}/{organization_id}",
                 "orgId": org_id,
-                "normalizedName": normalized_name,
-                "linkSource": link_source,
+                "normalizedName": "" if raw_normalized is None else raw_normalized,
+                "linkSource": "normalized_name" if raw_source in (None, "") else raw_source,
                 "createdAtTimestamp": now,
                 "updatedAtTimestamp": now,
             }
@@ -603,8 +702,8 @@ class EntityMixin(PgBase):
             clean_links.append({
                 "entityId": entity_id,
                 "organizationId": organization_id,
-                "normalizedName": normalized_name,
-                "linkSource": link_source,
+                "normalizedName": str(edge_doc["normalizedName"]),
+                "linkSource": str(edge_doc["linkSource"]),
             })
 
         prune_ids = list(dict.fromkeys(str(i) for i in prune_entity_ids or [] if i))
@@ -615,21 +714,23 @@ class EntityMixin(PgBase):
             written = 0
             keep_eids: list[str] = []
             keep_oids: list[str] = []
-            if clean_links:
-                eids = [link["entityId"] for link in clean_links]
-                oids = [link["organizationId"] for link in clean_links]
-                norms = [link["normalizedName"] for link in clean_links]
-                srcs = [link["linkSource"] for link in clean_links]
+            lock_ids = sorted({*[link["entityId"] for link in clean_links], *prune_ids})
+            if lock_ids:
                 await tx.fetch(
                     """/* pipeshub:graph.sync_named_entity_org_links_lock */
                     SELECT n.id
                     FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = ANY($3::text[])
-                      AND n.doc->>'orgId' = $2 AND n.doc->>'mergedInto' IS NULL
+                      AND n.doc->>'orgId' = $2
                     ORDER BY n.id COLLATE "C"
-                    FOR KEY SHARE OF n""",
-                    org, org_id, sorted(set(eids)),
+                    FOR UPDATE OF n""",
+                    org, org_id, lock_ids,
                 )
+            if clean_links:
+                eids = [link["entityId"] for link in clean_links]
+                oids = [link["organizationId"] for link in clean_links]
+                norms = [link["normalizedName"] for link in clean_links]
+                srcs = [link["linkSource"] for link in clean_links]
                 rows = await tx.fetch(
                     """/* pipeshub:graph.sync_named_entity_org_links */
                     WITH upserted AS (
@@ -777,9 +878,15 @@ class EntityMixin(PgBase):
         for org_id in [None] if transaction else await self._sweep_orgs():
             with self._sweep(org_id, errors):
                 org = current_org_id()
-                dropped |= bool(await self._q(lambda tx, org=org: tx.fetch("""/* pipeshub:graph.clear_named_entity_persist_retry */ DELETE FROM graph.nodes WHERE org_id = $1
-                    AND coll = 'namedEntityPersistRetries' AND id = $2 AND ($3::bigint IS NULL OR doc->'dueAt' = to_jsonb($3::bigint)) RETURNING 1""",
-                                                                  org, record_id, due_at), transaction, write=True))
+                dropped |= bool(await self._q(lambda tx, org=org: tx.fetch("""/* pipeshub:graph.clear_named_entity_persist_retry */
+                    WITH held AS (
+                        SELECT pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || $2, 0))
+                        WHERE $4::boolean
+                    )
+                    DELETE FROM graph.nodes WHERE org_id = $1
+                    AND coll = 'namedEntityPersistRetries' AND id = $2 AND ($3::bigint IS NULL OR doc->'dueAt' = to_jsonb($3::bigint))
+                    AND (SELECT count(*) FROM held) >= 0 RETURNING 1""",
+                                                                  org, record_id, due_at, bool(transaction)), transaction, write=True))
         self._raise_failed(errors)
         return dropped
 

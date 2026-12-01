@@ -8,7 +8,7 @@ Every statement is a literal with bound parameters. A number is read only from a
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import current_org_id
 from app.modules.named_entities import graph_ops as _ne_graph_ops
@@ -25,6 +25,9 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _doc,
 )
+
+if TYPE_CHECKING:
+    from app.core.db import Tx
 
 
 def _uniq(ids: list[str]) -> list[str]:
@@ -481,8 +484,8 @@ class EntityReadsMixin(PgBase):
         lefts = [left for left, _ in clean]
         rights = [right for _, right in clean]
 
-        shared_rows_raw = await self._q(
-            lambda tx: tx.fetch(
+        async def _read(tx: Tx) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+            shared_rows_raw = await tx.fetch(
                 """/* pipeshub:graph.get_named_entity_pair_evidence_shared */
                 SELECT p.l AS left_id, p.r AS right_id, hit.record_id, hit.v
                 FROM unnest($3::text[], $4::text[]) AS p(l, r)
@@ -520,24 +523,21 @@ class EntityReadsMixin(PgBase):
                     LIMIT $5
                 ) AS hit""",
                 org, org_id, lefts, rights, shared_lim,
-            ),
-            transaction,
-        )
-        shared_rows = [
-            {
-                "leftId": r["left_id"],
-                "rightId": r["right_id"],
-                "recordId": r["record_id"],
-                "recordName": v.get("recordName") or "",
-                "leftNames": v.get("leftNames") if isinstance(v.get("leftNames"), list) else [],
-                "rightNames": v.get("rightNames") if isinstance(v.get("rightNames"), list) else [],
-            }
-            for r in shared_rows_raw
-            for v in (_doc(r["v"]),)
-        ]
+            )
+            shared = [
+                {
+                    "leftId": r["left_id"],
+                    "rightId": r["right_id"],
+                    "recordId": r["record_id"],
+                    "recordName": v.get("recordName") or "",
+                    "leftNames": v.get("leftNames") if isinstance(v.get("leftNames"), list) else [],
+                    "rightNames": v.get("rightNames") if isinstance(v.get("rightNames"), list) else [],
+                }
+                for r in shared_rows_raw
+                for v in (_doc(r["v"]),)
+            ]
 
-        sample_rows_raw = await self._q(
-            lambda tx: tx.fetch(
+            sample_rows_raw = await tx.fetch(
                 """/* pipeshub:graph.get_named_entity_pair_evidence_sample */
                 SELECT eid.id AS entity_id, hit.record_id, hit.v
                 FROM unnest($3::text[]) AS eid(id)
@@ -567,25 +567,22 @@ class EntityReadsMixin(PgBase):
                     LIMIT $4
                 ) AS hit""",
                 org, org_id, entity_ids, sample_lim,
-            ),
-            transaction,
-        )
-        sample_rows = [
-            {
-                "entityId": r["entity_id"],
-                "recordId": r["record_id"],
-                "recordName": v.get("recordName") or "",
-                "names": v.get("names") if isinstance(v.get("names"), list) else [],
-            }
-            for r in sample_rows_raw
-            for v in (_doc(r["v"]),)
-        ]
+            )
+            samples = [
+                {
+                    "entityId": r["entity_id"],
+                    "recordId": r["record_id"],
+                    "recordName": v.get("recordName") or "",
+                    "names": v.get("names") if isinstance(v.get("names"), list) else [],
+                }
+                for r in sample_rows_raw
+                for v in (_doc(r["v"]),)
+            ]
 
-        sample_record_ids = sorted({str(row["recordId"]) for row in sample_rows if row.get("recordId")})
-        comention_rows: list[dict[str, Any]] = []
-        if sample_record_ids:
-            comention_rows_raw = await self._q(
-                lambda tx: tx.fetch(
+            sample_record_ids = sorted({str(row["recordId"]) for row in samples if row.get("recordId")})
+            coment_rows: list[dict[str, Any]] = []
+            if sample_record_ids:
+                comention_rows_raw = await tx.fetch(
                     """/* pipeshub:graph.get_named_entity_pair_evidence_comentions */
                     SELECT e.from_id AS record_id, c.id,
                            jsonb_build_object('kind', c.doc->'kind', 'name', c.doc->'name') AS v
@@ -609,19 +606,22 @@ class EntityReadsMixin(PgBase):
                           ) d
                       ) <= $5""",
                     org, org_id, sample_record_ids, bridge_cap + 1, bridge_cap,
-                ),
-                transaction,
-            )
-            comention_rows = [
-                {
-                    "recordId": r["record_id"],
-                    "id": r["id"],
-                    "kind": v.get("kind") or "",
-                    "name": v.get("name") or "",
-                }
-                for r in comention_rows_raw
-                for v in (_doc(r["v"]),)
-            ]
+                )
+                coment_rows = [
+                    {
+                        "recordId": r["record_id"],
+                        "id": r["id"],
+                        "kind": v.get("kind") or "",
+                        "name": v.get("name") or "",
+                    }
+                    for r in comention_rows_raw
+                    for v in (_doc(r["v"]),)
+                ]
+            return shared, samples, coment_rows
+
+        shared_rows, sample_rows, comention_rows = await self._q(
+            _read, transaction, isolation="repeatable_read",
+        )
 
         return _ne_graph_ops.assemble_pair_evidence(
             clean, shared_rows, sample_rows, comention_rows, shared_lim, comention_lim,

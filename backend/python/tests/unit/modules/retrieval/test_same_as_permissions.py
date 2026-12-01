@@ -78,7 +78,7 @@ def _linked_graph(
         **_: object,
     ) -> dict[tuple[str, str], EntityCandidateRows]:
         if any(ref["id"] in stall for ref in refs):
-            await asyncio.sleep(1.0)
+            await asyncio.Event().wait()
         return {
             (ref["type"], ref["id"]): EntityCandidateRows(
                 records_by_entity.get((ref["type"], ref["id"]), [])[offset: offset + limit_per_entity],
@@ -270,6 +270,39 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
         payload = json.loads(raw)
         assert not ok and payload["retryable"] is True
 
+    async def test_search_entities_linked_lookup_timeout_returns_retryable_error(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr("app.agents.actions.knowledge_graph.ops.entity_filters.get_entity_access_context", AsyncMock(return_value=_context()))
+        monkeypatch.setattr(entity_discovery, "SEARCH_DEADLINE_SECONDS", 0.02)
+        monkeypatch.setattr(
+            entity_discovery,
+            "search_entities_for_user",
+            AsyncMock(return_value=EntitySearchHits([
+                EntityHit(CRM_ACME, "organization", "Acme Corp.", 0.9, [], False),
+            ])),
+        )
+        events: list[str] = []
+
+        async def stalled_lookup(*_args: object, **_kwargs: object) -> list[dict[str, Any]]:
+            events.append("started")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                events.append("cancelled")
+                raise
+            return []
+
+        graph = _linked_graph(permitted_records={REC_CRM})
+        graph.get_named_entities_for_organizations = stalled_lookup
+        state = {"org_id": ORG, "user_id": "u-1", "graph_provider": graph, "entity_vector_store": MagicMock()}
+        ok, raw = await entity_discovery.execute_search_entities(state, "Acme")
+        payload = json.loads(raw)
+        assert not ok and payload["retryable"] is True
+        assert "timed out" in payload["message"].lower()
+        assert events == ["started", "cancelled"]
+
     async def test_co_mentions_excludes_same_as_linked_named_entity_of_org_subject(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -330,7 +363,7 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
         async def slow_links(*_a: object, **_kw: object) -> dict[str, list[dict[str, str]]]:
             events.append("started")
             try:
-                await asyncio.sleep(0.5)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 events.append("cancelled")
                 raise

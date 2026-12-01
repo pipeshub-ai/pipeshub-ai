@@ -60,6 +60,8 @@ class SweepResult:
     consolidated_merges: int = 0
     consolidated_edges: int = 0
     org_links_synced: int = 0
+    merge_org_link_failures: int = 0
+    standalone_org_link_failures: int = 0
     vector_failed: bool = False
 
 
@@ -139,6 +141,9 @@ class NamedEntitySweeper:
             if summary.index_failures:
                 result.vector_failed = True
                 record_sweep("vector_failed", summary.index_failures)
+            if summary.org_link_failures:
+                result.merge_org_link_failures += summary.org_link_failures
+                record_sweep("merge_org_link_failures", summary.org_link_failures)
         except Exception as exc:
             self._logger.warning(
                 "named entity consolidation failed org=%s error=%s",
@@ -154,6 +159,8 @@ class NamedEntitySweeper:
             )
             result.org_links_synced += linked.links_written
         except Exception as exc:
+            result.standalone_org_link_failures += 1
+            record_sweep("standalone_org_link_failures", 1)
             self._logger.warning(
                 "named entity org-link reconciliation failed org=%s error=%s",
                 org_id, type(exc).__name__,

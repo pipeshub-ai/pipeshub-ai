@@ -136,18 +136,39 @@ _ROUTE_CONTEXT = re.compile(
 )
 
 
+_CLAUSE_SEP_RE = re.compile(r"[.;\n]")
+_NO_ABBR_END_RE = re.compile(r"\bno$", re.IGNORECASE)
+_OTHER_ROUTE_OR_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+\b")
+
+
+def _clause_spans(text: str) -> list[tuple[int, int]]:
+    """Split *text* into clause ``(start, end)`` spans without breaking on ``no.`` abbreviations."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _CLAUSE_SEP_RE.finditer(text):
+        pos = match.start()
+        if match.group() == "." and _NO_ABBR_END_RE.search(text[:pos]):
+            continue
+        spans.append((start, pos))
+        start = match.end()
+    spans.append((start, len(text)))
+    return spans
+
+
 def extract_clause_with_position(text: str, start: int, end: int) -> tuple[str, int]:
     """Return the full sentence/clause containing ``[start, end)`` and the match's relative offset."""
-    left = 0
-    for sep in (".", ";", "\n"):
-        idx = text.rfind(sep, 0, max(0, start))
-        if idx >= 0:
-            left = max(left, idx + 1)
-    right = len(text)
-    for sep in (".", ";", "\n"):
-        idx = text.find(sep, min(len(text), end))
-        if idx != -1:
-            right = min(right, idx)
+    spans = _clause_spans(text)
+    left, right = 0, len(text)
+    for span_left, span_right in spans:
+        if span_left <= start <= span_right:
+            left = span_left
+            right = span_right
+            break
+    if right < end:
+        for _, span_right in spans:
+            if span_right >= end:
+                right = span_right
+                break
     raw = text[left:right]
     leading = len(raw) - len(raw.lstrip())
     clause = raw.strip()
@@ -172,7 +193,7 @@ def _is_route_in_context(text: str, context: str, position: int | None = None) -
         )
     else:
         pattern = rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])"
-        clauses = re.split(r"[.;\n]+", context)
+        clauses = [context[s:e] for s, e in _clause_spans(context) if context[s:e].strip()]
         local = next((c for c in clauses if re.search(pattern, c)), context)
         match = re.search(pattern, local)
         local_pos = match.start() if match is not None else None
@@ -187,7 +208,17 @@ def _is_route_in_context(text: str, context: str, position: int | None = None) -
         sub_pos = local_pos - sub_left
         if _ticket_refers_to_match(sub, sub_pos, len(text)):
             return False
-        return bool(_ROUTE_CONTEXT.search(sub))
+        if _ROUTE_CONTEXT.search(sub):
+            return True
+        if sub.strip(" \t()'\"") == text:
+            prev_seg = local[local.rfind(",", 0, comma_left) + 1:comma_left] if comma_left >= 0 else ""
+            after_start = comma_right + 1 if comma_right != -1 else len(local)
+            next_comma = local.find(",", after_start)
+            next_seg = local[after_start:next_comma if next_comma != -1 else len(local)] if comma_right != -1 else ""
+            for adj in (prev_seg, next_seg):
+                if adj and not _OTHER_ROUTE_OR_ID_RE.search(adj) and _ROUTE_CONTEXT.search(adj):
+                    return True
+        return False
     return bool(_ROUTE_CONTEXT.search(local))
 
 

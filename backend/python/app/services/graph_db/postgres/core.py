@@ -458,7 +458,10 @@ class CoreMixin(PgBase):
                   held AS (SELECT (SELECT count(pg_advisory_xact_lock(hashtextextended('grant_org:' || $1, 0)))
                                      FROM (SELECT 1 FROM lt WHERE lt.coll = 'teams' OR lt.app IS NULL LIMIT 1) o)
                                 + (SELECT count(pg_advisory_xact_lock_shared(hashtextextended('grant_app:' || $1 || ':' || s.a, 0)))
-                                     FROM (SELECT DISTINCT lt.app AS a FROM lt WHERE lt.app IS NOT NULL AND lt.coll <> 'teams' ORDER BY 1) s) AS n)
+                                     FROM (SELECT DISTINCT lt.app AS a FROM lt WHERE lt.app IS NOT NULL AND lt.coll <> 'teams' ORDER BY 1) s)
+                                + (SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || m.fi, 0)))
+                                     FROM (SELECT DISTINCT y.fi FROM jsonb_to_recordset($3::jsonb) AS y(fc text, fi text)
+                                           WHERE $2 = 'mentionsEntity' AND y.fc = 'records' ORDER BY 1 COLLATE "C") m) AS n)
                 INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                 SELECT $1, $2, x.fc, x.fi, x.tc, x.ti, x.k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb)
                 FROM jsonb_to_recordset($3::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
@@ -551,8 +554,13 @@ class CoreMixin(PgBase):
         if not pairs:
             return 0
         colls, kind = _edge_scope(collection, pair=True)
-        return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.batch_delete_edges */ WITH d AS (DELETE FROM graph.edges e USING
-            jsonb_to_recordset($3::jsonb) x(fc text, fi text, tc text, ti text) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = x.fc
+        return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.batch_delete_edges */ WITH held AS (
+            SELECT count(pg_advisory_xact_lock(hashtextextended('mentions:' || $1 || ':' || m.fi, 0))) AS n
+            FROM (SELECT DISTINCT y.fi FROM jsonb_to_recordset($3::jsonb) AS y(fc text, fi text)
+                  WHERE 'mentionsEntity' = ANY($2::text[]) AND y.fc = 'records' ORDER BY 1 COLLATE "C") m
+        ),
+        d AS (DELETE FROM graph.edges e USING
+            jsonb_to_recordset($3::jsonb) x(fc text, fi text, tc text, ti text) WHERE (SELECT n FROM held) >= 0 AND e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = x.fc
             AND e.from_id = x.fi AND e.to_coll = x.tc AND e.to_id = x.ti AND ($4::int = 0 OR ($4::int = 1 AND e.ekey = '') OR ($4::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
             RETURNING 1) SELECT count(*) FROM d""", current_org_id(), colls, _j(pairs), kind), transaction, write=True)
 

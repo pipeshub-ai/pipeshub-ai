@@ -159,18 +159,18 @@ FOR n IN {_COLLECTION}
   LET curAliases = NOT_NULL(n.aliases, [])
   LET curNorms = NOT_NULL(n.normalizedAliases, [])
   FILTER LENGTH(INTERSECTION(curNorms, @normalized)) > 0 OR LENGTH(INTERSECTION(curAliases, @aliases)) > 0
-  LET nextAliases = LENGTH(curAliases) == 0 ? [] : (
-    FOR idx IN 0..(LENGTH(curAliases) - 1)
-      LET alias = curAliases[idx]
-      LET norm = idx < LENGTH(curNorms) ? curNorms[idx] : null
-      FILTER (norm == null OR norm NOT IN @normalized) AND alias NOT IN @aliases
-      RETURN alias
+  LET maxLen = MAX([LENGTH(curAliases), LENGTH(curNorms)])
+  LET keptPairs = maxLen == 0 ? [] : (
+    FOR idx IN 0..(maxLen - 1)
+      LET hasA = idx < LENGTH(curAliases)
+      LET hasN = idx < LENGTH(curNorms)
+      LET alias = hasA ? curAliases[idx] : null
+      LET norm = hasN ? curNorms[idx] : null
+      FILTER (!hasA OR alias NOT IN @aliases) AND (!hasN OR norm NOT IN @normalized)
+      RETURN {{ hasA: hasA, alias: alias, hasN: hasN, norm: norm }}
   )
-  LET nextNorms = (
-    FOR norm IN curNorms
-      FILTER norm NOT IN @normalized
-      RETURN norm
-  )
+  LET nextAliases = (FOR p IN keptPairs FILTER p.hasA RETURN p.alias)
+  LET nextNorms = (FOR p IN keptPairs FILTER p.hasN RETURN p.norm)
   UPDATE n WITH {{
     aliases: nextAliases,
     normalizedAliases: nextNorms,
@@ -184,15 +184,20 @@ WHERE any(norm IN coalesce(n.normalizedAliases, []) WHERE norm IN $normalized)
    OR any(alias IN coalesce(n.aliases, []) WHERE alias IN $aliases)
 SET n._aliasLock = true
 WITH n, coalesce(n.aliases, []) AS curAliases, coalesce(n.normalizedAliases, []) AS curNorms
-SET n.aliases = [i IN range(0, size(curAliases) - 1)
-                 WHERE (i >= size(curNorms) OR NOT curNorms[i] IN $normalized)
-                   AND NOT curAliases[i] IN $aliases | curAliases[i]],
-    n.normalizedAliases = [norm IN curNorms WHERE NOT norm IN $normalized],
+WITH n, curAliases, curNorms,
+     range(0, CASE WHEN size(curAliases) >= size(curNorms) THEN size(curAliases) ELSE size(curNorms) END - 1) AS idxs
+WITH n, curAliases, curNorms,
+     [i IN idxs WHERE (i >= size(curAliases) OR NOT curAliases[i] IN $aliases)
+                   AND (i >= size(curNorms) OR NOT curNorms[i] IN $normalized)] AS keepIdxs,
+     [i IN idxs WHERE i < size(curNorms)
+                   AND ((i < size(curAliases) AND curAliases[i] IN $aliases) OR curNorms[i] IN $normalized) | curNorms[i]] + $normalized AS dropNorms
+SET n.aliases = [i IN keepIdxs WHERE i < size(curAliases) | curAliases[i]],
+    n.normalizedAliases = [i IN keepIdxs WHERE i < size(curNorms) | curNorms[i]],
     n.updatedAtTimestamp = $now
 REMOVE n._aliasLock
-WITH n
+WITH n, dropNorms
 OPTIONAL MATCH (a:TaxonomyAlias {{orgId: n.orgId, collection: $partition}})-[link:ALIAS_OF]->(n)
-WHERE a.normalized IN $normalized
+WHERE a.normalized IN dropNorms
 WITH collect(link) AS links, collect(a) AS aliases
 FOREACH (link IN links | DELETE link)
 WITH aliases
@@ -1148,7 +1153,8 @@ LIMIT $batch
 
 MOVE_MENTIONS_FOLD_AQL = f"""
 FOR e IN {_EDGE}
-  FILTER e._key IN @keys AND e._to == @fromId
+  FILTER e._key IN @keys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
   LET existing = FIRST(FOR d IN {_EDGE} FILTER d._from == e._from AND d._to == @toId LIMIT 1 RETURN d)
   FILTER existing != null
   LET updated = MERGE(
@@ -1174,14 +1180,16 @@ FOR e IN {_EDGE}
 
 MOVE_MENTIONS_FOLD_REMOVE_AQL = f"""
 FOR e IN {_EDGE}
-  FILTER e._key IN @foldedKeys AND e._to == @fromId
+  FILTER e._key IN @foldedKeys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
   REMOVE e IN {_EDGE}
   RETURN 1
 """
 
 MOVE_MENTIONS_REPOINT_AQL = f"""
 FOR e IN {_EDGE}
-  FILTER e._key IN @keys AND e._to == @fromId
+  FILTER e._key IN @keys AND e._to == @fromId AND e.orgId == @orgId
+  FILTER @onlyMergedFrom == null OR e.mergedFrom == @onlyMergedFrom
   LET nextFrom = @onlyMergedFrom == null ? NOT_NULL(e.mergedFrom, @setMergedFrom) : @setMergedFrom
   UPDATE e WITH MERGE(
     {{ _to: @toId }},
@@ -1290,11 +1298,45 @@ def _restore_endpoint(
     )
 
 
+def mention_edge_props(edge: dict[str, Any], org_id: str) -> dict[str, Any]:
+    """Normalize a stored ``mentionsEntity`` document to schema payload fields."""
+    props = {k: v for k, v in edge.items() if k not in _RESTORE_META_KEYS and v is not None}
+    props.setdefault("orgId", org_id)
+    return props
+
+
+def mention_edges_match(actual: dict[str, Any], expected: dict[str, Any], org_id: str) -> bool:
+    """Compare stored ``mentionsEntity`` fields ignoring driver array order differences."""
+    left = mention_edge_props(actual, org_id)
+    right = mention_edge_props(expected, org_id)
+    if left.get("orgId") != right.get("orgId"):
+        return False
+    if left.get("mergedFrom") != right.get("mergedFrom"):
+        return False
+    if int(left.get("mentionCount") or 0) != int(right.get("mentionCount") or 0):
+        return False
+    if int(left.get("updatedAtTimestamp") or 0) != int(right.get("updatedAtTimestamp") or 0):
+        return False
+    for set_key in ("extractors", "extractedNames", "blockIds"):
+        if {str(x) for x in left.get(set_key) or ()} != {str(x) for x in right.get(set_key) or ()}:
+            return False
+    if {int(x) for x in left.get("blockIndexes") or ()} != {int(x) for x in right.get("blockIndexes") or ()}:
+        return False
+    left_max = left.get("maxEvidence")
+    right_max = right.get("maxEvidence")
+    if (left_max is None) != (right_max is None):
+        return False
+    if left_max is not None and abs(float(left_max) - float(right_max)) > 1e-9:
+        return False
+    return True
+
+
 def prepare_restore_mention_edges(
     org_id: str,
     edges: list[dict[str, Any]],
     *,
     validator: NodeSchemaValidator | None = None,
+    validate_schema: bool = True,
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """Validate and deduplicate ``mentionsEntity`` snapshots for full edge replacement."""
     if not org_id:
@@ -1316,12 +1358,25 @@ def prepare_restore_mention_edges(
         if props.get("orgId") is not None and props["orgId"] != org_id:
             raise ValueError("edge document orgId does not match target org_id")
         props.setdefault("orgId", org_id)
-        check.validate_edge(
-            _EDGE,
-            {"_from": f"{_RECORDS}/{record_id}", "_to": f"{_COLLECTION}/{entity_id}", **props},
-        )
+        if validate_schema:
+            check.validate_edge(
+                _EDGE,
+                {"_from": f"{_RECORDS}/{record_id}", "_to": f"{_COLLECTION}/{entity_id}", **props},
+            )
         dedup[(record_id, entity_id)] = props
     return [(rid, eid, props) for (rid, eid), props in sorted(dedup.items())]
+
+
+def verify_expected_mention_edges(
+    org_id: str,
+    expected: list[tuple[str, str, dict[str, Any]]],
+    live_by_pair: dict[tuple[str, str], dict[str, Any]],
+) -> None:
+    """Fail closed when any expected pre-restore mention edge changed or vanished."""
+    for rid, eid, want in expected:
+        actual = live_by_pair.get((rid, eid))
+        if actual is None or not mention_edges_match(actual, want, org_id):
+            raise ValueError(f"cannot safely reconstruct mention edge for record {rid!r}")
 
 DEDUPE_MOVE_SAME_AS_AQL = f"""
 FOR e IN {_SAME_AS}
@@ -2028,36 +2083,36 @@ class NamedEntityGraph:
                 only_merged_from=only_merged_from,
             )
             total = 0
-            while True:
+
+            async def apply_batch(txn: str | None) -> int:
                 keys = await self._execute(
-                    MOVE_MENTIONS_FIND_AQL, {**base_binds, "batch": _EDGE_MOVE_BATCH}, transaction,
+                    MOVE_MENTIONS_FIND_AQL, {**base_binds, "batch": _EDGE_MOVE_BATCH}, txn,
                 ) or []
-                if not keys:
-                    break
-                batch_keys = list(keys)
-
-                async def apply_batch(txn: str | None, batch: list[str] = batch_keys) -> int:
-                    folded_keys = await self._write(
-                        MOVE_MENTIONS_FOLD_AQL, {**base_binds, "keys": batch}, txn,
-                    ) or []
-                    clean_folded = [str(k) for k in folded_keys if k]
-                    if clean_folded:
-                        await self._write(
-                            MOVE_MENTIONS_FOLD_REMOVE_AQL,
-                            {**base_binds, "foldedKeys": clean_folded},
-                            txn,
-                        )
-                    folded_set = set(clean_folded)
-                    remaining = [k for k in batch if k not in folded_set]
-                    repointed = (
-                        await self._write(
-                            MOVE_MENTIONS_REPOINT_AQL, {**base_binds, "keys": remaining}, txn,
-                        ) or []
-                        if remaining
-                        else []
+                batch = [str(k) for k in keys if k]
+                if not batch:
+                    return 0
+                folded_keys = await self._write(
+                    MOVE_MENTIONS_FOLD_AQL, {**base_binds, "keys": batch}, txn,
+                ) or []
+                clean_folded = [str(k) for k in folded_keys if k]
+                if clean_folded:
+                    await self._write(
+                        MOVE_MENTIONS_FOLD_REMOVE_AQL,
+                        {**base_binds, "foldedKeys": clean_folded},
+                        txn,
                     )
-                    return len(clean_folded) + len(repointed)
+                folded_set = set(clean_folded)
+                remaining = [k for k in batch if k not in folded_set]
+                repointed = (
+                    await self._write(
+                        MOVE_MENTIONS_REPOINT_AQL, {**base_binds, "keys": remaining}, txn,
+                    ) or []
+                    if remaining
+                    else []
+                )
+                return len(clean_folded) + len(repointed)
 
+            while True:
                 moved = await self._in_arango_txn(
                     [_COLLECTION, _RECORDS], [_EDGE], apply_batch, transaction,
                 )
@@ -2107,11 +2162,19 @@ class NamedEntityGraph:
         org_id: str,
         edges: list[dict[str, Any]],
         transaction: str | None = None,
+        *,
+        expected_edges: list[dict[str, Any]] | None = None,
     ) -> int:
         prepared = prepare_restore_mention_edges(org_id, edges)
+        expected = (
+            prepare_restore_mention_edges(org_id, expected_edges, validate_schema=False)
+            if expected_edges
+            else []
+        )
         if not prepared:
             return 0
         total = 0
+        expected_checked = False
         for idx in range(0, len(prepared), _EDGE_MOVE_BATCH):
             chunk = prepared[idx : idx + _EDGE_MOVE_BATCH]
             if self._dialect == "arango":
@@ -2119,18 +2182,66 @@ class NamedEntityGraph:
                     {"_from": f"{_RECORDS}/{rid}", "_to": f"{_COLLECTION}/{eid}", "props": props}
                     for rid, eid, props in chunk
                 ]
-                rows = await self._in_arango_txn(
-                    [_RECORDS, _COLLECTION],
-                    [_EDGE],
-                    lambda txn, rows_payload=payload: self._write(
+
+                async def _apply_arango_chunk(
+                    txn: str | None,
+                    *,
+                    rows_payload: list[dict[str, Any]] = payload,
+                    verify: bool = not expected_checked and bool(expected),
+                ) -> Any:  # noqa: ANN401
+                    if verify:
+                        pair_binds = [
+                            {"_from": f"{_RECORDS}/{rid}", "_to": f"{_COLLECTION}/{eid}"}
+                            for rid, eid, _ in expected
+                        ]
+                        live_rows = await self._execute(
+                            f"""FOR p IN @pairs
+                                  LET e = FIRST(FOR x IN {_EDGE} FILTER x._from == p._from AND x._to == p._to LIMIT 1 RETURN x)
+                                  FILTER e != null
+                                  RETURN e""",
+                            {"pairs": pair_binds},
+                            txn,
+                        ) or []
+                        live_by_pair = {
+                            (
+                                str(r.get("_from") or "").split("/", 1)[-1],
+                                str(r.get("_to") or "").split("/", 1)[-1],
+                            ): r
+                            for r in live_rows
+                            if isinstance(r, dict)
+                        }
+                        verify_expected_mention_edges(org_id, expected, live_by_pair)
+                    return await self._write(
                         RESTORE_MENTIONS_AQL,
                         {"orgId": org_id, "edges": rows_payload},
                         txn,
-                    ),
+                    )
+
+                rows = await self._in_arango_txn(
+                    [_RECORDS, _COLLECTION],
+                    [_EDGE],
+                    _apply_arango_chunk,
                     transaction,
                 )
+                expected_checked = True
                 total += len(rows or [])
             else:
+                if not expected_checked and expected:
+                    pair_binds = [{"recordId": rid, "entityId": eid} for rid, eid, _ in expected]
+                    live_rows = await self._execute(
+                        f"""UNWIND @pairs AS p
+                            MATCH (r:{_RECORD_LABEL} {{id: p.recordId, orgId: $orgId}})-[e:{_REL}]->(n:{_LABEL} {{id: p.entityId, orgId: $orgId}})
+                            RETURN p.recordId AS recordId, p.entityId AS entityId, properties(e) AS props""",
+                        {"orgId": org_id, "pairs": pair_binds},
+                        transaction,
+                    ) or []
+                    live_by_pair = {
+                        (str(r["recordId"]), str(r["entityId"])): dict(r.get("props") or {})
+                        for r in live_rows
+                        if isinstance(r, dict) and r.get("recordId") and r.get("entityId")
+                    }
+                    verify_expected_mention_edges(org_id, expected, live_by_pair)
+                    expected_checked = True
                 payload = [
                     {"recordId": rid, "entityId": eid, "props": props}
                     for rid, eid, props in chunk
@@ -2201,18 +2312,20 @@ class NamedEntityGraph:
             if not entity_id or not organization_id or (entity_id, organization_id) in seen_pairs:
                 continue
             seen_pairs.add((entity_id, organization_id))
-            normalized_name = str(link.get("normalizedName") or "")
-            link_source = str(link.get("linkSource") or "normalized_name")
+            raw_normalized = link.get("normalizedName")
+            raw_source = link.get("linkSource")
             edge_doc = {
                 "_from": f"{_COLLECTION}/{entity_id}",
                 "_to": f"{_ORGS}/{organization_id}",
                 "orgId": org_id,
-                "normalizedName": normalized_name,
-                "linkSource": link_source,
+                "normalizedName": "" if raw_normalized is None else raw_normalized,
+                "linkSource": "normalized_name" if raw_source in (None, "") else raw_source,
                 "createdAtTimestamp": now,
                 "updatedAtTimestamp": now,
             }
             _validator.validate_edge(_SAME_AS, edge_doc)
+            normalized_name = str(edge_doc["normalizedName"])
+            link_source = str(edge_doc["linkSource"])
             clean_links.append({
                 "entityId": entity_id,
                 "organizationId": organization_id,
@@ -2366,6 +2479,8 @@ class NamedEntityGraph:
         # Before the stale rows are deleted. Full: each row is replaced whole.
         for doc in docs:
             _validator.validate_node(_VALUES, doc)
+        if any(doc.get("recordId") != record_id for doc in docs):
+            raise ValueError("a value row names a record other than the one being replaced")
         if self._dialect == "arango":
             await self._write(DELETE_STALE_VALUES_AQL, {"recordId": record_id, "keys": keys}, transaction)
             if docs:
@@ -2691,8 +2806,12 @@ class NamedEntityGraphMixin:
         org_id: str,
         edges: list[dict[str, Any]],
         transaction: str | None = None,
+        *,
+        expected_edges: list[dict[str, Any]] | None = None,
     ) -> int:
-        return await self._named_entity_graph().restore_mentions(org_id, edges, transaction)
+        return await self._named_entity_graph().restore_mentions(
+            org_id, edges, transaction, expected_edges=expected_edges,
+        )
 
     async def flatten_named_entity_redirects(
         self,

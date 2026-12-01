@@ -100,7 +100,9 @@ async def run(
 
     if args.command == "candidates":
         kinds = validate_consolidation_kinds(getattr(args, "kinds", None) or DEFAULT_CONSOLIDATION_KINDS)
-        raw = await consolidator.find_candidate_pairs(org, kinds, max_pairs=args.max_pairs)
+        raw = await consolidator.find_candidate_pairs(
+            org, kinds, max_pairs=args.max_pairs, persist_cursor=False,
+        )
         evidence = await consolidator.gather_evidence(org, raw)
         for ev in evidence:
             emit(
@@ -252,6 +254,7 @@ async def _main(argv: list[str]) -> int:
             lambda store: NamedEntityConsolidator(
                 graph_provider=graph_provider,
                 entity_store=store,
+                config_service=config_service,
                 llm_factory=_llm_for_org,
                 logger_=logger,
             ),

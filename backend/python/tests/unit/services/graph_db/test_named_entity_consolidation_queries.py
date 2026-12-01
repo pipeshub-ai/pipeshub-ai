@@ -35,6 +35,7 @@ from app.modules.named_entities.graph_ops import (
     MOVE_MENTIONS_FOLD_AQL,
     MOVE_MENTIONS_FOLD_REMOVE_AQL,
     MOVE_MENTIONS_REPOINT_AQL,
+    MOVE_MENTIONS_TARGET_AQL,
     MOVE_SAME_AS_CYPHER,
     PAGE_CONSOLIDATION_AQL,
     PAGE_CONSOLIDATION_CYPHER,
@@ -131,9 +132,17 @@ def _pg(
     tx = _PgTx(handler or default_handler)
     p = PostgresGraphProvider(logging.getLogger("pg-test"), MagicMock())
 
-    async def _q(fn: Callable[[_PgTx], Awaitable[Any]], transaction: str | None = None, *, write: bool = False) -> Any:  # noqa: ANN401
+    async def _q(
+        fn: Callable[[_PgTx], Awaitable[Any]],
+        transaction: str | None = None,
+        *,
+        write: bool = False,
+        isolation: str = "read_committed",
+    ) -> Any:  # noqa: ANN401
+        p._seen_isolations.append((transaction, isolation))  # type: ignore[attr-defined]
         return await fn(tx)
 
+    p._seen_isolations = []  # type: ignore[attr-defined]
     p._q = _q
     return p, tx
 
@@ -420,15 +429,29 @@ class TestMoveNamedEntityMentions:
         assert moved == 2
         assert seen_repoint_keys == [["k2"]]
         stmts = [c.args[0] for c in p.execute_query.await_args_list]
-        assert MOVE_MENTIONS_FOLD_AQL in stmts and MOVE_MENTIONS_FOLD_REMOVE_AQL in stmts
-        assert DEDUPE_MOVE_SAME_AS_AQL in stmts and REPOINT_MOVE_SAME_AS_AQL in stmts
+        assert stmts == [
+            MOVE_MENTIONS_TARGET_AQL,
+            MOVE_MENTIONS_FIND_AQL,
+            MOVE_MENTIONS_FOLD_AQL,
+            MOVE_MENTIONS_FOLD_REMOVE_AQL,
+            MOVE_MENTIONS_REPOINT_AQL,
+            MOVE_MENTIONS_FIND_AQL,
+            DEDUPE_MOVE_SAME_AS_AQL,
+            REPOINT_MOVE_SAME_AS_AQL,
+        ]
+        assert (MOVE_MENTIONS_FIND_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_FOLD_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_FOLD_REMOVE_AQL, "txn-1") in seen_txns
         assert (MOVE_MENTIONS_REPOINT_AQL, "txn-1") in seen_txns
+        assert "onlyMergedFrom" in MOVE_MENTIONS_FOLD_AQL and "onlyMergedFrom" in MOVE_MENTIONS_REPOINT_AQL
         assert f"REMOVE e IN {CollectionNames.MENTIONS_ENTITY.value}" not in MOVE_MENTIONS_FOLD_AQL
         assert "existing.maxEvidence != null OR e.maxEvidence != null" in MOVE_MENTIONS_FOLD_AQL
         assert p.commit_transaction.await_count >= 2
         p.rollback_transaction.assert_not_awaited()
+
+        # Target check runs first; retryable batch selection runs inside transaction.
+        assert seen_txns[0] == (MOVE_MENTIONS_TARGET_AQL, None)
+        assert seen_txns[1] == (MOVE_MENTIONS_FIND_AQL, "txn-1")
 
         # Partial failure between fold update and fold remove aborts the stream transaction cleanly.
         failing = _arango()
@@ -479,12 +502,12 @@ class TestMoveNamedEntityMentions:
         arango = _arango([])
         await arango.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
         assert arango.execute_query.await_args.args[0] == REMOVE_ALIAS_AQL
-        assert "INTERSECTION" in REMOVE_ALIAS_AQL
+        assert "INTERSECTION" in REMOVE_ALIAS_AQL and "keptPairs" in REMOVE_ALIAS_AQL
 
         neo = _neo4j([{"removed": 1}])
         await neo.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
         assert neo.execute_query.await_args.args[0] == REMOVE_ALIAS_CYPHER
-        assert "ALIAS_OF" in REMOVE_ALIAS_CYPHER
+        assert "ALIAS_OF" in REMOVE_ALIAS_CYPHER and "dropNorms" in REMOVE_ALIAS_CYPHER
 
         async def pg_handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
             if kind == "fetchrow":
@@ -493,7 +516,7 @@ class TestMoveNamedEntityMentions:
 
         pg, tx = _pg(pg_handler)
         with _in_org():
-            await pg.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], ["acme co"])
+            await pg.remove_named_entity_aliases(ORG, "organization", "e1", ["Acme Co"], [])
         assert "remove_named_entity_aliases_lock" in tx.calls[0][1]
         assert "remove_named_entity_aliases" in tx.calls[1][1]
         assert '"native"' in tx.calls[1][2][2] and "acme co" not in tx.calls[1][2][2]
@@ -550,7 +573,15 @@ class TestMoveNamedEntityMentions:
         assert moved == 3
         sqls = [c[1] for c in tx.calls]
         assert any("move_named_entity_mentions_target" in s and "FOR SHARE" in s for s in sqls)
-        assert any("fold_update" in s and "fold_delete" in s and "repoint_rows" in s for s in sqls)
+        assert any(
+            "fold_update" in s
+            and "fold_provenance" in s
+            and "f.dst_doc" in s
+            and "f.src_doc" in s
+            and "fold_delete" in s
+            and "repoint_rows" in s
+            for s in sqls
+        )
         assert any("move_named_entity_same_as" in s for s in sqls)
 
 
@@ -622,10 +653,20 @@ class TestOrgLinksAndOrphanCleanup:
         with _in_org():
             assert await pg.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 1
         assert [c[0] for c in tx.calls] == ["fetch", "fetch", "execute"]
-        assert "FOR KEY SHARE OF n" in tx.calls[0][1]
+        assert "FOR UPDATE OF n" in tx.calls[0][1]
         assert "pipeshub:graph.sync_named_entity_org_links" in tx.calls[1][1]
         assert "pipeshub:graph.prune_named_entity_org_links" in tx.calls[2][1]
         assert tx.calls[2][2][3:] == (["e1"], ["o1"])
+
+        # Prune-only call without valid links still acquires exclusive FOR UPDATE OF n lock in sorted id order.
+        pg_prune, tx_prune = _pg(pg_handler)
+        with _in_org():
+            assert await pg_prune.sync_named_entity_org_links(ORG, [], prune_entity_ids=["e2", "e1"]) == 0
+        assert [c[0] for c in tx_prune.calls] == ["fetch", "execute"]
+        assert "pipeshub:graph.sync_named_entity_org_links_lock" in tx_prune.calls[0][1]
+        assert "FOR UPDATE OF n" in tx_prune.calls[0][1]
+        assert tx_prune.calls[0][2][2] == ["e1", "e2"]
+        assert "pipeshub:graph.prune_named_entity_org_links" in tx_prune.calls[1][1]
 
         # Rejected links (missing from upserted CTE) are excluded from keep arrays when pruning.
         async def reject_all(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
@@ -734,6 +775,58 @@ class TestOrgLinksAndOrphanCleanup:
             assert await pg.restore_named_entity_mentions(ORG, [edge]) == 1
         assert "pipeshub:graph.restore_named_entity_mentions" in tx.calls[0][1]
         assert "DO UPDATE SET doc = EXCLUDED.doc" in tx.calls[0][1]
+        assert "pg_advisory_xact_lock" in tx.calls[0][1]
+
+        # Expected pre-state mismatch aborts restore before writing across Postgres, Arango and Neo4j.
+        pg_mismatch, tx_mismatch = _pg(
+            AsyncMock(return_value=[{"from_id": "r1", "to_id": "e1", "doc": {**edge, "mentionCount": 9}}]),
+        )
+        with _in_org(), pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await pg_mismatch.restore_named_entity_mentions(ORG, [edge], expected_edges=[edge])
+        assert len(tx_mismatch.calls) == 1
+        assert "restore_named_entity_mentions_verify" in tx_mismatch.calls[0][1]
+
+        arango_mismatch = _arango([{**edge, "_from": "records/r1", "_to": "namedEntities/e1", "mentionCount": 9}])
+        with pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await arango_mismatch.restore_named_entity_mentions(ORG, [edge], expected_edges=[edge])
+
+        neo_mismatch = _neo4j([{"recordId": "r1", "entityId": "e1", "props": {**edge, "mentionCount": 9}}])
+        with pytest.raises(ValueError, match="cannot safely reconstruct"):
+            await neo_mismatch.restore_named_entity_mentions(ORG, [edge], expected_edges=[edge])
+
+    async def test_replace_named_entity_values_rejects_mismatched_record_id_across_backends(self) -> None:
+        bad_doc = {
+            "id": "v1",
+            "orgId": ORG,
+            "recordId": "other-rec",
+            "kind": "currency",
+            "normKey": "usd:10",
+            "name": "$10",
+            "schemaVersion": 1,
+            "mentionCount": 1,
+            "maxEvidence": 0.9,
+            "extractors": ["regex"],
+            "extractedNames": ["$10"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "extractorVersion": "1",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        }
+        arango = _arango()
+        with pytest.raises(ValueError, match="record"):
+            await arango.replace_named_entity_values("r1", [bad_doc])
+        arango.execute_query.assert_not_awaited()
+
+        neo = _neo4j()
+        with pytest.raises(ValueError, match="record"):
+            await neo.replace_named_entity_values("r1", [bad_doc])
+        neo.execute_query.assert_not_awaited()
+
+        pg, tx = _pg()
+        with _in_org(), pytest.raises(ValueError, match="record"):
+            await pg.replace_named_entity_values("r1", [bad_doc])
+        assert tx.calls == []
 
     async def test_pair_evidence_passes_valid_entity_ids_independently_of_sample_rows(self) -> None:
         async def answer_arango(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
@@ -757,3 +850,4 @@ class TestOrgLinksAndOrphanCleanup:
             res_pg = await pg.get_named_entity_pair_evidence(ORG, [("e1", "e2")])
         assert len(res_pg) == 1
         assert [r["recordId"] for r in res_pg[0]["sharedRecords"]] == ["r1"]
+        assert pg._seen_isolations == [(None, "repeatable_read")]  # type: ignore[attr-defined]
