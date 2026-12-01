@@ -28,11 +28,11 @@ def _no_cluster_lock() -> "Iterator[None]":
     """The shared-store refresh lock has its own tests; here the config service is a bare mock."""
     from contextlib import asynccontextmanager
 
-    @asynccontextmanager
     class _Lock:
         async def held(self) -> bool:
             return True
 
+    @asynccontextmanager
     async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[_Lock]":
         yield _Lock()
 
