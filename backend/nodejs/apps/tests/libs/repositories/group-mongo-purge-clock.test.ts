@@ -44,7 +44,7 @@ describe('MongoGroupRepository: the purge clock of a deleted group', () => {
     const del = sinon.stub(UserGroups, 'deleteOne').resolves({ deletedCount: 0 } as never);
     await repo.listPurgeDue('o1', new Date(0), 10);
     await repo.purgeDeleted('o1', 'g1', new Date(0));
-    for (const filter of [find.firstCall.args[0], del.firstCall.args[0]] as Array<{ type: { $in: string[] } }>) {
+    for (const filter of [find.firstCall.args[0], del.firstCall.args[0]] as unknown as Array<{ type: { $in: string[] } }>) {
       expect(filter.type.$in).to.deep.equal(['custom']);
     }
     expect(BUILT_IN_GROUP_TYPES).to.have.members(['admin', 'standard', 'everyone']);

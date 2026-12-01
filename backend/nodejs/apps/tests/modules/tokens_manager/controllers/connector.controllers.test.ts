@@ -593,7 +593,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   describe('deleteConnectorInstance', () => {
     /** Minimal scheduler mock — all methods are no-ops by default. */
-    const makeScheduler = (overrides: Partial<any> = {}) => ({
+    const makeScheduler = (overrides: Partial<any> = {}): any => ({
       removeJobsForConnector: sinon.stub().resolves(),
       ...overrides,
     })

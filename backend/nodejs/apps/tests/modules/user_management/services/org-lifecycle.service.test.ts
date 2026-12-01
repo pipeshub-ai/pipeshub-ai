@@ -11,10 +11,10 @@ import { OrgLifecycleService } from '../../../../src/modules/user_management/ser
 
 describe('OrgLifecycleService.deactivate', () => {
   const orgId = 'o1';
-  let tokens: Record<string, sinon.SinonStub>;
-  let apps: Record<string, sinon.SinonStub>;
-  let delegation: Record<string, sinon.SinonStub>;
-  let orgErase: Record<string, sinon.SinonStub>;
+  let tokens: Record<'revokeAllForClient' | 'revokeAllForUser' | 'revokeAgentRegistrationsForUser' | 'deleteUnusedCodesForUser', sinon.SinonStub>;
+  let apps: Record<'listInOrg' | 'updateOwned' | 'softDeleteActingAsCreator', sinon.SinonStub>;
+  let delegation: Record<'revokeAllFor', sinon.SinonStub>;
+  let orgErase: Record<'markDeactivated', sinon.SinonStub>;
   let removeSchedules: sinon.SinonStub;
   let onDeactivate: sinon.SinonStub;
   let service: OrgLifecycleService;
@@ -53,7 +53,7 @@ describe('OrgLifecycleService.deactivate', () => {
     onDeactivate = sinon.stub().resolves();
     service = new OrgLifecycleService({
       removeSchedules,
-      hooks: () => ({ ...defaultOrgEraseHooks(async () => {}), onDeactivate }),
+      hooks: () => ({ ...defaultOrgEraseHooks(async () => 0), onDeactivate }),
       logger: { info: sinon.stub(), error: sinon.stub() } as never,
     });
   });

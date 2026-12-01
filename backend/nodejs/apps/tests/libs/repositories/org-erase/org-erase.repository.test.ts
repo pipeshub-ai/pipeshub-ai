@@ -16,7 +16,7 @@ function fakeModel(
   const at = (row: Record<string, unknown>, path: string): unknown =>
     path.split('.').reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), row);
   const filters: unknown[] = [];
-  const matches = (row: Record<string, unknown>, f: Record<string, unknown>) =>
+  const matches = (row: Record<string, unknown>, f: Record<string, unknown>): boolean =>
     Object.entries(f).every(([k, v]) => {
       if (k === '$nor') return !(v as Array<Record<string, unknown>>).some((n) => matches(row, n));
       if (k === '$or') return (v as Array<Record<string, unknown>>).some((n) => matches(row, n));

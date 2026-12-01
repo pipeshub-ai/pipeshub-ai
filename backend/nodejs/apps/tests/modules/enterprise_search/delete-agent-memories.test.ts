@@ -325,7 +325,7 @@ describe("the agent purge's internal route and the Slack bots", () => {
     await deleteAgentChatsInternal(kv as never)(
       { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
       res,
-      sinon.stub(),
+      sinon.stub() as never,
     );
     expect(res.json.calledWith({ deleted: 0, schedules: 0, slackBots: 1 })).to.equal(true);
     expect(kv.configs().map((c: { agentId?: string }) => c.agentId ?? null)).to.deep.equal([null, 'agent-y', null]);
@@ -333,7 +333,7 @@ describe("the agent purge's internal route and the Slack bots", () => {
     await deleteAgentChatsInternal(kv as never)(
       { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
       response(),
-      sinon.stub(),
+      sinon.stub() as never,
     );
     expect(kv.writes).to.equal(writes);
   });

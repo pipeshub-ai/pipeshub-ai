@@ -450,7 +450,7 @@ describe('UploadDocumentService', () => {
 
     it('creates the row with its folder already set, so a write cut short before the final save can be found', async () => {
       const savedDoc = { _id: 'doc-1', versionHistory: [] }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc)
+      sinon.stub(DocumentModel, 'create').resolves(savedDoc as never)
       // The final save never lands (the database went away after the file was written).
       sinon.stub(DocumentModel, 'findOne').rejects(new Error('MongoServerSelectionError'))
       mockAdapter.uploadDocumentToStorageService.resolves({

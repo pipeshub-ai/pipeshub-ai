@@ -18,7 +18,7 @@ const opts = { dryRun: false, mode: 'deleted' as const };
 describe('OrgEraser', () => {
   let kv: Map<string, unknown>;
   let order: string[];
-  let repo: Record<string, sinon.SinonStub>;
+  let repo: Record<'getProgress' | 'markRequested' | 'markChecked' | 'deleteOrgDocs' | 'countOrgDocs' | 'listUserEmails', sinon.SinonStub>;
   let redisKeys: string[];
   let hooks: OrgEraseHooks;
   let deps: OrgEraserDeps;

@@ -102,7 +102,7 @@ describe('HarnessConversationEraser', () => {
       expect(options).to.deep.equal(MAJORITY);
     }
     // A restore that raced the erasure keeps its session row.
-    expect((world.removeSession.firstCall.args[0] as Record<string, unknown>).isDeleted).to.equal(true);
+    expect((world.removeSession.firstCall.args[0] as unknown as Record<string, unknown>).isDeleted).to.equal(true);
     // CLEANUP-3: a scheduled run's inbox notice links to the conversation by id.
     const [noticeFilter, noticeOptions] = world.notices.firstCall.args as unknown as [
       { orgId: Types.ObjectId; 'payload.conversationId': string },
@@ -144,7 +144,7 @@ describe('HarnessConversationEraser', () => {
     expect(world.citations.callCount).to.equal(3);
     const sizes = world.citations
       .getCalls()
-      .map((call) => (call.args[0] as { _id: { $in: unknown[] } })._id.$in.length);
+      .map((call) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.length);
     expect(sizes).to.deep.equal([1_000, 1_000, 1]);
     expect(counts.citations).to.equal(2_001);
   });

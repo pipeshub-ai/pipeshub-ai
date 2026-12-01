@@ -455,7 +455,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
 
     it('softDeleteByAgent deletes every user\'s live chats of that agent in the org only', async () => {
       const org = fx.newId(), other = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), admin = fx.newId();
-      const withAgent = (key: string) => ({ sessionType: 'agent' as const, agentKey: key, conversationSource: 'agent_chat' });
+      const withAgent = (key: string) => ({ sessionType: 'agent' as const, agentKey: key, conversationSource: 'agent_chat' as const });
       const a1 = await open(org, u1, withAgent('ag'));
       const a2 = await open(org, u2, withAgent('ag'));
       const keep = await open(org, u1, withAgent('other'));

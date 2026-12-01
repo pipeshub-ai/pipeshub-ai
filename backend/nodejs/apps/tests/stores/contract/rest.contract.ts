@@ -558,7 +558,7 @@ export function describeRemainingContract(
     });
 
     it("revokeAllForSubject removes only that subject's grants in the organisation", async () => {
-      const org = await fx.newOrg();
+      const org = fx.newId();
       const [sa1, sa2, s1, s2, by] = [fx.newId(), fx.newId(), fx.newId(), fx.newId(), fx.newId()];
       await delegation.grant({ orgId: org, serviceAccountId: sa1, subjectUserId: s1, grantedBy: by });
       await delegation.grant({ orgId: org, serviceAccountId: sa2, subjectUserId: s1, grantedBy: by });

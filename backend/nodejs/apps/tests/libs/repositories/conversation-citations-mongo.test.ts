@@ -30,12 +30,12 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     await new MongoConversationRepository().discardSession(branch, ORG)
 
     // any session of the org: the parent, a sibling branch, a fork that shares the ids
-    const inUse = messageFind.secondCall.args[0] as Record<string, unknown>
+    const inUse = messageFind.secondCall.args[0] as unknown as Record<string, unknown>
     expect(inUse).to.not.have.property('sessionId')
     expect(inUse.orgId).to.equal(ORG)
     expect((inUse['citations.citationId'] as { $in: unknown[] }).$in.map(String)).to.have.members([shared, own])
     expect(drop.calledOnce).to.equal(true)
-    const filter = drop.firstCall.args[0] as { _id: { $in: mongoose.Types.ObjectId[] }; 'metadata.orgId': string }
+    const filter = drop.firstCall.args[0] as unknown as { _id: { $in: mongoose.Types.ObjectId[] }; 'metadata.orgId': string }
     expect(filter._id.$in.map(String)).to.deep.equal([own])
     expect(filter['metadata.orgId']).to.equal(ORG)
   })
@@ -56,7 +56,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
       .appendMessages(id(), ORG, [{ messageType: 'user_query', content: 'late' } as never])
       .catch((e: unknown) => e)
     expect((failed as Error).message).to.match(/not found/i)
-    expect((allocate.firstCall.args[0] as Record<string, unknown>).isDeleted).to.deep.equal({ $ne: true })
+    expect((allocate.firstCall.args[0] as unknown as Record<string, unknown>).isDeleted).to.deep.equal({ $ne: true })
     expect(insert.called).to.equal(false)
   })
 
@@ -70,7 +70,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
 
     await new MongoConversationRepository().replaceMessage(message, ORG, { messageType: 'bot_response', content: 'new', ...cites(kept) } as never)
 
-    expect((drop.firstCall.args[0] as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([old])
+    expect((drop.firstCall.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([old])
   })
 
   it('rows deleted by an edit take their citations; rows without citations cost no extra delete', async () => {
@@ -83,7 +83,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
     expect(await new MongoConversationRepository().deleteMessages([a, b], ORG, undefined, session)).to.equal(2)
-    expect((drop.firstCall.args[0] as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([c])
+    expect((drop.firstCall.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([c])
 
     drop.resetHistory()
     messageFind.reset()

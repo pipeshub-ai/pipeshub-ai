@@ -907,7 +907,7 @@ describe('ProjectService', () => {
       expect(filter).to.deep.include({ isDeleted: true, deletedAt: { $exists: false } });
       expect(update.$set.deletedAt).to.be.a('number');
       expect(options).to.deep.equal({ timestamps: false });
-      expect(dated.calledBefore(find.secondCall)).to.equal(true);
+      expect(dated.calledBefore(find.secondCall as never)).to.equal(true);
       expect((find.secondCall.args[0] as any).deletedAt).to.deep.equal({ $lte: 1_000_000 });
     });
 
@@ -1485,7 +1485,7 @@ describe('ProjectService', () => {
       const updateOneStub = sinon.stub(Project, 'updateOne').resolves({} as any);
       const projectId = new mongoose.Types.ObjectId().toString();
       await ProjectService.touchActivity(projectId);
-      const filter = updateOneStub.firstCall.args[0] as { _id: unknown };
+      const filter = updateOneStub.firstCall.args[0] as unknown as { _id: unknown };
       expect(filter._id).to.be.instanceOf(mongoose.Types.ObjectId);
       expect((filter._id as mongoose.Types.ObjectId).toString()).to.equal(projectId);
     });

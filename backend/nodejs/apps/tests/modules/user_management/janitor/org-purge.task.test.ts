@@ -8,7 +8,7 @@ import type { JanitorContext } from '../../../../src/libs/services/janitor/types
 const NOW = new Date('2026-11-26T12:00:00Z');
 
 describe('orgPurge janitor task', () => {
-  let repo: Record<string, sinon.SinonStub>;
+  let repo: Record<'stampMissingDeletedAt' | 'listUndeactivated' | 'listEraseDue', sinon.SinonStub>;
   let advance: sinon.SinonStub;
   let deactivate: sinon.SinonStub;
 
