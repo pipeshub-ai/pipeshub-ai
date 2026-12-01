@@ -913,10 +913,11 @@ export class CodingEngineService {
    * Whether engines run below the gVisor floor here: the dev override is on and the broker offers no runtime at the
    * release floor. A run takes the strongest runtime offered, so with gVisor offered the override lowers nothing
    * (R31-GVISO: on a host with runsc, `withoutGvisor` once read true while every engine ran on gVisor). A broker
-   * that cannot be asked keeps the warning: nothing shows the engines are not on runc.
+   * that cannot be asked keeps the warning: nothing shows the engines are not on runc. With no engine sandbox by the
+   * server's own setting no engine runs at all, so there is no weaker isolation to warn of.
    */
   private async runsBelowGvisor(): Promise<boolean> {
-    if (!this.withoutGvisor) return false;
+    if (!this.withoutGvisor || this.sandboxGap !== null) return false;
     const modes = await this.offeredModes();
     return modes === null || !offersFloor(modes, RELEASE_ISOLATION_FLOOR);
   }

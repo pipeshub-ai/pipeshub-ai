@@ -691,6 +691,32 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(calls(), 'docker still asks').to.be.greaterThan(0);
     });
 
+    it('ES-30: with no engine sandbox no engine runs, so no weaker-isolation warning, whatever the dev override says', async () => {
+      const options = (sandboxMode: string) =>
+        new CodingEngineService({
+          ceilings: new FakeEngineCeilings(),
+          access: {
+            engineRefusals: async (_o, kinds) =>
+              new Map(kinds.map((k) => [k, null])),
+            signInsCarried: async () => true,
+          },
+          preferences: new InMemoryCodingEnginePreferences(),
+          transaction: testControlPlane(),
+          availability: broker({ modes: ['docker'] }),
+          engineWorkers: workers(ENGINES_LIVE),
+          labs: async () => true,
+          withoutGvisor: true,
+          sandboxMode,
+        });
+      expect((await options('').view('org-1', 'u1')).withoutGvisor).to.equal(
+        undefined,
+      );
+      expect(
+        (await options('docker').view('org-1', 'u1')).withoutGvisor,
+        'a docker install on runc still warns',
+      ).to.equal(true);
+    });
+
     it("ES-24: the CLI prints the installer's own sentence for each", () => {
       const lines = (sandboxGap: 'code_execution_off' | 'no_sandbox_broker') =>
         setupLines(
