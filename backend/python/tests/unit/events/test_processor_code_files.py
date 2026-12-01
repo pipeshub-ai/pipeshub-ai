@@ -179,23 +179,33 @@ async def test_a_tsv_in_a_repository_is_read_by_the_tsv_parser(harness: Harness)
     assert not harness.parsed_as_markdown()
 
 
-async def test_a_json_file_in_a_repository_is_read_by_the_json_parser(harness: Harness) -> None:
-    events = await harness.run("fixtures.json", b'{"name": "x"}')
+async def test_a_json_file_in_a_repository_is_indexed_as_its_own_lines(harness: Harness) -> None:
+    events = await harness.run("fixtures.json", b'{\n  "zeta": 1,\n  "name": "x"\n}\n')
 
     assert events == DONE
+    harness.json.parse.assert_not_awaited()
+    assert not harness.parsed_as_markdown()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ['{\n  "zeta": 1,\n  "name": "x"\n}']
+
+
+async def test_an_uploaded_json_file_is_still_read_by_the_json_parser(harness: Harness) -> None:
+    harness.graph.get_document.return_value["connectorName"] = "KNOWLEDGE_BASE"
+    harness.graph.get_document.return_value["recordType"] = "FILE"
+    await harness.run("fixtures.json", b'{"name": "x"}')
+
     harness.json.parse.assert_awaited_once()
     assert harness.json.parse.await_args.args[0] == b'{"name": "x"}'
-    assert not harness.parsed_as_markdown()
 
 
 @pytest.mark.parametrize("name", ["values.yaml", "values.yml"])
-async def test_a_yaml_file_in_a_repository_is_read_by_the_yaml_parser(
+async def test_a_yaml_file_in_a_repository_is_indexed_as_its_own_lines(
     harness: Harness, name: str
 ) -> None:
-    await harness.run(name, b"name: x\n")
+    await harness.run(name, b"name: x\n# kept\n")
 
-    harness.yaml.parse.assert_awaited_once()
+    harness.yaml.parse.assert_not_awaited()
     assert not harness.parsed_as_markdown()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["name: x\n# kept"]
 
 
 async def test_a_repository_csv_gets_the_csv_parsers_own_limits_not_the_code_limit(
@@ -334,16 +344,32 @@ async def test_oversized_source_is_marked_too_large_without_being_parsed(
     assert "CODE_FILE_MAX_SIZE_MB" in write["reason"]
 
 
-async def test_a_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
+async def test_a_small_text_file_with_no_grammar_in_a_repository_keeps_its_lines(
     harness: Harness,
 ) -> None:
-    events = await harness.run("deploy.sh", b"#!/bin/sh\necho deploying\n")
+    events = await harness.run("deploy.sh", b"#!/bin/sh\n * a star line\necho deploying\n")
 
     assert events == DONE
-    harness.md.parse_to_blocks.assert_awaited_once()
-    assert harness.md.parse_to_blocks.await_args.args[0] == "#!/bin/sh\necho deploying"
+    harness.md.parse_to_blocks.assert_not_awaited()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["#!/bin/sh\n * a star line\necho deploying"]
     assert harness.status_writes() == []
     assert len(_Pipeline.applied) == 1
+
+
+async def test_a_markdown_file_in_a_repository_keeps_the_markdown_reader(harness: Harness) -> None:
+    await harness.run("README.md", b"# Title\n\ntext\n")
+
+    harness.md.parse_to_blocks.assert_awaited_once()
+
+
+async def test_an_uploaded_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
+    uploaded: Harness,
+) -> None:
+    events = await uploaded.run("deploy.sh", b"#!/bin/sh\necho deploying\n")
+
+    assert events == DONE
+    uploaded.md.parse_to_blocks.assert_awaited_once()
+    assert uploaded.md.parse_to_blocks.await_args.args[0] == "#!/bin/sh\necho deploying"
 
 
 async def test_source_with_a_grammar_still_goes_to_the_code_parser(harness: Harness) -> None:
@@ -388,6 +414,7 @@ async def test_a_skip_does_not_overwrite_a_parse_that_already_finished(harness: 
 def uploaded(harness: Harness) -> Harness:
     """The same code path, reached by a source file someone uploaded."""
     harness.graph.get_document.return_value["recordType"] = "FILE"
+    harness.graph.get_document.return_value["connectorName"] = "KNOWLEDGE_BASE"
     return harness
 
 

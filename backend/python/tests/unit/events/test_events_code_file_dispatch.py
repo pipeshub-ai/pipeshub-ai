@@ -300,17 +300,10 @@ async def test_a_clean_file_records_that_it_was_scanned() -> None:
 _LEAKY_COMPOSE = b'services:\n  db:\n    environment:\n      DB_PASSWORD: "CANARYSECRET-7f3a9c1e5b2d4086"\n'
 
 
-@pytest.mark.parametrize(("name", "mime_type"), [
-    ("docker-compose.yml", "application/yaml"),
-    ("appsettings.json", "application/json"),
-    ("README.md", "text/markdown"),
-])
+@pytest.mark.parametrize(("name", "mime_type"), [("README.md", "text/markdown")])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
-async def test_a_repository_config_file_is_scanned_whatever_parser_reads_it(
-    name: str, mime_type: str,
-) -> None:
-    """These reach the YAML/JSON/Markdown parsers, not the code one, and used
-    to be indexed with their credentials in place."""
+async def test_a_repository_document_is_scanned_whatever_parser_reads_it(name: str, mime_type: str) -> None:
+    """A Markdown file reaches the parsing service, not the code parser, and used to be indexed with its credentials in place."""
     processor = _legacy_processor()
     ep, parsing_client = _service_processor(processor)
     _as_code_file(ep, mime_type)
@@ -320,6 +313,37 @@ async def test_a_repository_config_file_is_scanned_whatever_parser_reads_it(
     sent = parsing_client.parse.await_args.kwargs
     payload = next(v for v in sent.values() if isinstance(v, (bytes, bytearray)))
     assert b"CANARYSECRET" not in payload
+    assert _recorded_redactions(ep) == [1]
+
+
+@pytest.mark.parametrize(("name", "mime_type"), [
+    ("docker-compose.yml", "application/yaml"),
+    ("appsettings.json", "application/json"),
+])
+@pytest.mark.parametrize("service", ["true", "false"])
+async def test_a_repository_config_file_is_scanned_before_the_lines_route_indexes_it(
+    name: str, mime_type: str, service: str,
+) -> None:
+    """A repository's YAML and JSON are indexed as their own lines now; the scan still runs ahead of that route in both pipelines."""
+    processor = _legacy_processor()
+    seen: dict[str, Any] = {}
+
+    async def capture(*_args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        seen["text"] = kwargs.get("text_binary")
+        async for event in _noop_gen():
+            yield event
+
+    processor.process_plain_text_document = MagicMock(side_effect=capture)
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}):
+        ep, parsing_client = _service_processor(processor)
+        _as_code_file(ep, mime_type)
+        ep.graph_provider.get_document.return_value["connectorName"] = "GITLAB"
+        await _drain(ep, _repository_event(name, mime_type, _LEAKY_COMPOSE))
+
+    text = seen["text"].decode() if isinstance(seen["text"], (bytes, bytearray)) else str(seen["text"])
+    assert "CANARYSECRET" not in text
+    assert "DB_PASSWORD" in text, "the file's other lines are kept"
+    assert parsing_client.parse.await_count == 0, "the lines route never reaches the parsing service"
     assert _recorded_redactions(ep) == [1]
 
 

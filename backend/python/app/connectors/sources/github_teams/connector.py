@@ -105,6 +105,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 
 @(
     ConnectorBuilder("GitHub Teams")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content, issues, pull requests, and code from your GitHub organization")
     .with_categories(["Knowledge Management"])

@@ -84,6 +84,10 @@ from app.modules.parsers.push_origin import (
     record_is_push_origin,
 )
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text.source_text import (
+    is_document_name,
+    is_repository_connector,
+)
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -2324,6 +2328,8 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(recordId)
             repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
+            # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
+            as_lines = is_repository_connector(record.get("connectorName")) and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -2350,6 +2356,15 @@ class Processor:
                     recordName, recordId, code_binary, virtual_record_id,
                     extension=plan.parser,
                     event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT):
+                self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id,
                 ):
                     yield event
                 return

@@ -159,7 +159,8 @@ def _should_retry(exc: BaseException) -> bool:
     retry=retry_if_exception(_should_retry),
 )
 async def make_api_call(
-    route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None
+    route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
+    raw_body: bool = False,
 ) -> dict:
     """
     Make an API call with the JWT token.
@@ -171,6 +172,8 @@ async def make_api_call(
         spool_body: a non-JSON body at or above the spool threshold is written to a spool file as it arrives and
             ``data`` is its ``SpoolHandle`` (the caller releases it); below it ``data`` is ``bytes`` as ever.
             A partial file is removed on every failure, including a stream cut short.
+        raw_body: the body is the file's own bytes whatever its content type: a file served as ``application/json`` is
+            not decoded (decoding drops its line breaks, key order and comments).
 
     Returns:
         dict: The response from the API
@@ -179,7 +182,9 @@ async def make_api_call(
     # comes after the body was read, so what was read is released here.
     held: list[SpoolHandle] = []
     try:
-        return await _call_once(route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held)
+        return await _call_once(
+            route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held, raw_body=raw_body,
+        )
     except BaseException:
         for handle in held:
             handle.release()
@@ -187,7 +192,8 @@ async def make_api_call(
 
 
 async def _call_once(
-    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle]
+    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
+    raw_body: bool = False,
 ) -> dict:
     try:
         async with aiohttp.ClientSession() as session:
@@ -214,8 +220,9 @@ async def _call_once(
                     )
 
                 content_type = response.headers.get("Content-Type", "").lower()
+                is_json = "application/json" in content_type and not raw_body
 
-                if spool_body and "application/json" not in content_type:
+                if spool_body and not is_json:
                     data = await _read_spooled(response, max_bytes, size_hint)
                     if isinstance(data, SpoolHandle):
                         held.append(data)
@@ -224,14 +231,14 @@ async def _call_once(
                 if max_bytes is not None:
                     # Held to a size: the body is read in chunks and refused once it passes it.
                     body = await read_limited(response, max_bytes)
-                    if "application/json" in content_type:
+                    if is_json:
                         try:
                             return {"is_json": True, "data": json.loads(body)}
                         except ValueError:
                             pass
                     return {"is_json": False, "data": body}
 
-                if response.status == HttpStatusCode.SUCCESS.value and "application/json" in content_type:
+                if response.status == HttpStatusCode.SUCCESS.value and is_json:
                     try:
                         data = await response.json()
                         return {"is_json": True, "data": data}

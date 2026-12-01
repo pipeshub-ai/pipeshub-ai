@@ -1,0 +1,200 @@
+"""A repository's file is source: whichever reader its type names, its lines are indexed as they are."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.events.events import DedupDecision
+from tests.unit.events.test_events import (
+    _drain,
+    _make_event_payload,
+    _make_event_processor,
+    _mock_processor_gen,
+)
+
+_PROCESSORS = ("process_txt_document", "process_structured_document", "process_html_document",
+               "process_md_document", "process_plain_text_document", "process_code_document")
+
+
+async def _routed(ext: str, mime: str, connector: str, content: bytes) -> list[str]:
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "connectorName": connector}
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type=mime, buffer=content, record_name=f"sample.{ext}", connector_name=connector,
+        )))
+    return [name for name, *_ in processor.method_calls if name.startswith("process_")]
+
+
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB", "GITHUB TEAMS", "GITLAB", "GITLAB PERSONAL"])
+@pytest.mark.parametrize(
+    ("ext", "mime", "content"),
+    [
+        ("idl", "text/plain", b"// c\n interface A {\n * x\n};\n"),
+        ("gn", "text/plain", b"import(\"//a.gni\")\n"),
+        ("json", "application/json", b'{"a": [1, 2]}\n'),
+        ("html", "text/html", b"<div id=a></div>\n<script>x()</script>\n"),
+        ("yaml", "application/yaml", b"a:\n  - b\n"),
+    ],
+)
+async def test_a_repository_file_is_indexed_as_its_own_lines(connector: str, ext: str, mime: str, content: bytes) -> None:
+    assert await _routed(ext, mime, connector, content) == ["process_plain_text_document"]
+
+
+@pytest.mark.parametrize(
+    ("ext", "mime", "connector", "reader"),
+    [
+        ("json", "application/json", "DRIVE", "process_structured_document"),
+        ("html", "text/html", "DRIVE", "process_html_document"),
+        ("txt", "text/plain", "DRIVE", "process_txt_document"),
+        ("md", "text/markdown", "LOCAL REPOSITORY", "process_md_document"),
+    ],
+)
+async def test_a_document_or_a_markdown_file_keeps_its_reader(ext: str, mime: str, connector: str, reader: str) -> None:
+    assert await _routed(ext, mime, connector, b"x\n") == [reader]
+
+
+
+
+async def test_a_repository_json_file_reaches_the_lines_route_as_the_bytes_it_was_served_as() -> None:
+    """The indexer fetches a `.json` served as application/json: with the raw flag the buffer is the file, so the lines survive."""
+    from aiohttp import web
+
+    from app.utils.api_call import make_api_call
+
+    body = '{\n  "zeta": 1,\n  "alpha": [\n    1,\n    2\n  ]\n}\n'
+
+    async def handler(_request: web.Request) -> web.Response:
+        return web.Response(body=body.encode(), content_type="application/json")
+
+    app = web.Application()
+    app.router.add_get("/stream", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        response = await make_api_call(f"http://127.0.0.1:{port}/stream", "t", spool_body=True, raw_body=True)
+    finally:
+        await runner.cleanup()
+
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "connectorName": "GITHUB"}
+    seen: dict[str, object] = {}
+
+    async def capture(*_a: object, **kw: object):  # noqa: ANN202
+        seen["text"] = kw.get("text_binary")
+        async for event in _mock_processor_gen():
+            yield event
+
+    for method in _PROCESSORS:
+        setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
+    processor.process_plain_text_document = MagicMock(side_effect=capture)
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+        await _drain(ep.on_event(_make_event_payload(
+            extension="json", mime_type="application/json", buffer=response["data"], record_name="a.json", connector_name="GITHUB",
+        )))
+    text = seen["text"].decode() if isinstance(seen["text"], (bytes, bytearray)) else seen["text"]
+    assert text.split("\n") == body.split("\n")
+
+
+async def test_the_record_handler_asks_for_the_raw_body_only_of_a_repository_connector() -> None:
+    from app.modules.parsers.text.source_text import is_repository_connector
+
+    assert is_repository_connector("GITHUB") and is_repository_connector("local repository")
+    assert not is_repository_connector("DRIVE") and not is_repository_connector(None) and not is_repository_connector("")
+
+
+@pytest.mark.parametrize(("mime", "first", "second"), [
+    ("text/html", b"<html><body><p>PASS</p><script>assert_equals(f(1), 10);</script></body></html>\n",
+     b"<html><body><p>PASS</p><script>assert_equals(g(2), 20);</script></body></html>\n"),
+    ("text/html", b"<div id=a>x</div>\n", b"<div id=b>x</div>\n"),
+    ("application/json", b'{"a": 1, "b": 2}\n', b'{"b": 2, "a": 1}\n'),
+])
+def test_two_repository_files_that_differ_in_any_byte_never_share_a_hash(mime: str, first: bytes, second: bytes) -> None:
+    ep, *_ = _make_event_processor()
+    assert len(first) == len(second) and first != second
+    for connector in ("LOCAL REPOSITORY", "GITHUB", "GITHUB TEAMS", "GITLAB", "GITLAB PERSONAL"):
+        assert ep._hash_for_dedup(first, "FILE", mime, connector) != ep._hash_for_dedup(second, "FILE", mime, connector)
+        assert ep._hash_for_dedup(first, "CODE_FILE", mime, connector) == ep._hash_for_dedup(first, "CODE_FILE", mime, connector)
+    # A document connector keeps the normalised comparison (a renamed id or key order is still the same document).
+    assert ep._hash_for_dedup(first, "FILE", mime, "DRIVE") == ep._hash_for_dedup(second, "FILE", mime, "DRIVE")
+
+
+async def test_the_dedup_check_hashes_a_repository_files_bytes() -> None:
+    import hashlib
+
+    ep, _, _, gp = _make_event_processor()
+    gp.update_node = AsyncMock(return_value=True)
+    ep._find_duplicate_records = AsyncMock(return_value=[])
+    ep.update_record_fields = AsyncMock(return_value=True)
+    ep._require_persisted = MagicMock()
+    html = b"<html><body><script>a()</script><p>x</p></body></html>\n"
+    doc = {"_key": "rec-1", "orgId": "org-1", "recordType": "FILE", "mimeType": "text/html", "connectorName": "GITHUB",
+           "sizeInBytes": len(html)}
+    decision = await ep._check_duplicate_by_md5(html, doc)
+    assert decision.skip_indexing is False
+    fields = ep.update_record_fields.await_args_list[0].args[1]
+    assert fields["md5Checksum"] == hashlib.md5(html).hexdigest()
+
+
+def test_the_repository_connectors_are_the_ones_flagged_in_their_metadata() -> None:
+    from app.connectors.core.factory.connector_factory import ConnectorFactory
+    from app.modules.parsers.text.source_text import repository_connector_names
+
+    flagged = {
+        str(cls._connector_metadata["name"]).upper()
+        for cls in ConnectorFactory.list_connectors().values()
+        if getattr(cls, "_connector_metadata", {}).get("isCodeRepository") is True
+    }
+    assert flagged == repository_connector_names() == {
+        "LOCAL REPOSITORY", "GITHUB", "GITHUB TEAMS", "GITLAB", "GITLAB PERSONAL",
+    }
+    # Every registered connector states the flag (no connector reads as one by its filters or category).
+    assert all("isCodeRepository" in cls._connector_metadata for cls in ConnectorFactory.list_connectors().values()
+               if hasattr(cls, "_connector_metadata"))
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])
+@pytest.mark.parametrize(("ext", "mime", "content", "reader"), [
+    ("pdf", "application/pdf", b"%PDF-1.4\n", "_dispatch_pdf_binary"),
+    ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK\x03\x04", "process_docx_document"),
+    ("png", "image/png", b"\x89PNG\r\n", "process_image"),
+    ("txt", "text/plain", b"a note\n", "process_plain_text_document"),
+])
+async def test_an_attachment_keeps_its_reader_unless_it_is_text(connector: str, ext: str, mime: str, content: bytes, reader: str) -> None:
+    """The lines route covers the files the text, JSON, YAML and HTML readers read; a PDF, Office or image attachment keeps its own."""
+    ep, _, processor, gp = _make_event_processor()
+    gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "connectorName": connector}
+    seen: list[str] = []
+
+    def stub(name: str):  # noqa: ANN202
+        def call(*_a: object, **_k: object):  # noqa: ANN202
+            seen.append(name)
+            return _mock_processor_gen()
+        return call
+
+    for method in [*_PROCESSORS, "process_docx_document", "process_image"]:
+        setattr(processor, method, MagicMock(side_effect=stub(method)))
+    processor._mark_record = AsyncMock()
+    with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                      return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
+         patch.object(ep, "_dispatch_pdf_binary", side_effect=stub("_dispatch_pdf_binary")):
+        await _drain(ep.on_event(_make_event_payload(
+            extension=ext, mime_type=mime, buffer=content, record_name=f"att.{ext}", connector_name=connector,
+        )))
+    assert seen == [reader]
+
+
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB", "GITLAB"])
+@pytest.mark.parametrize("mime", ["text/plain", "text/markdown"])
+async def test_a_dot_markdown_file_is_read_as_markdown_not_as_lines(connector: str, mime: str) -> None:
+    assert "process_plain_text_document" not in await _routed("markdown", mime, connector, b"# Title\n")

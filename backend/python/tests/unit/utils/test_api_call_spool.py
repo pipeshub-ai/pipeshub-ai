@@ -226,3 +226,32 @@ async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_ups
     with pytest.raises((OSError, BaseExceptionGroup)):
         await relayed({"type": "http"}, receive, send)
     assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1
+
+
+JSON_FILE = b'{\n  "zeta": 1,\n  // a comment\n  "alpha": [\n    1,\n    2\n  ]\n}\n'
+
+
+@pytest.mark.parametrize("spool_body", [True, False])
+@pytest.mark.parametrize("max_bytes", [None, 10 * MIB])
+async def test_a_raw_body_is_the_files_own_bytes_even_when_served_as_json(serve, spool, spool_body, max_bytes) -> None:  # noqa: F811
+    """A repository's `.json` is indexed as its lines: decoding it would give one re-ordered line."""
+    async def j(_r: web.Request) -> web.Response:
+        return web.Response(body=JSON_FILE, content_type="application/json")
+
+    serve.add("/j", j)
+    base = await serve.up()
+    got = await make_api_call(f"{base}/j", "t", spool_body=spool_body, max_bytes=max_bytes, raw_body=True)
+    assert got == {"is_json": False, "data": JSON_FILE}
+    assert spool_files(spool) == []
+
+
+async def test_a_raw_body_of_json_is_never_decoded_whatever_it_holds(serve, spool) -> None:  # noqa: F811
+    body = b'{"b": 2, "a": 1}\n'
+
+    async def j(_r: web.Request) -> web.Response:
+        return web.Response(body=body, content_type="application/json")
+
+    serve.add("/j", j)
+    base = await serve.up()
+    assert (await make_api_call(f"{base}/j", "t", raw_body=True))["data"] == body
+    assert (await make_api_call(f"{base}/j", "t"))["data"] == {"b": 2, "a": 1}, "the default is unchanged"

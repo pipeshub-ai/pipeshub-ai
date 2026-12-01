@@ -15,6 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import Connectors
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
 from app.modules.indexing.class_units_backfill import FLAG_PREFIX
@@ -33,6 +34,7 @@ from .ops import (
     SymbolRef,
     _readable_only,
     _repo_matches,
+    _text_records_for_path,
     _unwrap,
     attach_file_paths,
     get_record_roles,
@@ -45,6 +47,7 @@ from .read import _outer_spans
 from .repos import repo_not_found_message
 from .results import saw_commit
 from .semantic import _repo_groups
+from .text_lines import text_lines_of
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -90,10 +93,11 @@ _MAX_LINE = 1000
 # catastrophic-backtracking shape.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
-                  "updatedAtTimestamp", "indexingStatus"]
+                  "updatedAtTimestamp", "indexingStatus", "connectorName", "externalRecordId", "recordType"]
 _NEEDS_PATH = ("Text and regex search without `path` need the keyword index, which is not "
                "available here. Give `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
 _READ_IN_FULL = "Give `path` to read a directory in full."
+_REPO_CONNECTOR = Connectors.LOCAL_REPO.value
 _UNINDEXED_FILLER = ("Short spans outside function bodies (imports, short assignments and comments, class "
                      "header lines) of files indexed before they were added to the keyword index aren't in "
                      "it yet.")
@@ -411,7 +415,21 @@ async def _records_holding(
     info = await graph_provider.get_file_paths_for_records(
         org_id=org_id, record_ids=sorted(readable), raise_on_error=True)
     paths = {key: found.file_path for key in readable if (found := info.get(key)) and found.file_path}
-    return paths, {k: records[k] for k in paths}, {k: info[k].commit_sha for k in paths}
+    commits = {k: info[k].commit_sha for k in paths}
+    # A file the code graph has no node for (indexed as text) is named by its path in the repository connector's own records.
+    for key in readable:
+        if key not in paths and (path := _text_path(records[key])):
+            paths[key], commits[key] = path, None
+    return paths, {k: records[k] for k in paths}, commits
+
+
+def _text_path(record: dict[str, Any]) -> str | None:
+    """The repo-relative path of a file record of a repository connector, which names each file by it."""
+    path = record.get("externalRecordId")
+    if (record.get("connectorName") == _REPO_CONNECTOR and record.get("recordType") in ("FILE", "CODE_FILE")
+            and isinstance(path, str) and path):
+        return path
+    return None
 
 
 def _in_connector(rows: list[dict[str, Any]] | None, org_id: str, connector_id: str) -> dict[str, dict[str, Any]]:
@@ -536,8 +554,27 @@ async def _scoped_files(
         records = await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(paths))
         if records:
             return candidate, paths, records, capped, commits
+    # No code file: a literal file path may name a file indexed as text, which the connector holds by that path.
+    if "*" not in path and "?" not in path:
+        found = await _text_file_at(graph_provider, org_id, connector_id, path, repo, access)
+        if found:
+            return found
     # A capped scan that matched nothing may have stopped short of the files asked for.
     return path, {}, {}, any_capped, {}
+
+
+async def _text_file_at(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, path: str, repo: str | None, access: RecordAccess,
+) -> tuple[str, dict[str, str], dict[str, dict[str, Any]], bool, dict[str, str | None]] | None:
+    """The one file indexed as text at ``path`` (or its longest indexed suffix), in the shape ``_scoped_files`` returns."""
+    async def choose(ids: list[str]) -> list[str]:
+        return sorted(await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(ids)))
+
+    keys, found = await _text_records_for_path(graph_provider, org_id, path, choose, connector_id=connector_id)
+    if not keys:
+        return None
+    records = await _in_repo(graph_provider, org_id, connector_id, repo, set(keys))
+    return found, dict.fromkeys(records, found), records, False, dict.fromkeys(records)
 
 
 async def _in_repo(
@@ -595,6 +632,10 @@ def _remember(key: tuple[str, Any], lines: list[tuple[int, str]]) -> None:
 
 def _source_lines(record: dict[str, Any]) -> Iterator[tuple[int, str]]:
     """``(line number, text)`` over a stored file, rebuilt from its outermost spans."""
-    for span in _outer_spans(record):
+    spans = _outer_spans(record)
+    for span in spans:
         for offset, text in enumerate(span["code"].split("\n")):
             yield span["start_line"] + offset, text
+    # A file indexed as text has no spans: its text lines are its source.
+    if not spans and (found := text_lines_of(record)) is not None:
+        yield from found.numbered()
