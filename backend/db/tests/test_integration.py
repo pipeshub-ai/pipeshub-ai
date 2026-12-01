@@ -1114,6 +1114,10 @@ KV_MATRIX = [
     ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0017)
     ("query", "/services/janitor/heartbeat/state", True, False), ("indexing", "/services/janitor/heartbeat/state", False, False),
     ("connectors", "/services/janitorx", True, False),
+    ("indexing", "/services/indexing/pointsRepair/o1", True, True),                       # points repair state (platform_0018)
+    ("connectors", "/services/indexing/pointsRepair/o1", True, True), ("kv", "/services/indexing/pointsRepair/o1", False, False),
+    ("indexing", "/services/janitor/orgPurge/requested/o1", True, False), ("indexing", "/services/janitor/orgPurge/results/o1", False, False),
+    ("indexing", "/services/indexing/pointsRepairx", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
