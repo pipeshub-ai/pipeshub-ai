@@ -2460,12 +2460,34 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
     async def _read_as(self, box_id: str, item_id: str, *, is_folder: bool, ds: BoxDataSource | None = None) -> BoxResponse:
         if ds is None and (box_id, item_id) in self._item_reads:
-            # A walk of this run already read it as this account, with these fields and more: not read twice.
+            # A walk of this run already read it as this account, with these fields and more, and no event has named
+            # it since (``_forget_reads``): not read twice.
             return self._item_reads[(box_id, item_id)]
         view = ds or self.data_source.for_user(box_id)
         if is_folder:
             return await view.folders_get_folder_by_id(item_id, fields=ITEM_FIELDS)
         return await view.files_get_file_by_id(item_id, fields=item_fields())
+
+    def _forget_reads(self, item_ids: Iterable[str]) -> None:
+        """The event stream named these items, so Box may have moved, re-owned or trashed them after a walk of this run
+        read them: what this run kept of them, and of what its reads placed under them, is not used again. The next
+        ask reads them afresh."""
+        named = {str(i) for i in item_ids if i}
+        if not named:
+            return
+
+        def under(response: BoxResponse) -> bool:
+            entries = (self._to_dict(response.data).get('path_collection') or {}).get('entries') or []
+            return any(str(p.get('id')) in named for p in entries)
+
+        for key in [k for k, r in self._item_reads.items() if k[1] in named or under(r)]:
+            del self._item_reads[key]
+        for key in [k for k, (_, path, _) in self._owner_reads.items() if k[1] in named or named & set(path or ())]:
+            del self._owner_reads[key]
+        for item_id in [i for i, (place, _) in self._seen.items()
+                        if i in named or (place is not None and named & set(place.parents))]:
+            del self._seen[item_id]
+        self._owner_view_failed = {pair for pair in self._owner_view_failed if pair[0] not in named}
 
     async def _read_stored_item(
         self, user: AppUser, item_id: str, *, is_folder: bool, ds: BoxDataSource, sweep: "_Sweep | None",

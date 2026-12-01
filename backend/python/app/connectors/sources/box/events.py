@@ -412,6 +412,9 @@ class EventReconciler:
             if out.unparsable:
                 self._unparsable(event)
                 continue
+            if live:
+                # Box changed these after any read a walk of this run made of them: the apply reads them afresh.
+                self.c._forget_reads([out.delete or ''] + [m.id for m in out.marks if m.kind == 'item'])
             if out.delete:
                 held = self.marks.pop(f"item:{out.delete}", None)
                 if held is not None and held.revocations:

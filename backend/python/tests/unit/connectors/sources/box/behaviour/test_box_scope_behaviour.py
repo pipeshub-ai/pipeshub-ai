@@ -1136,6 +1136,57 @@ class TestPlacementGuards:
         assert SPEC in reads(db, CAROL) and SPEC in reads(db, DAN)
 
 
+class TestOwnerReadsAcrossARun:
+    """A walk early in an incremental run reads a shared item as its owner; Box then changes the item, and the stream
+    read later in the same run reports it. The change is applied from a fresh read, in that run."""
+
+    @pytest.mark.parametrize("variant", ["folder-filter", "folder-filter-reads-dropped", "no-filter", "into-excluded"])
+    async def test_a_move_reported_later_in_the_run_is_applied(self, box_api, db, checkpoints, variant) -> None:
+        """carol, with plan.txt shared with her, cannot sign in for a run, then can again: the walk that restores her, before the stream, reads plan.txt as alice.
+        alice then moves plan.txt into Private, shared with nobody, and Box logs the move on the stream. bob, who read
+        plan.txt through Docs, loses it. The reads-dropped variant forgets the run's reads before the move; under
+        into-excluded, Private is excluded, so plan.txt is removed."""
+        company(box_api, db)
+        box_api.collaborate(PLAN, CAROL)
+        excluded = PRIV if variant == "into-excluded" else SUB
+        values = {} if variant == "no-filter" else {"folder_ids": listed("not_in", excluded)}
+        connector = await scoped_connector(db, checkpoints, **values)
+        await connector.run_sync()
+        box_api.set_status(CAROL, "inactive")
+        await connector.run_sync()
+        box_api.set_status(CAROL, "active")
+        assert PLAN in reads(db, BOB) and is_incremental(checkpoints)
+        start = len(box_api.requests)
+        state: dict[str, Any] = {"owner_read": False, "moved": False}
+
+        def before_the_stream() -> None:
+            state["owner_read"] = any(
+                r.method == "GET" and r.path == f"/2.0/files/{PLAN}" and r.as_user == ALICE
+                for r in box_api.requests[start:]
+            )
+            if variant == "folder-filter-reads-dropped":
+                connector._item_reads.clear()
+                connector._owner_reads.clear()
+                connector._seen.clear()
+            move(box_api, PLAN, PRIV)
+            state["moved"] = True
+
+        box_api.flip("/2.0/events", None, before_the_stream)
+
+        await connector.run_sync()
+        assert state["moved"], "the move did not land during the run"
+        if variant != "no-filter":
+            # With no folder filter the restoring walk places nothing by its owner's read: the move is read as usual.
+            assert state["owner_read"], "no owner read before the move: the scenario did not happen"
+        await connector.run_sync()
+
+        assert PLAN not in reads(db, BOB), f"[{variant}] bob still reads plan.txt after its move into Private"
+        if variant == "into-excluded":
+            assert not db.live(PLAN), "plan.txt, moved into an excluded folder, is still stored"
+        else:
+            assert PLAN in reads(db, ALICE) and PLAN in reads(db, CAROL)
+
+
 class TestUnplaceableOnTheEventPath:
     """alice cannot be acted as (Box refuses As-User for her), so an item event that names no owner, read as its actor,
     cannot be placed by its owner's read."""
