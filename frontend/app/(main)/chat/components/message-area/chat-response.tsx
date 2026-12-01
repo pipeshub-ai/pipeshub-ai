@@ -94,7 +94,7 @@ import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
 import { questionSendKey, useCardSend } from '../../card-send';
-import { admissionRefusalText } from '../../harness-errors';
+import { admissionRefusalText, oneClickStep } from '../../harness-errors';
 import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
@@ -1190,13 +1190,18 @@ export const ChatResponse = React.memo(function ChatResponse({
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
+          // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
+          // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
+          const ownStep = streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
+          const stepIsNotARetry = ownStep === 'new_conversation' || ownStep === 'reload';
           return (
             <Box style={spacing}>
               <AnswerFailed
                 message={answer}
-                onRetry={canRetry ? retry : canAskAgain ? askAgain : undefined}
-                askAgain={!canRetry && canAskAgain}
+                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
+              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
             </Box>
           );
         }
