@@ -14,7 +14,6 @@
  * re-encoded multipart body.
  */
 
-import { createReadStream } from 'fs';
 import { Response, NextFunction } from 'express';
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import FormData from 'form-data';
@@ -37,6 +36,7 @@ import {
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import { classifyError } from '../../../libs/utils/error-class';
+import { openUploadedFile } from '../../../libs/utils/multer.utils';
 
 const SKILLS_BASE = '/api/v1/skills';
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -359,7 +359,7 @@ function appendUploadedFile(
   file: Express.Multer.File,
   fallbackName: string,
 ): void {
-  form.append(field, file.path ? createReadStream(file.path) : file.buffer, {
+  form.append(field, file.path ? openUploadedFile(file) : file.buffer, {
     filename: file.originalname || fallbackName,
     contentType: file.mimetype || 'application/octet-stream',
     knownLength: file.path ? file.size : file.buffer.length,

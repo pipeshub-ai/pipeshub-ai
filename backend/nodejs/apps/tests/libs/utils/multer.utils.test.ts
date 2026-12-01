@@ -4,9 +4,10 @@ import sinon from 'sinon'
 import { PassThrough } from 'stream'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import multer from 'multer'
-import { readFileSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { dirname, join } from 'path'
-import { BUSBOY_PARSE_ERRORS, createMulter, isUploadLimit } from '../../../src/libs/utils/multer.utils'
+import { BUSBOY_PARSE_ERRORS, createMulter, isUploadLimit, openUploadedFile } from '../../../src/libs/utils/multer.utils'
 import { FileProcessorService } from '../../../src/libs/middlewares/file_processor/fp.service'
 import { FileProcessingType } from '../../../src/libs/middlewares/file_processor/fp.constant'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -94,6 +95,28 @@ describe('FileProcessorService upload keeps non-ASCII names', () => {
       const req = multipartRequest('files', NAME)
       await run(service.upload(), req)
       expect(req.files?.map((f) => f.originalname)).to.deep.equal([NAME])
+    })
+  }
+})
+
+describe('openUploadedFile', () => {
+  const asUpload = (path: string) => ({ path }) as Express.Multer.File
+
+  it('streams a file in a request upload folder', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pipeshub-upload-'))
+    try {
+      writeFileSync(join(dir, 'a'), 'bytes')
+      const chunks: Buffer[] = []
+      for await (const chunk of openUploadedFile(asUpload(join(dir, 'a')))) chunks.push(chunk as Buffer)
+      expect(Buffer.concat(chunks).toString()).to.equal('bytes')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  for (const path of ['/etc/passwd', join(tmpdir(), 'other', 'a'), join(tmpdir(), 'pipeshub-upload-x', '..', '..', 'etc', 'passwd')]) {
+    it(`refuses ${path}, outside every upload folder`, () => {
+      expect(() => openUploadedFile(asUpload(path))).to.throw('outside the upload folder')
     })
   }
 })

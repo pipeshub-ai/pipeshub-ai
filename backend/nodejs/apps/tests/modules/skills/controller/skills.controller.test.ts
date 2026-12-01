@@ -529,7 +529,7 @@ describe('SkillsController', () => {
     })
 
     it('a file multer streamed to disk is streamed on from there', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'skills-upload-test-'))
+      const dir = mkdtempSync(join(tmpdir(), 'pipeshub-upload-test-'))
       const filePath = join(dir, 'upload')
       const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x7f])
       writeFileSync(filePath, bytes)
@@ -858,7 +858,7 @@ describe('createSkillWithFiles', () => {
     })
 
   it('sends the payload, the paths and every file part on in one request, files streamed from disk', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'skills-create-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'pipeshub-upload-test-'))
     const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff, 0x00])
     writeFileSync(join(dir, 'one'), 'notes')
     writeFileSync(join(dir, 'two'), pdf)
