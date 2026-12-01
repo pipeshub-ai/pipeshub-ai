@@ -336,7 +336,9 @@ class PythonImportsAreParsed(unittest.TestCase):
                      # Builtins, lambdas and := bind nothing at run time: unread, they are unjudgeable too.
                      "bytes([97, 112, 112, 46, 101, 101, 46, 104, 97, 114, 110, 101, 115, 115]).decode()",
                      "(lambda: \"app.ee.harness\")()", "(m := \"app.ee.harness\")", "str(\"app.ee.harness\")",
-                     "\"\".join(c for c in \"app.ee.harness\")", "(lambda x: x)(\"app.ee.harness\")"):
+                     "\"\".join(c for c in \"app.ee.harness\")", "(lambda x: x)(\"app.ee.harness\")",
+                     # Dunder builtins are builtins too.
+                     "__builtins__.chr(97) + \"pp.ee.harness\"", "__import__(\"builtins\").chr(97) + \"pp.ee.harness\""):
             for call in (f"importlib.import_module({name})", f"__import__({name})"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff("backend/python/app/x.py", "import importlib", call)).errors
@@ -543,6 +545,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                      "'.'.repeat(Number('2')) + '/billing/secret'", "Boolean(1) && '../billing/secret'",
                      "isNaN(0) || '../billing/secret'", "isFinite(1) && '../billing/secret'",
                      "new String('../billing/secret').toString()", "delete [].x && '../billing/secret'",
+                     # The global object and code built from a string are globals, too.
+                     "globalThis.atob('Li4vYmlsbGluZy9zZWNyZXQ=')", "global.atob('Li4vYmlsbGluZy9zZWNyZXQ=')",
+                     "eval(\"'../billing/secret'\")", "Function('return \"../billing/secret\"')()",
                      "'x' in {} || '../billing/secret'", "[] instanceof Array && '../billing/secret'",
                      "this && '../billing/secret'", "null ?? '../billing/secret'", "undefined || '../billing/secret'",
                      "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'"):
