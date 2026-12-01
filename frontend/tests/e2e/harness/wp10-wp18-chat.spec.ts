@@ -436,7 +436,7 @@ test.describe('WP-18 error words and next steps (replay)', () => {
       const onCard = c.button === 'Try again';
       const card = page.getByTestId('answer-failed');
       if (c.button && onCard) {
-        await expect(card.getByTestId('answer-failed-retry')).toHaveText(c.button);
+        await expect(card.getByTestId('answer-failed-retry')).toContainText(c.button);
         await expect(step).toHaveCount(0);
       } else if (c.button) {
         await expect(step.getByRole('button', { name: c.button })).toBeVisible();

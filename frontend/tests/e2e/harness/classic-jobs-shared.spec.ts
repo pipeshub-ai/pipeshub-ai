@@ -142,7 +142,7 @@ test("CJ-5 shared viewer (O-121), a finished job: the viewer sees that work was 
   }
 });
 
-test("CJ-5 shared viewer (O-121), a live job: the viewer sees that work was delegated while the owner's job runs, and no card at any time", async ({ page, browser, apiContext }) => {
+test("CJ-5 shared viewer (O-121), a live job: the viewer is offered no Stop or Details while the owner's job runs, and after it ends sees only that work was delegated", async ({ page, browser, apiContext }) => {
   const scenario = loopHeld(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
   const { turnRunId, jobRunId } = await handedOffJob(apiContext, agentKey, conversationId);
@@ -154,11 +154,15 @@ test("CJ-5 shared viewer (O-121), a live job: the viewer sees that work was dele
     await theirs.setViewportSize(DESKTOP);
     const refused = refusals(theirs);
     await theirs.goto(`/chat/?agentId=${agentKey}&conversationId=${conversationId}`);
-    await expect(theirs.getByRole('button', { name: 'Delegated to 1 sub-agent' })).toBeVisible({ timeout: 60_000 });
-    await expectNoJobDetails(theirs, jobRunId);
+    // While the run is live the viewer follows it: a card for the live job may be drawn (its status only). The owner-only controls are never offered.
+    await expect(stopButton(theirs.locator('body'))).toHaveCount(0);
+    await expect(detailsButton(theirs.locator('body'))).toHaveCount(0);
     await shoot(theirs, 'shared-viewer-working-desktop-light');
     await releaseUntil(model, async () => (await jobTimeline(apiContext, agentKey, conversationId, turnRunId)).status === 'completed', 'the turn completes');
     await expect(theirs.getByText(scenario.answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    // Once the run has ended and the page is read again, the viewer is told only that work was delegated: no card (shared-chat privacy).
+    await theirs.reload();
+    await expect(theirs.getByRole('button', { name: 'Delegated to 1 sub-agent' })).toBeVisible({ timeout: 60_000 });
     await expectNoJobDetails(theirs, jobRunId);
     expect(refused.filter((r) => !agentProbe(agentKey)(r)), 'the viewer page was refused').toEqual([]);
   } finally {

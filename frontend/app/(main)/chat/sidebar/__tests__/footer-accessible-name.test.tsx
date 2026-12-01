@@ -1,10 +1,11 @@
 /**
- * The rail footer's button is named by its aria-label, and every word a person sees on it is part of that name
- * (WCAG 2.5.3, axe `label-content-name-mismatch`): the avatar's initials and the org's name lead the name.
+ * The rail footer's button is named by its content, never by an aria-label: axe's label-content-name-mismatch compares an aria-label with the drawn
+ * text (the avatar's initials and the org name run together), so a label could not satisfy it. By content, the name is the org's name followed by
+ * the words that say what the button is, and the avatar's repeated initials are not in it.
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({ getOrg: vi.fn(), getLogoUrl: vi.fn() }));
@@ -12,7 +13,7 @@ const h = vi.hoisted(() => ({ getOrg: vi.fn(), getLogoUrl: vi.fn() }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, vars?: { name?: string }) => (vars?.name ? `${vars.name} workspace and account menu` : key),
+    t: (key: string, vars?: { name?: string }) => (key === 'workspaceMenu.triggerLabel' ? `${vars?.name ?? ''} workspace and account menu` : 'Workspace and account menu'),
     i18n: { language: 'en-US' },
   }),
 }));
@@ -30,17 +31,10 @@ vi.mock('@/app/(main)/workspace/general/api', async (importOriginal) => ({
 
 const { ChatSidebarFooter } = await import('../footer');
 
-/** The text drawn on the element (aria-hidden or not), as axe's label-content-name-mismatch reads it. */
-function visibleText(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-  if (!(node instanceof HTMLElement)) return '';
-  return Array.from(node.childNodes).map(visibleText).join(' ');
-}
-
 afterEach(() => cleanup());
 
 describe('the rail footer button', () => {
-  it('has every visible word in its accessible name', async () => {
+  it('is named by its content: the org name and what the button is, not the avatar initials', async () => {
     h.getLogoUrl.mockResolvedValue(null);
     h.getOrg.mockResolvedValue({ _id: 'o1', registeredName: 'E2E Inc', shortName: 'E2E', domain: 'x', accountType: 'business' });
     render(
@@ -48,12 +42,7 @@ describe('the rail footer button', () => {
         <ChatSidebarFooter />
       </Theme>,
     );
-    const button = await screen.findByRole('button');
-    await waitFor(() => expect(button.getAttribute('aria-label')).toContain('E2E'));
-    // axe compares the whole visible string, not its words one by one.
-    const name = (button.getAttribute('aria-label') ?? '').toLowerCase().replace(/\s+/g, ' ');
-    const shown = visibleText(button).toLowerCase().replace(/\s+/g, ' ').trim();
-    expect(shown.length).toBeGreaterThan(0);
-    expect(name, `"${shown}" is on the button but not in its name`).toContain(shown);
+    const button = await screen.findByRole('button', { name: 'E2E workspace and account menu' });
+    expect(button.hasAttribute('aria-label'), 'an aria-label is what axe compares with the drawn text').toBe(false);
   });
 });

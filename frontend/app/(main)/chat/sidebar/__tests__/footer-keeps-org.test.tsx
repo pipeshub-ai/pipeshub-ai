@@ -31,7 +31,7 @@ const renderFooter = () =>
       <ChatSidebarFooter />
     </Theme>,
   );
-const label = () => screen.getByRole('button').getAttribute('aria-label');
+const label = () => screen.getByRole('button').textContent;
 
 afterEach(() => cleanup());
 
@@ -43,13 +43,13 @@ describe('the rail footer keeps the org', () => {
       Promise.resolve({ _id: 'o1', registeredName: 'Acme Inc', shortName: 'Acme', domain: 'x', accountType: 'business' }),
     );
     const first = renderFooter();
-    await waitFor(() => expect(label()).toBe('AC workspaceMenu.triggerLabel:Acme'));
+    await waitFor(() => expect(label()).toBe('Acme workspaceMenu.triggerLabel'));
     first.unmount();
     h.getOrg.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
 
     renderFooter();
 
-    expect(label()).toBe('AC workspaceMenu.triggerLabel:Acme');
+    expect(label()).toBe('Acme workspaceMenu.triggerLabel');
     answer(null);
   });
 });
