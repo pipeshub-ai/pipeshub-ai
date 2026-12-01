@@ -62,7 +62,7 @@ STR_METHODS = {"join", "lower", "upper", "strip", "lstrip", "rstrip", "replace",
 # Builtins that map closed values to closed values.
 # Methods of a container that return its members (``TABLE.items()``, ``TABLE.get(k)``): closed when the container is.
 CONTAINER_METHODS = {"items", "keys", "values", "get", "copy", "pop", "setdefault"}
-PURE_CALLS = {"str", "sorted", "tuple", "list", "set", "frozenset", "dict", "len", "min", "max", "repr", "reversed", "zip", "enumerate", "range"}
+PURE_CALLS = {"MappingProxyType", "str", "sorted", "tuple", "list", "set", "frozenset", "dict", "len", "min", "max", "repr", "reversed", "zip", "enumerate", "range"}
 
 _MAX_DEPTH = 40
 # Whether callers and helpers are looked for in the whole application (the real scan) or only in the files under test (a test's own source).
