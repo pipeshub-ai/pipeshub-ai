@@ -332,7 +332,11 @@ export function ShareSidebar({
 
       // Refresh members
       const read = ++membersRead.current;
-      const updatedMembers = await adapter.getSharedMembers();
+      // It replaces any read still pending, so its failure is the one the list must show.
+      const updatedMembers = await adapter.getSharedMembers().catch((error) => {
+        if (read === membersRead.current) setMembersLoadFailed(true);
+        throw error;
+      });
       // Reopened for another item while this ran: its list is not this one.
       if (read === membersRead.current) {
         setExistingMembers(updatedMembers);

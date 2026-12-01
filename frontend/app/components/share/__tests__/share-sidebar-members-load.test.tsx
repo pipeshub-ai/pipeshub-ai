@@ -136,3 +136,28 @@ describe('share sidebar members after a share, when the item changed', () => {
     expect(screen.queryByText('Old Item Member')).toBeNull();
   });
 });
+
+describe('share sidebar members, refresh after a share fails', () => {
+  it('says the members could not load when the refresh replaced a pending read', async () => {
+    let firstRead: (v: SharedMember[]) => void = () => {};
+    const users = { users: [{ id: 'u9', name: 'Pat Picker', email: 'p@x.com', isInOrg: true }], totalCount: 1 };
+    const a = adapter({
+      getSharedMembers: vi.fn()
+        .mockReturnValueOnce(new Promise<SharedMember[]>((resolve) => { firstRead = resolve; }))
+        .mockRejectedValueOnce({ message: 'boom' }),
+      share: vi.fn().mockResolvedValue(undefined),
+      getSharingUsersPaginated: vi.fn().mockResolvedValue(users),
+    });
+    // A failed teams read ends loading while the members read is still out, so Share can run.
+    listUserTeams.mockRejectedValue({ message: 'teams down' });
+    renderInTheme(sidebar(a));
+
+    fireEvent.click(await screen.findByText('Pat Picker'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(a.getSharedMembers).toHaveBeenCalledTimes(2));
+    // The earlier read answers last; it was replaced, so it must not hide the failure.
+    await act(async () => firstRead(MEMBERS));
+    await waitFor(() => expect(failed()).toBeTruthy());
+    expect(screen.queryByText('Walter Writer')).toBeNull();
+  });
+});
