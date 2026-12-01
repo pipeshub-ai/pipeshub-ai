@@ -1,5 +1,11 @@
 {
  "entity_index_queries.py": {
+  "build_entity_index_candidate_aql": [
+   "due"
+  ],
+  "build_entity_index_candidate_cypher": [
+   "due"
+  ],
   "build_entity_index_source_page_aql": [
    "newline.join(filters)",
    "projection",
@@ -28,8 +34,12 @@
   ]
  },
  "neo4j/neo4j_provider.py": {
+  "": [
+   "_REDUNDANT_PARENT"
+  ],
   "_collect_connector_taxonomy_targets": [
-   "label"
+   "label",
+   "rel"
   ],
   "_cypher_kh_has_children": [
    "_cypher_read_by_app('kh_ch')",
@@ -60,7 +70,8 @@
    "label"
   ],
   "_delete_unlinked_taxonomy_nodes": [
-   "label"
+   "label",
+   "rel"
   ],
   "_endpoint_lookup": [
    "coalesced",
@@ -68,7 +79,11 @@
    "label",
    "seeks"
   ],
+  "_entity_candidate_match": [
+   "entity_match"
+  ],
   "_entity_candidate_records_cypher": [
+   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
   ],
   "_generate_performance_indexes": [
@@ -80,7 +95,8 @@
   ],
   "_generate_required_field_constraints": [
    "constraint_name",
-   "field"
+   "field",
+   "label"
   ],
   "_get_documents_by_ids": [
    "label"
@@ -291,6 +307,7 @@
    "self._kh_v3_opens_below_hidden(\"kh_u\", v)"
   ],
   "_metadata_filter": [
+   "\" AND \".join(conditions)",
    "parameter"
   ],
   "_move_stub_edges_query": [
@@ -299,6 +316,7 @@
    "merge_pattern"
   ],
   "_permitted_entity_records_cypher": [
+   "self._entity_candidate_match(entity_type)",
    "self._entity_candidate_order"
   ],
   "_record_linked_entities": [
@@ -306,6 +324,7 @@
    "fields"
   ],
   "_replace_edges_to_cypher": [
+   "\"\".join(creates)",
    "from_label",
    "i",
    "member_union",
@@ -324,10 +343,6 @@
   ],
   "_upsert_record_with_type": [
    "statement"
-  ],
-  "_upsert_record_with_type_cypher": [
-   "collection_to_label(collection)",
-   "typed"
   ],
   "add_taxonomy_aliases": [
    "label"
@@ -356,7 +371,13 @@
   "batch_update_connector_status": [
    "label"
   ],
+  "batch_update_nodes": [
+   "label"
+  ],
   "batch_upsert_node_relations": [
+   "endpoints",
+   "labels[0]",
+   "labels[1]",
    "refresh"
   ],
   "batch_upsert_nodes": [
@@ -432,13 +453,18 @@
   ],
   "delete_edge": [
    "from_label",
+   "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")",
    "to_label"
   ],
   "delete_edges_between_collections": [
-   "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")"
+   "from_label",
+   "relationship_type",
+   "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")",
+   "to_label"
   ],
   "delete_edges_by_relationship_types": [
+   "from_label",
    "rel_type",
    "self._kh_after_edge_delete(rel_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
   ],
@@ -448,6 +474,7 @@
    "where_clause"
   ],
   "delete_edges_from": [
+   "from_label",
    "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")"
   ],
@@ -457,33 +484,46 @@
    "to_label"
   ],
   "delete_edges_to_groups": [
+   "from_label",
+   "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")"
   ],
+  "delete_node_if_match": [
+   "\" AND \".join(conditions)"
+  ],
   "delete_nodes": [
+   "label"
+  ],
+  "delete_nodes_and_edges": [
    "label"
   ],
   "delete_parent_child_edge_to_record": [
    "_cypher_kh_tree_refresh(rel_type, \"parent\", \"child\")"
   ],
+  "delete_record_entity_relations": [
+   "to_label"
+  ],
   "drop_redundant_group_edges": [
    "_cypher_kh_tree_refresh(\"NODE_RELATION|INHERIT_PERMISSIONS\", \"child\")",
-   "int(batch_size)"
+   "int(batch_size)",
+   "self._REDUNDANT_GROUP_EDGES"
   ],
   "ensure_app_membership": [
    "principal_label"
   ],
   "ensure_taxonomy_hierarchy_edge": [
-   "collection_to_label(child_collection)",
-   "collection_to_label(parent_collection)"
+   "collection_to_label(child_collection)"
   ],
   "external_memberships_kept": [
    "collection_to_label(coll)"
   ],
   "find_legacy_taxonomy_nodes": [
-   "label"
+   "label",
+   "rel"
   ],
   "find_merged_taxonomy_nodes_with_edges": [
-   "label"
+   "label",
+   "rel"
   ],
   "find_taxonomy_nodes": [
    "label"
@@ -513,15 +553,20 @@
    "label"
   ],
   "get_documents_paginated": [
+   "\" AND \".join(where_clauses)",
    "\", \".join( [f\"n.{field}\" for field in filters] + [\"n.id ASC\"] )",
-   "order_cypher"
+   "order_cypher",
+   "where_cypher"
   ],
   "get_edge": [
    "from_label",
+   "relationship_type",
    "to_label"
   ],
   "get_edges_by_target_keys": [
-   "self._endpoint_lookup(target_keys, \"target\", \"target_ids\")"
+   "' AND '.join(conditions)",
+   "self._endpoint_lookup(target_keys, \"target\", \"target_ids\")",
+   "where_clause"
   ],
   "get_edges_from_node": [
    "label",
@@ -542,6 +587,12 @@
    "label",
    "org_rel",
    "where_clause"
+  ],
+  "get_folder_children": [
+   "sort_direction"
+  ],
+  "get_kb_children": [
+   "sort_direction"
   ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
@@ -627,7 +678,12 @@
    "\" AND \".join(conditions)"
   ],
   "get_nodes_by_filters": [
-   "label"
+   "label",
+   "return_expr",
+   "where_clause"
+  ],
+  "get_nodes_updated_since": [
+   "\" AND \".join(conditions)"
   ],
   "get_record_by_path": [
    "curr_node",
@@ -635,11 +691,23 @@
    "prev_node",
    "rel_var"
   ],
+  "get_record_taxonomy_links": [
+   "relationships"
+  ],
+  "get_records_by_parent_record": [
+   "status_clause"
+  ],
+  "get_records_by_record_group": [
+   "status_clause"
+  ],
   "get_records_by_record_ids": [
    "_cypher_by_ids(\"r\", \"Record\", \"$record_ids\")"
   ],
   "get_related_node_field": [
-   "source_label"
+   "field_name",
+   "relationship_type",
+   "source_label",
+   "target_label"
   ],
   "get_selection_nodes": [
    "_cypher_by_ids(\"r\", \"Record\", \"$exact_record_ids\")",
@@ -660,6 +728,10 @@
   "get_user_connector_instances": [
    "label",
    "org_rel"
+  ],
+  "get_user_teams": [
+   "extra_where",
+   "teams_match"
   ],
   "has_child": [
    "v"
@@ -683,19 +755,15 @@
   "in_declared_scope": [
    "from_app(dg, tag + \"d\")"
   ],
-  "increment_node_field": [
-   "field"
-  ],
   "link_record_to_group": [
+   "''.join(parts)",
    "_cypher_kh_tree_refresh(f\"{hierarchy}|{inherits}\", \"n\")"
   ],
   "list_accessible_artifacts": [
-   "match + extra",
-   "sort_expr"
+   "match + extra"
   ],
   "list_user_knowledge_bases": [
-   "sort_direction",
-   "sort_field"
+   "sort_direction"
   ],
   "lock_external_app_memberships": [
    "holder",
@@ -704,7 +772,8 @@
   ],
   "move_taxonomy_edges": [
    "label",
-   "match"
+   "match",
+   "rel"
   ],
   "normalize_folder_mime_types": [
    "int(batch_size)"
@@ -749,10 +818,15 @@
   "record_purge_failure": [
    "_cypher_by_id(\"r\", \"Record\", \"key\")"
   ],
+  "remove_nodes_by_field": [
+   "field_name",
+   "label"
+  ],
   "replace_edges_to": [
    "statement"
   ],
   "replace_record_entity_relations": [
+   "\"\".join(creates)",
    "from_label",
    "i",
    "to_label"
@@ -766,8 +840,11 @@
    "run_with"
   ],
   "search_nodes_by_field_terms": [
+   "\" AND \".join(conditions)",
    "_lucene_literal(str(filters['orgId']))",
-   "lucene"
+   "filter_clause",
+   "lucene",
+   "where_clause"
   ],
   "seed": [
    "below_declared(v, tag)",
@@ -811,13 +888,22 @@
    "label"
   ],
   "update_node_fields_if": [
+   "\" AND \".join(clauses)",
    "j",
    "unset_clause"
   ],
   "update_node_fields_if_match": [
+   "\" AND \".join(conditions)",
    "j",
    "label",
    "unset_clause"
+  ],
+  "update_node_if_match": [
+   "\" AND \".join(conditions)"
+  ],
+  "update_sync_point_if": [
+   "' AND '.join(conditions)",
+   "where"
   ],
   "upsert_record_under_parent": [
    "statement"

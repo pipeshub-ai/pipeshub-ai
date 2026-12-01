@@ -3988,6 +3988,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         filter_conditions.append(f"n.{field} = ${field}")
                         parameters[field] = value
 
+                # vocabulary: closed (the keys of filters are property names callers write as literals, and a value only chooses between IS NULL and = $key; 72 of the 83 call sites pass a dict literal, the other 11 pass one through a wrapper, so a request value reaching a key is excluded by review of the callers and not proved here)
                 where_clause = f"WHERE {' AND '.join(filter_conditions)}"
             else:
                 where_clause = ""

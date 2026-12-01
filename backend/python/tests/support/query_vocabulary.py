@@ -47,9 +47,12 @@ FILES = [
 ]
 CYPHERISH = re.compile(r"\b(MATCH|RETURN|MERGE|UNWIND|CREATE|DELETE|WHERE|SET|ORDER BY|AND|CALL|OPTIONAL|SKIP|LIMIT|OFFSET)\b")
 PATH_BOUND = re.compile(r"(\*\d*\.\.|\{\d*,|\.\.|\*)$")
+# A member of a class of constants: ``CollectionNames.APPS.value``, ``MimeTypes.FOLDER.value``, ``Neo4jRelationshipType.IN.value`` (a CamelCase class, an UPPER_CASE member).
+ENUM_MEMBER = re.compile(r"^[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*(\.[A-Z][A-Z0-9_]*)+(\.value|\.name)?$")
 PAGING = re.compile(r"\b(SKIP|LIMIT|OFFSET)\s+$")
 CONSTANT = re.compile(r"^(self\.|cls\.)?_*[A-Z][A-Z0-9_]*(\.[A-Z_][A-Z0-9_]*)*(\.value)?$|^(Collection|Neo4j)[A-Za-z]*\.[A-Z_]+(\.value)?$")
-PRAGMA = re.compile(r"#\s*vocabulary:\s*closed\b")
+PRAGMA = re.compile(r"#\s*vocabulary:\s*closed\s*\(\s*(?P<reason>[^)\s][^)]*)\)")
+BARE_PRAGMA = re.compile(r"#\s*vocabulary:\s*closed\b(?!\s*\(\s*[^)\s])")  # `closed` with no reason (or an empty one)
 # Open: that function is being rewritten elsewhere; not checked, tracked by a strict xfail.
 OPEN_FOR_NQ = {"get_records_by_status"}
 # Calls whose result is closed by construction: a number bounded to a small range.
@@ -230,18 +233,33 @@ def _targets(target: ast.AST) -> set[str]:
 
 
 def _writes(scope_node: ast.AST | None, name: str) -> list[ast.AST | None]:
+    return [value for value, _loops in _writes_loops(scope_node, name)]
+
+
+def _writes_loops(scope_node: ast.AST | None, name: str) -> list[tuple[ast.AST | None, tuple[ast.AST, ...]]]:
     return _write_index(scope_node).get(name, []) if scope_node is not None else []
 
 
 @cache
-def _write_index(scope_node: ast.AST) -> dict[str, list[ast.AST | None]]:
-    """Every write in a function or module, by name, found in one walk (a name nothing here proves closed is None)."""
-    out: dict[str, list[ast.AST | None]] = {}
+def _write_index(scope_node: ast.AST) -> dict[str, list[tuple[ast.AST | None, tuple[ast.AST, ...]]]]:
+    """Every write in a function or module, by name, found in one walk, with the loops each sits in (a write nothing here proves closed is None)."""
+    out: dict[str, list[tuple[ast.AST | None, tuple[ast.AST, ...]]]] = {}
     body = scope_node.body if isinstance(scope_node, ast.Module) else scope_node
-    for n in ast.walk(body if not isinstance(body, list) else ast.Module(body=body, type_ignores=[])):
-        for name, value in _writes_of(n):
-            out.setdefault(name, []).append(value)
+    root = body if not isinstance(body, list) else ast.Module(body=body, type_ignores=[])
+
+    def go(node: ast.AST, loops: tuple[ast.AST, ...]) -> None:
+        for name, value in _writes_of(node):
+            out.setdefault(name, []).append((value, loops))
+        inner = (*loops, node) if isinstance(node, (ast.For, ast.AsyncFor, ast.While)) else loops
+        for child in ast.iter_child_nodes(node):
+            go(child, inner)
+
+    go(root, ())
     return out
+
+
+_MUTATORS_ONE = {"append", "add", "appendleft"}
+_MUTATORS_MANY = {"extend", "update", "extendleft"}
 
 
 def _writes_of(n: ast.AST) -> list[tuple[str, ast.AST | None]]:
@@ -267,6 +285,14 @@ def _writes_of(n: ast.AST) -> list[tuple[str, ast.AST | None]]:
         out.append((n.name, None))
     elif isinstance(n, ast.MatchMapping) and n.rest:
         out.append((n.rest, None))
+    elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.args:
+        # ``parts.append(x)`` / ``parts.extend(xs)`` / ``d.update(other)``: the container now holds what was put in it
+        if n.func.attr in _MUTATORS_ONE:
+            out.append((n.func.value.id, n.args[-1]))
+        elif n.func.attr in _MUTATORS_MANY:
+            out.append((n.func.value.id, ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.args[0]], keywords=[])))
+        elif n.func.attr == "insert" and len(n.args) > 1:
+            out.append((n.func.value.id, n.args[1]))
     return out
 
 
@@ -318,8 +344,12 @@ def _closed(expr: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: in
         return go(expr.elt, inner)
     if isinstance(expr, ast.Attribute):
         text = ast.unparse(expr)
+        if ENUM_MEMBER.match(text):
+            return True  # ``CollectionNames.APPS.value``: an enum member of the constants package
+        if CONSTANT.match(text) and isinstance(expr.value, ast.Name) and expr.value.id in ("self", "cls"):
+            return _closed_class_constant(expr.attr, scope, seen, depth)  # ``self._LIMIT``: bound once in a class body
         if CONSTANT.match(text):
-            return True
+            return go(expr.value) if not isinstance(expr.value, ast.Name) else _closed_constant(expr.attr if expr.value.id[:1].isupper() else expr.value.id, scope, seen, depth)
         return expr.attr in ("value", "name") and go(expr.value)  # ``Kind.X.value`` is covered above; ``<closed>.value`` stays closed
     if isinstance(expr, ast.Name):
         return _closed_name(expr.id, scope, seen, depth)
@@ -328,16 +358,115 @@ def _closed(expr: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: in
     return False
 
 
+def _mentions(node: ast.AST | None, name: str) -> bool:
+    return node is not None and any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(node))
+
+
+def _finite_closed_loop(loop: ast.AST, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    """A ``for`` over a closed, finite iterable (a literal, a closed table, ``range`` of closed bounds); a ``while`` is never one."""
+    return isinstance(loop, (ast.For, ast.AsyncFor)) and _closed(loop.iter, scope, seen, depth + 1)
+
+
+_MUTATION = re.compile(r"\b{name}\s*(?:\[[^\]\n]*\]\s*(?:\+|\-|\|)?=(?!=)|(?:\+|\||\-)=|\.(?:append|extend|update|add|insert|pop|popitem|clear|remove|discard|setdefault|appendleft|extendleft)\()")
+
+
+@cache
+def _module_binding(path: Path | None, name: str) -> tuple[bool, ast.AST | None]:
+    """(bound exactly once at module level, that value) for an UPPER_CASE name in the file at ``path`` or, failing that, in the application."""
+    paths = [path] if path is not None else []
+    for p in dict.fromkeys([*paths, *(_def_paths_for_constant(name))]):
+        tree = _tree(p)
+        if tree is None:
+            continue
+        found = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and name in _targets_of_stmt(n)]
+        if not found:
+            continue
+        text = _text(p)
+        mutated = bool(re.search(_MUTATION.pattern.replace("{name}", re.escape(name)), text)) or _declared_global(tree, name)
+        once = len(found) == 1 and isinstance(found[0], (ast.Assign, ast.AnnAssign)) and not mutated
+        value = found[0].value if isinstance(found[0], (ast.Assign, ast.AnnAssign)) else None
+        return once, value
+    return False, None
+
+
+def _declared_global(tree: ast.Module, name: str) -> bool:
+    """Whether some function declares ``global NAME`` (so it can rebind the module-level name)."""
+    return any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(tree))
+
+
+def _targets_of_stmt(n: ast.AST) -> set[str]:
+    if isinstance(n, ast.Assign):
+        return {x for t in n.targets for x in _targets(t)}
+    return _targets(n.target) if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else set()
+
+
+@cache
+def _def_paths_for_constant(name: str) -> tuple[Path, ...]:
+    return tuple(p for p, text in _texts().items() if re.search(rf"^{re.escape(name)}\s*(?::[^=\n]+)?=", text, re.M))
+
+
+def _closed_class_constant(attr: str, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    """``self.ATTR``: assigned exactly once in a class body of this file, to a closed expression, and never reassigned through an instance or the class."""
+    classes = [c for c in ast.walk(scope.tree) if isinstance(c, ast.ClassDef)]
+    found = [n for c in classes for n in c.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and attr in _targets_of_stmt(n)]
+    src = ast.unparse(scope.tree)
+    rebound = bool(re.search(rf"\b(?:self|cls|\w+)\.{re.escape(attr)}\s*(?:[+\-|]?=(?!=)|\.(?:append|extend|update|add|pop|clear)\()", src))
+    if not found and not rebound:
+        # defined on a base class in another file: exactly one class-body definition in the whole application
+        defs = [(path, m) for path, text in _texts().items() for m in re.finditer(rf"^    {re.escape(attr)}\s*(?::[^=\n]+)?=\s*(?P<rhs>[^\n#]+)", text, re.M)]
+        if len(defs) != 1:
+            return False
+        try:
+            value = ast.parse(defs[0][1].group("rhs").strip(), mode="eval").body
+        except SyntaxError:
+            return False
+        return _closed(value, _Scope(scope.tree, None), seen | {("cls", attr)}, depth + 1)
+    if len(found) != 1 or rebound:
+        return False
+    key = ("cls", attr)
+    return key not in seen and _closed(found[0].value, _Scope(scope.tree, None), seen | {key}, depth + 1)
+
+
+def _closed_constant(name: str, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    """An UPPER_CASE name is closed when it is bound ONCE at module level to a closed expression and nothing rebinds or mutates it. An imported
+    one is looked up where it is defined; one that cannot be found is not closed."""
+    key = ("const", name)
+    if key in seen:
+        return False
+    once, value = _module_binding_in(scope, name)
+    return once and _closed(value, _Scope(scope.tree, None), seen | {key}, depth + 1)
+
+
+def _module_binding_in(scope: _Scope, name: str) -> tuple[bool, ast.AST | None]:
+    local = [n for n in scope.tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and name in _targets_of_stmt(n)]
+    if local:  # defined in this very file: its text is not necessarily an application file (a probe's source), so check it directly
+        src = ast.unparse(scope.tree)
+        mutated = bool(re.search(_MUTATION.pattern.replace("{name}", re.escape(name)), src)) or _declared_global(scope.tree, name)
+        once = len(local) == 1 and isinstance(local[0], (ast.Assign, ast.AnnAssign)) and not mutated
+        return once, (local[0].value if isinstance(local[0], (ast.Assign, ast.AnnAssign)) else None)
+    return _module_binding(None, name)
+
+
 def _closed_name(name: str, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
-    if name in scope.assumed or CONSTANT.match(name) or name in ("None", "True", "False"):
+    if name in scope.assumed or name in ("None", "True", "False"):
         return True
+    if CONSTANT.match(name) and not _writes(scope.fn, name):
+        return _closed_constant(name, scope, seen, depth)
     key = ("name", id(scope.fn), name)
     if key in seen:
-        return True  # being proved already (``x = x + y``, a function that calls itself): the cycle adds no value of its own
+        return False  # defined by itself, or by a name that is defined by it: nothing outside proves it (a loop over a closed set is handled below)
     seen = seen | {key}
-    in_fn = _writes(scope.fn, name)
+    in_fn = _writes_loops(scope.fn, name)
     if in_fn:
-        return all(_closed_write(w, scope, seen, depth) for w in in_fn)
+        for value, loops in in_fn:
+            if _closed_write(value, scope, seen, depth):
+                continue  # closed without help from itself (``depth = clamp_hops(depth)``: bounded whatever it was)
+            # ``s += x`` / ``s = s + x``: the text grows with each pass, so it is closed only when every loop around it runs over a closed finite set
+            if _mentions(value, name) and loops and all(_finite_closed_loop(loop, scope, seen, depth) for loop in loops) \
+                    and _closed_write(value, scope.with_assumed({name}), seen, depth):
+                continue
+            return False
+        return True
     if name in _params(scope.fn):
         return _closed_param(scope.fn, name, seen, depth)
     outer = scope.outer()
@@ -396,7 +525,9 @@ def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int
         return True
     all_args = [*call.args, *(k.value for k in call.keywords)]
     if isinstance(func, ast.Attribute) and name in CONTAINER_METHODS:
-        return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in all_args)
+        # ``TABLE.get(key)`` is a member of TABLE (or its default) whatever the key is, as ``TABLE[key]`` is; the other methods need closed arguments
+        needed = call.args[1:] if name in ("get", "pop", "setdefault") else call.args
+        return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in [*needed, *(k.value for k in call.keywords)])
     if isinstance(func, ast.Attribute) and name in STR_METHODS:
         return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in all_args)
     if isinstance(func, ast.Name) and name in PURE_CALLS:
@@ -437,6 +568,16 @@ def _text_before(parts: list[ast.AST], i: int) -> str:
     return prev.value if isinstance(prev, ast.Constant) and isinstance(prev.value, str) else ""
 
 
+def _template(node: ast.AST, tree: ast.Module) -> bool:
+    """Whether ``node`` is a query-looking string: a literal, or a module-level name bound to one (``QUERY.format(x)``, ``QUERY % x``, ``QUERY + x``)."""
+    if _cypherish(node):
+        return True
+    if isinstance(node, ast.Name):
+        bound = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == node.id for t in n.targets)]
+        return len(bound) == 1 and _cypherish(bound[0].value) if bound else False
+    return False
+
+
 def _written_in(tree: ast.Module) -> Iterator[tuple[ast.expr, str, ast.AST | None]]:
     """(expression, the text just before it, its function) for everything written into a query-looking string."""
     for node, fn in _walk(tree):
@@ -444,15 +585,16 @@ def _written_in(tree: ast.Module) -> Iterator[tuple[ast.expr, str, ast.AST | Non
             for i, v in enumerate(node.values):
                 if isinstance(v, ast.FormattedValue):
                     yield v.value, _text_before(node.values, i), fn
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" and _cypherish(node.func.value):
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" and _template(node.func.value, tree):
             for a in [*node.args, *(k.value for k in node.keywords)]:
                 yield a, "", fn
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and _cypherish(node.left):
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and _template(node.left, tree):
             yield node.right, "", fn
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for side, other in ((node.left, node.right), (node.right, node.left)):
-                if isinstance(side, ast.Constant) and _cypherish(side) and not (isinstance(other, ast.Constant)):
-                    yield other, side.value if side is node.left else "", fn
+                if (isinstance(side, (ast.Constant, ast.Name)) and _template(side, tree)) and not isinstance(other, ast.Constant) \
+                        and not (isinstance(other, ast.Name) and _template(other, tree)):
+                    yield other, side.value if isinstance(side, ast.Constant) and side is node.left else "", fn
 
 
 def interpolations(path: Path) -> Iterator[tuple[int, str, str, str, ast.AST | None]]:
@@ -504,6 +646,11 @@ def _unproven() -> list[tuple[str, ast.expr, str, str, str]]:
     return _unproven_in(tuple(FILES), ROOT)
 
 
+def _bare_pragma(name: str, lineno: int) -> bool:
+    lines = (ROOT / name).read_text().splitlines()
+    return any(0 <= i < len(lines) and BARE_PRAGMA.search(lines[i]) for i in (lineno - 1, lineno - 2))
+
+
 def violations() -> list[str]:
     """Every expression written into statement text that nothing proves closed and that no review has accepted.
 
@@ -516,7 +663,9 @@ def violations() -> list[str]:
         if written in known.get(name, {}).get(fn_name, []):
             continue
         where = f"{name}:{expr.lineno} ({fn_name}) {{{written}}}"
-        if PAGING.search(before):
+        if _bare_pragma(name, expr.lineno):
+            why = "`# vocabulary: closed` needs a reason in parentheses, say why the text is a closed set: `# vocabulary: closed (<reason>)`"
+        elif PAGING.search(before):
             why = "a value after SKIP/LIMIT/OFFSET: pass it as a parameter"
         elif PATH_BOUND.search(before):
             why = "a path length that is not a constant or clamp_hops(...)"
