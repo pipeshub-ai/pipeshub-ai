@@ -205,6 +205,21 @@ class TestPostgres:
         assert raised.value.__cause__ is timeout
         assert provider.is_transaction_timeout(raised.value) is True
 
+    async def test_a_commit_that_times_out_keeps_the_graph_mark(self, provider: PostgresGraphProvider) -> None:
+        timeout = DbTimeout("canceling statement due to statement timeout")
+
+        async def answer() -> int:
+            return 1
+
+        with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+            txn = _Txn(_Db(commit_error=timeout), current_or_system())
+            assert await txn.run(lambda _tx: answer()) == 1
+            with pytest.raises(DbTimeout) as raised:
+                await txn.finish("commit")
+
+        assert raised.value is timeout
+        assert provider.is_transaction_timeout(raised.value) is True
+
     async def test_a_call_that_answered_clears_the_earlier_failure(self, provider: PostgresGraphProvider) -> None:
         """A failure recovered (a savepoint) and then a call that answered: a later 25P02 is not blamed on that failure."""
         timeout = DbTimeout("canceling statement due to statement timeout")
@@ -238,12 +253,15 @@ class _InFailedTransaction(Exception):
 class _Db:
     """A unit of work that runs whatever it is handed; with ``fail_commit`` its COMMIT finds the unit aborted."""
 
-    def __init__(self, *, fail_commit: bool = False) -> None:
+    def __init__(self, *, fail_commit: bool = False, commit_error: BaseException | None = None) -> None:
         self.fail_commit = fail_commit
+        self.commit_error = commit_error
 
     @contextlib.asynccontextmanager
     async def uow(self, **_: object) -> AsyncIterator[object]:
         yield object()
+        if self.commit_error is not None:
+            raise self.commit_error
         if self.fail_commit:
             raise FailedTransaction("a statement failed or the task was cancelled inside the unit; the unit was rolled back")
 

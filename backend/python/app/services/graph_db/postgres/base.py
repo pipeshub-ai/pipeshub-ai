@@ -159,6 +159,7 @@ class _Txn:
         except _Rollback:
             self._ended = TransactionClosed("the transaction was rolled back")
         except BaseException as e:   # the unit did not open, the connection was lost, the commit failed, or the task was cancelled
+            mark_graph_timeout(e)
             if isinstance(e, FailedTransaction) and self._last_failure is not None:
                 # The COMMIT of a unit a swallowed failure aborted: raised from that failure (not from the 25P02 its probe
                 # met, which says nothing of why), as a later statement is above.
