@@ -136,6 +136,7 @@ deployment/docker-compose/.env
 deployment/docker-compose/certs/
 deployment/docker-compose/docker-compose.ca.yml
 deployment/docker-compose/backups/
+deployment/docker-compose/.engines-src/
 deployment/docker-compose/pgbackrest.env
 env/
 venv/

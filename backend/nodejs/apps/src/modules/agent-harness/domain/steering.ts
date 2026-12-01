@@ -280,6 +280,8 @@ export function workerRun(run: HarnessRun): HarnessRun {
     priorityRank: _priorityRank,
     // The worker enforces the gates its pinned spec holds (WP-64: Node keeps them on the run for the routes).
     gates: _gates,
+    // Node's conversation writer marks the answer from the stored run; the worker is given the earlier results as before.
+    earlierResults: _earlierResults,
     ...rest
   } = run;
   // The fields an edition records are the model gateway's; the worker folds its own.

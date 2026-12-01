@@ -48,6 +48,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.telemetry.modules import code_graph_metrics
+from app.utils.record_access import knowledge_user_id_of
 
 from .diff_impact import impact_of_diff_impl
 from .history import DEFAULT_HISTORY_LIMIT, history_impl
@@ -264,7 +265,7 @@ class CodeGraph:
         self._log = state.get("logger") or logger
         self._graph_provider = state.get("graph_provider")
         self._org_id: str = state.get("org_id", "")
-        self._user_id: str = state.get("user_id", "")
+        self._user_id: str = knowledge_user_id_of(state)
         self._blob_store = state.get("blob_store")
         self._scope_unknown = False
         self._bounded = False

@@ -7,6 +7,9 @@ from app.connectors.sources.slack.common.bursts import (
     SlackRegroupMixin,
     channel_burst_id,
     channel_record_ids,
+    is_tombstone,
+    live_messages,
+    reconcile_window_start,
     regrouped_record_ids,
     saved_records,
     unsaved_ts,
@@ -161,3 +164,46 @@ async def test_a_shorter_burst_ending_in_the_same_millisecond_as_an_unsaved_tail
     # Nothing unsaved after B's end in that millisecond: the shorter burst is written.
     kept = await connector._hold_back_overwrites([(shorter, [])], CH, {"1700000000.000150"})
     assert kept == [(shorter, [])]
+
+
+def test_the_reconcile_window_starts_at_the_first_burst_that_cannot_reach_back_before_the_read() -> None:
+    msgs = [{"ts": "1100.0"}, {"ts": "1250.0"}, {"ts": "1700.0"}, {"ts": "1800.0"}]
+
+    # 1100 and 1250 may continue a burst that began before 1000; 1700 follows a longer gap.
+    assert reconcile_window_start(msgs, "1000.0", 300) == "1700.0"
+    assert reconcile_window_start(msgs, "700.0", 300) == "1100.0"
+    assert reconcile_window_start(msgs[:2], "1000.0", 300) is None
+    assert reconcile_window_start([], "1000.0", 300) is None
+    # Nothing before the read: the first message starts a burst.
+    assert reconcile_window_start(msgs, None, 300) == "1100.0"
+
+
+def test_a_tombstone_is_no_message_a_record_holds() -> None:
+    tomb = {"ts": "1.0", "subtype": "tombstone", "reply_count": 2, "thread_ts": "1.0"}
+    other = {"ts": "2.0", "subtype": "bot_message"}
+
+    assert is_tombstone(tomb) and not is_tombstone(other) and not is_tombstone({"ts": "3.0"})
+    assert live_messages([tomb, other]) == [other]
+
+
+async def test_the_hook_runs_before_a_delete_and_a_failing_hook_keeps_the_record() -> None:
+    stale = message_record("150.0", "150.0", "150.0")
+    stale.id = "stale-key"
+    connector = _Connector({"150.0": stale})
+    seen: list[str] = []
+
+    async def hook(record: Record) -> None:
+        seen.append(record.external_record_id)
+
+    await connector._delete_regrouped_records(["150.0"], CH, before_delete=hook)
+    assert seen == ["150.0"]
+    connector.data_entities_processor.on_record_deleted.assert_awaited_once_with("stale-key")
+
+    connector = _Connector({"150.0": stale})
+    connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
+
+    async def failing(record: Record) -> None:
+        raise RuntimeError("files.info down")
+
+    await connector._delete_regrouped_records(["150.0"], CH, before_delete=failing)
+    connector.data_entities_processor.on_record_deleted.assert_not_awaited()

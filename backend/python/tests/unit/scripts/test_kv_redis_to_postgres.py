@@ -35,7 +35,7 @@ class FakePg:
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.rows if k.startswith(directory)]
 
-    async def may_write(self, key) -> bool:
+    async def may_write(self, key, value=None) -> bool:
         return True
 
 
@@ -199,7 +199,7 @@ async def test_a_configuration_key_only_postgres_holds_is_a_conflict_and_runtime
 
 async def test_a_key_the_login_may_not_write_refuses_the_run_before_any_write(redis) -> None:
     class RowPolicies(FakePg):  # as PostgreSQL refuses a login outside its key prefixes
-        async def may_write(self, key) -> bool:
+        async def may_write(self, key, value=None) -> bool:
             return key != "/services/b"
 
         async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
@@ -221,7 +221,7 @@ async def test_a_scanned_key_gone_at_the_first_read_is_checked_too(redis) -> Non
         return [*listed, "/services/back"]  # listed by the scan, absent at the first read
 
     class WrittenAgainOutsideTheLoginsPrefixes(FakePg):
-        async def may_write(self, key) -> bool:
+        async def may_write(self, key, value=None) -> bool:
             return key != "/services/back"
 
         async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
@@ -292,3 +292,36 @@ async def test_the_keys_only_postgres_holds_come_from_the_editions_listing(redis
     assert out["conflicts"] == ["/services/removed", "scope/services/stale"]
     out = await copy_kv(_src(redis), dst, overwrite=True)
     assert "scope/services/stale" not in dst.rows and out["different_after"] == 0
+
+
+async def test_by_default_nothing_runs_before_a_write(redis) -> None:
+    dst = FakePg()
+    assert await edition.kv_copy_prepare(dst, "/services/a", b"enc-a") is None
+    assert dst.rows == {}
+    out = await copy_kv(_src(redis), dst)
+    assert out["different_after"] == 0 and dst.rows == {"/services/a": b"enc-a", "/services/b": b"enc-b"}
+
+
+async def test_each_write_and_its_check_carry_the_value_and_run_after_the_editions_step(redis, monkeypatch) -> None:
+    steps: list[tuple[str, str, bytes | None]] = []
+
+    class ChecksTheValue(FakePg):  # as a rule on the stored value refuses what was not prepared
+        async def may_write(self, key, value=None) -> bool:
+            steps.append(("check", key, value))
+            return value is None or ("prepare", key, value) in steps
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            steps.append(("write", key, value))
+            return await super().create_key(key, value, overwrite, ttl)
+
+    async def prepare(store, key, value) -> None:
+        steps.append(("prepare", key, value))
+
+    monkeypatch.setattr(edition, "kv_copy_prepare", prepare)
+    dst = ChecksTheValue()
+    out = await copy_kv(_src(redis), dst)
+    assert "not_writable" not in out and out["different_after"] == 0
+    assert ("check", "/services/a", b"enc-a") in steps
+    a = [s for s in steps if s[1] == "/services/a"]
+    assert a.index(("prepare", "/services/a", b"enc-a")) < a.index(("check", "/services/a", b"enc-a"))
+    assert a[a.index(("write", "/services/a", b"enc-a")) - 1] == ("prepare", "/services/a", b"enc-a")

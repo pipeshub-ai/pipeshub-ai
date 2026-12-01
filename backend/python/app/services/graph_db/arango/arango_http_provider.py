@@ -12,6 +12,7 @@ import asyncio
 import bisect
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import random
@@ -287,6 +288,10 @@ from app.services.graph_db.entity_index_queries import (
     build_entity_index_source_page_aql,
     entity_index_source,
 )
+from app.services.graph_db.errors import (
+    UniqueConstraintViolation,
+    violates_unique_constraint,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
     CONTAINER_SCOPE_FILTER_KEYS,
@@ -538,6 +543,18 @@ _KH_V3_BATCH = 50_000
 # subquery sits in a loop over a list that is empty unless it applies, so it runs only where it is asked). Measured on the browse, sidebar and
 # flatten statements: the same results and execution time without it.
 _KH_V3_QUERY_OPTIONS = {"maxRuntime": 120.0, "optimizer": {"rules": ["-move-calculations-up", "-move-calculations-up-2"]}}
+
+# How much longer than the server's own limit the client waits for a statement of the access check:
+# a statement the server stops fails with the server's error, and a server that stops answering still
+# lets the check go.
+_KH_CHECK_CLIENT_GRACE_SECONDS = 1.0
+
+
+def _kh_check_limits(timeout: float | None) -> dict[str, float]:
+    """``execute_aql``'s limits for one statement of an access check run with ``timeout``; none without one."""
+    if timeout is None:
+        return {}
+    return {"max_runtime": timeout, "client_timeout": timeout + _KH_CHECK_CLIENT_GRACE_SECONDS}
 
 
 def _aql_access_rule(v: str) -> str:
@@ -860,19 +877,36 @@ def _aql_has_child(v: str) -> str:
             f" FILTER kh_kxe.relationshipType IN {_HIERARCHY_AQL} LIMIT 1 RETURN 1) > 0)")
 
 
+def _aql_has_stub_child(v: str) -> str:
+    """Whether ``v`` has a live stub (placeholder) hierarchy child: only then can a stub no walk from the App reaches be a way in
+    (`_kh_v3_open_stubs`), so a page with none asks no more about them."""
+    return (f"(LENGTH(FOR kh_hs, kh_hse IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
+            f" FILTER kh_hse.relationshipType IN {_HIERARCHY_AQL} AND kh_hs.isPlaceholder == true AND kh_hs.isDeleted != true LIMIT 1 RETURN 1) > 0)")
+
+
+def _aql_unreached_stub_child(v: str) -> str:
+    """Whether ``v`` has a live stub child that no walk from the App reaches: the stubs `_kh_v3_open_stubs` may add to its frontier."""
+    return (f"(LENGTH(FOR kh_us, kh_use IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
+            f" FILTER kh_use.relationshipType IN {_HIERARCHY_AQL} AND kh_us.isPlaceholder == true AND kh_us.isDeleted != true"
+            f" AND {_aql_read_by_app('kh_us')} FILTER NOT {_aql_row_from_app('kh_us')} LIMIT 1 RETURN 1) > 0)")
+
+
 def _aql_frontier(v: str, from_app: str, *, hiding: bool = True) -> str:
     """The children of ``v`` whose listing the batch check decides when ``v`` is opened, as keys: those a browse of ``v`` asks it about
     (`_aql_undecided`: the first ``_KH_UNDECIDED_MAX`` by key), and those a browse of each stub it lists on the way down
     asks about: a stub below ``v`` by hops through stubs alone, each passing the browse rule read from ``from_app``, or below a stub child of ``v``
-    its own walk from the App reaches (the browse lists it whatever the hop from ``v`` says), read from that stub's reach. Opening ``v`` lists
+    its own walk from the App reaches (the browse lists it whatever the hop from ``v`` says), read from that stub's reach, or a stub child of ``v`` in
+    ``@kh_open`` (a stub no walk from the App reaches that the check admits as a start: opening it is allowed, so it counts as one reached, read from a
+    reach that is not the App's). Opening ``v`` lists
     something where the check admits one of them and its own rules list nothing, so an arrow, the sidebar and a stub's listing ask the check
     about these and nothing else. Only a node with a hierarchy child walks."""
     relations, h = CollectionNames.NODE_RELATIONS.value, _HIERARCHY_AQL
 
     # One walk, from ``v`` with its reach and from each stub child of ``v`` its own walk from the App reaches, with that reach.
     starts = (f"APPEND([{{n: {v}, r: {from_app}}}], (FOR kh_fr, kh_fre IN 1..1 OUTBOUND {v} {relations} FILTER kh_fre.relationshipType IN {h}"
-              f" AND kh_fr.isPlaceholder == true AND {v}.hideChildren != true AND {_aql_read_by_app('kh_fr')} AND {_aql_row_from_app('kh_fr')}"
-              f" RETURN {{n: kh_fr, r: true}}))")
+              f" AND kh_fr.isPlaceholder == true AND {v}.hideChildren != true AND {_aql_read_by_app('kh_fr')}"
+              f" AND (HAS(@kh_open, kh_fr._key) OR {_aql_row_from_app('kh_fr')})"
+              f" RETURN {{n: kh_fr, r: NOT HAS(@kh_open, kh_fr._key)}}))")
     has_child = f"LENGTH(FOR kh_fx, kh_fxe IN 1..1 OUTBOUND {v} {relations} FILTER kh_fxe.relationshipType IN {h} LIMIT 1 RETURN 1) > 0"
     return (f"UNIQUE(FLATTEN(FOR kh_fg IN ({has_child} ? [1] : []) FOR kh_fz IN {starts} LET kh_fa = kh_fz.r"
             f" FOR kh_fy, kh_fe, kh_fp IN 0..50 OUTBOUND kh_fz.n {relations}"
@@ -2815,7 +2849,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 write = f"""
                 FOR pr IN @pairs
                     {recheck}
-                    INSERT {{_from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",
+                    INSERT {{_key: {self._AQL_EDGE_KEY.format(kind='"PARENT_CHILD"', f="pr[0]", t="pr[1]")},
+                             _from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",
                              createdAtTimestamp: DATE_NOW(), updatedAtTimestamp: DATE_NOW()}} INTO @@nr
                     RETURN 1"""
             n = 0
@@ -2979,6 +3014,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         team_scope: str,
         personal_scope: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict]:
         """Get all connector instances accessible to a user (personal + team)."""
         try:
@@ -3009,6 +3046,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return results or []
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_user_connector_instances")
             return []
@@ -3101,6 +3140,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """Get filtered connector instances with pagination."""
         # No org, no listing: every query below is scoped by it.
@@ -3225,6 +3265,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return documents, total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_filtered_connector_instances")
             return [], 0
@@ -4296,7 +4338,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         await asyncio.shield(self._abort_quietly(txn))
                 await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
 
-        except Exception:
+        except UniqueConstraintViolation:
+            raise
+        except Exception as e:
+            if violates_unique_constraint(str(e)):
+                # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
+                raise UniqueConstraintViolation(str(e)) from e
             raise
 
     async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
@@ -4315,7 +4362,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             return result.get("errors", 0) == 0
 
-        except Exception:
+        except Exception as e:
+            if violates_unique_constraint(str(e)):
+                # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
+                raise UniqueConstraintViolation(str(e)) from e
             raise
 
     async def _upsert_record_base_docs(
@@ -4466,6 +4516,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    _RECORD_GROUP_WALK_FIELDS = ["orgId", "recordGroupId", "_key"]
+
+    async def ensure_record_group_walk_index(self) -> None:
+        """For the one-time repository browse migration's walk: a keyset page of one record group's records, in key order, is a seek of it
+        (the standing index of the collection ends in the status, so it orders nothing by key)."""
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, self._RECORD_GROUP_WALK_FIELDS, name="records_org_group_key")
+
+    async def drop_record_group_walk_index(self) -> None:
+        for index in await self.http_client.get_indexes(CollectionNames.RECORDS.value):
+            if index.get("fields") == self._RECORD_GROUP_WALK_FIELDS and index.get("name") == "records_org_group_key":
+                await self.http_client.drop_index(index["id"])
+
     async def update_node(
         self,
         key: str,
@@ -4497,7 +4560,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 """, {"@collection": collection, "@code_files": CollectionNames.CODE_FILES.value, "key": key, "updates": updates}, txn_id=transaction)
                 return bool(done)
             return await self.http_client.update_document(collection, key, updates, txn_id=transaction) is not None
-        except Exception:
+        except Exception as e:
+            if violates_unique_constraint(str(e)):
+                # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
+                raise UniqueConstraintViolation(str(e)) from e
             raise
 
     async def write_attempt_start(
@@ -4707,19 +4773,22 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.debug(f"🚀 Batch creating edges: {collection}")
 
             # Translate edges from generic format to ArangoDB format
-            arango_edges = self._translate_edges_to_arango(edges)
+            arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
 
             if collection != CollectionNames.NODE_RELATIONS.value:
                 batch_query = f"""
                 FOR edge IN @edges
                     UPSERT {{ _from: edge._from, _to: edge._to }}
                     INSERT edge
-                    UPDATE edge
+                    UPDATE UNSET(edge, "_key")
                     IN @@collection
                     {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN NEW"}
                 """
-                results = await self._run_under_app_lock(      # the apps' documents before the edges are written
-                    batch_query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction)
+                results = await self._retry_clashes(
+                    lambda: self._run_under_app_lock(      # the apps' documents before the edges are written
+                        batch_query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction),
+                    transaction,
+                )
                 made = _created_ends(results, collection) if report else results or []
                 self.logger.debug(f"✅ Successfully created {len(made)} edges in collection '{collection}'.")
                 return len(made) if count_created else True
@@ -4732,18 +4801,22 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             hierarchy = [e for e in arango_edges if not self._is_link(e)]
             created = 0
             if hierarchy:
-                done = await self.http_client.execute_aql(
-                    f"""
+                hierarchy_query = f"""
                     FOR edge IN @edges
                         UPSERT FILTER CURRENT._from == edge._from AND CURRENT._to == edge._to
                             AND (CURRENT.relationshipType == null OR CURRENT.relationshipType IN @hierarchy)
                         INSERT edge
-                        UPDATE edge
+                        UPDATE UNSET(edge, "_key")
                         IN @@collection
                         {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN 1"}
-                    """,
-                    {"edges": hierarchy, "hierarchy": sorted(HIERARCHY_RELATION_TYPES), "@collection": collection},
-                    txn_id=transaction,
+                    """
+                done = await self._retry_clashes(
+                    lambda: self.http_client.execute_aql(
+                        hierarchy_query,
+                        {"edges": hierarchy, "hierarchy": sorted(HIERARCHY_RELATION_TYPES), "@collection": collection},
+                        txn_id=transaction,
+                    ),
+                    transaction,
                 )
                 created += len(_created_ends(done, collection)) if report else 0
             if links:
@@ -4766,6 +4839,32 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    # ``deterministic_edge_key`` as an AQL expression, for the statements that write edges themselves (a migration, the stub-user merge).
+    # SHA256 answers lower-case hex, as hashlib's hexdigest does.
+    _AQL_EDGE_KEY = 'CONCAT("u1-", SUBSTRING(SHA256(CONCAT({kind}, "|", {f}, "|", {t})), 0, 32))'
+
+    def deterministic_edge_key(self, from_ref: str, to_ref: str, kind: str) -> str | None:
+        """``u1-`` plus 32 hex digits of the SHA-256 of the ends and the kind: the same key from every writer, so two that both
+        miss in the UPSERT of ``create_edges_if_absent`` collide on the primary key (1210) and the loser is retried. Edges written
+        before keep their random keys and are matched by their ends, so nothing existing is touched."""
+        return "u1-" + hashlib.sha256(f"{kind}|{from_ref}|{to_ref}".encode()).hexdigest()[:32]
+
+    def _keyed(self, collection: str, edges: list[dict]) -> list[dict]:
+        """``edges`` (ArangoDB format) with the deterministic key on each new membership or hierarchy edge that names none, so that any two
+        writers that create the same edge (a sync, a backfill, two replicas) collide on the primary key instead of both inserting. The key
+        kind is the collection for membership and the relationship type for hierarchy, which is what the repository backfill derives too.
+        An edge that exists is matched by its ends and keeps its key; links (``recordLinks``) and every other collection are untouched."""
+        if collection not in (CollectionNames.BELONGS_TO.value, CollectionNames.NODE_RELATIONS.value):
+            return edges
+        keyed = []
+        for edge in edges:
+            if "_key" in edge or "_from" not in edge or "_to" not in edge or (collection == CollectionNames.NODE_RELATIONS.value and self._is_link(edge)):
+                keyed.append(edge)
+                continue
+            kind = collection if collection == CollectionNames.BELONGS_TO.value else (edge.get("relationshipType") or collection)
+            keyed.append({**edge, "_key": self.deterministic_edge_key(edge["_from"], edge["_to"], kind)})
+        return keyed
+
     async def create_edges_if_absent(
         self,
         edges: list[dict],
@@ -4787,7 +4886,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if not edges:
                 return 0 if count_created else None
 
-            arango_edges = self._translate_edges_to_arango(edges)
+            arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
+
             query = f"""
             FOR edge IN @edges
                 UPSERT {{ _from: edge._from, _to: edge._to }}
@@ -4796,7 +4896,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 IN @@collection
                 {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else ""}
             """
-            done = await self._run_under_app_lock(query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction)
+            done = await self._retry_clashes(
+                lambda: self._run_under_app_lock(query, {"edges": arango_edges, "@collection": collection}, lock_grants, lock_held, transaction),
+                transaction,
+            )
             made = _created_ends(done, collection) if report else []
             return len(made) if count_created else None
 
@@ -4823,11 +4926,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         async def write() -> list:
             return await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=txn)
 
+        return await self._retry_clashes(write, txn)
+
+    async def _retry_clashes(self, write: Callable[[], Awaitable[_T]], txn: str | None) -> _T:
+        """Run an idempotent single write that two writers can both attempt: errorNum 1200 (a write conflict) is retried with backoff and
+        errorNum 1210 (the other writer's insert of the same key or unique value) runs once more, so the UPSERT matches what that writer
+        created. Inside a caller's transaction a retry cannot see the other writer's edge, and the server reports that clash as a 1200 write
+        conflict the caller reruns, so both are raised at once."""
         try:
             return await self._retry_write_conflicts(write, txn)
         except ArangoQueryError as exc:
-            # Inside a transaction a retry cannot see the other writer's edge, and
-            # the server reports that clash as a 1200 write conflict the caller reruns.
             if exc.error_num != ARANGO_UNIQUE_CONSTRAINT_VIOLATED or txn is not None:
                 raise
             return await self._retry_write_conflicts(write, txn)
@@ -6526,6 +6634,43 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="find_slack_burst_record_by_ts")
             return None
+
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list[Record]:
+        query = f"""
+            FOR r IN {CollectionNames.RECORDS.value}
+                FILTER r.connectorId == @connector_id
+                AND    r.externalGroupId == @group_id
+                AND    r.recordType == @message_type
+                AND    {aql_live_record("r")}
+                AND    r.sourceCreatedAtTimestamp != null
+                AND    r.sourceLastModifiedTimestamp != null
+                AND    r.sourceCreatedAtTimestamp >= @start_ms
+                AND    r.sourceLastModifiedTimestamp <= @end_ms
+                SORT r.sourceCreatedAtTimestamp, r._key
+                RETURN r
+        """
+        try:
+            results = await self.http_client.execute_aql(
+                query,
+                bind_vars={
+                    "connector_id": connector_id,
+                    "group_id": external_group_id,
+                    "message_type": RecordType.MESSAGE.value,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                },
+                txn_id=transaction,
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not list the Slack message records of a span") from e
+        return [Record.from_arango_base_record(self._translate_node_from_arango(doc)) for doc in results or []]
 
     async def get_record_path(
         self,
@@ -9046,6 +9191,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f" AND other.{field} == e.{field}"
                 for field in STUB_EDGE_IDENTITY_FIELDS.get(collection, ())
             )
+            # A membership edge the merge writes carries the key every writer gives it (see ``deterministic_edge_key``).
+            edge_key = (
+                ", _key: " + self._AQL_EDGE_KEY.format(kind='"belongsTo"', f="newFrom", t="newTo")
+                if collection == CollectionNames.BELONGS_TO.value else ""
+            )
             query = f"""
             FOR e IN {collection}
                 FILTER e._from == @stub_id OR e._to == @stub_id
@@ -9059,7 +9209,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         RETURN 1
                 )
                 FILTER exists == null
-                INSERT MERGE(UNSET(e, "_id", "_key", "_rev"), {{_from: newFrom, _to: newTo}})
+                INSERT MERGE(UNSET(e, "_id", "_key", "_rev"), {{_from: newFrom, _to: newTo{edge_key}}})
                     INTO {collection}
                 RETURN 1
             """
@@ -9800,7 +9950,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         LET kept = hc IN @people
                             ? (p.type == "USER" AND LENGTH(FOR u IN {uar} FILTER u._from == p._from AND u._to == app AND u.isExternalUser == true
                                                             LIMIT 1 RETURN 1) > 0 ? [p._from] : [])
-                            : (hc IN @groups ? UNIQUE(FOR m IN {perm} FILTER m._to == p._from AND m.type == "USER"
+                            : (hc IN @groups AND DOCUMENT(p._from) != null ? UNIQUE(FOR m IN {perm} FILTER m._to == p._from AND m.type == "USER"
                                                        FOR u IN {uar} FILTER u._from == m._from AND u._to == app AND u.isExternalUser == true
                                                        RETURN m._from) : [])
                         FILTER LENGTH(kept) > 0
@@ -9834,7 +9984,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER n.app != null
                     FOR entry IN n.kept
                         FILTER entry == n.holder
-                            OR LENGTH(FOR m IN {perm} FILTER m._from == entry AND m._to == n.holder AND m.type == "USER" LIMIT 1 RETURN 1) > 0
+                            OR (DOCUMENT(n.holder) != null
+                                AND LENGTH(FOR m IN {perm} FILTER m._from == entry AND m._to == n.holder AND m.type == "USER" LIMIT 1 RETURN 1) > 0)
                         RETURN DISTINCT {{ entry, app: n.app }})
             LET cleared = (FOR n IN noted UPDATE n.key WITH {{ keptExternal: null }} IN {perm} OPTIONS {{ keepNull: false }} RETURN 1)
             FOR f IN found RETURN f
@@ -20880,6 +21031,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Who this user is and every node handed to them directly, resolved once
         per request, as ``Neo4jProvider.get_knowledge_hub_access_v3``: grantee keys,
@@ -20935,6 +21087,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             rows = await self.http_client.execute_aql(
                 query, bind_vars={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+                **_kh_check_limits(timeout),
             )
         except Exception:
             raise
@@ -20979,6 +21132,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         access: dict[str, Any] | None,
         transaction: str | None,
+        timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         ids = list(dict.fromkeys(i for i in node_ids if i))
         vrids = list(dict.fromkeys(v for v in virtual_record_ids if v))
@@ -20986,7 +21140,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # AQL compares null equal to null: never match nodes against no org.
             return []
         if access is None:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction)
+            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
         bind = {
             "org_id": org_id,
             "gated_app_ids": access["gated_app_ids"],
@@ -20995,14 +21149,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         rows = await self._kh_v3_check_stage(
             "targets",
             {**bind, "kh_ids": ids, "kh_vrids": vrids, "grantee_ids": access["grantee_ids"]},
-            transaction,
+            transaction, timeout=timeout,
         )
         admitted = await self._kh_v3_admitted_by_walks(
-            [r["id"] for r in rows if r["walk"]], bind, transaction,
+            [r["id"] for r in rows if r["walk"]], bind, transaction, timeout=timeout,
         )
         return [
             {
                 **{k: r[k] for k in ("id", "vrid", "connectorId", "indexingStatus", "isInternal")},
+                "name": r.get("name"),
                 "hasIndexedCopy": r.get("hasIndexedCopy") is True,
                 # The query returns this. Dropping it made a stub asked by id
                 # look like a real record, so search could cite it.
@@ -21014,25 +21169,25 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         ]
 
     async def _kh_v3_admitted_by_walks(
-        self, ids: list[str], bind: dict[str, Any], transaction: str | None,
+        self, ids: list[str], bind: dict[str, Any], transaction: str | None, *, timeout: float | None = None,
     ) -> set[str]:
         """The arms that walk, cheapest first, each run only for the nodes the
         ones before it left undecided: from the App, the declared scope, then
         below a seed."""
         # Requests on one stream transaction must not run concurrently, so a check inside one takes the staged path.
         if transaction is None and 0 < len(ids) <= self._KH_CHECK_CONCURRENT_MAX:
-            return await self._kh_v3_admitted_by_walks_at_once(ids, bind, transaction)
+            return await self._kh_v3_admitted_by_walks_at_once(ids, bind, transaction, timeout=timeout)
         admitted: set[str] = set()
         pending = ids
         for arm in ("from_app", "declared"):
             if not pending:
                 return admitted
-            passed = set(await self._kh_v3_check_stage(arm, {**bind, "kh_ids": pending}, transaction))
+            passed = set(await self._kh_v3_check_stage(arm, {**bind, "kh_ids": pending}, transaction, timeout=timeout))
             admitted |= passed
             pending = [i for i in pending if i not in passed]
         if not pending:
             return admitted
-        pairs = await self._kh_v3_check_stage("seeds", {**bind, "kh_ids": pending}, transaction)
+        pairs = await self._kh_v3_check_stage("seeds", {**bind, "kh_ids": pending}, transaction, timeout=timeout)
         seeds = sorted({pair["seed"] for pair in pairs})
         if not seeds:
             return admitted
@@ -21041,11 +21196,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # tested, as on Neo4j: the org rule is about the nodes asked for, and a
         # seed dropped here for its org would open everything below it.
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
-        taken = set(await self._kh_v3_check_stage("seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction))
+        taken = set(await self._kh_v3_check_stage(
+            "seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout,
+        ))
         rest = [seed for seed in seeds if seed not in taken]
         if rest:
             taken |= set(await self._kh_v3_check_stage(
-                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction,
+                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction, timeout=timeout,
             ))
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}
 
@@ -21054,11 +21211,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     _KH_CHECK_CONCURRENT_MAX = 50
 
     async def _kh_v3_admitted_by_walks_at_once(
-        self, ids: list[str], bind: dict[str, Any], transaction: str | None,
+        self, ids: list[str], bind: dict[str, Any], transaction: str | None, *, timeout: float | None = None,
     ) -> set[str]:
         """``_kh_v3_admitted_by_walks`` in two rounds instead of up to five: the same arms and the same answer."""
         passed_app, passed_declared, pairs = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction) for arm in ("from_app", "declared", "seeds")))
+            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction, timeout=timeout)
+            for arm in ("from_app", "declared", "seeds")))
         admitted = set(passed_app) | set(passed_declared)
         pairs = [pair for pair in pairs if pair["node"] not in admitted]
         seeds = sorted({pair["seed"] for pair in pairs})
@@ -21066,18 +21224,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return admitted
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
         taken_app, taken_declared = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction) for arm in ("seed_from_app", "seed_declared")))
+            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout)
+            for arm in ("seed_from_app", "seed_declared")))
         taken = set(taken_app) | set(taken_declared)
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}
 
     async def _kh_v3_check_stage(
-        self, stage: str, bind: dict[str, Any], transaction: str | None,
+        self, stage: str, bind: dict[str, Any], transaction: str | None, *, timeout: float | None = None,
     ) -> list[Any]:
         # Never the plan cache: on 3.12.4, storing some of these plans in it
         # crashes the server (SIGSEGV in SubqueryEndNode::estimateCost).
         return await self.http_client.execute_aql(
             self._kh_v3_check_aql()[stage], bind_vars=bind, txn_id=transaction,
-            options=_KH_V3_QUERY_OPTIONS,
+            options=_KH_V3_QUERY_OPTIONS, **_kh_check_limits(timeout),
         ) or []
 
     @staticmethod
@@ -21234,7 +21393,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     : false)
             LET kh_walk = kh_app != null AND NOT kh_is_app AND NOT kh_ok
             FILTER kh_ok OR kh_attachment OR kh_walk
-            RETURN {{id: t._key, vrid: t.virtualRecordId, connectorId: t.connectorId,
+            RETURN {{id: t._key, name: NOT_NULL(t.name, t.recordName, t.groupName),
+                     vrid: t.virtualRecordId, connectorId: t.connectorId,
                      indexingStatus: t.indexingStatus, hasIndexedCopy: t.hasIndexedCopy == true,
                      isInternal: t.isInternal == true,
                      isPlaceholder: t.isPlaceholder == true,
@@ -21334,6 +21494,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         }
         payload: dict[str, Any] = {}
         undecided: list[str] = []      # a browse's children its rules leave to the check
+        has_stubs = False      # whether the start has a stub child (`_kh_v3_with_undecided`)
         access = {"grantee_ids": grantee_ids, "gated_app_ids": gated_app_ids, "by_connector": every}
         # Browse lists the user's chain-tops beside the start's own children: under
         # their own record group, else under the App.
@@ -21375,7 +21536,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 visible = _Visible(nodes=list(dict.fromkeys([
                     *await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction), *placed])))
             else:
-                nodes, undecided = await self._kh_v3_with_undecided("step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
+                nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
+                    "step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
                 visible = _Visible(nodes=nodes)
         elif flatten:
             matches = None
@@ -21394,7 +21556,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 app, bind, granted_ids, transaction, matches=matches, max_depth=max_depth,
             )
         else:
-            nodes, undecided = await self._kh_v3_with_undecided(
+            nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
                 "step_app", {**bind, "kh_declared_stop": False}, app["handle"], placed, org_id, transaction, hiding=hiding)
             visible = _Visible(nodes=nodes)
 
@@ -21405,6 +21567,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 lists_placeholders=self._kh_lists_placeholders(flatten=flatten, filters=filters),
                 exact_arrows=not flatten,
                 row_ctx=row_ctx, start_handle=start_handle, transaction=transaction, access=access, hiding=hiding,
+                start_has_stubs=has_stubs,
             )
         descending = self._kh_v2_sort_direction(sort_dir) == "DESC"
         cut = resume = None
@@ -21443,14 +21606,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def _kh_v3_with_undecided(
         self, step: str, bind: dict[str, Any], start: str, placed: list[str], org_id: str, transaction: str | None, *, hiding: bool = True,
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], bool]:
         """The children of ``start`` a browse lists whatever the check says: those its rules select (``step``, one hop) and the chain-tops
         ``placed`` under it; and every child they leave undecided, which the page lists where the batch check admits it
-        (`_kh_v3_browse_undecided`), so a browse lists every child the viewer may open, by whatever arm of the check. Read in one statement."""
+        (`_kh_v3_browse_undecided`), so a browse lists every child the viewer may open, by whatever arm of the check; and whether ``start`` has a stub
+        child at all (the page asks the check about the stubs no walk reaches only then, `_kh_v3_open_stubs`). Read in one statement."""
         found = (await self._kh_v3_run(f"{step}_undecided", {**bind, "kh_frontier": [start], "kh_placed": placed, "org_id": org_id}, transaction,
                                        hiding=hiding)
-                 or [{"walked": [], "undecided": []}])[0]
-        return list(dict.fromkeys([*(h for h in found["walked"] if h != start), *placed])), found["undecided"]
+                 or [{"walked": [], "undecided": [], "stubs": False}])[0]
+        return list(dict.fromkeys([*(h for h in found["walked"] if h != start), *placed])), found["undecided"], bool(found.get("stubs"))
 
     async def _kh_v3_undecided_order(
         self, handles: list[str], app_id: str, org_id: str, *, sort_field: str, descending: bool, after: dict[str, Any] | None, direction: str,
@@ -21458,7 +21622,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> list[dict[str, Any]]:
         """The undecided children ``handles`` past ``after`` in the page's order, nearest the boundary first, as ``{id, sortKey, nullRank, h}``:
         their sort keys read as the page reads its rows' (`_kh_v3_slim_aql`). No more than the first window holds are asked about at once, in no order."""
-        if len(handles) <= self._KH_UNDECIDED_MAX:
+        # Few enough for the first window to ask about every one: no sort key is read, and no cut is made. A window smaller than the arrow
+        # sample (never the shipped one) cuts below it, and a cut is compared with the page's rows, so those are read with their keys.
+        if len(handles) <= min(self._KH_UNDECIDED_MAX, self._KH_UNDECIDED_WINDOW_MAX):
             return [{"id": h.split("/", 1)[1], "h": h} for h in handles]
         slim = await self.http_client.execute_aql(
             self._kh_v3_slim_aql((), sort_field, hiding=hiding),
@@ -21663,6 +21829,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         start_handle: str | None = None,
         access: dict[str, Any] | None = None,
         hiding: bool = True,
+        start_has_stubs: bool = True,
     ) -> dict[str, Any]:
         """Filter the visible nodes, order them in the merge comparator's order,
         resume after ``after`` and project the page (``limit + 1`` rows, nearest
@@ -21700,7 +21867,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     # `sidebar_rows`; an unused bind fails the statement).
                     **({"kh_placeholders": lists_placeholders, "granted": row_ctx["granted"],
                         "kh_scope": row_ctx["kh_scope"]} if lists_placeholders or (sidebar and not exact_arrows) else {}),
-                    **({"kh_start": start_handle} if lists_placeholders else {}),
+                    **({"kh_start": start_handle, "kh_open_stubs": await self._kh_v3_open_stubs(
+                        [start_handle], app_id, org_id, row_ctx, access, transaction, hiding=hiding) if start_has_stubs else []}
+                       if lists_placeholders else {}),
                     **(row_ctx if sidebar and not exact_arrows else {}),
                     **({"kh_only": visible.only} if restricted else {}),
                 },
@@ -21720,7 +21889,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # (`_aql_frontier`), as opening it lists that child; decided here, before the page is cut, so the counts read the same rows.
         asked = [r[0] for r in slim if len(r) > 3 and r[3]]
         if asked:
-            probes = await self._kh_v3_frontiers(asked, app_id, org_id, row_ctx, transaction, hiding=hiding)
+            probes = await self._kh_v3_frontiers(asked, app_id, org_id, row_ctx, transaction, hiding=hiding, access=access)
             admitted = await self._kh_v3_admitted(
                 {k for kids in probes.values() for k in kids}, org_id=org_id, access=access, transaction=transaction)
             slim = [r for r in slim if not (len(r) > 3 and r[3]) or any(k in admitted for k in probes.get(r[0], []))]
@@ -21761,7 +21930,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # A row whose rules list nothing (`khAsk`, a row with a child) asks the check about its frontier with the page
             # (`_kh_v3_settle_held_arrows`), read apart for those rows alone.
             ask = {i: window[i][1] for i, r in by_index.items() if r.pop("khAsk", False) and not r.get("hasChildren")}
-            kids = await self._kh_v3_frontiers(list(ask.values()), app_id, org_id, row_ctx, transaction, hiding=hiding) if ask else {}
+            kids = await self._kh_v3_frontiers(list(ask.values()), app_id, org_id, row_ctx, transaction, hiding=hiding, access=access) if ask else {}
             for i, r in by_index.items():
                 r["khKids"] = kids.get(ask.get(i), [])
             for index, (_, _, _, sort_key) in enumerate(window):
@@ -21777,15 +21946,54 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "nGroup": counts["recordGroup"],
         }
 
+    # The stubs read and asked about at a time (`_kh_v3_open_stubs`): the window a browse reads its undecided children by.
+    _KH_OPEN_STUBS_WINDOW = IGraphDBProvider._KH_UNDECIDED_WINDOW_MAX
+
+    async def _kh_v3_open_stubs(
+        self, parents: list[str], app_id: str, org_id: str, row_ctx: dict[str, Any], access: dict[str, Any] | None, transaction: str | None,
+        *, hiding: bool = True,
+    ) -> list[str]:
+        """The handles of the stub children of ``parents`` that no walk from the App reaches and that a browse still opens: the batch check admits
+        them as a start (`_kh_v3_scoped_start_access`), as a browse of one does. A browse lists such a stub where opening it lists something, as it
+        lists one the walk reaches, so the page and the arrows of its parent count it. Hidden by navigation, a stub is no way in."""
+        if not parents or access is None:
+            return []
+        # Read a window of stubs at a time, by key (`_KH_OPEN_STUBS_WINDOW`, the page budget of a browse's undecided children), and ask the
+        # check about each window: no statement or check call holds more, however many placeholder children the parents have.
+        window, after, opened = self._KH_OPEN_STUBS_WINDOW, "", []
+        while True:
+            cut = await self._kh_v3_run(
+                "open_stubs", {"kh_page": parents, "app_id": app_id, "org_id": org_id, "kh_after": after, "kh_n": window},
+                transaction, hiding=hiding) or []
+            # The traversals run on this window alone: its stubs, not every stub past the cursor.
+            page = await self._kh_v3_run(
+                "open_stubs_decided", {"kh_page": cut, "app_id": app_id, "granted": row_ctx["granted"]}, transaction, hiding=hiding) if cut else []
+            keys = [h.split("/", 1)[1] for h in page]
+            admitted = await self._kh_v3_admitted(keys, org_id=org_id, access=access, transaction=transaction)
+            opened += [h for h, k in zip(page, keys, strict=True) if k in admitted]
+            if len(cut) < window:
+                return opened
+            after = cut[-1].split("/", 1)[1]
+
     async def _kh_v3_frontiers(
         self, handles: list[str], app_id: str, org_id: str, row_ctx: dict[str, Any], transaction: str | None, *, hiding: bool = True,
+        access: dict[str, Any] | None = None,
     ) -> dict[str, list[str]]:
         """The frontier (`_aql_frontier`) of each node of ``handles``, read from its own reach: what the check decides when it is opened. One
         statement for the rows that ask, apart from the page's, so that a page with none plans and runs no frontier."""
-        found = await self._kh_v3_run("frontier", {
-            "kh_page": handles, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"]}, transaction,
-            hiding=hiding)
-        return {f["h"]: f["kids"] for f in found}
+        def read(of: list[str], opened: list[str]) -> Awaitable[list[dict[str, Any]]]:
+            return self._kh_v3_run("frontier", {
+                "kh_page": of, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"],
+                "kh_open": dict.fromkeys((k.split("/", 1)[1] for k in opened), True)}, transaction, hiding=hiding)
+
+        found = {f["h"]: f for f in await read(handles, [])}
+        # Where a node has a stub child no walk from the App reaches (`stubs`), the check is asked whether it opens it, and the frontier of those
+        # nodes is read again with the stubs it opens: a page whose nodes have none reads and asks nothing more.
+        again = [h for h, f in found.items() if f.get("stubs")]
+        opened = await self._kh_v3_open_stubs(again, app_id, org_id, row_ctx, access, transaction, hiding=hiding) if again else []
+        if opened:
+            found.update({f["h"]: f for f in await read(again, opened)})
+        return {h: f["kids"] for h, f in found.items()}
 
     async def _kh_v3_org_hides(self, org_id: str, transaction: str | None) -> bool:
         """Whether the organisation holds a live group that hides its children: where it does not, no node lies below one, and the listing's
@@ -22006,7 +22214,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             else:
                 pre, has_children = "", "true" if sidebar else "false"
             return f"""(
-                FOR kh_h IN {f"UNION_DISTINCT(kh_handles, {reached_stubs})" if stubs else "kh_handles"}
+                FOR kh_h IN {f"UNION_DISTINCT(kh_handles, {reached_stubs}, @kh_open_stubs)" if stubs else "kh_handles"}
                     FILTER STARTS_WITH(kh_h, "{collection}/")
                     FOR kh_n IN {collection}
                         FILTER kh_n._id == kh_h AND kh_n.orgId == @org_id
@@ -22456,7 +22664,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # The undecided children read the App and the grants as the step does (`_aql_opens_below_hidden`).
             step_body = queries[step].removeprefix("LET kh_opens = @kh_opens")
             queries[f"{step}_undecided"] = (f'LET kh_app = DOCUMENT("{apps}", @app_id) LET kh_opens = @kh_opens LET kh_walked = ({step_body})\n'
-                                            f"RETURN {{walked: kh_walked, undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
+                                            f"RETURN {{walked: kh_walked, stubs: {_aql_has_stub_child('DOCUMENT(@kh_frontier[0])')},"
+                                            f" undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
         # A browse answers a declared group's arrow exactly; a flatten reads arrows by the stricter rule.
         template = queries["enrich"]
         exact_row = template.replace("KH_ROW_FIELDS", ArangoHTTPProvider._kh_v3_row_aql(exact=True, hiding=hiding)).replace(
@@ -22500,9 +22709,37 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 LET node = DOCUMENT(kh_h)
                 FILTER node != null
                 LET kh_rfa = {_aql_row_from_app("node")}
-                RETURN {{h: kh_h, kids: {_aql_frontier("node", "kh_rfa", hiding=hiding)}}}
+                RETURN {{h: kh_h, kids: {_aql_frontier("node", "kh_rfa", hiding=hiding)}, stubs: {_aql_unreached_stub_child("node")}}}
             """
         queries["enrich_exact_stubs"] = stubs_pass.replace("KH_OWN_PATH", _aql_row_from_app("node"))
+        # The stub children of a page's parents that no walk from the App reaches (`_kh_v3_open_stubs`): the page asks the check whether it admits each as
+        # the start of a browse, as opening one does.
+        # Two statements, so that the traversals run on a window and not on every stub past the cursor: the window is cut by key on what a
+        # property decides (a placeholder child of an open parent, of this App and organisation), and only the keys of the window are then asked
+        # the hidden-group and reach traversals. One statement that does both runs the traversals on every stub after the cursor before its LIMIT,
+        # S^2 / (2 x window) evaluations over the pages of S stubs.
+        queries["open_stubs"] = f"""
+            FOR kh_h IN @kh_page
+                LET kh_v = DOCUMENT(kh_h)
+                FILTER kh_v != null AND kh_v.hideChildren != true
+                FOR kh_sc, kh_sce IN 1..1 OUTBOUND kh_v {relations}
+                    FILTER kh_sce.relationshipType IN {_HIERARCHY_AQL} AND kh_sc.isPlaceholder == true AND kh_sc.isDeleted != true
+                        AND kh_sc._key > @kh_after AND kh_sc.orgId == @org_id AND {_aql_read_by_app("kh_sc")}
+                    COLLECT kh_k = kh_sc._key, kh_i = kh_sc._id
+                    SORT kh_k
+                    LIMIT @kh_n
+                    RETURN kh_i
+            """
+        queries["open_stubs_decided"] = f"""
+            LET kh_app = DOCUMENT("{apps}", @app_id)
+            LET kh_opens = {_AQL_APP_OPENS}
+            FOR kh_i IN @kh_page
+                LET kh_sc = DOCUMENT(kh_i)
+                FILTER kh_sc != null
+                {f'FILTER NOT {_aql_in_hidden_group("kh_sc", "os")} AND NOT {_aql_hidden_above("kh_sc", "os", from_depth=0)}' if hiding else ""}
+                FILTER NOT {_aql_row_from_app("kh_sc")}
+                RETURN kh_i
+            """
         # A browse sidebar's record (`_kh_v3_slim_aql`): its arrow, the page row's own test read from the record's own reach (walked only for a
         # record with a hierarchy child), and whether, where that lists nothing, the check decides it on its frontier (`_kh_v3_settle_held_arrows`).
         kid = _aql_has_child("kh_sd")
@@ -24906,7 +25143,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self,
         user_key: str,
         org_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """
         Get available filter options (connector Apps) for a user.
@@ -24932,6 +25171,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.debug(f"get_knowledge_hub_filter_options finished in {elapsed * 1000} ms")
             return {"apps": apps}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_knowledge_hub_filter_options")
             return {"apps": []}

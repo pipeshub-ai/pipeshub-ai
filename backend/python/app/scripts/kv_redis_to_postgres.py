@@ -10,11 +10,13 @@ Reads the Redis settings the services use (REDIS_HOST, REDIS_PORT, REDIS_PASSWOR
 REDIS_KV_PREFIX, REDIS_KEY_NAMESPACE) and writes through the PostgreSQL settings (PG_CORE_URL, ...).
 Only keys under the KV prefix and namespace are copied; leases, locks, caches and queues are runtime
 state and are left alone. Values are copied as stored (already encrypted); they are never decoded or
-printed. An entry that belongs to an org (``app.edition.kv_key_org``) is read and written for that org. A key's remaining TTL becomes its expiry; a key already expired is not copied.
+printed. An entry that belongs to an org (``app.edition.kv_key_org``) is read and written for that org, and
+``app.edition.kv_copy_prepare`` runs before each write. A key's remaining TTL becomes its expiry; a key already expired is not copied.
 
 A key PostgreSQL already holds with a different value, or a configuration key it holds that Redis does
 not, stops the run before any write (exit 1, key names listed) unless ``--overwrite`` is given (which
-replaces or removes them). So does a key the login may not write (``not_writable``): with key-value
+replaces or removes them). So does a key the login may not write (``not_writable``, checked with the value it would get,
+in a write that is rolled back): with key-value
 access by prefix enforced, only the Node API's login may write every configuration key, so run it as that
 login (``PG_CORE_URL=<node login> PG_RUNTIME_SERVICE=node``). Every live key is written with the value and TTL Redis
 holds at that moment (equal values too, so PostgreSQL's expiry matches Redis's), so a re-run after a
@@ -61,16 +63,23 @@ class _PerKeyOrg:
             return await self._dst.get_key(key)
 
     async def create_key(self, key: str, value: bytes, *, overwrite: bool, ttl: float | None) -> bool:
+        from app import edition
+
         with self._bound(key):
+            await edition.kv_copy_prepare(self._dst, key, value)
             return await self._dst.create_key(key, value, overwrite=overwrite, ttl=ttl)
 
     async def delete_key(self, key: str) -> bool:
         with self._bound(key):
             return await self._dst.delete_key(key)
 
-    async def may_write(self, key: str) -> bool:
+    async def may_write(self, key: str, value: bytes | None = None) -> bool:
+        from app import edition
+
         with self._bound(key):
-            return await self._dst.may_write(key)
+            if value is not None:
+                await edition.kv_copy_prepare(self._dst, key, value)
+            return await self._dst.may_write(key, value)
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         from app import edition
@@ -117,7 +126,8 @@ async def copy_kv(
     if conflicts and not overwrite:  # refuse before any write
         return summary
     # every scanned key, gone ones too: a service may write one again during the copy, and the verify pass then writes it
-    if not_writable := [k for k in [*keys, *only_in_postgres] if not await dst.may_write(k)]:  # a refusal halfway: a partial copy
+    # each live key is checked with the value it gets, so a rule on the value refuses here, not halfway through the writes
+    if not_writable := [k for k in [*keys, *only_in_postgres] if not await dst.may_write(k, live[k][0] if k in live else None)]:  # a refusal halfway: a partial copy
         return summary | {"not_writable": not_writable}
     removed = 0
     for k in [*gone, *only_in_postgres]:  # only reached with --overwrite: Redis no longer has the key
