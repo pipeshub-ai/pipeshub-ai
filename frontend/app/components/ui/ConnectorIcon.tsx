@@ -117,6 +117,7 @@ export type ConnectorType =
   | 'miro'
   | 'canva'
   | 'instantly'
+  | 'smartlead'
   | 'apollo'
   | 'zapmail'
   | 'clay'
@@ -241,6 +242,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'miro': { svg: svg('miro'), fallback: 'dashboard', needDarkModeInvert: true },
   'canva': { svg: svg('canva'), fallback: 'palette' },
   'instantly': { svg: svg('instantly'), fallback: 'mail' },
+  'smartlead': { svg: `${CONNECTOR_ICONS_BASE_PATH}/smartlead.png`, fallback: 'mail' },
   'apollo': { svg: svg('apollo'), fallback: 'search' },
   'zapmail': { svg: svg('zapmail'), fallback: 'mail', needDarkModeInvert: true },
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
@@ -327,6 +329,7 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['miro', 'miro'],
   ['canva', 'canva'],
   ['instantly', 'instantly', true],
+  ['smartlead', 'smartlead', true],
   ['apollo', 'apollo', true],
   ['zapmail', 'zapmail', true],
   // Broad fallbacks (last — only match if nothing specific matched)
