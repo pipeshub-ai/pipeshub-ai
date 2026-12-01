@@ -16,6 +16,7 @@ import pytest
 
 from app.config.constants import docling_models as dm
 from app.modules.parsers.pdf import docling_processor, table_detector
+from tests.support.log_capture import assert_not_logged
 
 REPO_ROOT = Path(__file__).resolve().parents[6]
 BAKE_SCRIPT = REPO_ROOT / "deployment" / "bake-docling-models.py"
@@ -134,7 +135,7 @@ def test_fast_mode_without_fast_weights_runs_accurate_from_the_baked_path(
     assert opts.artifacts_path == tmp_path
     assert opts.table_structure_options.mode.value == "accurate"
     assert len([r for r in caplog.records if "using 'accurate'" in r.getMessage()]) == 1
-    assert not [r for r in caplog.records if "downloading on first use" in r.getMessage()]  # nothing is downloaded
+    assert_not_logged(caplog.records, "downloading on first use")  # nothing is downloaded
 
 
 def test_fast_mode_with_fast_weights_runs_fast(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
