@@ -24,13 +24,12 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
 from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
+from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_fetcher import (
     HostCheckError,
     public_address_refusal,
     vetted_addresses,
 )
-from app.utils.temp_sweep import owner_marker, remove_owned
-from app.utils.url_fetcher import HostCheckError, vetted_addresses
 
 logger = logging.getLogger(__name__)
 # Seconds a read-only agent query may run before the server stops it.

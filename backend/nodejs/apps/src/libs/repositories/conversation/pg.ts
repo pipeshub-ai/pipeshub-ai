@@ -2827,7 +2827,7 @@ export class PgConversationRepository
   ): Promise<DeletedSessionDto[]> {
     const afterId = after !== null ? oidOf(after.id) : null;
     if (limit <= 0 || afterId === undefined) return [];
-    return jobsRead(reason, async (k) => {
+    return jobsReadAcrossOrgs(reason, async (k) => {
       const { rows } = await k.query<{
         org_id: string;
         id: string;
@@ -2937,7 +2937,7 @@ export class PgConversationRepository
   ): Promise<UndatedDeletedSession[]> {
     const afterId = after !== null ? oidOf(after) : null;
     if (limit <= 0 || afterId === undefined) return [];
-    return jobsRead('conversation-deleted-at-backfill', async (k) => {
+    return jobsReadAcrossOrgs('conversation-deleted-at-backfill', async (k) => {
       const { rows } = await k.query<{
         org_id: string;
         id: string;
@@ -2965,7 +2965,7 @@ export class PgConversationRepository
   ): Promise<number> {
     const valid = dates.filter((d) => oidOf(d.id) !== undefined);
     if (valid.length === 0) return 0;
-    return jobsRead(
+    return jobsReadAcrossOrgs(
       'conversation-deleted-at-backfill',
       async (k) => {
         const r = await k.query(

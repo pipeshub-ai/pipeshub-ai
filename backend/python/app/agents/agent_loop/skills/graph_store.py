@@ -109,7 +109,6 @@ __all__ = [
     "SkillScope",
     "SkillSharing",
     "SkillVisibility",
-    "delete_skill_versions",
     "erase_org_skill_candidates",
     "erase_session_learned_skills",
     "erase_session_skill_candidates",
@@ -1197,14 +1196,12 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not self._sees(doc):
             return False
         self._check_writable(name, doc, moderation=True)
+        # Revision history in `agentSkillVersions` stays after a hard-delete, so runs pinned to its last content
+        # still resolve (P7.1); the skill-orphans janitor task removes it once it is older than its window.
+        await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())  # before the delete, as in `update_skill`
         # The node goes with every edge touching it, agent assignments included.
         if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
             raise await self._missed(name, doc)
-        # Versions go with the skill. A failure here is left to the skill-orphans sweep: the skill is already gone.
-        try:
-            await delete_skill_versions(self._graph, self._org_id, name)
-        except Exception as e:
-            logger.warning("Versions of deleted skill %s were not removed: %s", name, type(e).__name__)
         return True
 
     async def get_referential_usage(self, name: str) -> SkillReferentialUsage:
@@ -1712,15 +1709,6 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
 
 SESSION_CANDIDATES_PAGE = 50
-
-
-async def delete_skill_versions(graph: IGraphDBProvider, org_id: str, name: str) -> int:
-    """Every archived version of the org's skill `name`. Raises on a store error. Returns how many went."""
-    versions = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": name}, raise_on_error=True)
-    keys = [k for k in (_doc_id(v) for v in versions) if k]
-    if keys:
-        await graph.delete_nodes(keys, _VERSIONS)
-    return len(keys)
 
 
 async def erase_session_skill_candidates(

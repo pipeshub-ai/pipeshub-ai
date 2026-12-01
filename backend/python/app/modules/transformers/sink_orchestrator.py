@@ -10,9 +10,9 @@ from app.config.constants.arangodb import (
     DeleteSource,
     ProgressStatus,
 )
+from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.core.org_context import spawn_in_request
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,

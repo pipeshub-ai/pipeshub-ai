@@ -21,7 +21,6 @@ from app.modules.agents.caller_policy import get_agent_caller_policy
 from app.modules.agents.knowledge_scope import source_reach
 from app.modules.agents.service.access_validator import AccessValidator
 from app.modules.agents.service.builders import (
-    _in_org,
     SPLIT_PATH_EXPECTED_PARTS,
     _assert_mcp_servers_exist,
     _assert_no_personal_mcp_servers,
@@ -41,6 +40,7 @@ from app.modules.agents.service.builders import (
     _finish_removing_old_knowledge,
     _finish_unlinking_old,
     _format_web_search_for_response,
+    _in_org,
     _mcp_attachments_unreadable,
     _names_an_instance,
     _parse_default_reasoning_effort,

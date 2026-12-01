@@ -97,6 +97,17 @@ class Graph:
         self.world.holder_reads += 1
         return keys
 
+    async def get_nodes_by_field_in(
+        self, collection: str, field: str, values: list[Any], *_a: object, return_fields: list[str] | None = None,
+        **_k: object,
+    ) -> list[dict[str, Any]]:
+        """The owner read of the holders (``own_record_keys``): every record here is the world's one org's."""
+        if collection != CollectionNames.RECORDS.value:
+            return []
+        rows = [{"id": key, "orgId": ORG, **record} for key, record in self.records.items()]
+        rows = [r for r in rows if r.get(field) in set(values)]
+        return [{f: r.get(f) for f in return_fields} for r in rows] if return_fields else rows
+
     async def update_node(self, key: str, _collection: str, fields: dict[str, Any], *_a: object, **_k: object) -> bool:
         if key not in self.records:
             return False

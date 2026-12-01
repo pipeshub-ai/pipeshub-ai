@@ -1135,7 +1135,6 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
     { onlyDeleted = false }: { onlyDeleted?: boolean } = {},
   ): Promise<{ sessions: number; messages: number }> {
-    // row-writer-exempt: removes a fork that failed half-way, or an erased chat; nobody reads it again
     if (
       onlyDeleted &&
       !(await ChatSession.exists({ _id: id, orgId, isDeleted: true }).session(
@@ -1148,6 +1147,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { citations: 1 },
       opts(tx),
     ).lean();
+    // row-writer-exempt: removes a fork that failed half-way, or an erased chat; nobody reads it again
     const messages = await ChatSessionMessage.deleteMany(
       { sessionId: id, orgId },
       opts(tx),
@@ -1533,7 +1533,7 @@ export class MongoConversationRepository implements ConversationRepository {
           })
         | null;
       if (!existing) return null;
-      const keep = new Set(citationIdsOf([newContent as never]));
+      const keep = new Set(citationIdsOf([newContent]));
       const dropped = citationIdsOf([existing as never]).filter(
         (id) => !keep.has(id),
       );
@@ -1594,9 +1594,6 @@ export class MongoConversationRepository implements ConversationRepository {
     sessionId?: string,
   ): Promise<number> {
     if (messageIds.length === 0) return 0;
-    // row-writer-exempt: a compare adopt removes the owner's own later rows in their own chat (refused in shared chats)
-    const result = await ChatSessionMessage.deleteMany(
-      { _id: { $in: messageIds }, orgId, ...(sessionId ? { sessionId } : {}) },
     const filter = {
       _id: { $in: messageIds },
       orgId,
@@ -1607,6 +1604,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { citations: 1 },
       opts(tx),
     ).lean();
+    // row-writer-exempt: a compare adopt removes the owner's own later rows in their own chat (refused in shared chats)
     const result = await ChatSessionMessage.deleteMany(filter, opts(tx));
     await this.dropCitations(orgId, citationIdsOf(cited), tx);
     return result.deletedCount;

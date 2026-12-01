@@ -5,6 +5,7 @@ import { MongoConversationRepository } from '../../../src/libs/repositories/conv
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema'
+import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 
 /** Rows a regenerate, an edit or a Compare discard drops take the citations only they named. */
 
@@ -23,6 +24,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     messageFind.onSecondCall().returns(lean([cites(shared)]) as never)
     sinon.stub(ChatSessionMessage, 'deleteMany').resolves({ deletedCount: 2 } as never)
     sinon.stub(ChatSession, 'deleteOne').resolves({ deletedCount: 1 } as never)
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
     await new MongoConversationRepository().discardSession(branch, ORG)
@@ -61,7 +63,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
   it('a regenerated answer drops the citations the new answer no longer names', async () => {
     const [session, message, old, kept] = [id(), id(), id(), id()]
     sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: message, sessionId: session, orgId: ORG, seq: 3, ...cites(old, kept) } as never)
-    sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves(null as never)
+    sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: message, sessionId: session, orgId: ORG, seq: 3, ...cites(kept) } as never)
     sinon.stub(ChatSession, 'find').returns(lean([{ _id: session }]) as never)
     sinon.stub(ChatSessionMessage, 'find').returns(lean([]) as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)

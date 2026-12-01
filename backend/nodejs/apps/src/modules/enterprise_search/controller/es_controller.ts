@@ -30,10 +30,6 @@ import { Response, NextFunction } from 'express';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
 import { detachAgentFromSlackBots } from '../../configuration_manager/controller/cm_controller';
-import { randomBytes } from 'crypto';
-import type { Tx } from '../../../libs/repositories/uow';
-import { newObjectId } from '../../../libs/repositories/ids';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import {
   getConversationRepository,
   type ConversationRepository,
@@ -1956,7 +1952,7 @@ const deleteConversation = async (
         { session: session || undefined },
       ).lean();
       const citationIds = sessionMessages
-        .filter((msg) => msg.citations && msg.citations.length)
+        .filter((msg) => msg.citations?.length)
         .flatMap((msg) =>
           msg.citations?.map(
             (citation: IMessageCitation) => citation.citationId,
@@ -2002,7 +1998,10 @@ const deleteConversation = async (
       requestId,
     );
     await discardCompareBranches(orgId, conversationId);
-    await revokeDeletedConversationAccess(appConfig, result.session);
+    await revokeDeletedConversationAccess(
+      appConfig,
+      result.updatedConversation,
+    );
 
     const response = {
       id: conversationId,

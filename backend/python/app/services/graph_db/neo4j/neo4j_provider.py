@@ -20,10 +20,8 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Collection, Sequence
-from contextvars import ContextVar
 from collections.abc import Awaitable, Collection, Mapping, Sequence
-from datetime import datetime, timezone
+from contextvars import ContextVar
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -165,14 +163,6 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
-from app.services.graph_db.common.full_sync_unlink import (
-    FULL_SYNC_EDGE_COLLECTIONS,
-    PARENT_RELATIONSHIP_TYPES,
-    FullSyncRemovalPlan,
-    plan_unseen,
-    records_to_keep,
-    removal_plan,
-)
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
 from app.services.graph_db.common.record_visibility import (

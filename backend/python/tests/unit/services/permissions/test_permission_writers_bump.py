@@ -177,6 +177,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::delete_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::create_skill": AGENT,  # undoes its own insert when its edges fail
     "agents/agent_purge.py::purge_agent": AGENT,
+    "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,

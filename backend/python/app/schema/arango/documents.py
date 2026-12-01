@@ -1491,7 +1491,6 @@ agent_schema = {
             "deletedAtTimestamp": {"type": "number"},
             "deletedByUserId": {"type": ["string", "null"]},
             "isDeleted": {"type": "boolean", "default": False},
-            "orgId": {"type": "string"},
             # Optional and unset by default; only written when passed in AgentService._create_once extra_fields.
             "handle": {"type": "string", "pattern": "^[a-z0-9-]{2,40}$"},
             "createdVia": {"type": "string", "enum": ["ui", "chat"]},

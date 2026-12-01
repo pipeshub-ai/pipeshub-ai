@@ -319,7 +319,9 @@ class TestRevisionRoundTrip:
         versions_after_rollback = await store.list_versions("deploy-service")
         assert {v.version for v in versions_after_rollback} == {"1.0.0", "1.0.1"}
 
-    async def test_delete_takes_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
+    async def test_delete_keeps_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
+        """The archive stays for runs pinned to it (the skill-orphans task removes it later); a new skill of the
+        name sees none of it."""
         graph = FakeGraphProvider()
         store = _store(graph)
         await store.create_skill("deploy-service", _SKILL_MD)
@@ -330,7 +332,7 @@ class TestRevisionRoundTrip:
 
         assert await store.delete_skill("deploy-service")
 
-        assert not [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
+        assert [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
         assert len(await other.list_versions("deploy-service")) == 1
         await store.create_skill("deploy-service", _SKILL_MD)
         assert await store.list_versions("deploy-service") == []
