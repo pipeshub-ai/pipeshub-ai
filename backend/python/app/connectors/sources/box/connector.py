@@ -569,7 +569,6 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             ),
             option_source_type=OptionSourceType.MANUAL,
             allowed_operators=[FilterOperator.NOT_IN],
-            default_operator=FilterOperator.NOT_IN,
         ))
         .add_filter_field(FilterField(
             name=SyncFilterKey.OWNER_IDS.value,
@@ -583,7 +582,6 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
             ),
             option_source_type=OptionSourceType.MANUAL,
             allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
-            default_operator=FilterOperator.IN,
         ))
         .add_filter_field(CommonFields.modified_date_filter("Filter files and folders by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter files and folders by creation date."))

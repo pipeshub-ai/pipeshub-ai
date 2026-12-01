@@ -925,3 +925,13 @@ def test_the_sync_form_shows_only_the_batch_size() -> None:
 
     fields = BoxConnector._connector_metadata["config"]["sync"]["customFields"]
     assert [f["name"] for f in fields] == ["batchSize"]
+
+
+def test_the_folder_and_owner_filters_start_unset() -> None:
+    """A list filter with a default operator shows as set in the UI even when empty, so these carry none."""
+    from app.connectors.sources.box.connector import BoxConnector
+
+    sync = BoxConnector._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]
+    by_name = {f["name"]: f for f in sync}
+    for name in ("folder_ids", "owner_ids"):
+        assert not by_name[name].get("defaultOperator"), name
