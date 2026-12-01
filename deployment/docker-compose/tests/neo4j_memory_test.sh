@@ -214,7 +214,7 @@ oom_arm() {
   OUT="$(mktemp -d)"; export OUT
   $DOCKER rm -f -v "$name" >/dev/null 2>&1 || true
   if [[ $arm == stock ]]; then
-    start db "$mem" -e NEO4J_server_memory_heap_initial__size=1G -e NEO4J_server_memory_heap_max__size=2G -e NEO4J_server_memory_pagecache_size=1G
+    start db "$mem" -e NEO4J_server_memory_heap_initial__size=2G -e NEO4J_server_memory_heap_max__size=2G -e NEO4J_server_memory_pagecache_size=1G
   else
     wrapped db "$mem"
   fi
@@ -249,13 +249,10 @@ oom() {
   local mem=3g shape rep smallest
   smallest="$(field "$(derived 6000)" l_min)m"   # the derived sizes run at the smallest size the wrapper accepts
   for shape in $SHAPES; do
-    # The negative control: the load can kill the stock split. Whether it does on a given run depends on how much of the page cache the runner
-    # lets the JVM touch (93.2 % and survived once, 98-100 % and killed in every other run), so it gets up to STOCK_TRIES runs and must kill once.
-    for try in $(seq 1 "${STOCK_TRIES:-3}"); do
-      oom_arm stock "$shape" "$mem"
-      [[ "$OOM_VERDICT" == died ]] && break
-      echo "     stock/$shape survived try $try of ${STOCK_TRIES:-3} (anon ${OOM_ANON_PM}/1000 of the limit): trying again"
-    done
+    # The negative control: one run, no retries. The stock split is started like the derived one is (initial heap = maximum, so Neo4j's
+    # AlwaysPreTouch makes the whole 2G heap resident at start): 2G heap + about 0.8G of JVM native memory is already about 93 % of 3G before the
+    # load touches a single page of the 1G page cache, so the cgroup kill does not depend on how much the runner lets a lazily grown heap reach.
+    oom_arm stock "$shape" "$mem"
     check "$shape: the stock sizes (2G heap + 1G page cache) are killed at $mem" "died" "$OOM_VERDICT"
     check "$shape: the stock sizes are OOM-killed by the cgroup, not stopped some other way" "true" "$([[ "$OOM_STATE" == *oomkilled=true* || "$OOM_OOMK" -gt 0 ]] && echo true || echo false)"
     # Claimed: the stock sizes die at 3g (above); the derived sizes survive at the smallest size with anonymous memory under the gate.
