@@ -23,6 +23,7 @@ from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 
 if TYPE_CHECKING:
     import logging
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 WAITING = ("QUEUED", "NOT_STARTED")
