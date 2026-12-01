@@ -143,7 +143,7 @@ const stillMayShare = (
   callerId: string,
 ): boolean =>
   grant.role === 'owner' || grant.via.some((path) => path.type === 'owner')
-    ? String(fresh.userId) === callerId
+    ? fresh.userId === callerId
     : userSharedWithRows(persistableSharedWith(fresh.sharedWith)).some(
         (row) =>
           (sharedWithUserId(row) ?? '').toLowerCase() ===

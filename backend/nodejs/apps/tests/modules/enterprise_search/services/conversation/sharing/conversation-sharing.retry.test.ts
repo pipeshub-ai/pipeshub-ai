@@ -46,7 +46,7 @@ class RacingStore {
         await new Promise((r) => setTimeout(r, 20))
         if (this.alwaysConflict || patch.expectedRev !== this.rev) return null
         this.rev += 1
-        this.sharedWith = patch.sharedWith.map((r) => ({ userId: String(r.userId), accessLevel: r.accessLevel }))
+        this.sharedWith = patch.sharedWith.map((r) => ({ userId: r.userId, accessLevel: r.accessLevel }))
         this.applied.push(this.sharedWith.map((r) => r.userId))
         if (patch.isShared !== undefined) this.isShared = patch.isShared
         return { _id: CHAT_ID, orgId: ORG, userId: this.owner, initiator: this.owner, isShared: this.isShared, sharedWith: this.sharedWith, rev: this.rev }
