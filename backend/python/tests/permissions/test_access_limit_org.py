@@ -9,12 +9,12 @@ import pytest
 from . import oracle
 from .graph import Namespace, compile_world
 from .layers import as_org
-from .model import Node, Parent, WorldBuilder
+from .model import Node, Parent, World, WorldBuilder
 
 ASKED = ["A", "d", "f"]
 
 
-def _world():
+def _world() -> World:
     b = WorldBuilder()
     b.principal("u")                                         # a member of the world's org (org A) only
     b.node(Node("A", "app", org="b", model="APP_LEVEL", access_limit="ORG", created_by="u"))
