@@ -22,6 +22,32 @@ const LOCAL_REPOS_BASE = '/api/v1/local-repos';
 // A batch of files is up to a few MiB of source; the mirror write is local disk.
 export const LOCAL_REPOS_PROXY_TIMEOUT_MS = 120_000;
 
+const REFUSAL_CODES: Record<number, string> = {
+  413: 'HTTP_PAYLOAD_TOO_LARGE',
+  503: 'HTTP_SERVICE_UNAVAILABLE',
+  507: 'HTTP_INSUFFICIENT_STORAGE',
+};
+
+/**
+ * A refusal of the connectors service that carries a machine code (`detail.reasonCode`: body_too_large, too_many_entries, batch_too_large,
+ * repository_busy, disk_full, ...) is passed on as it is, plus the envelope every other error of this API has, `error.reasonCode`, so a client
+ * reads one key whichever layer refused.
+ */
+export function withReasonCode(status: number, refusal: object): object {
+  const detail = (refusal as { detail?: unknown }).detail;
+  if (typeof detail !== 'object' || detail === null) return refusal;
+  const { reasonCode, message } = detail as { reasonCode?: unknown; message?: unknown };
+  if (typeof reasonCode !== 'string') return refusal;
+  return {
+    ...refusal,
+    error: {
+      code: REFUSAL_CODES[status] ?? `HTTP_${status}`,
+      message: typeof message === 'string' ? message : 'The request was refused.',
+      reasonCode,
+    },
+  };
+}
+
 type HttpMethodValue = (typeof HttpMethod)[keyof typeof HttpMethod];
 
 const BODY_METHODS = new Set<HttpMethodValue>([
@@ -91,11 +117,12 @@ function proxy(
         if (
           typeof status === 'number' &&
           status >= 400 &&
-          status < 500 &&
           typeof refusal === 'object' &&
-          refusal !== null
+          refusal !== null &&
+          // a client error, or a server refusal that names itself (repository_busy, disk_full): not an opaque failure of the service
+          (status < 500 || 'error' in withReasonCode(status, refusal))
         ) {
-          res.status(status).json(refusal);
+          res.status(status).json(withReasonCode(status, refusal));
           return;
         }
         handleConnectorResponse(
