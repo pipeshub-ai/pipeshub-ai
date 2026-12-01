@@ -93,6 +93,22 @@ async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_what
     assert await keys("uid-you") == ["theirsLimited", "orgWide"]
 
 
+async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its_limit_admits(w: World) -> None:
+    """A connector from before apps carried an orgId keeps its limit: CREATOR lists it for its creator alone; ORG names no org, so nobody."""
+    await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
+    for who in ("me", "you"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    await app(w, "mineBlank", ts=3, accessLimit="CREATOR", orgId=None)          # created by uid-me
+    await app(w, "mineEmpty", ts=2, accessLimit="CREATOR", orgId="")
+    await app(w, "orgBlank", ts=1, accessLimit="ORG", orgId=None)
+
+    async def keys(user_id: str) -> list[str]:
+        rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return [r["_key"] for r in rows]
+    assert await keys("uid-me") == ["mineBlank", "mineEmpty"]
+    assert await keys("uid-you") == []
+
+
 async def test_a_limited_team_connector_follows_the_membership_edge_not_the_users_own_org_id(w: World) -> None:
     """Membership comes from the edge to the connector's own org, and a limited connector is listed only under its own org (RULE-L23/L24 on
     ArangoDB and Neo4j): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse. A connector of the other org is never

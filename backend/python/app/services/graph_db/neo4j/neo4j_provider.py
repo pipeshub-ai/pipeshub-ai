@@ -493,14 +493,6 @@ def _cypher_person_of_org(user: str, org: str) -> str:
             f" WHERE kh_po.id = {org} }} WITH {user} ORDER BY CASE WHEN {user}.orgId = {org} THEN 0 ELSE 1 END LIMIT 1")
 
 
-def _cypher_app_of_org(app: str, org: str) -> str:
-    """Whether ``app`` (an App node) is org ``org``'s (a Cypher expression): its orgId names that org, or it has no
-    orgId (one the orgId backfill could not stamp) and that org holds an ORG_APP_RELATION to it, as the connector
-    listing reads it. An App whose orgId names another org is never this org's."""
-    return (f"({app}.orgId = {org} OR (coalesce({app}.orgId, '') = ''"
-            f" AND EXISTS {{ MATCH (kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) WHERE kh_ao.id = {org} }}))")
-
-
 def _cypher_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` set) lets ``user`` through, whatever edges exist: CREATOR only the user
     whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a BELONGS_TO of entityType
@@ -509,6 +501,14 @@ def _cypher_limit_admits(app: str, user: str) -> str:
     return (f"(({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)"
             f" OR ({app}.accessLimit = '{AccessLimit.ORG.value}'"
             f" AND EXISTS {{ MATCH ({user})-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(kh_o:Organization) WHERE kh_o.id = {app}.orgId }}))")
+
+
+def _cypher_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App node) is org ``org``'s (a Cypher expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an ORG_APP_RELATION to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    return (f"({app}.orgId = {org} OR (coalesce({app}.orgId, '') = ''"
+            f" AND EXISTS {{ MATCH (kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) WHERE kh_ao.id = {org} }}))")
 
 
 def _cypher_access_limit_keeps(app: str) -> str:
@@ -9366,7 +9366,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_cypher).
                 WITH u
                 MATCH (app:App)
-                WHERE app.orgId = $org_id AND app.accessLimit IS NOT NULL
+                WHERE app.accessLimit IS NOT NULL AND __APP_OF_ORG__
                 RETURN app
             }
             WITH u, app
@@ -9377,7 +9377,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
               AND NOT app.id IN $exclude_app_ids
               // The request org's apps only: the person's node may be another org's, holding that org's edges.
               AND __APP_OF_ORG__
-              AND (app.accessLimit IS NULL OR (app.orgId = $org_id AND __LIMIT_ADMITS__))
+              AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
             RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
         }
 
@@ -19734,7 +19734,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         WHERE a2.accessLimit IS NULL AND {_cypher_app_of_org("a2", "$org_id")}
         WITH u, direct_ids, collect(DISTINCT a2.id) AS team_ids
         OPTIONAL MATCH (a3:App {{scope: $team_scope}})
-        WHERE a3.orgId = $org_id AND a3.accessLimit IS NOT NULL AND {_cypher_limit_admits("a3", "u")}
+        WHERE a3.accessLimit IS NOT NULL AND {_cypher_app_of_org("a3", "$org_id")} AND {_cypher_limit_admits("a3", "u")}
         WITH direct_ids, team_ids, collect(DISTINCT a3.id) AS limited_ids
         WITH direct_ids + team_ids + limited_ids AS all_ids
         UNWIND all_ids AS app_id

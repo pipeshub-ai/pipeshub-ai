@@ -554,16 +554,6 @@ def _aql_person_of_org(user: str, org: str) -> str:
     return f"FILTER {user}.orgId == {org} OR {edge} SORT {user}.orgId == {org} ? 0 : 1 LIMIT 1"
 
 
-def _aql_app_of_org(app: str, org: str) -> str:
-    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
-    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
-    listing reads it. An App whose orgId names another org is never this org's."""
-    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
-            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
-            f' LIMIT 1 RETURN 1) > 0')
-    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
-
-
 def _aql_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` not null) lets ``user`` (a user document) through, whatever edges exist:
     CREATOR only the user whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a
@@ -576,6 +566,16 @@ def _aql_limit_admits(app: str, user: str) -> str:
     return (f'(({app}.accessLimit == "{AccessLimit.CREATOR.value}" AND {app}.createdBy != null'
             f' AND {app}.createdBy == {user}.userId)'
             f' OR ({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member}))')
+
+
+def _aql_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
+            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
+            f' LIMIT 1 RETURN 1) > 0')
+    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
 
 
 def _aql_access_limit_user() -> str:
@@ -3044,7 +3044,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_keys = (
             FOR app IN {CollectionNames.APPS.value}
-                FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit != null
+                FILTER app.scope == @team_scope AND app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
                 FILTER {_aql_limit_admits("app", "user_doc")}
                 RETURN app._key
         )
@@ -27333,7 +27333,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_apps = (
             FOR app IN {apps}
-                FILTER app.orgId == @org_id AND app.accessLimit != null
+                FILTER app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
                 RETURN app
         )
 
@@ -27341,7 +27341,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
                 // The request org's apps only: the person's node may be another org's, holding that org's edges.
                 FILTER app != null AND {_aql_app_of_org("app", "@org_id")}
-                FILTER app.accessLimit == null OR (app.orgId == @org_id AND {_aql_limit_admits("app", "userDoc")})
+                FILTER app.accessLimit == null OR {_aql_limit_admits("app", "userDoc")}
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
