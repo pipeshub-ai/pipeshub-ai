@@ -127,7 +127,9 @@ def _within(name: str, got: tuple[int, int, int], heaviest: str) -> None:
     limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(BRANCH_MEASURED[name] * BRANCH_MARGIN if name in BRANCH_MEASURED else budget[2] * DB_HITS_MARGIN))
     over = [f"{what} {g} > {limit} (main {b})" for what, g, limit, b in zip(("statements", "check ids", "db hits"), got, limits, budget,
                                                                             strict=True) if g > limit]
-    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, set {'BRANCH_MEASURED' if name in BRANCH_MEASURED else 'BUDGETS'}[{name!r}] = {got[2] if name in BRANCH_MEASURED else got}.\nHeaviest:\n{heaviest}"
+    where = {"statements": "BUDGETS", "check ids": "BUDGETS", "db hits": "BRANCH_MEASURED" if name in BRANCH_MEASURED else "BUDGETS"}
+    hints = [f"set {where[w]}[{name!r}] = {got[2] if where[w] == 'BRANCH_MEASURED' else got}" for w in ("statements", "check ids", "db hits") if any(o.startswith(w) for o in over)]
+    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, {' and '.join(dict.fromkeys(hints))}.\nHeaviest:\n{heaviest}"
 
 
 @pytest.fixture(scope="module", autouse=True)
