@@ -101,3 +101,16 @@ describe('replace file dialog when the limit arrives late', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('replace file dialog, wrong type then a new limit', () => {
+  it('keeps the wrong-type message', () => {
+    setLimit(30);
+    const view = render(dialog());
+    pick(file('notes.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 10));
+    expect(screen.queryByRole('alert')).toBeTruthy();
+
+    setLimit(100);
+    view.rerender(dialog());
+    expect(screen.queryByRole('alert')).toBeTruthy();
+  });
+});

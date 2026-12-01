@@ -1,7 +1,7 @@
 import React from 'react';
 import { Theme } from '@radix-ui/themes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import testI18n from '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 
@@ -106,5 +106,33 @@ describe('share sidebar members, out of order answers', () => {
     await act(async () => answerFirst(MEMBERS));
     expect(screen.getByText('Newer Reader')).toBeTruthy();
     expect(screen.queryByText('Walter Writer')).toBeNull();
+  });
+});
+
+describe('share sidebar members after a share, when the item changed', () => {
+  it('does not show the earlier item’s members', async () => {
+    let refreshA: (v: SharedMember[]) => void = () => {};
+    const OLD: SharedMember[] = [{ ...MEMBERS[0]!, id: 'a1', name: 'Old Item Member' }];
+    const NEW: SharedMember[] = [{ ...MEMBERS[0]!, id: 'b1', name: 'New Item Member' }];
+    const users = { users: [{ id: 'u9', name: 'Pat Picker', email: 'p@x.com', isInOrg: true }], totalCount: 1 };
+    const a = adapter({
+      entityId: 'kb-a',
+      getSharedMembers: vi.fn().mockResolvedValueOnce([])
+        .mockReturnValueOnce(new Promise<SharedMember[]>((resolve) => { refreshA = resolve; })),
+      share: vi.fn().mockResolvedValue(undefined),
+      getSharingUsersPaginated: vi.fn().mockResolvedValue(users),
+    });
+    const b = adapter({ entityId: 'kb-b', getSharedMembers: vi.fn().mockResolvedValue(NEW) });
+    const view = renderInTheme(sidebar(a));
+
+    fireEvent.click(await screen.findByText('Pat Picker'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(a.getSharedMembers).toHaveBeenCalledTimes(2));
+
+    view.rerender(<Theme>{sidebar(b)}</Theme>);
+    expect(await screen.findByText('New Item Member')).toBeTruthy();
+    await act(async () => refreshA(OLD));
+    expect(screen.getByText('New Item Member')).toBeTruthy();
+    expect(screen.queryByText('Old Item Member')).toBeNull();
   });
 });

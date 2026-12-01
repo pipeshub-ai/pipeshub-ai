@@ -88,7 +88,8 @@ export function ReplaceFileDialog({
     }
   }, [open]);
 
-  useEffect(() => setRejection(null), [maxFileSizeBytes]);
+  // Only a size rejection depends on the limit; a wrong type still explains why Save is off.
+  useEffect(() => setRejection((r) => (r?.reason === 'size' ? null : r)), [maxFileSizeBytes]);
 
   const pickFile = useCallback(
     (file: File) => {

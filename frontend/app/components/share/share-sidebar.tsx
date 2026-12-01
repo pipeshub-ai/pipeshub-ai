@@ -331,10 +331,13 @@ export function ShareSidebar({
       await adapter.share(submission);
 
       // Refresh members
-      membersRead.current += 1;
+      const read = ++membersRead.current;
       const updatedMembers = await adapter.getSharedMembers();
-      setExistingMembers(updatedMembers);
-      setMembersLoadFailed(false);
+      // Reopened for another item while this ran: its list is not this one.
+      if (read === membersRead.current) {
+        setExistingMembers(updatedMembers);
+        setMembersLoadFailed(false);
+      }
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
