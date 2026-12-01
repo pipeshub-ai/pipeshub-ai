@@ -322,12 +322,13 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
         };
       }
       const status = toolStatus(part.status, 'running');
+      const isRecovered = !!part.toolCallId && recovered.has(part.toolCallId);
       const iconName = isSkillTool(part.toolName) || part.skills
         ? 'auto_stories'
         : isSearchLike(part.toolName)
           ? 'travel_explore'
-          : TOOL_STATUS_ICON[status];
-      return timelineIconForStatus(status, iconName, !!part.toolCallId && recovered.has(part.toolCallId));
+          : isRecovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status];
+      return timelineIconForStatus(status, iconName, isRecovered);
     }
     case 'sub_agent':
       return timelineIconForStatus(toolStatus(part.status, 'completed'), 'smart_toy');
@@ -479,7 +480,7 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
   // Blank text is dropped before grouping: an empty turn between two tool calls must not split their group, or the
   // saved trail (which keeps such turns) would group differently from the live one and change height at the run's end.
   const items = groupConsecutiveToolCalls(visible.filter(hasRenderableContent));
-  const recovered = recoveredFailures(visible);
+  const recovered = useMemo(() => recoveredFailures(visible), [visible]);
   const lastItem = items.length > 0 ? items[items.length - 1] : null;
   const lastItemCoversStatus = lastItem !== null && currentStatus?.status !== TOOL_PROGRESS_STATUS && (
     (lastItem.kind === 'part' && lastItem.part.type === 'reasoning') ||
@@ -1204,8 +1205,10 @@ const TOOL_STATUS_ICON: Record<ToolStatus, string> = {
   awaiting_approval: 'pending_actions',
 };
 
-// A call the agent made again with success keeps its words, in grey: nothing went wrong for the person.
-const RECOVERED_COLOR = 'var(--slate-11)';
+// A call the agent made again with success (`recoveredFailures`): its own words and glyph, in grey, never red. The
+// activity panel draws it with the same two.
+export const RECOVERED_COLOR = 'var(--slate-11)';
+export const RECOVERED_ICON = 'replay';
 const NONE_RECOVERED: ReadonlySet<string> = new Set();
 
 // A failed call is red: in grey it read like a completed one.
@@ -1290,7 +1293,7 @@ export function ToolCallCard({
       >
         {showIcon && (
           <MaterialIcon
-            name={TOOL_STATUS_ICON[status]}
+            name={recovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status]}
             size={ICON_SIZES.PRIMARY}
             color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
             style={status === 'running' ? { animation: 'spin 1s linear infinite' } : undefined}
@@ -1347,7 +1350,7 @@ export function ToolCallCard({
           data-testid="tool-failure"
           style={{ color: recovered ? RECOVERED_COLOR : 'var(--red-11)', padding: '0 var(--space-3) var(--space-2)', margin: 0 }}
         >
-          {toolFailureText(part, toolSubject(part.toolName, part.displayName))}
+          {toolFailureText(part, toolSubject(part.toolName, part.displayName), recovered)}
         </Text>
       )}
       {showUnavailable && unavailable.length > 0 && (

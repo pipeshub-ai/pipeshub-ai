@@ -102,13 +102,19 @@ describe('a call the agent got wrong and then made again', () => {
   it('keeps its words but not in red, and the step is not drawn as failed', () => {
     const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup, again]} /></Theme>);
     fireEvent.click(screen.getByText('Explored 3 searches'));
+    // Its words and glyph say it was made again, not only its colour (WCAG 1.4.1).
     const line = screen.getByTestId('tool-failure');
-    expect(line.textContent).toContain('incorrectly; it can try again');
+    expect(line.textContent).toContain('incorrectly, then again with success');
+    expect(line.textContent).not.toContain('it can try again');
+    expect(container.textContent).toContain('replay');
     expect(container.innerHTML).not.toContain('var(--red-11)');
   });
 
-  it('stays red while nothing has made up for it', () => {
+  it('stays red, and says it can try again, while nothing has made up for it', () => {
     const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup]} /></Theme>);
+    fireEvent.click(screen.getByText('Explored 2 searches'));
+    expect(screen.getByTestId('tool-failure').textContent).toContain('incorrectly; it can try again');
+    expect(container.textContent).not.toContain('replay');
     expect(container.innerHTML).toContain('var(--red-11)');
   });
 });
@@ -134,7 +140,11 @@ describe('the activity panel, for a call the agent got wrong and then made again
       tool('c2', 'knowledgegraph__search_entities', 'completed'),
       tool('c3', 'knowledgegraph__search_timeline', 'completed'),
     ]);
-    expect(screen.getByTestId('activity-tool-failure').textContent).toContain('incorrectly; it can try again');
+    expect(screen.getByTestId('activity-tool-failure').textContent).toContain('incorrectly, then again with success');
+    const steps = screen.getByTestId('activity-steps').textContent ?? '';
+    expect(steps).toContain('Retried');
+    expect(steps).not.toContain('Failed');
+    expect(steps).toContain('replay');
     expect(container.innerHTML).not.toContain('var(--red-11)');
     expect(container.innerHTML).not.toContain('data-accent-color="red"');
   });
@@ -148,8 +158,10 @@ describe('the activity panel, for a call the agent got wrong and then made again
     expect(container.innerHTML).not.toContain('var(--red-11)');
   });
 
-  it('stays red while nothing has made up for it', () => {
+  it('stays red, and reads as failed, while nothing has made up for it', () => {
     const { container } = panel([tool('c1', 'knowledgegraph__search_timeline', 'failed', 'invalid_call')]);
+    expect(screen.getByTestId('activity-tool-failure').textContent).toContain('incorrectly; it can try again');
+    expect(screen.getByTestId('activity-steps').textContent).toContain('Failed');
     expect(container.innerHTML).toContain('var(--red-11)');
   });
 });

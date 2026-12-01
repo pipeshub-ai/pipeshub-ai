@@ -13,6 +13,8 @@ import {
   EngineCommandRow,
   EngineFileRow,
   formatDuration,
+  RECOVERED_COLOR,
+  RECOVERED_ICON,
   toolActivityLabel as partActivityLabel,
 } from '../message-area/agent-activity';
 import { StepLink, StepTarget, stepOutcome, stepTargetText } from '../message-area/tool-step';
@@ -53,9 +55,6 @@ const STATUS_ICON: Record<ActivityTool['status'], { name: string; color: string 
   denied: { name: 'block', color: 'var(--red-11)' },
   blocked: { name: 'block', color: 'var(--amber-11)' },
 };
-
-// The chat draws the same call in grey (`agent-activity`): nothing went wrong for the person.
-const RECOVERED_ICON = { name: 'warning', color: 'var(--gray-11)' };
 
 function toolStatusText(t: TFunction, status: ActivityTool['status']): string {
   switch (status) {
@@ -109,7 +108,7 @@ function outcomeLine(t: TFunction, tool: ActivityTool, part: MessagePart, recove
   }
   if (tool.status === 'failed') {
     return {
-      text: toolFailureText({ errorCode: tool.failure?.code }, toolSubject(tool.name, tool.displayName)),
+      text: toolFailureText({ errorCode: tool.failure?.code }, toolSubject(tool.name, tool.displayName), recovered),
       testId: 'activity-tool-failure',
       ...(recovered ? {} : { color: 'red' as const }),
     };
@@ -200,7 +199,7 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
   const subject = part.step ? undefined : stepSubject(tool.argsSummary ? redactText(tool.argsSummary).text : undefined);
   const outcome = outcomeLine(t, tool, part, recovered);
   const duration = formatDuration(tool.durationMs, t);
-  const icon = recovered ? RECOVERED_ICON : STATUS_ICON[tool.status];
+  const icon = recovered ? { name: RECOVERED_ICON, color: RECOVERED_COLOR } : STATUS_ICON[tool.status];
   const result =
     detailState === 'loading' ? (
       <Flex align="center" gap="2" data-testid="activity-tool-loading">
@@ -267,7 +266,7 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
             {tool.status !== 'completed' ? (
               // Radix's soft badge text is under 4.5:1 on the panel in the light look; its high-contrast text is not (F5).
               <Badge color={recovered ? 'gray' : TOOL_COLOR[tool.status]} variant="soft" highContrast>
-                {toolStatusText(t, tool.status)}
+                {recovered ? t('activityPanel.tool.retried') : toolStatusText(t, tool.status)}
               </Badge>
             ) : null}
           </Flex>
