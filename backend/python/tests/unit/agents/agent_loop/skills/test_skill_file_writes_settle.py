@@ -103,6 +103,69 @@ class TestFailedCommits:
             await store.write_resource(_NAME, "b.md", "b")
         assert await store.get_resource(_NAME, "b.md") == "b"
 
+    async def test_a_lost_reply_then_a_failed_read_of_the_skill_keeps_the_file(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
+        landed = graph.update_node_if_match
+        read = graph.get_document
+        graph_down = False
+
+        async def lost_reply(*args: object, **kwargs: object) -> bool:
+            nonlocal graph_down
+            assert await landed(*args, **kwargs)  # type: ignore[arg-type]
+            graph_down = True
+            raise TimeoutError("reply lost")
+
+        async def failing_read(key: str, collection: str, transaction: str | None = None, *,
+                               raise_on_error: bool = False) -> dict | None:
+            if graph_down:
+                if raise_on_error:
+                    raise TimeoutError("graph down")
+                return None  # what a provider answers for a failed read without raise_on_error
+            return await read(key, collection, transaction, raise_on_error=raise_on_error)
+
+        with (
+            patch.object(graph, "update_node_if_match", lost_reply),
+            patch.object(graph, "get_document", failing_read),
+            pytest.raises(TimeoutError),
+        ):
+            await store.write_resource(_NAME, "b.md", "b")
+        assert await store.get_resource(_NAME, "b.md") == "b"
+
+    async def test_a_create_whose_reply_was_lost_keeps_its_files_when_the_skill_cannot_be_read(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        landed = graph.create_node_if_absent
+        read = graph.get_document
+        graph_down = False
+
+        async def lost_reply(*args: object, **kwargs: object) -> bool:
+            nonlocal graph_down
+            assert await landed(*args, **kwargs)  # type: ignore[arg-type]
+            graph_down = True
+            raise TimeoutError("reply lost")
+
+        async def failing_read(key: str, collection: str, transaction: str | None = None, *,
+                               raise_on_error: bool = False) -> dict | None:
+            if graph_down:
+                if raise_on_error:
+                    raise TimeoutError("graph down")
+                return None
+            return await read(key, collection, transaction, raise_on_error=raise_on_error)
+
+        with (
+            patch.object(graph, "create_node_if_absent", lost_reply),
+            patch.object(graph, "get_document", failing_read),
+            pytest.raises(TimeoutError),
+        ):
+            await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
+        assert await store.get_resource(_NAME, "a.md") == "a"
+
     async def test_a_full_update_that_loses_purges_what_it_stored(self, skill_blobs: InMemorySkillResourceBlobs) -> None:
         graph = FakeGraphProvider()
         store = _store(graph)

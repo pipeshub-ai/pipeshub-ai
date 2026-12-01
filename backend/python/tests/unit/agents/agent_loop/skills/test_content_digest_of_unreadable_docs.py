@@ -21,7 +21,9 @@ class _OneDocGraph:
     def __init__(self, doc: dict[str, Any]) -> None:
         self._doc = {"_key": _KEY, "orgId": "org-1", "name": "deck", "version": "1.0.0", **doc}
 
-    async def get_document(self, key: str, collection: str, transaction: str | None = None) -> dict | None:
+    async def get_document(
+        self, key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
         return dict(self._doc) if key == _KEY else None
 
     async def get_nodes_by_filters(self, *_args: object, **_kwargs: object) -> list[dict]:

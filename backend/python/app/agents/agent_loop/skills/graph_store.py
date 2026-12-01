@@ -1314,7 +1314,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not document_ids:
             return
         try:
-            current = await self._graph.get_document(self._key(name), _SKILLS)
+            # A read that fails must not read as "no live skill": that would purge files a landed commit names.
+            current = await self._graph.get_document(self._key(name), _SKILLS, raise_on_error=True)
             versions = await self._graph.get_nodes_by_filters(
                 _VERSIONS, {"orgId": self._org_id, "name": name}, raise_on_error=True,
             )
@@ -1351,7 +1352,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         reuse: dict[str, _ResourceRef] = {}
         result = InlineMove(0, 0, 0)
         targets: list[tuple[str, dict]] = []
-        skill_doc = await self._graph.get_document(self._key(name), _SKILLS)
+        skill_doc = await self._graph.get_document(self._key(name), _SKILLS, raise_on_error=True)
         if skill_doc is not None and org_of(skill_doc) == self._org_id:
             targets.append((_SKILLS, skill_doc))
         versions = await self._graph.get_nodes_by_filters(
@@ -1404,7 +1405,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 unset=("resources",) if "resources" in doc else (),
             ):
                 return "moved"
-            doc = await self._graph.get_document(key, collection)
+            doc = await self._graph.get_document(key, collection, raise_on_error=True)
         # Written on every try (a skill in constant use bumps its token with each activation): named, so a pass
         # that keeps leaving the same document behind can be traced to it.
         logger.info(
@@ -1434,7 +1435,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not self._allow_builtin_writes and self._reserved_names is not None and name in self._reserved_names():
             raise SkillNameReservedError(name)
         # Visibility-filtered existence must not turn a hidden record into an upsert.
-        if await self._graph.get_document(self._key(name), _SKILLS) is not None:
+        if await self._graph.get_document(self._key(name), _SKILLS, raise_on_error=True) is not None:
             raise SkillAlreadyExistsError(name)
 
     async def create_skill(
@@ -1511,7 +1512,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not document_ids:
             return
         try:
-            current = await self._graph.get_document(self._key(name), _SKILLS)
+            current = await self._graph.get_document(self._key(name), _SKILLS, raise_on_error=True)
             if current is not None and document_ids & _document_ids([current]):
                 return
             await purge_many(self._org_id, document_ids)

@@ -169,8 +169,10 @@ class _RacingGraph(FakeGraphProvider):
         self.arrived = 0
         self.both_read = asyncio.Event()
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if collection == "agentSkills" and doc is None:
             self.arrived += 1
             if self.arrived >= 2:
@@ -513,8 +515,10 @@ class _ReplacedAfterTheRead(FakeGraphProvider):
         super().__init__()
         self.armed = False
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if self.armed and collection == "agentSkills" and doc is not None:
             self.armed = False
             fresh = dict(doc, createdBy="user-b", content="---\nname: deploy-service\ndescription: Use when new\n---\n\nNew owner body.\n",
