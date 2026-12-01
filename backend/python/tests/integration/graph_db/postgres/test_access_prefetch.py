@@ -99,3 +99,51 @@ async def test_a_prefetch_past_its_cap_walks_level_by_level(w: World, monkeypatc
     with statements(monkeypatch) as seen:
         assert await w.allowed("u", ids[-1]) == {ids[-1]}
     assert seen["graph.access_prefetch"] == 1 and seen["graph.access_parents"] >= 10, seen
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("prefetch", ["on", "off"])
+async def test_every_scenario_world_after_its_mutations_answers_the_oracle_with_and_without_the_prefetch(pg_provider, pg_db, monkeypatch, prefetch) -> None:
+    """The golden and rule scenarios, each world as its mutations (``tests/permissions/mutations.py``) leave it: every viewer x node pair against the oracle, with the
+    prefetch (``on``, and it must have been read) and level by level (``off``). Both equal to the oracle is both equal to each other."""
+    from tests.permissions.runner import ConformanceRunner, Report
+    from tests.permissions.scenario import load_all
+
+    from .test_conformance import PgLayer, _describe
+    if prefetch == "off":
+        monkeypatch.setattr(access_module, "PREFETCH_MAX", 0)
+    layer = PgLayer(pg_provider, pg_db, all_grants=False)
+    scenarios = list(load_all())
+    try:
+        await layer.preload(s.final_world() for s in scenarios)
+        runner = ConformanceRunner(layer)
+        total = Report()
+        with statements(monkeypatch) as seen:
+            for s in scenarios:
+                total.merge(await runner.run(s))
+    finally:
+        await layer.release(list(layer._prefix))
+    assert total.pairs > 100 and not total.over_admits and not total.findings, _describe(total)
+    assert (seen["graph.access_prefetch"] > 0) == (prefetch == "on"), seen
+
+
+async def test_a_unit_that_reads_at_each_statement_never_prefetches(w: World, pg_db, org_ctx, monkeypatch) -> None:  # noqa: F811
+    """A read-committed unit reads each level at its own commit, as the walk always did: no prefetch. A snapshot unit prefetches, and a node the prefetch did not cover
+    (the other collection's node of an id held twice, whose grant ``Grants.see`` finds) is still read from the database."""
+    ids = await _chain(w, 4, accessRule="OPEN")
+    await w.nodes("recordGroups", {"_key": ids[1], "groupName": "twin", "connectorId": APP, "accessRule": "OPEN"})
+    await w.child(("apps", APP), ("recordGroups", ids[1]))
+    await w.edge("permission", ("users", "u"), ("recordGroups", ids[1]), type="USER", role="READER")
+    found: dict[str, set[str]] = {}
+    with org_ctx(w.org):
+        access = await pg_db.run(lambda tx: w.p._check_gate(tx, w.org, "u"), isolation="repeatable_read")
+        for iso in ("read_committed", "repeatable_read"):
+            with statements(monkeypatch) as seen:
+                rows = await pg_db.run(lambda tx: access_module.accessible_rows(tx, w.org, ids, [], access), isolation=iso)
+            found[iso] = {r["id"] for r in rows}
+            if iso == "read_committed":
+                assert seen["graph.access_prefetch"] == 0 and seen["graph.access_parents"] > 0, seen
+            else:
+                assert seen["graph.access_prefetch"] == 1, seen
+                assert seen["graph.access_node_info"] >= 1, seen          # the cache's miss (the twin group's own node), read from the database
+    assert found["read_committed"] == found["repeatable_read"], found
