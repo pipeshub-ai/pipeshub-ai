@@ -23,14 +23,23 @@ function utilization(text: string): number {
 
 describe('process metrics (PERF-E autoscaling signal)', () => {
   it('reports the event loop busy share since the previous scrape', async () => {
+    // A measured idle stretch on the real loop read 1 on a loaded runner, where other work in the process kept
+    // the shared loop busy; the share since the previous scrape is checked on readings the test controls.
+    let reading = { idle: 0, active: 0, utilization: 0 };
+    const registry = createProcessMetricsRegistry(() => reading);
+    await registry.metrics();
+    reading = { idle: 20, active: 80, utilization: 0.8 };
+    expect(utilization(await registry.metrics())).to.be.closeTo(0.8, 1e-9);
+    reading = { idle: 170, active: 130, utilization: 0.43 };
+    expect(utilization(await registry.metrics())).to.be.closeTo(0.25, 1e-9);
+    expect(utilization(await registry.metrics())).to.equal(0);
+  });
+
+  it('reads the real event loop busy while it is blocked', async () => {
     const registry = createProcessMetricsRegistry();
     await registry.metrics();
     busyFor(120);
-    const busy = utilization(await registry.metrics());
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const idle = utilization(await registry.metrics());
-    expect(busy).to.be.greaterThan(0.6);
-    expect(idle).to.be.lessThan(0.5);
+    expect(utilization(await registry.metrics())).to.be.greaterThan(0.6);
   });
 
   it('serves GET /metrics and nothing else', async () => {

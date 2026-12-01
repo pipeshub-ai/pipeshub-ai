@@ -82,6 +82,7 @@ describe('G-48: the degradation chain (C20.49)', () => {
       const cases: Record<string, string> = {
         unavailable: 'not_available',
         engine_sandbox_missing: 'not_available',
+        engine_runs_off: 'not_available',
         engine_unavailable: 'not_available',
         no_live_engine_worker: 'not_available',
         engine_version_stopped: 'paused_by_admin',

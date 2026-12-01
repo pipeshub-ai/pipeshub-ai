@@ -1,6 +1,10 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import type { SecretKeyRing } from '../../../libs/encryptor/secret-key-ring';
-import { componentKey, componentSubkey } from './component-keys';
+import {
+  componentKey,
+  componentPreviousKey,
+  componentSubkey,
+} from './component-keys';
 
 /**
  * R38IDENT-FU-7 (ADR-CRED-01 D6): the sandbox broker vouches for which run attempt each sandbox it starts serves.
@@ -67,16 +71,23 @@ export function verifyBindingProof(
 }
 
 /**
- * Every key a genuine broker may sign under now: its component key's binding subkey, and the binding key of each
- * `SECRET_KEY` ring member (a broker run with the root key; the other member covers a rotation in flight).
+ * Every key a genuine broker may sign under now: its component key's binding subkey (and its previous key's while
+ * that key is rotated: a broker not yet recreated still signs under it), and the binding key of each `SECRET_KEY`
+ * ring member (a broker run with the root key; the other member covers a rotation in flight).
  */
 export function brokerBindingKeys(
   ring: () => SecretKeyRing | null,
   brokerKey: () => string | null = () => componentKey('sandboxBroker'),
+  previousBrokerKey: () => string | null = () =>
+    componentPreviousKey('sandboxBroker'),
 ): Buffer[] {
   const keys: Buffer[] = [];
   const own = brokerKey();
   if (own !== null) keys.push(componentSubkey('sandboxBroker', own, 'binding'));
+  const previous = previousBrokerKey();
+  if (previous !== null) {
+    keys.push(componentSubkey('sandboxBroker', previous, 'binding'));
+  }
   const secrets = ring();
   if (secrets !== null) {
     keys.push(ringBindingKey(secrets.current));

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import pytest
 from web_behaviour_fakes import FakeWeb, Page
 
+from app.web.budget import WebBudget
 from app.web.chain import ChainFailed, Cooldowns
 from app.web.container import (
     NoSearchProvider,
@@ -13,9 +14,9 @@ from app.web.container import (
     search_providers,
 )
 from app.web.deadline import Deadline
-from app.web.errors import AccessDenied, Blocked, UnknownProvider
+from app.web.errors import AccessDenied, Blocked, BudgetExhausted, UnknownProvider
 from app.web.gate import DefaultWebAccessGate
-from app.web.models import CallerContext, WebPage, WebResult
+from app.web.models import Attempt, CallerContext, WebPage, WebResult
 from app.web.ports import AccessDecision, AccessRequest
 from app.web.services import WebFetchService, WebSearchService
 
@@ -26,10 +27,14 @@ CALLER = CallerContext(org_id="org-1", user_id="user-1", conversation_id="conv-1
 class RecordingGate:
     denied: set[str] = field(default_factory=set)  # targets to refuse
     seen: list[AccessRequest] = field(default_factory=list)
+    searched: list[tuple[AccessRequest, tuple[Attempt, ...]]] = field(default_factory=list)
 
     async def check(self, request: AccessRequest) -> AccessDecision:
         self.seen.append(request)
         return AccessDecision(request.target not in self.denied, "not on the list")
+
+    async def after_search(self, request: AccessRequest, attempts: tuple[Attempt, ...]) -> None:
+        self.searched.append((request, attempts))
 
 
 @dataclass
@@ -94,6 +99,21 @@ class TestSearch:
         outcome = await WebSearchService(providers, RecordingGate(), cooldowns=Cooldowns()).search("q", CALLER)
         assert outcome.served_by == "b"
         assert [a.error_type for a in outcome.attempts] == ["blocked", None]
+
+    async def test_the_gate_hears_of_each_search_that_ran_with_the_sources_tried(self) -> None:
+        gate = RecordingGate()
+        service = WebSearchService(
+            [FakeSearch("a", Blocked("bot"), "a")], gate, cooldowns=Cooldowns(), budget=WebBudget(searches=1, pages=0)
+        )
+        with pytest.raises(ChainFailed):
+            await service.search("q", CALLER)
+        with pytest.raises(BudgetExhausted):
+            await service.search("again", CALLER)
+        assert [(r.target, [a.source for a in attempts]) for r, attempts in gate.searched] == [("q", ["a"])]
+
+        ok = FakeSearch("b", [result("https://x.example/", "b")], "b")
+        await WebSearchService([ok], gate, cooldowns=Cooldowns()).search("found", CALLER)
+        assert [a.source for a in gate.searched[-1][1]] == ["b"]
 
 
 class TestFetch:

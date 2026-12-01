@@ -109,11 +109,11 @@
     },
     {
       "id": "WP18-03",
-      "title": "gvisor_unavailable: ask the admin, with the install guide",
+      "title": "gvisor_unavailable: setup is not finished, the admin finishes it",
       "mode": "replay",
       "steps": ["Send a message; the run ends RUN_ERROR code gvisor_unavailable."],
       "expected": [
-        "'Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it — install guide: …GVISOR.md'.",
+        "'Coding engines aren't set up yet. Your admin can finish setup in AI settings.' (ENGINE-SETUP: the install command is the admin's checklist row, not the chat's).",
         "No button: the step is the admin's."
       ],
       "screenshots": ["wp18-03-gvisor-unavailable"]
