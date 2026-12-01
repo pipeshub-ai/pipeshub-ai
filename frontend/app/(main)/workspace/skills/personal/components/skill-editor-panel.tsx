@@ -1,7 +1,7 @@
 'use client';
 
 import { asRecord } from '@/lib/utils/safe';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, Select, Switch, Tabs, Text, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -285,9 +285,11 @@ export function SkillEditorPanel() {
     !isReadOnly &&
     baseline !== null &&
     (baseline !== formSnapshot(skill, name, share) || (!isEditMode && staged.length > 0));
-  // The form and its baseline as of the last render, for a callback that awaits: edits made meanwhile count.
+  // The form and its baseline as last committed, for a callback that awaits: edits made meanwhile count.
   const formNow = useRef({ form: '', baseline: null as string | null });
-  formNow.current = { form: formSnapshot(skill, name, share), baseline };
+  useLayoutEffect(() => {
+    formNow.current = { form: formSnapshot(skill, name, share), baseline };
+  }, [skill, name, share, baseline]);
   const requestClose = () => {
     if (saving) return;
     if (dirty) setConfirmDiscard(true);
@@ -573,7 +575,10 @@ export function SkillEditorPanel() {
                     // form reloads. With some, it takes the new token only while the skill's text on the server is
                     // still the text the form loaded: if someone else saved new text meanwhile, the old token
                     // stays, so the next save gets a 409 and the conflict dialog instead of overwriting their text.
+                    const session = editorSession.current;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
+                    // The editor was closed or moved to another skill meanwhile: this answer is not its skill's.
+                    if (editorSession.current !== session) return;
                     const freshShare = shareOf(fresh);
                     const freshForm = formSnapshot(fresh, fresh.name, freshShare);
                     // Read after the await: the author may have typed while the skill was fetched.
@@ -613,7 +618,10 @@ export function SkillEditorPanel() {
                 <VersionsTab
                   skillName={editingSkillName!}
                   onRolledBack={async () => {
+                    const session = editorSession.current;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
+                    // The editor was closed or moved to another skill meanwhile: this answer is not its skill's.
+                    if (editorSession.current !== session) return;
                     setSkill(fresh);
                     setBaseline(formSnapshot(fresh, name, share));
                     await refreshCatalog();

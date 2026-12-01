@@ -106,6 +106,23 @@ describe('saving after a file change', () => {
     expect(await editAndSave()).toBe(100);
   });
 
+  it('drops a refresh that comes back after the editor moved to another skill', async () => {
+    await screen.findByDisplayValue('Builds decks');
+    let answer: (skill: typeof AFTER_UPLOAD) => void = () => undefined;
+    mocks.api.getSkill.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    act(() => useSkillsStore.getState().setEditorTab('resources'));
+    fireEvent.click(await screen.findByRole('button', { name: 'File uploaded' }));
+
+    mocks.api.getSkill.mockResolvedValueOnce({ ...LOADED, name: 'memo', description: 'Writes memos' });
+    act(() => {
+      useSkillsStore.setState({ editingSkillName: 'memo', editorTab: 'content' });
+    });
+    await screen.findByDisplayValue('Writes memos');
+    await act(async () => answer({ ...AFTER_UPLOAD, description: 'Builds decks, now with a file' }));
+    expect(screen.getByDisplayValue('Writes memos')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Builds decks, now with a file')).toBeNull();
+  });
+
   it('counts a change to the allowed tools or concepts by someone else as a change to the text', async () => {
     fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Builds better decks' } });
     await uploadAFile({ ...AFTER_UPLOAD, concepts: ['decks'] } as typeof AFTER_UPLOAD);
