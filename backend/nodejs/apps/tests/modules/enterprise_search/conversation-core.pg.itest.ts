@@ -178,7 +178,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           undefined,
           'turn',
         );
-        const stored = (await getMessages(conversation._id, { orgId: org })).find((m) => String(m._id) === String(a!._id))!;
+        const stored = (await getMessages(conversation._id, { orgId: org })).find((m) => String(m._id) === a!._id)!;
         expect(stored.content).to.equal('v2');
         expect((stored as { changeRev?: number }).changeRev).to.be.a('number');
         expect((frame as { rev: number }).rev, 'the frame\'s rev is the answer\'s change stamp').to.equal((stored as { changeRev?: number }).changeRev);

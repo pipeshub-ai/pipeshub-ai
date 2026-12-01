@@ -33,7 +33,10 @@ export function userRow(d: NeutralDoc): Row {
     email: lowerEmail(d.email),
     mobile: str(d.mobile),
     // Absent reads as signed in, as every MongoDB list reads it (`hasLoggedIn: { $ne: false }`).
-    has_logged_in: d.hasLoggedIn === undefined || d.hasLoggedIn === null ? true : bool(d.hasLoggedIn),
+    has_logged_in:
+      d.hasLoggedIn === undefined || d.hasLoggedIn === null
+        ? true
+        : bool(d.hasLoggedIn),
     designation: str(d.designation),
     kind: str(d.kind) ?? 'human',
     description: str(d.description),
