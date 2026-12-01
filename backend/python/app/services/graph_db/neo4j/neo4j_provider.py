@@ -26298,7 +26298,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "{id: lo.id, relation: lk.relationshipType}",
             links_decide,
         )
-        return f"""_key: rec.id, recordName: rec.recordName, recordType: rec.recordType,
+        return f"""_key: rec.id, externalRecordId: rec.externalRecordId,
+                  recordName: rec.recordName, recordType: rec.recordType,
                   connectorName: rec.connectorName, connectorId: rec.connectorId,
                   recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,

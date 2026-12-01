@@ -317,6 +317,7 @@ async def _seed(g: Graph) -> None:
     await graph.batch_upsert_records([_record(g, name, spec) for name, spec in {**SPECS, **WORK_SPECS}.items()])
     for name in (n for n, spec in WORK_SPECS.items() if spec.legacy):
         await _drop_state_category(g, g.rid(name))
+        await _drop_iteration_ids(g, g.rid(name))
 
     def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
         return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
@@ -395,6 +396,19 @@ async def _drop_state_category(g: Graph, record_id: str) -> None:
     )
 
 
+async def _drop_iteration_ids(g: Graph, record_id: str) -> None:
+    """Take the iteration ids off a stored ticket, as a ticket synced before they were stored holds none."""
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query(
+            "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(t:Ticket) REMOVE t.iterationIds", parameters={"id": record_id},
+        )
+        return
+    await g.graph.http_client.execute_aql(
+        f"UPDATE {{_key: @id}} WITH {{iterationIds: null}} IN {C.TICKETS.value} OPTIONS {{keepNull: false}}",
+        {"id": record_id},
+    )
+
+
 async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
     if isinstance(graph, Neo4jProvider):
         await graph.client.execute_query(
@@ -451,7 +465,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
     links = [{"id": g.rid(b if a == name else a), "relation": rel}
              for a, b, rel in RECORD_LINKS if name in (a, b)]
     return {
-        "_key": g.rid(name), "recordName": f"{name} title",
+        "_key": g.rid(name), "externalRecordId": g.rid(name), "recordName": f"{name} title",
         "recordType": {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind],
         "connectorName": spec.connector.value, "connectorId": g.app(spec.connector),
         "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
@@ -699,7 +713,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
     assert set(by_key) == set(LIVE)
     for row in rows:
-        assert set(row) == {"_key", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
+        assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
                             "entities"}
@@ -1244,6 +1258,32 @@ async def test_state_categories_lists_points_and_project_fields_query_alike_on_e
     # Project fields never judge a ticket: unknown, not a miss. w1 and w3 are misses
     # on their state category; w2 is in progress, so only its project fields are unknown.
     assert projects.unknown == {"health": 2, "progress": 2, "target_date": 2, "state_category": 1}
+
+
+async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(seeded: Graph) -> None:
+    """``iteration_id`` (internal) is pushed as ``iterations`` is; ``missing`` is
+    decided in the engine: no property (w3, synced before ids were stored) and
+    an empty list (w2, w4) both carry none."""
+    g = seeded
+
+    async def keys(*where: dict[str, Any], unknown: dict[str, int] | None = None) -> list[str]:
+        result = await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(
+            {"where": list(where), "limit": 50}), window=2)
+        assert result.unknown == (unknown or {})
+        return [r["record_id"].removeprefix(f"{g.org}-") for r in result.rows]
+
+    rows = await g.graph.get_record_query_rows(g.org, record_ids=[g.rid("w1"), g.rid("w3")], pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    assert by_key["w1"]["ticket"]["iterationIds"] == ["cycle-s2", "cycle-s1"]
+    assert by_key["w3"]["ticket"]["iterationIds"] is None
+    assert by_key["w1"]["externalRecordId"] == g.rid("w1")
+    # w3 stores no ids and p1 is no ticket: unknown, as for every list field, never a miss.
+    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 2}) == ["w1"]
+    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 2}) == []
+    assert await keys({"field": "record_type", "in": ["issue"]}, {"field": "iteration_id", "missing": True}) == [
+        "w4", "w3", "w2"]
+    assert await keys({"field": "record_type", "in": ["issue"]},
+                      {"not": {"field": "iteration_id", "missing": True}}) == ["w1"]
 
 
 async def test_a_state_category_or_release_filter_stays_exact_under_a_cap_its_misses_would_exceed(seeded: Graph) -> None:

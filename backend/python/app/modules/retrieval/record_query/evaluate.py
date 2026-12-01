@@ -95,7 +95,8 @@ def raw_status(row: Row) -> str:
                or NO_STATUS)
 
 
-_TICKET_LISTS = {"labels": "labels", "component": "components", "release": "fixVersions", "iteration": "iterations"}
+_TICKET_LISTS = {"labels": "labels", "component": "components", "release": "fixVersions", "iteration": "iterations",
+                 "iteration_id": "iterationIds"}
 _PROJECT_KEYS = {"project_status": "status", "health": "health", "progress": "progress", "start_date": "startAt",
                  "target_date": "targetAt", "completed": "completedAt"}
 
@@ -147,6 +148,9 @@ class Verdict:
 
 
 def _field(cond: FieldCondition, row: Row) -> Verdict:
+    if cond.missing:
+        # Never unknown: carrying no value is the fact asked about.
+        return Verdict(field_value(row, cond.field) in (None, []))
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.

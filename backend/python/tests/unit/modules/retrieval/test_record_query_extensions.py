@@ -41,7 +41,7 @@ from app.modules.retrieval.record_query.inside import (
     INSIDE,
     InsideValue,
 )
-from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -429,3 +429,48 @@ async def test_postgresql_refuses_an_inside_walk_and_never_offers_find_records()
     with pytest.raises(NotImplementedInPostgres, match="get_record_query_candidates"):
         await provider.get_record_query_candidates("org", connector_ids=["drive"], pushdown=pushdown(query))
     assert not provider.serves("get_record_query_candidates")
+
+
+
+class _Pages:
+    """A condition for the hook's ``count_where``: what lies inside a folder, with
+    its line naming how many of the matched records are pages."""
+
+    name = "with_pages"
+    model = InsideValue
+    description = '{"with_pages": {"id": folder}}'
+
+    async def resolve(self, value: InsideValue, ctx: extensions.ResolveContext) -> Resolution:
+        return Resolution(walk=Walk((value.id,), CONTENT_RECORD_TYPES, value.depth),
+                          count_where=FieldCondition.model_validate({"field": "record_type",
+                                                                     "in": ["CONFLUENCE_PAGE"]}))
+
+    def record_ids(self, value: InsideValue) -> list[str]:
+        return [value.id]
+
+    def with_record_ids(self, value: InsideValue, ids: list[str]) -> InsideValue:
+        return value.model_copy(update={"id": ids[0]})
+
+    def summary(self, value: InsideValue, resolution: Resolution, walk: extensions.WalkSummary | None) -> str:
+        return f"{resolution.counted} pages"
+
+
+async def test_count_where_counts_the_matched_records_it_names_and_hands_the_count_to_the_line(
+    monkeypatch: pytest.MonkeyPatch, may_open: set[str],
+) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("x:PAGES",))
+    monkeypatch.setattr(extensions, "_load", lambda path: RecordQueryExtension(conditions=(_Pages(),)))
+    extensions.registry.cache_clear()
+    query = RecordQuery.model_validate({"where": [{"with_pages": {"id": "Legal"}}], "limit": 50})
+    result = await run_record_query(Drive(), VIEWER, query)
+    assert result.notes == ["2 pages"]
+    # Only matched records count: a page the viewer cannot open, or one another condition drops, is not counted.
+    may_open.discard("Legal/Handbook/Signing")
+    files = RecordQuery.model_validate({"where": [{"with_pages": {"id": "Legal"}},
+                                                  {"field": "record_type", "in": ["FILE"]}], "limit": 50})
+    assert (await run_record_query(Drive(), VIEWER, query)).notes == ["1 pages"]
+    assert (await run_record_query(Drive(), VIEWER, files)).notes == ["0 pages"]
+
+
+def test_without_count_where_nothing_is_counted() -> None:
+    assert Resolution().count_where is None and Resolution().counted is None

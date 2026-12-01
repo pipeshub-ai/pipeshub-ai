@@ -66,6 +66,10 @@ class Resolution:
     conditions: tuple[Condition, ...] = ()
     walk: Walk | None = None
     note: Any = None
+    # A condition the engine counts among the query's matched records after the
+    # scan, handed back to ``summary`` as ``counted``; None counts nothing.
+    count_where: Condition | None = None
+    counted: int | None = None
 
     @property
     def matches_nothing(self) -> bool:

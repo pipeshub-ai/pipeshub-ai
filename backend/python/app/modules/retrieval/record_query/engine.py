@@ -40,6 +40,7 @@ from app.modules.retrieval.record_query.evaluate import (
     ROLE_OF_EDGE,
     STATE_CATEGORY,
     aggregate_value,
+    evaluate,
     field_value,
     groups,
     is_work_item,
@@ -182,6 +183,7 @@ async def run_record_query(
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     result = _result(query, admitted_rows, approximate=approximate and seen_any, app_names=context.app_names)
     result.connector_ids, result.resolved_query = connector_ids, query
+    _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=approximate and seen_any)
     logger.info(
         "record query %s org=%s scanned=%d checked=%d admitted=%d total=%d approximate=%s not_classified=%d ms=%d",
@@ -311,6 +313,17 @@ async def _walk(
     logger.debug("record query id=%s walk: walked=%d admitted=%d members=%d deeper=%s approximate=%s",
                  query_id, len(ids), len(admitted), len(walk.members), walk.deeper, walk.approximate)
     return walk
+
+
+def _count_where(query: RecordQuery, rows: list[Row], matched_ids: frozenset[str]) -> None:
+    """Hands each added condition the number of matched records its ``count_where`` holds for."""
+    for cond in _added(query):
+        resolution = cond.resolution
+        if resolution is None or resolution.count_where is None:
+            continue
+        counted = sum(1 for row in rows
+                      if str(row["_key"]) in matched_ids and evaluate(resolution.count_where, row).value is True)
+        cond.resolve(replace(resolution, counted=counted))
 
 
 def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool) -> list[str]:

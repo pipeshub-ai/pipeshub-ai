@@ -9476,14 +9476,15 @@ class IGraphDBProvider(ABC):
         out. The caller has already decided access for every id.
 
         Each row is a dict:
-          ``_key``, ``recordName``, ``recordType``, ``connectorName``,
+          ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
+          ``recordType``, ``connectorName``,
           ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);
           ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt,
           stateCategory, type, labels, milestone, fixVersions, components,
-          iterations, storyPoints}`` from the Ticket node the record
+          iterations, iterationIds, storyPoints}`` from the Ticket node the record
           IS_OF_TYPE, or None; ``stateCategory`` is None on a ticket stored
           before categories were, and the evaluator reads its status instead;
           ``project``: ``{status, priority, leadName, health, progress,

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.retrieval.record_fields import (
     FIELDS,
+    INTERNAL_FIELDS,
     LIST_FIELDS,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
@@ -20,7 +21,10 @@ if TYPE_CHECKING:
 
 # The Ticket list properties a pushed ``lists`` entry may name; any other is
 # refused, since the name is written into the query.
-PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset(str(FIELDS[name].property) for name in LIST_FIELDS)
+PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset(
+    [str(FIELDS[name].property) for name in LIST_FIELDS]
+    + [str(f.property) for f in INTERNAL_FIELDS.values() if f.multi],
+)
 
 # People, organisations and links read per row beyond the ones the query
 # decides on (``Pushdown["facts"]``), which are read whole: hydration runs once

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from app.modules.retrieval.record_fields import LIST_FIELDS, field, role_edges
+from app.modules.retrieval.record_fields import field, role_edges
 from app.modules.retrieval.record_query.model import (
     EntityCondition,
     ExtensionCondition,
@@ -133,6 +133,9 @@ def pushdown(query: RecordQuery) -> Pushdown:
 
 
 def _push(cond: object, out: dict[str, Any]) -> None:
+    if isinstance(cond, FieldCondition) and cond.missing:
+        # Decided in the engine: a store cannot tell an absent property from one it was not asked to read.
+        return
     if isinstance(cond, FieldCondition) and cond.field == "container" and cond.in_:
         # Kept apart, not intersected: a record in a subfolder of one named group is also in the group above it.
         out.setdefault("containers", []).append(list(cond.in_))
@@ -143,7 +146,7 @@ def _push(cond: object, out: dict[str, Any]) -> None:
         out[key] = sorted(set(out[key]) & set(values)) if key in out else values
     elif isinstance(cond, FieldCondition) and cond.field == "state_category" and cond.in_:
         out.setdefault("state_categories", []).append(list(dict.fromkeys(cond.in_)))
-    elif isinstance(cond, FieldCondition) and cond.field in LIST_FIELDS and cond.in_:
+    elif isinstance(cond, FieldCondition) and field(cond.field).multi and cond.in_:
         out.setdefault("lists", []).append(PushedList(
             property=str(field(cond.field).property), values=sorted({v.upper() for v in cond.in_}),
         ))

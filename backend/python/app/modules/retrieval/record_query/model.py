@@ -28,6 +28,7 @@ from pydantic import (
 from app.modules.retrieval.record_fields import (
     FIELDS,
     FieldKind,
+    Store,
     canonical_field,
     canonical_record_type,
     canonical_role,
@@ -71,6 +72,9 @@ class FieldCondition(_Strict):
     in_: list[str] | None = Field(default=None, alias="in")
     from_: str | float | None = Field(default=None, alias="from")
     to: str | float | None = None
+    # ``{"field": name, "missing": true}``: the record carries no value for it
+    # (no property, or an empty list). Decided by the engine, never pushed.
+    missing: bool | None = None
 
     @field_validator("field", mode="before")
     @classmethod
@@ -80,6 +84,12 @@ class FieldCondition(_Strict):
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
         spec = field(self.field)
+        if self.missing is not None:
+            if self.missing is not True or self.in_ is not None or self.from_ is not None or self.to is not None:
+                raise ValueError(f"{self.field} takes \"missing\": true alone")
+            if spec.store is Store.EDGE:
+                raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
+            return self
         if spec.kind in _LIST_KINDS:
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")

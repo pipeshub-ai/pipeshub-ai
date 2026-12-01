@@ -128,6 +128,14 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="another record this one links to, in either direction"),
 )}
 
+# Fields only an extension's resolution names, never offered to the model. They
+# are kept out of FIELDS, so the find_records description, describe, the record
+# index and domain-pack aliases never list them; only their exact name reaches them.
+INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+    RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", _TICKETS, multi=True,
+                description="the external record ids of the ITERATION records a ticket's iterations name"),
+)}
+
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
 FIELD_ALIASES: dict[str, str] = {
@@ -174,6 +182,8 @@ ORGANIZATION_EDGES: tuple[str, ...] = (EntityRelations.FOR_ACCOUNT.value, Entity
 def canonical_field(name: str) -> str:
     """``name`` as the registry names it (case and other names folded); a
     ValueError names the fields there are."""
+    if name in INTERNAL_FIELDS:
+        return name
     key = name.strip().lower()
     if key in FIELD_ALIASES:
         key = FIELD_ALIASES[key]
@@ -186,7 +196,8 @@ def canonical_field(name: str) -> str:
 
 def field(name: str) -> RecordField:
     """The declared field ``name`` (or another name of it); a ValueError names the fields there are."""
-    return FIELDS[canonical_field(name)]
+    key = canonical_field(name)
+    return INTERNAL_FIELDS.get(key) or FIELDS[key]
 
 
 def canonical_record_type(value: str) -> str:

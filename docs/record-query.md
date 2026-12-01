@@ -79,6 +79,13 @@ record ids of their `ITERATION` records in the same order (Jira:
 `jira-sprint-<project id>-<sprint id>`), so two sprints of one name in a
 project stay two. A connector that does not record them leaves it empty.
 
+**Internal fields.** `record_fields.INTERNAL_FIELDS` holds fields only an
+added condition's resolution names: `iteration_id`, over `iterationIds`, a
+list field pushed and compared as `iteration` is. They are never offered to
+the model: the find_records description, `describe`, the "unknown field"
+message, the record index and domain-pack aliases list `FIELDS` only, and
+only the exact name reaches an internal field.
+
 **List fields** (`labels`, `component`, `release`, `iteration`): `in`
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
@@ -181,6 +188,7 @@ where:      Condition                     # optional; AND of the top-level list
   Condition = all_of[Condition] | any_of[Condition] | not(Condition)
             | field in [values]           # value fields; case-insensitive
             | field between from..to      # dates (inclusive days) and numbers
+            | field missing               # carries no value: no property or an empty list
             | person(role?, name | ids)   # a full name, an email or "me"; or person entity ids
             | organization(ids)
             | linked_to(record ids, relation?)
@@ -191,6 +199,10 @@ group_by:   field | person(role?) | organization | month(date field)  # top N gr
 sort:       newest (default) | oldest | "<date or number field> asc|desc"  # one key
 limit:      rows per page (default 20, max 50); cursor
 ```
+
+**`missing`** (`{"field": name, "missing": true}`) holds when a record
+carries no value for the field: no property, or an empty list. It is never
+unknown, and it is decided by the engine, never pushed into the scan.
 
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the
@@ -282,7 +294,7 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 
 `get_record_query_rows(org_id, *, record_ids, pushdown, timeout_seconds)`
 returns the rows of ids the access check already admitted, read in windows
-of `WINDOW` ids. Rows carry: `_key`, `recordName`, `recordType`,
+of `WINDOW` ids. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
 `connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
@@ -330,6 +342,10 @@ one declared twice, fails at load.
 - The extension's `summary` line (what it counted, whether the depth or the
   cap stopped it) is rendered after the conditions; none for a condition
   that resolved to nothing.
+- A resolution's `count_where`, a condition, is counted among the query's
+  matched records after the scan and handed to `summary` as the
+  resolution's `counted`, so a line can say how many records one branch of
+  the condition matched.
 - An added aggregate checks its own `field`, computes a value over the
   admitted rows (and over each group's), and renders it; `value` stays
   empty for it.
