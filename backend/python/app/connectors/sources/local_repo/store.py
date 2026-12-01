@@ -1563,7 +1563,12 @@ class Repo:
         if db is None:
             return set()
         with db.read() as conn:
-            return {r[0] for r in conn.execute("SELECT path FROM resend")}
+            try:
+                return {r[0] for r in conn.execute("SELECT path FROM resend")}
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc):
+                    return set()  # a database made before the table: nothing is waiting to be sent again (the first write makes it)
+                raise
 
     def clear_resend(self, paths: set[str]) -> None:
         db = self._db()
@@ -1992,7 +1997,21 @@ class Repo:
                 logger.info("local repo: %s now belongs to another connector; its files are left", self.dir)
                 return False
             try:
-                shutil.rmtree(self.dir)
+                for attempt in range(5):
+                    try:
+                        shutil.rmtree(self.dir)
+                        break
+                    except FileNotFoundError:
+                        if not self.dir.exists():
+                            break  # it was never there, or went while it was being removed
+                        time.sleep(0.05)  # something in it went first: remove what is left
+                    except OSError as exc:
+                        # a read that was open when the database went can still write its log files into the folder as it is removed: remove again
+                        if exc.errno != errno.ENOTEMPTY or attempt == 4:
+                            raise
+                        time.sleep(0.05)
+                else:
+                    shutil.rmtree(self.dir)  # still there after the retries: raise what stops it
                 with contextlib.suppress(OSError, StoreError):
                     budget.forget_repo(self.dir.parents[2], str(self.dir.relative_to(self.dir.parents[2])), _physical_of)
             except FileNotFoundError:

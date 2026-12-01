@@ -5,7 +5,10 @@ repository lock; the schema and the object counts are made by the write path (an
 from __future__ import annotations
 
 import hashlib
+import random
 import sqlite3
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -223,8 +226,123 @@ def test_repo_reads_do_not_wait_for_an_upload_batch_that_holds_the_repository_lo
         uploader.join(30)
 
 
-def test_a_read_of_a_repository_that_does_not_exist_reports_it_missing_and_creates_nothing(tmp_path):
+def test_a_database_is_in_place_only_with_its_whole_schema(tmp_path, monkeypatch):
+    """The first reader of a repository another thread is creating finds it missing, never a file without its tables."""
+    db = ManifestDB(tmp_path / "manifest.db")
+    inside, go = threading.Event(), threading.Event()
+    real = ManifestDB._prepare
+
+    def paused(conn):
+        inside.set()
+        assert go.wait(SETTLE_S)
+        return real(conn)
+
+    monkeypatch.setattr(ManifestDB, "_prepare", staticmethod(paused))
+
+    def create():
+        with db.tx():
+            pass
+
+    creator = threading.Thread(target=create)
+    creator.start()
+    try:
+        assert inside.wait(SETTLE_S)
+        assert not db.exists()
+        with pytest.raises(FileNotFoundError), db.read():
+            pass
+    finally:
+        go.set()
+        creator.join(SETTLE_S)
+    with db.read() as c:
+        assert ManifestDB.get_meta(c, "x") is None  # the tables are there
+
+
+def test_reads_racing_the_creation_of_a_repository_in_another_process_never_see_half_a_database(tmp_path):
+    code = (
+        "import hashlib, sys\nfrom pathlib import Path\nfrom app.connectors.sources.local_repo import store\n"
+        "r = store.Repo('org1', 'user1', sys.argv[2], base=Path(sys.argv[1]))\nr.save_meta(name='x')\n"
+        "r.store([{'path': 'a.py', 'sha256': hashlib.sha256(b'A').hexdigest(), 'content': 'A'}])\nr.commit()\n"
+    )
+    seen = []
+    for i in range(3):
+        key = f"race-create-{i:04d}"
+        child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), key])
+        reader = store.Repo("org1", "user1", key, base=tmp_path)
+        reads = (reader.file_count, reader.commit_status, reader.user_bytes, reader.resend_paths, lambda r=reader: list(r.iter_paths()))
+        while child.poll() is None:
+            for read in reads:
+                try:
+                    read()
+                except Exception as exc:  # whatever a read raises while another process creates the repository is the finding
+                    seen.append(f"{type(exc).__name__}: {exc}")
+        assert child.returncode == 0
+        assert reader.file_count() == 1
+    assert not seen, seen[:5]
+
+
+def test_a_read_of_a_database_removed_after_it_was_listed_is_missing_not_a_fault(tmp_path):
+    db = ManifestDB(tmp_path / "manifest.db")
+    with db.tx() as c:
+        ManifestDB.set_meta(c, "x", 1)
+    with pytest.raises(FileNotFoundError), db.read() as c:
+        for suffix in ("", "-wal", "-shm"):
+            (tmp_path / f"manifest.db{suffix}").unlink(missing_ok=True)
+        raise sqlite3.OperationalError("disk I/O error")
+    assert not (tmp_path / "manifest.db").exists()
+
+
+def test_prepare_nowait_does_not_create_a_database(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        ManifestDB(tmp_path / "manifest.db").prepare_nowait()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_resend_paths_of_a_database_without_the_table_is_empty_while_the_write_lock_is_held(tmp_path):
+    path = legacy_repo(tmp_path)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("DROP TABLE IF EXISTS resend")
+    conn.close()
+    forget()
     repo = store.Repo("org1", "user1", KEY, base=tmp_path)
-    assert repo._db() is None
-    assert repo.file_count() == 0
-    assert not (repo.dir / "manifest.db").exists()
+    writer = Writer(path)
+    try:
+        assert prompt(repo.resend_paths, writer) == set()
+    finally:
+        writer.release()
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_reads_racing_destroy_leave_nothing_behind_and_fail_only_as_missing(tmp_path, seed):
+    rnd = random.Random(seed)
+    errors = []
+    for i in range(12):
+        key = f"race-destroy-{seed}-{i:03d}"
+        owner = store.Repo("org1", "user1", key, base=tmp_path)
+        owner.save_meta(name="x")
+        owner.store([e("a.py", "A\n"), e("b.py", "B\n")])
+        owner.commit()
+        stop = threading.Event()
+
+        def reader(key=key, stop=stop):
+            repo = store.Repo("org1", "user1", key, base=tmp_path)
+            reads = (repo.file_count, repo.commit_status, repo.user_bytes, repo.resend_paths, lambda: repo.snapshot_row(1, "a.py"),
+                     lambda: list(repo.iter_paths()), lambda: list(repo.snapshot_entries(1)))
+            while not stop.is_set():
+                try:
+                    rnd.choice(reads)()
+                except (FileNotFoundError, store.StoreError):
+                    pass  # missing is the answer once the repository is gone
+                except Exception as exc:
+                    errors.append(f"{type(exc).__name__}: {exc}")
+
+        threads = [threading.Thread(target=reader) for _ in range(3)]
+        for t in threads:
+            t.start()
+        try:
+            assert owner.destroy() is True
+        finally:
+            stop.set()
+            for t in threads:
+                t.join(SETTLE_S)
+        assert not owner.dir.exists(), sorted(str(p.relative_to(owner.dir)) for p in owner.dir.rglob("*"))
+    assert not errors, errors[:5]

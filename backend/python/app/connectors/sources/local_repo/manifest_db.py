@@ -10,7 +10,9 @@ not held: the next diff asks for them again).
 from __future__ import annotations
 
 import contextlib
+import os
 import sqlite3
+import uuid
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -137,6 +139,8 @@ class ManifestDB:
     def _connect(self) -> sqlite3.Connection:
         """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection.
         A writer may wait for another writer here, so nothing process-wide is held while it does."""
+        if not self.path.exists():
+            self._create()  # leaves it prepared
         prepared = self._prepared()  # before the connection can create the file
         conn = self._open()
         if not prepared:
@@ -147,6 +151,27 @@ class ManifestDB:
                 conn.close()
                 raise
         return conn
+
+    def _create(self) -> None:
+        """Make the database with its whole schema in a file of its own and put it in place in one step, so no reader ever finds a database without
+        its tables (the first reader of a repository another process is creating). If another creator got there first, its file stands."""
+        temp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{uuid.uuid4().hex}.new")
+        conn = sqlite3.connect(temp, timeout=60, isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            self._prepare(conn)
+        finally:
+            conn.close()  # the last connection checkpoints the log into the file and removes it
+        try:
+            with contextlib.suppress(FileExistsError):
+                os.link(temp, self.path)  # exclusive: never replaces a database that is already in use
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                with contextlib.suppress(OSError):
+                    os.unlink(f"{temp}{suffix}")
+        with contextlib.suppress(OSError):
+            _PREPARED[str(self.path)] = _identity(self.path)
 
     @staticmethod
     def _prepare(conn: sqlite3.Connection) -> None:
@@ -177,7 +202,7 @@ class ManifestDB:
     def prepare_nowait(self) -> bool:
         """Bring a database an earlier release made up to date if the write lock is free this instant (False when it is held: nothing is waited for,
         and the first write does it). The open path calls this; a read never does."""
-        conn = sqlite3.connect(self.path, timeout=0, isolation_level=None)
+        conn = self._connect_existing(timeout=0)
         try:
             conn.execute("PRAGMA busy_timeout = 0")
             conn.execute("BEGIN IMMEDIATE")
@@ -198,6 +223,8 @@ class ManifestDB:
         except sqlite3.OperationalError as exc:
             if "locked" in str(exc) or "busy" in str(exc):
                 return False
+            if not self.path.is_file():
+                raise FileNotFoundError(str(self.path)) from exc
             raise
         finally:
             conn.close()
@@ -239,18 +266,32 @@ class ManifestDB:
         finally:
             conn.close()
 
+    def _connect_existing(self, timeout: float = 60) -> sqlite3.Connection:
+        """A connection to a database that exists: ``mode=rw`` never creates the file (or, once it is removed, a new one in its place).
+        Raises ``FileNotFoundError`` when there is none."""
+        if not self.path.is_file():
+            raise FileNotFoundError(str(self.path))
+        try:
+            return sqlite3.connect(f"file:{quote(str(self.path))}?mode=rw", uri=True, timeout=timeout, isolation_level=None)
+        except sqlite3.OperationalError as exc:
+            if not self.path.is_file():
+                raise FileNotFoundError(str(self.path)) from exc
+            raise
+
     @contextlib.contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
         """A connection that cannot write and never creates the file: it takes no write lock, so it does not wait behind a writer (WAL), and a write
         on it raises. It reads what is there; making the schema current is the write path's job (and ``prepare_nowait``'s, when the lock is free).
 
-        Raises ``FileNotFoundError`` for a database that does not exist."""
-        if not self.path.is_file():
-            raise FileNotFoundError(str(self.path))
-        conn = sqlite3.connect(f"file:{quote(str(self.path))}?mode=rw", uri=True, timeout=60, isolation_level=None)  # mode=rw: never created
+        Raises ``FileNotFoundError`` for a database that does not exist, or that was removed while it was read (a repository being destroyed)."""
+        conn = self._connect_existing()
         try:
             conn.execute("PRAGMA query_only = ON")
             yield conn
+        except sqlite3.Error as exc:
+            if not self.path.is_file():  # removed under the read: its files went with it, and the error is that, not a fault of the database
+                raise FileNotFoundError(str(self.path)) from exc
+            raise
         finally:
             conn.close()
 

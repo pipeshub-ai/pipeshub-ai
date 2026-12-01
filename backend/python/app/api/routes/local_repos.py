@@ -244,6 +244,8 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             raise HTTPException(status_code=503, headers={"Retry-After": "5"}, detail={
                 "reasonCode": "repository_busy", "message": "This repository is busy (another request is changing it); try again in a moment"}) from exc
         raise
+    except FileNotFoundError as exc:  # the repository was removed while the call ran
+        raise HTTPException(status_code=404, detail="Repository not found") from exc
     except OSError as exc:
         if exc.errno == errno.ENOSPC:  # the volume filled: a refusal the client can show, not a 500
             raise HTTPException(status_code=507, detail={"reasonCode": "disk_full", "message": "The server's disk is full; the repository was not changed"}) from exc
