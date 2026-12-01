@@ -1,8 +1,6 @@
 """A group or role that stores no organisation counts when its connector is of the request's organisation, also when that connector is
 itself unstamped and linked to the organisation alone by the org relation: the record and record-group role walks and the record groups
 of the entity access context (both graph engines). A group of a connector linked to another organisation still counts for nothing.
-
-Written by QA (G-02 round 4) from a probe that found these grants dropped (a same-org regression against main, where they counted).
 """
 
 from __future__ import annotations

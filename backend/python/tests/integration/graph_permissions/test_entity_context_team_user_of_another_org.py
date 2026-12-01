@@ -1,8 +1,6 @@
 """The entity access context's team branch requires the user to be of the request's organisation, as its direct and source-account
 branches do: a user of org B forged into a team of org A gets none of that team's apps, whatever organisation the request names (both
 graph engines).
-
-Written by QA (G-02 round 4) from a probe that found the team branch admitting the team's org-A apps for an org-A request.
 """
 
 from __future__ import annotations
