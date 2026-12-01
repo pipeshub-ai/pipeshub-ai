@@ -245,7 +245,7 @@ def test_a_trimmed_delta_names_the_sources_and_integrity_of_the_whole_one() -> N
         before, after = citation_sources(whole), citation_sources(trimmed)
         assert before.complete and before.sources, name
         assert not after.complete or _ids(after) >= _ids(before), name
-        assert citation_provenance(trimmed).readers != "public", name
+        assert citation_provenance(trimmed).readers in ("principals", "unknown"), name
         assert untrusted_in(trimmed) == untrusted_in(whole), name
         known = trimmed.get("knownRecordIds", [])
         assert len(known) == len(set(known)), name
