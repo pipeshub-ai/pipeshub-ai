@@ -8,7 +8,10 @@ import { OAuthScopes } from '../../../src/modules/oauth_provider/config/scopes.c
 import { importPromptDocs } from '../../../src/libs/repositories/prompt/pg-import';
 import { setPromptRepository, type PromptRepository } from '../../../src/libs/repositories/prompt';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
-import { PromptLibraryFeature, setPromptLibrarySettingsSource } from '../../../src/modules/prompt_library/utils/prompt-library-feature';
+import { PromptLibraryFeature, requirePromptLibraryEnabled, setPromptLibrarySettingsSource } from '../../../src/modules/prompt_library/utils/prompt-library-feature';
+import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
+import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
+import { createPromptSchema, updatePromptSchema } from '../../../src/modules/prompt_library/validators/prompt.validators';
 import * as util from '../../../src/modules/configuration_manager/utils/util';
 import { PLATFORM_FEATURE_FLAGS } from '../../../src/modules/configuration_manager/constants/constants';
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service';
@@ -184,5 +187,48 @@ describe('prompt library: the Labs flag', () => {
     expect(await PromptLibraryFeature.isEnabled()).to.equal(false);
     setPromptLibrarySettingsSource(() => ({ store: async () => Promise.reject(new Error('down')) }));
     expect(await PromptLibraryFeature.isEnabled()).to.equal(false);
+  });
+
+  it('reads the platform settings document by default, and is off while its store is not connected', async () => {
+    const store = { isConnected: () => false, get: async () => null };
+    sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({} as never);
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(store as never);
+    expect(await PromptLibraryFeature.isEnabled()).to.equal(false);
+    store.isConnected = () => true;
+    const read = sinon.stub(util, 'getPlatformSettingsFromStore').resolves({ fileUploadMaxSizeBytes: 1, featureFlags: { ENABLE_PROMPT_LIBRARY: true } });
+    expect(await PromptLibraryFeature.isEnabled()).to.equal(true);
+    expect(read.firstCall.args[0]).to.equal(store);
+  });
+
+  it('lets a request through only while the flag is on', async () => {
+    const run = async (): Promise<unknown> => {
+      let passed: unknown = 'not called';
+      await requirePromptLibraryEnabled({} as Request, {} as Response, (e?: unknown) => {
+        passed = e;
+      });
+      return passed;
+    };
+    const on = sinon.stub(PromptLibraryFeature, 'isEnabled').resolves(true);
+    expect(await run()).to.equal(undefined);
+    on.resolves(false);
+    expect(await run()).to.include({ statusCode: 403 });
+  });
+});
+
+describe('prompt library: what a write may carry', () => {
+  const ok = (schema: { safeParse(v: unknown): { success: boolean } }, body: unknown, params?: unknown) =>
+    schema.safeParse({ body, ...(params ? { params } : {}) }).success;
+
+  it('keeps the text as typed but refuses blank text and the null character', () => {
+    const nul = String.fromCharCode(0);
+    expect(ok(createPromptSchema, { title: ' t ', content: '  indented\n' })).to.equal(true);
+    expect(ok(createPromptSchema, { title: 't', content: '   ' })).to.equal(false);
+    expect(ok(createPromptSchema, { title: `a${nul}b`, content: 'c' })).to.equal(false);
+    expect(ok(createPromptSchema, { title: 't', content: `a${nul}b` })).to.equal(false);
+  });
+
+  it('needs something to change on an edit', () => {
+    expect(ok(updatePromptSchema, {}, { promptId: ID })).to.equal(false);
+    expect(ok(updatePromptSchema, { title: 'x' }, { promptId: ID })).to.equal(true);
   });
 });
