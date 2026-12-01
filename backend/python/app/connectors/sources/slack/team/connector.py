@@ -2472,6 +2472,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
             deletions_done = await self._save_and_delete_regrouped(
                 burst_recs_batch, all_msgs, lambda mts: thread_record_ids(ctx.channel_id, ts, mts),
                 thread_group_id(ctx.channel_id, ts), unsaved=thread_unsaved, delete=bool(replies_complete),
+                # Deletes happen only after a complete read, so all_msgs is the whole thread.
+                before_delete=lambda record: self._delete_gone_children(record, all_msgs),
             )
         else:
             thread_unsaved |= unsaved_ts(all_msgs, [])
@@ -3687,6 +3689,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         bursts = self._detect_bursts(window)
         burst_ids: set[str] = set()
         changed: list[ConversationalBurst] = []
+        rewritten_ids: set[str] = set()
         for burst in bursts:
             first_ts = burst.messages[0].get("ts", "")
             burst_id = first_ts if burst.message_count == 1 else channel_burst_id(channel_id, first_ts)
@@ -3695,6 +3698,7 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
             if burst_id in stored_revisions:
                 if stored_revisions[burst_id] != self._content_revision(burst.messages):
                     changed.append(burst)
+                    rewritten_ids.add(burst_id)
             elif overlaps_stored(burst):
                 changed.append(burst)
 
@@ -3724,6 +3728,17 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
                 unsaved=unsaved,
                 before_delete=lambda record: self._delete_gone_children(record, window),
             )
+            # A record written again under its id may have lost a message, and with it
+            # that message's links and files.
+            for record in stored:
+                if record.external_record_id not in rewritten_ids:
+                    continue
+                try:
+                    await self._delete_gone_children(record, window)
+                except Exception as exc:
+                    self.logger.warning(
+                        f"Children of message record {record.external_record_id} not reconciled: {exc}"
+                    )
 
         gone = [r.external_record_id for r in stored if r.external_record_id not in burst_ids]
         if gone:
@@ -4442,15 +4457,29 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         sp_data = await self.audit_log_sync_point.read_sync_point(generate_record_sync_point_key(
             RecordType.MESSAGE.value, "slack_thread", f"{channel_id}_{ts}"
         ))
-        stored_count = (sp_data or {}).get("reply_count")
-        return isinstance(stored_count, int) and stored_count > 0
+        stored_count = self._stored_reply_count(sp_data or {}, ts)
+        return stored_count is not None and stored_count > 0
+
+    @staticmethod
+    def _stored_reply_count(sync_point: dict[str, Any], thread_ts: Optional[str]) -> Optional[int]:
+        """The reply count the thread's sync point stored. One written before the count was
+        stored says only that the thread had a reply (a last reply after the parent): at
+        least 1. None when the sync point says neither."""
+        stored_count = sync_point.get("reply_count")
+        if isinstance(stored_count, int):
+            return stored_count
+        read_to = sync_point.get("last_reply_ts")
+        if read_to and thread_ts and float(read_to) > float(thread_ts):
+            return 1
+        return None
 
     @staticmethod
     def _thread_lost_messages(parent: dict[str, Any], sync_point: dict[str, Any]) -> bool:
         """Whether a thread read before lost a reply or its parent since: fewer replies than
         stored, a latest reply older than the one read, or a parent deleted since. A sync
-        point written before the reply count was stored answers only the latter two."""
-        stored_count = sync_point.get("reply_count")
+        point written before the reply count was stored tells only a thread with no reply
+        left from fewer replies (``_stored_reply_count``)."""
+        stored_count = SlackConnector._stored_reply_count(sync_point, parent.get("ts"))
         count = parent.get("reply_count")
         if isinstance(stored_count, int) and isinstance(count, int) and count < stored_count:
             return True

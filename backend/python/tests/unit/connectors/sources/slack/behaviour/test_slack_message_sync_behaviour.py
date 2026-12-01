@@ -700,6 +700,48 @@ class TestDeletedMessages:
         assert reply not in store.message_ts_count()
         assert parent in store.message_ts_count()
 
+    async def test_a_thread_that_lost_its_last_reply_under_an_older_sync_point_loses_the_reply_record(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        parent = ts_minutes_ago(120)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        reply = ts_minutes_ago(100)
+        workspace.reply(GENERAL, parent, reply, BOB, "answer")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        # A sync point written before the reply count was stored.
+        (key,) = [k for k in checkpoints.sync_points if k.endswith(f"slack_thread/{GENERAL}_{parent}")]
+        checkpoints.sync_points[key] = {"last_reply_ts": reply}
+
+        workspace.delete(GENERAL, reply, thread_ts=parent)
+        await connector.run_sync()
+
+        assert reply not in store.message_ts_count()
+        assert parent in store.message_ts_count()
+
+    async def test_a_link_of_a_deleted_reply_goes_when_a_full_read_merges_the_bursts_around_it(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        parent = ts_minutes_ago(120)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        first = ts_minutes_ago(100)
+        workspace.reply(GENERAL, parent, first, BOB, "answer")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        # Read after the first reply's sync point: a burst of their own.
+        second, third = ts_minutes_ago(99), ts_minutes_ago(98)
+        workspace.reply(GENERAL, parent, second, ALICE, "thanks")
+        workspace.reply(GENERAL, parent, third, BOB, "see https://gone.example/page")
+        await connector.run_sync()
+        assert thread_burst_id(GENERAL, parent, second) in store.records
+        assert any(r.weburl == "https://gone.example/page" for r in store.records.values())
+
+        workspace.delete(GENERAL, third, thread_ts=parent)
+        await connector.run_sync()
+
+        assert thread_burst_id(GENERAL, parent, second) not in store.records
+        assert not any(r.record_type == RecordType.LINK for r in store.records.values())
+
     async def test_a_deleted_parent_leaves_its_replies_and_takes_its_text(self, workspace, store, checkpoints) -> None:
         parent = ts_minutes_ago(120)
         workspace.post(GENERAL, parent, ALICE, "question")
@@ -808,6 +850,26 @@ class TestDeletedMessages:
 
         assert sorted(r.external_record_id for r in channel_records(store, GENERAL)) == sorted([first, last])
         assert not any(r.record_type == RecordType.LINK for r in store.records.values())
+
+    async def test_a_link_of_a_deleted_middle_message_goes_when_its_burst_is_written_again(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        first, middle, last = (ts_minutes_ago(m) for m in (32, 31, 30))
+        workspace.post(GENERAL, first, ALICE, "one")
+        workspace.post(GENERAL, middle, ALICE, "see https://gone.example/page")
+        workspace.post(GENERAL, last, ALICE, "and https://kept.example/doc")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        links = {r.weburl for r in store.records.values() if r.record_type == RecordType.LINK}
+        assert links == {"https://gone.example/page", "https://kept.example/doc"}
+
+        workspace.delete(GENERAL, middle)
+        await connector.run_sync()
+
+        (record,) = channel_records(store, GENERAL)
+        assert record.external_record_id == channel_burst_id(GENERAL, first)
+        remaining = {r.weburl for r in store.records.values() if r.record_type == RecordType.LINK}
+        assert remaining == {"https://kept.example/doc"}
 
     async def test_a_bot_message_no_longer_indexed_is_not_taken_for_deleted(self, workspace, store, checkpoints) -> None:
         bot_ts, deleted = ts_minutes_ago(120), ts_minutes_ago(60)
