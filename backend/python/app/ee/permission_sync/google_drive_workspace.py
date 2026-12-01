@@ -487,11 +487,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                     self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
                     raise
 
-            self.logger.info(f"✅ Successfully synced {total_groups_processed} user groups")
+            self.logger.info(f"Successfully synced {total_groups_processed} user groups")
             await self._remove_deleted_groups(listed_group_ids)
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
             raise
 
     async def _remove_deleted_groups(self, listed_group_ids: set[str]) -> None:
