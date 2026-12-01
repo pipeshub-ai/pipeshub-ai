@@ -1,5 +1,5 @@
 ##### BUILD STAGE ########
-FROM python:3.12@sha256:cad37dd20c7cac861af9003af8796d03ea7a998ec1e3a664429740fc9d7d2691 AS builder
+FROM python:3.12@sha256:9dd21fafb95870b99f9faa703a947d08feeb673048ad556e92ce503d0c086a95 AS builder
 
 WORKDIR /build
 
@@ -41,7 +41,7 @@ RUN pyinstaller --hidden-import=requests --hidden-import=urllib3 \
     --collect-submodules=dependency_injector --collect-all=dateutil app/query_main.py
 
 ##### FINAL STAGE #####
-FROM python:3.12@sha256:cad37dd20c7cac861af9003af8796d03ea7a998ec1e3a664429740fc9d7d2691 AS final
+FROM python:3.12@sha256:9dd21fafb95870b99f9faa703a947d08feeb673048ad556e92ce503d0c086a95 AS final
 
 WORKDIR /app
 
