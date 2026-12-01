@@ -48206,9 +48206,11 @@ paths:
         **Updating file content:**
 
         Include a new file in a multipart request to replace the existing content. The file
-        extension must match the original: a file with another extension is answered `500`,
-        not `400`. When a file is sent, `recordName` is ignored and the record is named after
-        the file (without its extension).
+        extension must match the original: a file with another extension is answered `400`
+        with storage's sentence. When a file is sent, `recordName` is ignored and the record
+        is named after the file (without its extension). When storage refuses the new file,
+        the record is left as it was. A file within this route's limit but over storage's own is
+        answered `413` by storage after the handler runs, with storage's sentence.
 
         **Side effects:**
 
@@ -48284,6 +48286,8 @@ paths:
             - A file sent under a field name other than `file`
             - `recordId` holds a character that cannot stand in a URL path segment
               (`/`, `\`, `?`, `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
+            - The replacement file's extension differs from the stored file's, or the stored document
+              cannot be versioned (`HTTP_BAD_REQUEST`, storage's sentence)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -48315,9 +48319,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Internal server error while updating record. Also returned when the replacement
-            file's extension differs from the stored file's: storage refuses the upload and the
-            failure is reported as `HTTP_INTERNAL_SERVER_ERROR` ("...tried to save this file...").
+            Internal server error while updating record, including storage refusing PipesHub's own
+            service token for the new file (`HTTP_INTERNAL_SERVER_ERROR`, "...tried to save this file...").
 
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
@@ -48325,14 +48328,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
           description: |
-            Connector service unavailable or connection refused.
+            Connector or storage service unavailable or connection refused, or storage busy
+            (`Retry-After` sent when storage sent one).
             Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
             account, the item); a knowledge base or item that really is missing keeps its 404.
           headers:
             Retry-After:
-              description: Seconds to wait before retrying (5).
+              description: Seconds to wait before retrying (5 for a database outage; storage's own value when storage sent one).
               schema:
                 type: string
           content:
@@ -48342,6 +48348,8 @@ paths:
         '409':
           description: |
             Another file with the new name already exists in the same folder
+
+            The stored file for this record is missing (`HTTP_CONFLICT`, "The stored file for this record is missing. Delete this record and upload the file again."): delete the record and upload the file again.
 
             The knowledge base is being deleted (`error.code` is `HTTP_KB_BEING_DELETED`): it can no longer be changed. Reads still work and show `status: DELETING`; retry the delete instead.
           content:
@@ -60207,7 +60215,8 @@ paths:
         '400':
           description: |
             Validation failed for one or more query params (`VALIDATION_ERROR`), or
-            `search` carries markup (`HTTP_BAD_REQUEST`).
+            `search` carries markup (`HTTP_BAD_REQUEST`). A `400` from the query service
+            (for example "User email is missing") keeps its status and its words.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60221,23 +60230,53 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`).
+          description: |
+            The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`). A `403`
+            from the query service keeps its status and its words.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected gateway failure. When the AI backend
-            answers with an error, the route still answers `200` with an empty list.
+            Unexpected gateway failure. A person the query service does not hold yet
+            (it answers `404`, for example right after the first sign-in) is answered
+            `200` with an empty list, not an error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          description: |
+            The query service could not be reached, or it answered `503` because it or a store
+            behind it is busy or restarting; nothing is wrong with the request. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The query service did not answer in time, or it answered `504`. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /agents/create:
     post:
       tags:
@@ -65405,6 +65444,8 @@ paths:
                             invited:
                               type: boolean
                               description: True when an admin has asked the caller to connect.
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/user-access:
     parameters:
       - name: connectorId
@@ -67481,6 +67522,12 @@ paths:
             with the name the new app would take already exists in the organization. For
             a name collision, send a different <code>auth.oauthInstanceName</code>, or name
             the app to update in <code>auth.oauthConfigId</code>.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`auth.authType` or `authType` is not text (`authType must be text.`)."
           content:
             application/json:
               schema:
@@ -70890,8 +70937,8 @@ paths:
                     description: Users whose saved authentication was cleared because the OAuth configuration changed.
         '400':
           description: |
-            `authConfig` is not an object on a non-OAuth or personal instance (`HTTP_BAD_REQUEST`,
-            `authConfig must be an object`). On a personal instance, `authConfig` holds a field the toolset
+            The body is not a JSON object (`The request body must be a JSON object.`), or `authConfig` is
+            not an object (`HTTP_BAD_REQUEST`, `authConfig must be an object`). On a personal instance, `authConfig` holds a field the toolset
             does not declare for setup (`Unexpected settings for this action: ...`), leaves an `OAUTH` one
             without `clientId` or `clientSecret`, or holds an address that is not public or a URL that is
             not http(s). The path id contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or
@@ -70941,12 +70988,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            A text field has another type: `instanceName`, or on an organization OAuth instance `baseUrl` or
+            `oauthConfigId` (for example `instanceName must be text.`). A `null` text field is read as absent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A field has the wrong type: the body is not a JSON object, `instanceName` is not text, or on an
-            organization OAuth instance `baseUrl` or `oauthConfigId` is not text or `authConfig` is not an object (the
-            handler fails and Node answers `HTTP_INTERNAL_SERVER_ERROR`). Also when new `authConfig` values
-            could not be saved to the OAuth configuration or the instance could not be saved.
+            New `authConfig` values could not be saved to the OAuth configuration, or the instance could not be saved.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -72040,8 +72092,9 @@ paths:
                     description: Users, across every instance using this configuration, whose saved authentication was cleared.
         '400':
           description: |
-            A Salesforce `loginUrl` is not an https address on salesforce.com (`HTTP_BAD_REQUEST`). The
-            path values contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..`
+            The body is not a JSON object (`The request body must be a JSON object.`), `authConfig` is not
+            an object (`authConfig must be an object`), or a Salesforce `loginUrl` is not an https address on
+            salesforce.com (`HTTP_BAD_REQUEST`). The path values contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..`
             (`HTTP_BAD_REQUEST`, answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -72075,10 +72128,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`baseUrl` is not text (`baseUrl must be text.`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            A field has the wrong type: the body is not a JSON object, `authConfig` is not an object, or
-            `baseUrl` is not text (the handler fails and Node answers `HTTP_INTERNAL_SERVER_ERROR`).
+            Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -76039,9 +76097,7 @@ paths:
             type: string
         - name: status
           in: query
-          description: |
-            Lifecycle status to filter by. A value outside the enum is not validated: the
-            handler's conversion to the status enum raises and the call answers `500`.
+          description: Lifecycle status to filter by. An empty value means no filter; a value outside the enum answers `422`.
           schema:
             type: string
             enum: [active, draft, deprecated, candidate, disabled]
@@ -76049,7 +76105,7 @@ paths:
           in: query
           description: |
             Origin to filter by. `agent_created` is a skill promoted from a learning-loop
-            candidate. A value outside the enum is not validated and answers `500`.
+            candidate. An empty value means no filter; a value outside the enum answers `422`.
           schema:
             type: string
             enum: [builtin, manual, imported, agent_created]
@@ -76099,11 +76155,15 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: "`status` or `source` is not one of its values (relayed from the skills service)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsValidationError'
         '500':
           description: |
-            Internal server error. Returned with the skills service's `{"detail": "Internal server error"}`
-            body when `status` or `source` is a value outside its enum (API bug: the filter is not
-            validated before it is converted).
+            Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -77330,7 +77390,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillOperationStatus'
         '400':
-          description: "`old_string` was not found exactly once in the body, or `If-Match` is not an integer timestamp (relayed from the skills service); or the `name` path segment contains characters that are not allowed in an ID (standard envelope)."
+          description: "`old_string` was not found exactly once in the body, the patched body breaks the skill format (for example it is left empty), or `If-Match` is not an integer timestamp (relayed from the skills service); or the `name` path segment contains characters that are not allowed in an ID (standard envelope)."
           content:
             application/json:
               schema:
@@ -77358,11 +77418,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
         '409':
-          description: "`If-Match` no longer matches the skill's `updatedAt`"
+          description: "`If-Match` no longer matches the skill's `updatedAt` (`SkillEditConflictError`), or the skills service refused the change in the skill's current state (`SkillsServiceError`)"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillEditConflictError'
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: The request body failed validation in the skills service
           content:
@@ -77515,11 +77577,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillOperationStatus'
         '400':
-          description: "The `name` path segment contains characters that are not allowed in an ID"
+          description: "The deprecated skill would break the skill format (relayed from the skills service), or the `name` path segment contains characters that are not allowed in an ID (standard envelope)"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '401':
           description: Missing, malformed or expired bearer token
           content:
