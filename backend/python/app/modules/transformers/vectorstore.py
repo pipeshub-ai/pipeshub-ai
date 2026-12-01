@@ -649,6 +649,37 @@ def _min_words_for_sentence_embeddings() -> int:
         return _DEFAULT_SENTENCE_EMBED_MIN_WORDS
 
 
+# The sentence splitter cuts code and markup at line breaks, so a block of either yields pieces such as `"""`,
+# `else:`, `) -> None:` or `| --- |`: 12% of the sentence points of connector source and 6% of the docs' prose had
+# 4 or fewer letters and digits, and none of those was a sentence. Such a point matches no question, and its text
+# is still in the block point. At 6 to 8 real fragments ("It asks", "A sandbox") start to appear.
+_DEFAULT_SENTENCE_MIN_ALNUM = 5
+
+
+def _min_alnum_for_sentence_point() -> int:
+    """Sentence points with fewer letters and digits than this are not written.
+
+    ``EMBED_SENTENCE_MIN_ALNUM`` (default 5). ``0`` keeps every sentence point.
+    """
+    raw = os.getenv("EMBED_SENTENCE_MIN_ALNUM", str(_DEFAULT_SENTENCE_MIN_ALNUM))
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return _DEFAULT_SENTENCE_MIN_ALNUM
+
+
+def _has_alnum(text: str, at_least: int) -> bool:
+    if at_least <= 0:
+        return True
+    found = 0
+    for ch in text:
+        if ch.isalnum():
+            found += 1
+            if found >= at_least:
+                return True
+    return False
+
+
 # Token-aware sizing for the embedder's context limit.
 #
 # Every character constant above bounds *characters*, but the limit that
@@ -989,6 +1020,8 @@ def _build_text_documents(
     Under policies B and C a block over the model's window is cut into as few
     windows as fit, all carrying the block's id and index. Policy W packs the
     sentences of a block that has many into windows (``_sentence_windows``).
+    Under A and W a sentence point with too few letters and digits is not
+    written (``_min_alnum_for_sentence_point``).
 
     CPU-bound (regex/rule-based sentence segmentation); callers should run
     this via ``asyncio.to_thread`` to keep the event loop responsive.
@@ -1051,10 +1084,12 @@ def _build_text_documents(
             # One window is the whole block again: the block point below already holds it.
             if len(sentences) > 1:
                 ceiling = _embed_token_ceiling()
+                min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
                     Document(page_content=piece, metadata={**metadata, "isBlock": False})
                     for sentence in sentences
                     for piece in _split_to_token_ceiling(sentence, ceiling)
+                    if _has_alnum(piece, min_alnum)
                 )
         documents.append(
             Document(
