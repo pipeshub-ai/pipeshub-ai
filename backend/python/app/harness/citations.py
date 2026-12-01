@@ -31,7 +31,7 @@ from harness_core.kernel.durable.driver import (
 from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from pydantic import JsonValue
 
@@ -61,19 +61,22 @@ _STUB_VALUE_MAX_BYTES = 1024
 TRIMMED_KEY = "trimmed"
 
 
-def _stub(entry: dict[str, Any]) -> dict[str, Any]:
+def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
     """``entry`` without its content: every short value but the content keys, ``metadata`` likewise."""
     from harness_core.contracts import canonical_json
 
     out: dict[str, Any] = {}
     for key, value in entry.items():
-        if key in _CONTENT_KEYS:
+        if key in _CONTENT_KEYS or (isinstance(value, str) and len(value) > _STUB_VALUE_MAX_BYTES):
             continue
         if key == "metadata" and isinstance(value, dict):
-            out[key] = _stub(cast("dict[str, Any]", value))
+            out[key] = _stub(cast("dict[str, Any]", value), mark=False)
+        elif isinstance(value, str | int | float | bool) or value is None:
+            out[key] = value  # a short scalar: no need to encode it to know it fits
         elif len(canonical_json(value)) <= _STUB_VALUE_MAX_BYTES:
             out[key] = value
-    out[TRIMMED_KEY] = True
+    if mark:
+        out[TRIMMED_KEY] = True
     return out
 
 
@@ -137,9 +140,9 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
         return 0, before, size
     trimmed = 0
 
-    def swap(field: str, key: Any, entry: Any, stub: Any) -> None:  # noqa: ANN401 - a JSON value
+    def swap(field: str, key: Any, stub: Any, saved: int) -> None:  # noqa: ANN401 - a JSON value
         nonlocal size, trimmed
-        size += len(canonical_json(stub)) - len(canonical_json(entry))
+        size -= saved
         data[field][key] = stub
         trimmed += 1
 
@@ -162,8 +165,9 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
                         if field == "webRecords"
                         else _stub(entry)
                     )
-                    if len(canonical_json(stub)) < len(canonical_json(entry)):
-                        swap(field, key, entry, stub)
+                    saved = len(canonical_json(entry)) - len(canonical_json(stub))
+                    if saved > 0:
+                        swap(field, key, stub, saved)
             else:
                 drop(field, key, entry)
     if size > DELTA_MAX_BYTES:
@@ -188,16 +192,32 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     return trimmed, before, size
 
 
-def _untrimmed(data: dict[str, Any]) -> dict[str, Any]:
-    """``data`` without the entries the trim cut down: they name a source for the label, not content to cite."""
+def untrimmed(data: Mapping[str, Any]) -> dict[str, Any]:
+    """``data`` as a restore or a parent's adoption applies it: the entries the trim cut down are left out (they name
+    a source, not content to cite, and would take a whole entry's place), and their record ids join
+    ``knownRecordIds``, so the run's tool state still holds every record it read."""
     out = dict(data)
+    known = data.get("knownRecordIds")
+    named: list[str] = list(known) if isinstance(known, list) else []
     for field in ("records", "finalResults", "toolRecords", "webRecords"):
         items = data.get(field)
-        if isinstance(items, dict):
-            out[field] = {k: v for k, v in items.items() if not (isinstance(v, dict) and v.get(TRIMMED_KEY))}
-        elif isinstance(items, list):
-            out[field] = [v for v in items if not (isinstance(v, dict) and v.get(TRIMMED_KEY))]
+        if not isinstance(items, dict | list):
+            continue
+        entries = items.items() if isinstance(items, dict) else enumerate(items)
+        kept = {k: v for k, v in entries if not (isinstance(v, dict) and v.get(TRIMMED_KEY))}
+        for v in items.values() if isinstance(items, dict) else items:
+            if isinstance(v, dict) and v.get(TRIMMED_KEY) and (record_id := _any_id(v)) and record_id not in named:
+                named.append(record_id)
+        out[field] = kept if isinstance(items, dict) else list(kept.values())
+    if named:
+        out["knownRecordIds"] = named
     return out
+
+
+def _any_id(entry: dict[str, Any]) -> str | None:
+    metadata = entry.get("metadata")
+    record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
+    return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
 
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
@@ -416,7 +436,7 @@ class CitationJournal:
                 if shortener is not None:
                     shortener.restore([(s["full"], s["short"]) for s in data["shortIds"]])
                     counts["shortIds"] += len(data["shortIds"])
-            data = _untrimmed(data)
+            data = untrimmed(data)
             if data.get("records"):
                 existing = state.get("virtual_record_id_to_result")
                 state["virtual_record_id_to_result"] = {

@@ -362,3 +362,54 @@ def test_restore_leaves_trimmed_entries_out_of_the_tools_state() -> None:
     assert set(state["virtual_record_id_to_result"]) < set(data["records"])
     assert all("block_containers" in r for r in state["virtual_record_id_to_result"].values())
     assert all(r.get("content") for r in state.get("web_records") or [])
+
+
+def _trimmed_child_sources() -> dict[str, Any]:
+    """A child's cited sources over the bound: its newest record and block come back as stubs."""
+    from app.harness.citations import bound_delta
+
+    sources: dict[str, Any] = {
+        "records": {f"vr{i}": _record(f"r{i}", _MIB) for i in range(6)},
+        "finalResults": [
+            _block(f"r{i}", _MIB) | {"virtual_record_id": f"vr{i}", "block_index": 0} for i in range(6)
+        ],
+    }
+    bound_delta(sources, log=MagicMock())
+    return sources
+
+
+def test_a_parent_adopting_a_childs_trimmed_sources_keeps_its_own_whole_entries() -> None:
+    from app.harness.assembly.deep import _merge  # pyright: ignore[reportPrivateUsage]
+    from app.harness.citations import TRIMMED_KEY
+
+    child = _trimmed_child_sources()
+    assert any(r.get(TRIMMED_KEY) for r in child["records"].values())
+    state: dict[str, Any] = {
+        "virtual_record_id_to_result": {"vr5": _record("r5", 10)},
+        "final_results": [_block("r5", 10) | {"virtual_record_id": "vr5", "block_index": 0}],
+    }
+    _merge(state, child)
+    assert "block_containers" in state["virtual_record_id_to_result"]["vr5"], "the parent's whole record stays"
+    assert all(not r.get(TRIMMED_KEY) for r in state["virtual_record_id_to_result"].values())
+    assert all(not b.get(TRIMMED_KEY) for b in state["final_results"]), "a stub never takes a block's place"
+    assert all(b.get("content") for b in state["final_results"])
+
+
+def test_restore_and_adoption_keep_every_record_the_run_read_in_its_tool_state() -> None:
+    import asyncio
+
+    from app.harness.assembly.deep import _merge  # pyright: ignore[reportPrivateUsage]
+    from app.harness.citations import EVENT
+    from app.harness.classification import tool_state_records
+
+    child = _trimmed_child_sources()
+    every = {f"r{i}" for i in range(6)}
+
+    state: dict[str, Any] = {}
+    _merge(state, child)
+    assert set(tool_state_records(state)()) == every
+
+    context = _context([], {})
+    context.tool_state.pop("citation_ref_mapper")
+    asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=child)]))
+    assert set(tool_state_records(context.tool_state)()) >= every

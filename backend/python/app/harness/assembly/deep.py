@@ -829,7 +829,9 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
     )
+    from app.harness.citations import untrimmed
 
+    sources = untrimmed(sources)
     records = sources.get("records")
     if isinstance(records, dict) and records:
         existing = state.get("virtual_record_id_to_result")
