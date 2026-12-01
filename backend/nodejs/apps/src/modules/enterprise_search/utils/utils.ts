@@ -3311,34 +3311,26 @@ export const deleteAgentConversation = async (
     return null;
   }
   const id = String(conversationId);
+  if (!isValidId(id)) {
+    return null;
+  }
   try {
-    const scope: SessionScope = { kind: 'agent', agentKey };
-    // The granted id and the agent state only: the route's guard decided who may delete it. A malformed id matches nothing.
-    const findLive = (tx?: Tx): Promise<ChatSessionDto | null> =>
-      isValidId(id)
-        ? getConversationRepository().findLive(scope, id, orgId, tx)
-        : Promise.resolve(null);
-
+    const repo = getConversationRepository();
     if (beforeDelete !== undefined) {
-      if (!(await findLive())) {
+      // The granted id and the agent state only: the route's guard decided who may delete it.
+      if (!(await repo.findLive({ kind: 'agent', agentKey }, id, orgId))) {
         return null;
       }
       await beforeDelete();
     }
 
+    // With an erasure to enqueue, one conditional write in the unit of work: a retried transaction writes again, and
+    // of two concurrent deletes only the one that wrote enqueues it.
     const remove = async (tx?: Tx): Promise<ChatSessionDto | null> => {
-      const conversation = await findLive(tx);
-      if (!conversation) {
-        return null;
-      }
-      const saved = await getConversationRepository().softDeleteAgent(
-        conversation._id,
-        userId,
-        tx,
-      );
+      const saved = await repo.softDeleteAgent(id, orgId, userId, agentKey, tx);
       if (saved && onDeleted !== undefined && tx !== undefined) {
         // Written with the delete, so a lost enqueue is still found (E7B).
-        await markErasureRequested(conversation._id, orgId, Date.now(), tx);
+        await markErasureRequested(saved._id, orgId, Date.now(), tx);
         await onDeleted(tx);
       }
       return saved;

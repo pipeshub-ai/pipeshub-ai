@@ -1068,10 +1068,15 @@ export interface ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null>;
-  /** Soft delete of an agent chat by a member with write access. */
+  /**
+   * Soft delete of a live agent chat of the org and the agent, in one conditional write: null when there is none (another
+   * org's, another agent's, a plain chat, or one already deleted), so only one of two concurrent deletes writes.
+   */
   softDeleteAgent(
     id: string,
+    orgId: string,
     userId: string,
+    agentKey: string,
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
   setProjectLink(

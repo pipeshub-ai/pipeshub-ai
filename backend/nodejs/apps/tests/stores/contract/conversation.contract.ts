@@ -441,9 +441,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.setProjectVisibility(agent('ag'), s._id, 'project'))!.projectVisibility).to.equal('project');
       const unlinked = await repo.setProjectLink(agent('ag'), s._id, null);
       expect(unlinked).to.not.have.property('projectId');
-      const del = await repo.softDeleteAgent(s._id, user);
+      const del = await repo.softDeleteAgent(s._id, org, user, 'ag');
       expect(del).to.include({ isDeleted: true, deletedBy: user });
       expect(await repo.setProjectLink(CHAT, s._id, null)).to.equal(null);
+    });
+
+    it('softDeleteAgent: one conditional write, of a live chat of the org and the agent', async () => {
+      const org = fx.newId(), user = fx.newId(), later = fx.newId();
+      const s = await open(org, user, { sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
+      expect(await repo.softDeleteAgent(s._id, fx.newId(), user, 'ag'), 'another org').to.equal(null);
+      expect(await repo.softDeleteAgent(s._id, org, user, 'other'), 'another agent').to.equal(null);
+      const chat = await open(org, user);
+      expect(await repo.softDeleteAgent(chat._id, org, user, 'ag'), 'a plain chat').to.equal(null);
+      expect(await repo.softDeleteAgent(s._id, org, user, 'ag')).to.include({ isDeleted: true, deletedBy: user });
+      // A second delete finds no live chat: it writes nothing and leaves who deleted it.
+      expect(await repo.softDeleteAgent(s._id, org, later, 'ag'), 'a second delete').to.equal(null);
+      expect((await repo.findById(s._id))!.deletedBy).to.equal(user);
+    });
+
+    it('softDeleteAgent: of concurrent deletes exactly one writes, so its caller alone enqueues the erasure', async () => {
+      const org = fx.newId();
+      const s = await open(org, fx.newId(), { sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
+      const by = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const results = await Promise.all(by.map((u) => repo.softDeleteAgent(s._id, org, u, 'ag')));
+      const written = results.filter((r) => r !== null);
+      expect(written, 'one delete wrote').to.have.length(1);
+      expect((await repo.findById(s._id))!.deletedBy).to.equal(written[0]!.deletedBy);
     });
 
     it('countByProject and unlinkProject', async () => {

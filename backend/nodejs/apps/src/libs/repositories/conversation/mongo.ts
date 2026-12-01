@@ -1494,19 +1494,30 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async softDeleteAgent(
     id: string,
+    orgId: string,
     userId: string,
+    agentKey: string,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
-    const session = sessionOf(tx);
-    const conversation = await ChatSession.findOne({ _id: id }, null, {
-      session,
-    });
-    if (!conversation) return null;
-    conversation.isDeleted = true;
-    conversation.deletedBy = userId as never;
-    conversation.lastActivityAt = Date.now();
-    const updated = await conversation.save({ session });
-    return toPlain<ChatSessionDto>(updated, { json: true });
+    if (!mongoose.isValidObjectId(id)) return null;
+    // One conditional write: a retried or concurrent delete matches nothing once the first has written.
+    const updated = await ChatSession.findOneAndUpdate(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        ...scopeFilter({ kind: 'agent', agentKey }),
+      },
+      {
+        $set: {
+          isDeleted: true,
+          deletedBy: userId,
+          lastActivityAt: Date.now(),
+        },
+      },
+      { returnDocument: 'after', session: sessionOf(tx) },
+    );
+    return updated ? toPlain<ChatSessionDto>(updated, { json: true }) : null;
   }
 
   async setProjectLink(

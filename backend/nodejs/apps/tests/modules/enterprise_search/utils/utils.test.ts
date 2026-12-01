@@ -2134,28 +2134,31 @@ describe('Enterprise Search Utils', () => {
       deleteAgentConversation = require('../../../../src/modules/enterprise_search/utils/utils').deleteAgentConversation
     })
 
+    // One conditional write: the live agent chat the guard granted, in the caller's org, of this agent.
+    const deleteStub = (result: unknown = null) => sinon.stub(ChatSession, 'findOneAndUpdate').resolves(result as never)
+
     it('RO-5: only the owner matches; a share of any level never deletes (SS0)', async () => {
       // Who may delete is the route guard's rule (`delete`: the owner alone by default), held for every share and
       // stranger in conversation-access.parity.test.ts (A8). The helper deletes only the conversation that guard
       // granted, in the caller's org, and never finds one by a share.
-      const findOneStub = sinon.stub(ChatSession, 'findOne').resolves(null)
+      const stub = deleteStub()
 
       await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
 
-      const filter = findOneStub.firstCall.args[0] as Record<string, unknown>
+      const filter = stub.firstCall.args[0] as Record<string, unknown>
       expect(filter).to.deep.include({ sessionType: 'agent', agentKey: 'agent-1', _id: VALID_OID, orgId: VALID_OID2, isDeleted: false })
       expect(JSON.stringify(filter)).to.not.include('sharedWith')
     })
 
     it('returns null when the id cannot be cast, since it can match nothing', async () => {
-      sinon.stub(ChatSession, 'findOne').rejects(new mongoose.Error.CastError('ObjectId', 'not-an-id', '_id'))
-
+      const stub = deleteStub()
       expect(await deleteAgentConversation('not-an-id', 'agent-1', VALID_OID, VALID_OID2)).to.be.null
+      expect(stub.called).to.equal(false)
     })
 
     it('passes any other lookup failure on instead of treating it as not found', async () => {
       const outage = new Error('DB down')
-      sinon.stub(ChatSession, 'findOne').rejects(outage)
+      sinon.stub(ChatSession, 'findOneAndUpdate').rejects(outage)
 
       let thrown: unknown
       try {
@@ -2168,65 +2171,37 @@ describe('Enterprise Search Utils', () => {
     })
 
     it('should return null when conversation not found', async () => {
-      sinon.stub(ChatSession, 'findOne').resolves(null)
-
+      deleteStub()
       const result = await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
       expect(result).to.be.null
     })
 
-    it('should soft-delete conversation when found', async () => {
-      const mockConv: any = {
-        _id: VALID_OID,
-        isDeleted: false,
-        save: sinon.stub(),
-      }
-      mockConv.save.resolves(mockConv)
-      sinon.stub(ChatSession, 'findOne').resolves(mockConv)
+    it('should soft-delete conversation when found, in one conditional write', async () => {
+      const stub = deleteStub({ _id: VALID_OID, isDeleted: true })
 
       const result = await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
 
       expect(result).to.not.be.null
-      expect(mockConv.isDeleted).to.be.true
+      expect(stub.calledOnce).to.equal(true)
+      expect((stub.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ isDeleted: true })
     })
 
     it('matches on the granted id and the agent state only, never on the caller as owner', async () => {
-      const findOneStub = sinon.stub(ChatSession, 'findOne').resolves(null)
+      const stub = deleteStub()
 
       await deleteAgentConversation(new mongoose.Types.ObjectId(VALID_OID), 'agent-1', 'caller-1', VALID_OID2)
 
-      const filter = findOneStub.firstCall.args[0] as unknown as Record<string, unknown>
+      const filter = stub.firstCall.args[0] as unknown as Record<string, unknown>
       expect(filter).to.deep.include({ sessionType: 'agent', agentKey: 'agent-1', isDeleted: false })
       expect(filter).to.not.have.property('userId')
     })
 
     it('records who deleted it', async () => {
-      const mockConv: any = { _id: VALID_OID, isDeleted: false, save: sinon.stub() }
-      mockConv.save.resolves(mockConv)
-      sinon.stub(ChatSession, 'findOne').resolves(mockConv)
+      const stub = deleteStub({ _id: VALID_OID, isDeleted: true })
 
       await deleteAgentConversation(VALID_OID, 'agent-1', 'caller-1', VALID_OID2)
 
-      expect(mockConv.deletedBy).to.equal('caller-1')
-    })
-
-    it('returns null when the id cannot be cast, since it can match nothing', async () => {
-      sinon.stub(ChatSession, 'findOne').rejects(new mongoose.Error.CastError('ObjectId', 'not-an-id', '_id'))
-
-      expect(await deleteAgentConversation('not-an-id', 'agent-1', VALID_OID, VALID_OID2)).to.be.null
-    })
-
-    it('passes any other lookup failure on instead of treating it as not found', async () => {
-      const outage = new Error('DB down')
-      sinon.stub(ChatSession, 'findOne').rejects(outage)
-
-      let thrown: unknown
-      try {
-        await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.equal(outage)
+      expect((stub.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ deletedBy: 'caller-1' })
     })
   })
 
@@ -4224,7 +4199,8 @@ describe('chatSessions helpers', () => {
     })
     expect(ids).to.deep.equal([String(accessible)])
     const [scope, own] = (find.firstCall.args[0] as { $and: Array<Record<string, unknown>> }).$and
-    expect(JSON.stringify(scope)).to.include('"isArchived":false')
+    // The policy's own filter, as given, and the rule that a Compare models branch is never listed.
+    expect(scope).to.deep.equal({ $and: [filter, { compareOf: { $exists: false } }] })
     expect(own).to.deep.equal({ orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) })
     expect(chain.sort.firstCall.args[0]).to.deep.equal({ lastActivityAt: -1, _id: -1 })
     expect(chain.limit.firstCall.args[0]).to.equal(10000)

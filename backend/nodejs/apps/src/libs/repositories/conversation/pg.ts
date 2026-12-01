@@ -2033,20 +2033,26 @@ export class PgConversationRepository
 
   async softDeleteAgent(
     id: string,
+    orgId: string,
     userId: string,
+    agentKey: string,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(tx, { write: true }, (k) =>
-      this.one(
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, orgId);
+      // One conditional write: a retried or concurrent delete matches nothing once the first has written.
+      return this.one(
         k,
         SQL(`/* pipeshub:conversation.soft_delete_agent */ UPDATE conversation.chat_sessions s SET is_deleted = true, deleted_by = $3,
-            last_activity_at = $4, updated_at = $4 WHERE s.org_id = $1 AND s.id = $2::text RETURNING @{S}`),
-        [k.orgId, oid, userId, new Date()],
+            last_activity_at = $4, updated_at = $4
+          WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted AND s.session_type = 'agent'
+            AND s.agent_key IS NOT DISTINCT FROM $5 RETURNING @{S}`),
+        [k.orgId, oid, userId, new Date(), agentKey],
         DOC_SHAPE,
-      ),
-    );
+      );
+    });
   }
 
   async setProjectLink(

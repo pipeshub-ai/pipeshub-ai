@@ -33,6 +33,7 @@ import {
   appendMessageFeedback,
   appendMessages,
   buildUserQueryMessage,
+  deleteAgentConversation,
   findSessionIdsMatchingContent,
   getMessages,
   patchTurnSession,
@@ -169,6 +170,31 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(r).to.not.equal(null);
         expect(await reserveRun({ kind: 'chat' }, String(conversation._id), { orgId: org, userId: newId() })).to.equal(null);
         await releaseRun(r);
+      });
+    });
+
+    // Two deletes of one agent chat at once: one conditional write wins, so the erasure is enqueued once.
+    it('two concurrent deletes of an agent chat write once and enqueue its erasure once', async () => {
+      const org = newId(), user = newId();
+      await inOrg(org, async () => {
+        const repo = new PgConversationRepository();
+        const s = await repo.openSession(
+          { orgId: org, userId: user, initiator: user, title: 'a', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' },
+          { messageType: 'user_query', content: 'q', createdAt: new Date(), updatedAt: new Date() },
+        );
+        let enqueued = 0;
+        const onDeleted = async () => {
+          enqueued += 1;
+        };
+        const results = await Promise.all(
+          [user, newId(), newId()].map((by) => deleteAgentConversation(s._id, 'ag', by, org, onDeleted)),
+        );
+        expect(results.filter((r) => r !== null), 'one delete wrote').to.have.length(1);
+        expect(enqueued, 'the erasure is enqueued once').to.equal(1);
+        const deletedBy = results.find((r) => r !== null)!.deletedBy;
+        expect((await repo.findById(s._id))!.deletedBy, 'the winning delete is the one recorded').to.equal(deletedBy);
+        expect(await deleteAgentConversation(s._id, 'ag', user, org, onDeleted), 'a later delete').to.equal(null);
+        expect(enqueued).to.equal(1);
       });
     });
 

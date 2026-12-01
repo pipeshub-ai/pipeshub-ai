@@ -251,7 +251,7 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('unshare', conv.setSharing(CHAT, s1._id, { isShared: false, sharedWith: [], clearShareLink: true }));
   await step('softDelete', conv.softDelete(s2._id, actor(ALICE)));
   await step('softDelete again', conv.softDelete(s2._id, actor(ALICE)).catch((e: Error) => `error: ${e.message}`));
-  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ALICE));
+  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ORG, ALICE, 'ag2'));
   await step('list after deletes', conv.listSessions(q({ archived: 'any', scope: agent('ag1') })));
 
   // ---- saved searches
