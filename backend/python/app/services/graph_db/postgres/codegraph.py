@@ -616,6 +616,13 @@ class CodeGraphMixin(PgBase):
         org = current_org_id()
         keys, vals, _ins = _filters(filters)
         pcolls, kind = _edge_scope(edge_collection)
+        group = filters.get("recordGroupId")
+        if isinstance(group, str) and group:
+            # By the vetted read: row-level security keeps the group's equality (a jsonb field read, not leakproof) out of the index conditions
+            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group`` (graph_0027).
+            return int(await self._q(lambda tx: tx.fetchval(
+                """/* pipeshub:graph.edges_max_generation */ SELECT generation FROM graph.edges_max_generation($1::text[], $2, $3, $4::text[], $5::jsonb[])""",
+                pcolls, kind, group, keys, vals), transaction) or 0)   # text; none when no edge carries one
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.max_edge_generation */ SELECT coalesce(max((e.doc->>'buildGeneration')::numeric), 0)::bigint
             FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
             AND ($3::int = 0 OR ($3::int = 1 AND e.ekey = '') OR ($3::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))

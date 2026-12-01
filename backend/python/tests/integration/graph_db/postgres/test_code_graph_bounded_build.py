@@ -1,4 +1,4 @@
-"""The bounded code graph build (G-43) on PostgreSQL: the same two properties the Neo4j and ArangoDB tests pin
+"""The bounded code graph build on PostgreSQL: the same two properties the Neo4j and ArangoDB tests pin
 (tests/integration/graph_db/test_code_graph_bounded_build_real_backends.py).
 
 * a bounded build (1-file units, bindings pre-pass) leaves the edges the whole build leaves;
@@ -105,7 +105,7 @@ def _as_lapsed(edge: dict, when: int) -> dict:
 
 
 async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(pg_db) -> None:
-    """G-43: a lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
+    """A lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
     import time
     p, group, _, record_ids, blobs = await _repo(pg_db)
     await _bounded(p, group, blobs)
@@ -122,7 +122,7 @@ async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(pg_
 
 
 async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(pg_db) -> None:
-    """G-43 end to end on the product build: A's chunk lands between B's writes and B's final delete."""
+    """End to end on the product build: A's chunk lands between B's writes and B's final delete."""
     import time
     p, group, _, record_ids, blobs = await _repo(pg_db)
     flags: list[bool] = []
@@ -277,7 +277,7 @@ async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_s
 
 @pytest.mark.parametrize("path", ["in-process", "bounded"])
 async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generation(pg_db, path) -> None:
-    """QA-G43-23 on PostgreSQL, both builds (QA's end-to-end case)."""
+    """A full sync that deletes the build state does not lower the generation, on PostgreSQL, both builds."""
     from app.modules.code_graph.build_state import BuildStateStore
     p, group, connector, record_ids, blobs = await _repo(pg_db)
     build = _paths()[path]
@@ -294,3 +294,65 @@ async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generatio
     assert after == 4, f"{path}: the generation went back to {after}"
     await build(p, group, blobs, generation=after)
     assert {e["buildGeneration"] for e in await _docs(p, record_ids)} == {4}
+
+
+@pytest.mark.pg_table_lock           # analyses the shared edges table
+async def test_the_generation_read_touches_the_repos_edges_not_the_organisations(pg_provider, pg_db, monkeypatch) -> None:
+    """``max_edge_generation`` runs after every full sync. As the app role a plain statement with the group's equality scans the organisation's
+    partition (row-level security keeps the jsonb field read, which is not leakproof, out of the index conditions), so it is a vetted read. The
+    buffers it touches are the repo's edges' pages through ``edges_by_record_group`` (graph_0027), a few dozen against the thousand the
+    organisation's partition holds."""
+    import json
+    import os
+
+    import asyncpg
+
+    import app.core.db.uow as uow
+
+    from .test_grants import in_org
+    org = new_org()
+    group = f"g-{uuid.uuid4().hex[:8]}"
+    ran: dict[str, tuple] = {}
+    real = uow.Tx._run
+
+    async def spy(self, op, sql, *args, internal=False) -> object:
+        if "pipeshub:graph.edges_max_generation" in sql[:80]:
+            ran["q"] = (sql, args)
+        return await real(self, op, sql, *args, internal=internal)
+
+    with in_org(org):
+        # the repo's edges first (their pages are together), then the organisation's other 58,500
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'recordLinks', 'blocks', 'p' || (i % 2000), 'blocks', 'p' || ((i * 7 + 1) % 2000), 'c' || i,
+                   jsonb_build_object('source', 'code_graph', 'orgId', $1::text, 'recordGroupId', CASE WHEN i < 1500 THEN $2::text ELSE 'other-' || (i % 60) END,
+                                      'buildGeneration', i % 100)
+            FROM generate_series(0, 59999) i""", org, group), write=True)
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await admin.execute("ANALYZE graph.edges")
+        finally:
+            await admin.close()
+        monkeypatch.setattr(uow.Tx, "_run", spy)
+        got = await pg_provider.max_edge_generation("recordLinks", {"source": "code_graph", "orgId": org, "recordGroupId": group})
+        monkeypatch.setattr(uow.Tx, "_run", real)
+        assert got == 99 and "q" in ran, (got, "the read did not go through the vetted function")
+        sql, args = ran["q"]
+
+        def lit(v) -> str:
+            if isinstance(v, list):
+                return "ARRAY[" + ", ".join(lit(x) for x in v) + "]::" + ("jsonb[]" if v and str(v[0]).startswith(("\"", "{", "[")) else "text[]")
+            return "'" + str(v).replace("'", "''") + "'"
+
+        async def buffers(tx) -> int:
+            plan = json.loads(await tx._con.fetchval(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql.replace("$1::text[]", lit(args[0]) + "::text[]").replace("$2", lit(args[1]))
+                .replace("$3", lit(args[2])).replace("$4::text[]", lit(args[3]) + "::text[]").replace("$5::jsonb[]", lit(args[4]) + "::jsonb[]")))
+            top = plan[0]["Plan"]
+            return top.get("Shared Hit Blocks", 0) + top.get("Shared Read Blocks", 0)
+
+        t = await pg_provider.begin_transaction([], [])
+        try:
+            touched = await pg_provider._txn(t).run(buffers)
+        finally:
+            await pg_provider.rollback_transaction(t)
+    assert touched < 300, f"{touched} buffers for a repo of 1,500 edges in an organisation of 60,000 (a scan of the partition reads about 1,000)"
