@@ -339,7 +339,7 @@ class WindowClasses:
                                                                                                   sorts_off_held=held)), self._transaction)
             except Exception as e:      # kg's read is optional, as the check's own kg read is: a failed one leaves the window, and the page's later ones, to the check
                 error_class.log_failure(self._owner.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
-                                        op="get_knowledge_hub_connector_page_v3", step="window_classes")
+                                        op="admit", step="window_classes")
                 self._off = True
                 return await self._checked(ids)
             if got is None:
