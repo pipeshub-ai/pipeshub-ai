@@ -417,7 +417,8 @@ class DropboxPermissionsMixin:
                             owed = owed_deletes if e.group_deleted else owed_member_reads
                             if e.group_id not in owed:
                                 owed.append(e.group_id)
-                            self.logger.error(f"{e}; it will be tried again on the next run", exc_info=True)
+                            # No traceback: the cause chained to it can quote a member's email.
+                            self.logger.error(f"{e}; it will be tried again on the next run")
                             continue
                         except Exception as e:
                             self.logger.error(f"Error processing group event: {e}", exc_info=True)
@@ -513,10 +514,9 @@ class DropboxPermissionsMixin:
         Based on the actual API response structure.
         """
         try:
-            # Log the full event for debugging
-            self.logger.debug(f"Processing event: {event}")
-
             event_type = event.event_type._tag
+            # Not the whole event: its participants carry members' emails and names.
+            self.logger.debug(f"Processing event: {event_type}")
 
             if event_type == "group_create":
                 await self._handle_group_created_event(event)
@@ -587,7 +587,8 @@ class DropboxPermissionsMixin:
                 )
             except Exception as e:
                 raise GroupAccessRemovalError(
-                    f"Could not remove {member_email} from group '{group_name}' ({group_id}): {e}",
+                    # Only the class: the error's text can quote the member's email.
+                    f"Could not remove a member from group {group_id}: {type(e).__name__}",
                     group_id, group_deleted=False,
                 ) from e
 
