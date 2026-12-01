@@ -1035,12 +1035,12 @@ class ConfluenceDataCenterPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info(f"Created pseudo-group for user without email: {account_id}")
+            self.logger.info("Created a pseudo-group for a user without email")
 
             return pseudo_group
 
         except Exception as e:
-            self.logger.error(f"Failed to create pseudo-group for {account_id}: {e}")
+            self.logger.error(f"Failed to create a pseudo-group: {type(e).__name__}")
             return None
 
     async def _transform_v1_space_permission_entry(
@@ -1469,9 +1469,8 @@ class ConfluenceDataCenterPermissionsMixin:
                             if email is None:
                                 # Dropping this member would take away their access through the group.
                                 self.logger.warning(
-                                    "Keeping the stored members of group %s: the email of member %s could not be looked up",
+                                    "Keeping the stored members of group %s: the email of a member could not be looked up",
                                     group_name,
-                                    user_identifier,
                                 )
                                 return None
 
@@ -1479,8 +1478,7 @@ class ConfluenceDataCenterPermissionsMixin:
                         member_emails.append(email)
                     else:
                         self.logger.debug(
-                            "Skipping group member '%s' in group '%s': no email found",
-                            member_data.get("userKey") or member_data.get("key", "unknown"),
+                            "Skipping a member of group '%s': no email found",
                             group_name,
                         )
 
@@ -1522,7 +1520,7 @@ class ConfluenceDataCenterPermissionsMixin:
             )
         except Exception as e:
             self.logger.warning(
-                "Email lookup failed (%s=%s): %s", lookup_as, user_identifier, e
+                "Email lookup by %s failed: %s", lookup_as, type(e).__name__
             )
             return None
         if not response:

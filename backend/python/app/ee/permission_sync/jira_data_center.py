@@ -421,7 +421,7 @@ class JiraDataCenterPermissionsMixin:
                             type=PermissionType.READ
                         ))
                     else:
-                        self.logger.debug(f"  {project_key}: User permission skipped - cannot resolve key '{holder_param}'")
+                        self.logger.debug(f"  {project_key}: User permission skipped - cannot resolve a user key")
 
                 elif holder_type == "anyone":
                     # All authenticated users have access handle public condition
@@ -833,11 +833,8 @@ class JiraDataCenterPermissionsMixin:
                                 if user:
                                     member_users.append(user)
                                 else:
-                                    actor_user = actor.get("actorUser") or {}
                                     self.logger.debug(
-                                        f"  {project_key}/{role_name}: User not found - "
-                                        f"accountId={actor_user.get('accountId')}, "
-                                        f"key={actor_user.get('key') or actor.get('key')}"
+                                        f"  {project_key}/{role_name}: User not found"
                                     )
 
                             elif actor_type == "atlassian-group-role-actor":
@@ -1005,7 +1002,7 @@ class JiraDataCenterPermissionsMixin:
                         if not lead_user and self._user_read_unfinished:
                             unresolved_leads[app_role.source_role_id] = (project_key, project.get("id"))
                         if not lead_user:
-                            self.logger.warning(f"Project lead {lead_data.get('accountId') or lead_data.get('key')} not found in synced users for {project_key}")
+                            self.logger.warning(f"Project lead not found in synced users for {project_key}")
                     else:
                         self.logger.warning(f"No identifier (accountId/key/name) for project lead in {project_key}")
                 else:
