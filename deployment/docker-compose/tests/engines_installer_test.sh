@@ -46,6 +46,14 @@
 #   EN-35 a step that fails after the move restarts the app the way .env now says
 #   EN-36 any failure after the move recovers the app, whichever helper stops the run
 #   EN-37 a proxy restart does not stand in for a broker restart
+#   CC-1  --add-claude-code: the newest accepted binary in ~/.local/share/claude/versions builds its own image
+#   CC-2  a PATH to an older accepted version builds that version's image; a second run builds nothing
+#   CC-3  a binary named as an accepted version with another digest is refused, nothing built
+#   CC-4  a version the allowlist does not accept is refused naming the accepted ones and `claude install`
+#   CC-5  no binary: a missing PATH, an empty versions folder
+#   CC-6  --add-claude-code ends with the doctor's lines (ready, not ready, old image, app stopped), never failing
+#   CC-7  a curl install builds from the app image's own build files; a registry name is tagged
+#   CC-8  --add-claude-code runs on its own and needs an existing install
 #   EN-38 --doctor, ready: one line per check, Claude Code its own line, exit 0, nothing changed
 #   EN-39 --doctor, not ready: each fix, installer flags only where the installer has them, exit 1
 #   EN-40 --doctor, checks that could not be read are unknown, never ok
@@ -91,24 +99,51 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 OPENCODE_IMAGE="pxh-opencode-tools:1.0.0-ph1"
 CODEX_IMAGE="pxh-codex-tools:2.0.0-ph1"
 APP_IMAGE="pipeshubai/pipeshub-ai:1.4.0"
+# The Claude Code versions the fake allowlist accepts (CC-VERSIONS), newest first: each pinned by the sha256 of a fake
+# binary whose content is its own name.
+CC_NEW=3.1.0
+CC_OLD=3.0.5
+cc_digest() { printf 'claude %s\n' "$1" | "$HOST_PYTHON" -c 'import hashlib, sys; print("sha256:" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
+CC_NEW_DIGEST="$(cc_digest "$CC_NEW")"
+CC_OLD_DIGEST="$(cc_digest "$CC_OLD")"
 
 allowlist_json() { # args: [opencode image] [codex image]
-  printf '{"engines": [{"kind": "opencode", "version": "1.0.0", "image": "%s"}, {"kind": "codex", "version": "2.0.0", "image": "%s"}, {"kind": "claude_code", "version": "3", "image": "pxh-claude-code-tools:3"}]}\n' \
-    "${1:-$OPENCODE_IMAGE}" "${2:-$CODEX_IMAGE}"
+  printf '{"engines": [{"kind": "opencode", "version": "1.0.0", "image": "%s"}, {"kind": "codex", "version": "2.0.0", "image": "%s"}, {"kind": "claude_code", "version": "%s", "image": "pxh-claude-code-tools:%s-ph1", "binaryDigest": "%s", "supply": "admin"}, {"kind": "claude_code", "version": "%s", "image": "pxh-claude-code-tools:%s-ph1", "binaryDigest": "%s", "supply": "admin"}]}\n' \
+    "${1:-$OPENCODE_IMAGE}" "${2:-$CODEX_IMAGE}" "$CC_NEW" "$CC_NEW" "$CC_NEW_DIGEST" "$CC_OLD" "$CC_OLD" "$CC_OLD_DIGEST"
 }
 
-# A fake engine-build.sh: records its kind and "builds" the run image the allowlist at its ../.. names.
+# A fake engine-build.sh: records its arguments and "builds" the run image the allowlist at its ../.. names (with
+# --version, that version's; with --binary, only when the binary hashes to that version's binaryDigest, as the real one).
 write_engine_build() { # args: path
   mkdir -p "$(dirname "$1")"
   cat >"$1" <<'EOF'
 #!/bin/sh
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-echo "engine-build $1 from $HERE" >>"$BUILD_LOG"
+echo "engine-build $* from $HERE" >>"$BUILD_LOG"
 [ -z "${BUILD_FAILS:-}" ] || exit 1
-grep -oE "\"kind\": \"$1\", \"version\": \"[^\"]*\", \"image\": \"[^\"]*\"" "$HERE/../../backend/python/harness_engines/allowlist.json" \
-  | sed -E 's/.*"image": "([^"]*)"$/\1/' >>"$STATE/images"
+"$HOST_PYTHON" - "$HERE/../../backend/python/harness_engines/allowlist.json" "$@" >>"$STATE/images" <<'PY'
+import hashlib, json, sys
+path, kind, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+flags = dict(zip(args[::2], args[1::2]))
+entry = next(e for e in json.load(open(path))["engines"]
+             if e["kind"] == kind and flags.get("--version", e["version"]) == e["version"])
+if "--binary" in flags:
+    digest = "sha256:" + hashlib.sha256(open(flags["--binary"], "rb").read()).hexdigest()
+    if digest != entry["binaryDigest"]:
+        sys.exit("binary digest mismatch")
+print(entry["image"])
+PY
 EOF
   chmod +x "$1"
+}
+
+# Claude Code's build files beside an engine-build.sh in DIR (the image directory, the relay, the files check).
+write_claude_code_files() { # args: sandbox-images dir
+  mkdir -p "$1/claude-code/licenses" "$1/opencode/relay"
+  printf 'FROM scratch\n' >"$1/claude-code/Dockerfile"
+  echo notice >"$1/claude-code/licenses/NOTICE.md"
+  echo relay >"$1/opencode/relay/pxh-relay.c"
+  cp "$COMPOSE_DIR/../sandbox-images/check-build-files.sh" "$1/"
 }
 
 # The app image's files the installer reads: the allowlist, pipeshub/ and the engine build files.
@@ -126,6 +161,7 @@ make_app_fs() { # args: dir [opencode image] [codex image]
   echo notice >"$src/opencode/licenses/NOTICE.md"
   echo notice >"$src/codex/licenses/NOTICE.md"
   echo relay >"$src/opencode/relay/pxh-relay.c"
+  write_claude_code_files "$src"
   allowlist_json "${2:-}" "${3:-}" >"$1/app/python/harness_engines/allowlist.json"
   for name in ph.py AGENTS.md VERSION install.sh; do echo "$name" >"$1/app/python/harness_engines/pipeshub/$name"; done
   echo nope >"$1/app/python/harness_engines/release.py"
@@ -204,6 +240,8 @@ if [[ "$1" == compose ]]; then
   shift
   args=()
   while [[ $# -gt 0 ]]; do
+    # After the subcommand every word is its own (`exec … test -f PATH`), not a compose option.
+    if (( ${#args[@]} > 0 )); then args+=("$1"); shift; continue; fi
     case "$1" in
       -f) [[ "$2" == docker-compose.site.yml ]] && site=true; shift 2 ;;
       -p|--progress) shift 2 ;;
@@ -355,6 +393,7 @@ case "$1" in
       *) exit 127 ;;
     esac ;;
   build) [[ -z "${NO_DOCKER_BUILD:-}" ]] ;;
+  tag) echo "$3" >>"$STATE/images" ;;
   volume|buildx) exit 1 ;;
   *) exit 0 ;;
 esac
@@ -411,7 +450,9 @@ new_install() { # args: name layout
   if [[ "$2" == repo ]]; then
     WORK="$root/deployment/docker-compose"
     write_engine_build "$root/deployment/sandbox-images/engine-build.sh"
-    mkdir -p "$root/backend/python/harness_engines"
+    write_claude_code_files "$root/deployment/sandbox-images"
+    mkdir -p "$root/backend/python/harness_engines/pipeshub"
+    for f in ph.py AGENTS.md VERSION install.sh; do echo "$f" >"$root/backend/python/harness_engines/pipeshub/$f"; done
     allowlist_json >"$root/backend/python/harness_engines/allowlist.json"
   else
     WORK="$root/pipeshub"
@@ -1317,6 +1358,142 @@ eq "the proxy, then the broker, then the app restart" "$(ups | tr '\n' '|')" \
 contains "the broker allows the new names" "$(cat "$STATE/cenv.c-sandbox-broker")" "HARNESS_ENGINE_IMAGE_REGISTRY=$REG2"
 lacks "no credential is printed" "$OUT" "apptoken"
 
+# CC-VERSIONS: the admin's claude binaries, as `claude install` leaves them: one file per version, named as it.
+CC_VERSIONS="$TMP_ROOT/.local/share/claude/versions"
+cc_versions() { # args: version... (a version=content pair writes other content under that name)
+  local v
+  rm -rf "$TMP_ROOT/.local/share/claude"
+  mkdir -p "$CC_VERSIONS"
+  for v in "$@"; do
+    if [[ "$v" == *=* ]]; then printf '%s\n' "${v#*=}" >"$CC_VERSIONS/${v%%=*}"; else printf 'claude %s\n' "$v" >"$CC_VERSIONS/$v"; fi
+  done
+}
+cc_built() { grep -c '^pxh-claude-code-tools:' "$STATE/images" || true; }
+
+echo "== CC-1 --add-claude-code: the newest accepted binary in the versions folder builds its own image =="
+new_install cc-default repo
+cc_versions "$CC_OLD" "$CC_NEW" 9.9.9
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+run_install --add-claude-code
+eq "exits 0" "$RC" "0"
+eq "engine-build.sh builds the newest accepted version from that binary" "$(sed -E 's/ from .*//' "$BUILD_LOG")" \
+  "engine-build claude_code --version $CC_NEW --binary $CC_VERSIONS/$CC_NEW"
+eq "its image, and only it, is built" "$(grep '^pxh-claude-code-tools:' "$STATE/images")" "pxh-claude-code-tools:${CC_NEW}-ph1"
+contains "it says which binary matched" "$OUT" "is Claude Code ${CC_NEW}, the binary PipesHub tested (${CC_NEW_DIGEST})"
+eq ".env is unchanged" "$(same_env)" "same"
+eq "nothing is restarted" "$(ups)" ""
+lacks "the admin's binary is never run" "$(cat "$DOCKER_LOG")" "$CC_VERSIONS/$CC_NEW --version"
+eq "the accepted versions are read from the app image, never pulled" "$(grep -c 'IMPLICIT-PULL' "$DOCKER_LOG")" "0"
+
+echo "== CC-2 a PATH to an older accepted version builds that version; a second run builds nothing =="
+new_install cc-path repo
+cc_versions "$CC_OLD"
+mkdir -p "$TMP_ROOT/cc-bin"
+ln -sf "$CC_VERSIONS/$CC_OLD" "$TMP_ROOT/cc-bin/claude"
+run_install --add-claude-code "$TMP_ROOT/cc-bin/claude"
+eq "exits 0" "$RC" "0"
+eq "the link is followed to the versioned binary" "$(sed -E 's/ from .*//' "$BUILD_LOG")" \
+  "engine-build claude_code --version $CC_OLD --binary $CC_VERSIONS/$CC_OLD"
+eq "the older version's image is built" "$(grep '^pxh-claude-code-tools:' "$STATE/images")" "pxh-claude-code-tools:${CC_OLD}-ph1"
+: >"$BUILD_LOG"
+run_install --add-claude-code "$TMP_ROOT/cc-bin/claude"
+eq "a second run exits 0" "$RC" "0"
+eq "and builds nothing" "$(cat "$BUILD_LOG")" ""
+contains "it says the image is there" "$OUT" "pxh-claude-code-tools:${CC_OLD}-ph1 is already on this Docker host"
+cp "$CC_VERSIONS/$CC_OLD" "$WORK/claude-copy"
+: >"$BUILD_LOG"; : >"$STATE/images"
+run_install --add-claude-code claude-copy
+eq "a relative PATH is read from where the installer runs" "$RC" "0"
+contains "a copy not named as a version is known by its digest" "$OUT" "is Claude Code ${CC_OLD}"
+
+echo "== CC-3 a binary named as an accepted version with another digest is refused =="
+new_install cc-digest repo
+cc_versions "${CC_NEW}=tampered"
+run_install --add-claude-code
+eq "exits 1" "$RC" "1"
+contains "it says the binary is not the tested one" "$OUT" "is named Claude Code ${CC_NEW} but is not the binary PipesHub tested"
+contains "and how to get it" "$OUT" "claude install ${CC_NEW}"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+
+echo "== CC-4 a version the allowlist does not accept is refused, naming the accepted ones =="
+new_install cc-version repo
+cc_versions 9.9.9
+run_install --add-claude-code
+eq "exits 1" "$RC" "1"
+contains "it names the binary's version" "$OUT" "is Claude Code 9.9.9, not a version this release accepts"
+contains "every accepted version, newest first" "$OUT" "Accepted: ${CC_NEW} ${CC_OLD}."
+contains "and how to install one" "$OUT" "claude install ${CC_NEW}"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+printf 'something else\n' >"$TMP_ROOT/not-claude"
+run_install --add-claude-code "$TMP_ROOT/not-claude"
+eq "an unknown file exits 1" "$RC" "1"
+contains "it is refused without a version" "$OUT" "not-claude is not a version this release accepts"
+
+echo "== CC-5 no binary: a missing PATH, an empty versions folder =="
+new_install cc-missing repo
+cc_versions
+run_install --add-claude-code "$TMP_ROOT/nowhere/claude"
+eq "a missing PATH exits 1" "$RC" "1"
+contains "it says it is not a file" "$OUT" "$TMP_ROOT/nowhere/claude is not a file"
+run_install --add-claude-code
+eq "an empty folder exits 1" "$RC" "1"
+contains "it names the folder and the command" "$OUT" "no Claude Code binary in $CC_VERSIONS. Install a version this release accepts (${CC_NEW} ${CC_OLD}) with: claude install ${CC_NEW}"
+rm -rf "$TMP_ROOT/.local/share/claude"
+run_install --add-claude-code
+eq "no folder at all exits 1" "$RC" "1"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+
+echo "== CC-6 --add-claude-code ends with the doctor's lines, and never fails on them =="
+new_install cc-ready repo
+cc_versions "$CC_NEW"
+run_install --add-claude-code
+eq "exits 0" "$RC" "0"
+contains "the doctor runs in the app container" "$(cat "$DOCKER_LOG")" "container-node dist/scripts/engine-readiness.js --json"
+contains "its lines are shown" "$OUT" "Coding engines check"
+contains "ready" "$OUT" "Coding engines are ready:"
+: >"$STATE/images"
+readiness_not_ready "./install.sh --enable-engines" >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --add-claude-code
+RUN_ENV=()
+eq "not ready still exits 0: the image is built" "$RC" "0"
+contains "it says what is left" "$OUT" "Coding engines are not ready: fix the ✗ lines above"
+rm -f "$APP_IMAGE_FS/app/backend/dist/scripts/engine-readiness.js"
+: >"$STATE/images"
+run_install --add-claude-code
+eq "an image without the check exits 0" "$RC" "0"
+contains "it says to upgrade" "$OUT" "This PipesHub version has no readiness check"
+awk '$1 != "pipeshub-ai"' "$STATE/running" >"$STATE/running.tmp" && mv "$STATE/running.tmp" "$STATE/running"
+: >"$DOCKER_LOG"; : >"$STATE/images"
+run_install --add-claude-code
+eq "with the app stopped it exits 0" "$RC" "0"
+contains "and says to start it" "$OUT" "PipesHub is not running in"
+lacks "nothing is exec'd" "$(cat "$DOCKER_LOG")" " exec "
+
+echo "== CC-7 a curl install builds from the app image's build files; a registry name is tagged =="
+new_install cc-curl curl
+cc_versions "$CC_NEW"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000\n' >>"$WORK/.env"
+run_install --add-claude-code
+eq "exits 0" "$RC" "0"
+contains "the build files are the app image's" "$(cat "$BUILD_LOG")" "from $WORK/.engines-src/deployment/sandbox-images"
+contains "the bare name is built" "$(cat "$STATE/images")" "pxh-claude-code-tools:${CC_NEW}-ph1"
+contains "and tagged as the worker runs it" "$(cat "$STATE/images")" "registry.internal:5000/pxh-claude-code-tools:${CC_NEW}-ph1"
+eq "no download" "$(grep -c . "$CURL_LOG")" "0"
+
+echo "== CC-8 --add-claude-code runs on its own and needs an existing install =="
+new_install cc-alone repo
+cc_versions "$CC_NEW"
+run_install --add-claude-code --enable-engines
+eq "with --enable-engines it exits 1" "$RC" "1"
+contains "it says to run them separately" "$OUT" "--add-claude-code runs on its own; run --enable-engines separately."
+run_install --upgrade --add-claude-code
+eq "with --upgrade it exits 1" "$RC" "1"
+rm -f "$WORK/.env"
+run_install --add-claude-code
+eq "without .env it exits 1" "$RC" "1"
+contains "it says to install first" "$OUT" "is not there; run ./install.sh first"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
 GUIDE="https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
 doctor_lines() { printf '%s\n' "$OUT" | grep -E '^  [✓✗?–] ' | sed -E 's/  +/ /g'; }
 doctor_execs() { grep -c '^container-node ' "$DOCKER_LOG"; }
@@ -1333,7 +1510,7 @@ eq "one line per check, the image versions from the app image's allowlist, Claud
  ✓ Engine images opencode 1.0.0, codex 2.0.0
  ✓ Model access ok
  ✓ Labs: Agent harness on
- – Claude Code needs your own claude binary 2.1.7 → see $GUIDE#which-engines-and-how-they-run"
+ – Claude Code needs your own claude binary 2.1.7 → ./install.sh --add-claude-code"
 contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
 contains "the CLI runs in the app container, from /app/backend, as JSON" "$(cat "$DOCKER_LOG")" \
   "container-node dist/scripts/engine-readiness.js --json (in $APP_IMAGE_FS/app/backend)"
@@ -1346,7 +1523,7 @@ lacks "no credential is printed" "$OUT" "$CRED_SENTINEL"
 
 echo "== EN-39 --doctor, not ready =="
 new_install doctor-not-ready repo
-OTHER_FLAG="--add""-claude-code"
+OTHER_FLAG="--repair""-everything"
 readiness_not_ready "./install.sh $OTHER_FLAG" >"$STATE/doctor.json"
 RUN_ENV=(DOCTOR_RC=1)
 run_install --doctor
@@ -1471,6 +1648,9 @@ run_install --doctor --upgrade
 eq "--doctor --upgrade is refused as could not check: exit 2, not 1 (not ready)" "$RC" "2"
 contains "with why" "$OUT" "--doctor only checks; run it on its own"
 eq "nothing changed" "$(same_env)$(ups)" "same"
+run_install --doctor --add-claude-code
+eq "--doctor --add-claude-code is refused: exit 2" "$RC" "2"
+contains "with why" "$OUT" "--doctor only checks; run it on its own"
 run_install --doctor --no-such-option
 eq "--doctor with an option the parser refuses exits 2" "$RC" "2"
 RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)

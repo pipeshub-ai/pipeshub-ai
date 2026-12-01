@@ -43,7 +43,8 @@ RECORD_GROUPS_PINNED = {
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
-    2: "56378b43a297d9a8397a0fb19ea00aebedaf4b479b1d6c0da48db9afe9a5855c",  # roleCarriers, roleCarriersComplete, roleCarriersAfter
+    2: "cfdd018a2668045ed11c1fe51a478f0d30ad34001e918821299b1909e4a068bf",  # + accessLimit
+    3: "de9e7d06d5443e854f89ace5ac894fc527bcba82ac0042f8f03b544d89461257",  # + roleCarriers, roleCarriersComplete, roleCarriersAfter
 }
 
 
