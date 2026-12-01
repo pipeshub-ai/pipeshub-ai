@@ -110,7 +110,7 @@ async function mockBackend(page: Page, frames: Array<Record<string, unknown>>): 
 
 async function ask(page: Page): Promise<void> {
   await page.goto('/chat/');
-  const textarea = page.locator('textarea').last();
+  const textarea = page.getByTestId('chat-composer').last();
   await textarea.waitFor({ timeout: 15_000 });
   await textarea.fill(QUESTION);
   await textarea.press('Enter');

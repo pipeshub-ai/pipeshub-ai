@@ -89,7 +89,7 @@ export async function askCitedQuestion(page: Page, cites: Cite[]): Promise<Locat
   );
 
   await page.goto('/chat/');
-  const input = page.locator('textarea').last();
+  const input = page.getByTestId('chat-composer').last();
   await input.fill('Where is this written?');
   await input.press('Enter');
   const first = cites[0].claim;
