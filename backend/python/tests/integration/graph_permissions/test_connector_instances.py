@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import logging
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
+from app.api.routes.chatbot import _attachment_caller, _records_owned_by
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
@@ -235,6 +237,9 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
         more_nodes, more_edges = _content(key, connector)
         nodes += more_nodes
         edges += more_edges
+    # A chat attachment the org-A node uploaded: the upload writes its OWNER edge from that node.
+    nodes.append(rec(f"att-{suffix}", f"att-{suffix}", connector_id=ids["mine"], orgId=org, origin="UPLOAD"))
+    edges.append(perm(ids["here"], f"att-{suffix}", role="OWNER"))
     if provider.__class__.__name__.startswith("Arango"):
         await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
@@ -260,6 +265,11 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
+
+    # The attachment's uploader may delete it, and owns it to share it onward: both read the org-A node.
+    caller = SimpleNamespace(state=SimpleNamespace(user={"orgId": org, "userId": person}))
+    assert await _attachment_caller(caller, provider) == (org, ids["here"], False)
+    assert await _records_owned_by(provider, org, person, [f"att-{suffix}"]) == {f"att-{suffix}"}
 
     # The Knowledge Hub's top level: the browse reads the person in this org, so this org's company-limited connector
     # is listed, and the other org's connector is not.
