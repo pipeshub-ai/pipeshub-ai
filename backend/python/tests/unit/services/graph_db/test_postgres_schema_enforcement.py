@@ -253,7 +253,8 @@ CLASSIFICATION: dict[str, str] = {
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
-                     "batch_create_entity_relations", "replace_record_entity_relations", "sync_named_entity_org_links"], "edge"),
+                     "batch_create_entity_relations", "replace_record_entity_relations", "sync_named_entity_org_links",
+                     "restore_named_entity_mentions"], "edge"),
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "remove_named_entity_aliases", "mark_orphan_named_entities", "flatten_named_entity_redirects"], "targeted"),
@@ -374,6 +375,8 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
      ([{"from_id": "a1", "from_collection": "records", "to_id": "b1", "to_collection": "users", "edgeType": "ASSIGNED_TO"}],), {}),
     ("replace_record_entity_relations bad type", "replace_record_entity_relations",
      ("a1", ["users"], "INFERRED", [{"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}]), {}),
+    ("restore_named_entity_mentions bad count", "restore_named_entity_mentions",
+     (ORG, [{"from_id": "r1", "to_id": "n1", "orgId": ORG, "createdAtTimestamp": 1, "mentionCount": "many"}]), {}),
 ]
 
 #: payloads the app legitimately writes: (id, method, args, kwargs)
@@ -419,6 +422,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("remove_named_entity_aliases", "remove_named_entity_aliases", (ORG, "org", "n1", ["Acme"], ["acme"]), {"_existing": ("n1",)}),
     ("flatten_named_entity_redirects", "flatten_named_entity_redirects", (ORG, "n1", "n2"), {}),
     ("sync_named_entity_org_links", "sync_named_entity_org_links", (ORG, [{"entityId": "n1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"}]), {}),
+    ("restore_named_entity_mentions", "restore_named_entity_mentions", (ORG, [{"from_id": "r1", "from_collection": "records", "to_id": "n1", "to_collection": "namedEntities", "orgId": ORG, "createdAtTimestamp": 1, "mentionCount": 2}]), {}),
     ("mark_orphan_named_entities", "mark_orphan_named_entities", (ORG, 1_700_000_000_000), {}),
     ("schedule retry", "schedule_named_entity_persist_retry", (ORG, "r1", "boom", 2), {}),
     ("schedule reextract", "schedule_named_entity_reextract", (ORG, "r1"), {}),

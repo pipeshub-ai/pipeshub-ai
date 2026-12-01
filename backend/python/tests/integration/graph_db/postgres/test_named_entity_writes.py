@@ -666,7 +666,7 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
     await w.record("r3")
     await w.p.update_node("r3", "records", {"isDeleted": True})
     await w.p.create_named_entities_if_absent([
-        w.ne("a", name="Acme", normKey="acme", aliases=["Acme"], normalizedAliases=["acme"]),
+        w.ne("a", name="Acme", normKey="acme", aliases=["Acme", "Acme Traders"], normalizedAliases=["acme", "acme traders"]),
         w.ne("b", name="Acme Traders", normKey="acme traders", aliases=["Acme Traders"], normalizedAliases=["acme traders"]),
         w.ne("c", name="Beta Corp", normKey="beta corp", aliases=["Beta Corp"], normalizedAliases=["beta corp"]),
         w.ne("legacy", name="Acme Legacy", normKey="acme legacy", mergedInto="b"),
@@ -755,7 +755,11 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
     # Remove aliases preserves non-target aliases cleanly.
     await w.p.remove_named_entity_aliases(w.org, "org", "a", ["Acme Traders"], ["acme traders"])
     node_a = await w.node("namedEntities", "a")
-    assert node_a is not None and "acme traders" not in (node_a.get("normalizedAliases") or [])
+    assert node_a is not None
+    assert "Acme Traders" not in (node_a.get("aliases") or [])
+    assert "acme traders" not in (node_a.get("normalizedAliases") or [])
+    assert node_a.get("aliases") == ["Acme"]
+    assert node_a.get("normalizedAliases") == ["acme"]
 
     with in_org(orgs[1].org), pytest.raises(OrgMismatch):
         await w.p.sync_named_entity_org_links(w.org, [])
@@ -763,9 +767,12 @@ async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org
 
 async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
     await w.p.create_named_entities_if_absent([
-        w.ne("orph1", name="Orph1", normKey="orph1", orphanedAt=100),
-        w.ne("orph2", name="Orph2", normKey="orph2", orphanedAt=100),
+        w.ne("orph1", name="Orph1", normKey="orph1"),
+        w.ne("orph2", name="Orph2", normKey="orph2"),
     ])
+    await w.p.update_node("orph1", "namedEntities", {"orphanedAt": 100})
+    await w.p.update_node("orph2", "namedEntities", {"orphanedAt": 100})
+    assert "orph1" in await w.p.find_orphan_named_entities(w.org, 10, marked_before_ms=500)
     await w.p.batch_upsert_nodes([
         {
             "id": "crm-orph",
@@ -804,6 +811,16 @@ async def test_sync_same_as_and_orphan_sweep_lock_orders(w: Org) -> None:
     sync_task: asyncio.Task[int] | None = None
     try:
         await w.p.update_node("orph2", "namedEntities", {"updatedAtTimestamp": 2}, transaction=tid_del)
+        await w.p._q(
+            lambda tx: tx.execute(
+                "/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE",
+                w.org,
+                "namedEntities",
+                "orph2",
+            ),
+            tid_del,
+            write=True,
+        )
         sync_task = asyncio.create_task(
             w.p.sync_named_entity_org_links(
                 w.org,

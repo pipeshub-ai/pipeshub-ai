@@ -106,6 +106,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "replace_named_entity_values": (NO_PROJECTION, _ENTITY),
     "copy_named_entity_mentions": (NO_PROJECTION, _ENTITY),
     "move_named_entity_mentions": (NO_PROJECTION, _ENTITY),
+    "restore_named_entity_mentions": (NO_PROJECTION, _ENTITY),
     "flatten_named_entity_redirects": (NO_PROJECTION, _ENTITY),
     "sync_named_entity_org_links": (NO_PROJECTION, _ENTITY),
     "delete_dangling_named_entity_mentions": (NO_PROJECTION, _ENTITY),

@@ -625,6 +625,7 @@ class EntityReadsMixin(PgBase):
 
         return _ne_graph_ops.assemble_pair_evidence(
             clean, shared_rows, sample_rows, comention_rows, shared_lim, comention_lim,
+            valid_entity_ids=entity_ids,
         )
 
     async def get_named_entity_membership(

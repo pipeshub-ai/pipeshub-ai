@@ -101,7 +101,39 @@ _FILE_NAME = re.compile(
 # kept as products because product is outside _IDENTIFIER_KINDS. Route
 # designations such as "I-95" or "US-101" are kept only for EntityKind.LOCATION.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$")
-_LOCATION_ROUTE = re.compile(r"^(?:[ABCEIMNRS]|US|SR|SH|FM|RM|CR|HWY)-\d+$")
+_LOCATION_ROUTE = re.compile(r"^(?:[A-Z]{1,2}|HWY|RTE?)-\d{1,4}[A-Z]?$")
+_TICKET_CONTEXT = re.compile(
+    r"\b(?:ticket|tickets|issue|issues|jira|linear|asana|shortcut|story|stories|"
+    r"user\s+story|epic|epics|bug|bugs|task|tasks|subtask|sprint|backlog|kanban|"
+    r"pull\s+request|merge\s+request|work\s*item|incident)\b",
+    re.IGNORECASE,
+)
+_ROUTE_CONTEXT = re.compile(
+    r"\b(?:highway|highways|hwy|interstate|freeway|expressway|parkway|turnpike|"
+    r"motorway|route|routes|rte|corridor|bypass|beltway|exit|exits|milepost|"
+    r"mile\s*marker|junction|jct|interchange|overpass|underpass|on-?ramp|off-?ramp|"
+    r"road|bridge|toll|detour|miles?|km|northbound|southbound|eastbound|westbound|"
+    r"nb|sb|eb|wb|state\s+route|state\s+highway|county\s+road|farm[- ]to[- ]market|"
+    r"us\s+route|us\s+highway|travel(?:ing|ed|s)?|commut(?:e|ing)|"
+    r"driv(?:e|ing)|drove|head(?:ing|ed)|located\s+on)\b"
+    r"|\b(?:along|onto|via|off|take|took)\s+(?:the\s+)?(?:[A-Z]{1,2}|HWY|RTE?)-\d+",
+    re.IGNORECASE,
+)
+
+
+def _is_route_in_context(text: str, context: str) -> bool:
+    if not context or not _LOCATION_ROUTE.match(text):
+        return False
+    # Check the sentence containing `text` when available so an adjacent ticket
+    # mention and route mention in the same paragraph do not cross-contaminate.
+    clauses = re.split(r"[.;\n]+", context)
+    local = next(
+        (c for c in clauses if re.search(rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])", c)),
+        context,
+    )
+    if _TICKET_CONTEXT.search(local):
+        return False
+    return bool(_ROUTE_CONTEXT.search(local))
 
 
 def _is_file_name(text: str) -> bool:
@@ -114,7 +146,7 @@ def _is_lowercase(text: str) -> bool:
     return text == text.lower() and text != text.upper()
 
 
-def name_rejection(kind: EntityKind, surface: str) -> str | None:
+def name_rejection(kind: EntityKind, surface: str, *, context: str = "") -> str | None:
     """Why ``surface`` is not a name of ``kind``, or None when it may be.
 
     Conservative on purpose: it rejects only what is never a name of the kind,
@@ -128,7 +160,7 @@ def name_rejection(kind: EntityKind, surface: str) -> str | None:
     if _URL.match(text) or is_email_shaped(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
         return "identifier"
     if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text) and not (
-        kind is EntityKind.LOCATION and _LOCATION_ROUTE.match(text)
+        kind is EntityKind.LOCATION and _is_route_in_context(text, context)
     ):
         return "identifier"
     if kind not in _PROPER_NAME_KINDS:

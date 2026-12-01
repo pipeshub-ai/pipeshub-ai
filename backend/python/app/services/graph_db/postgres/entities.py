@@ -487,6 +487,52 @@ class EntityMixin(PgBase):
 
         return int(await self._q(_run, transaction, write=True))
 
+    async def restore_named_entity_mentions(
+        self,
+        org_id: str,
+        edges: list[dict],
+        transaction: str | None = None,
+    ) -> int:
+        """Replace stored ``mentionsEntity`` edges with snapshot payloads, dropping absent optional keys."""
+        org = current_org_id()
+        if not org_id:
+            raise ValueError("restoring named-entity mentions requires org_id")
+        if org != org_id:
+            raise OrgMismatch("cannot restore named-entity mentions for another org")
+        if any(isinstance(e, dict) and e.get(_ORG) is not None and e.get(_ORG) != org for e in edges or ()):
+            raise OrgMismatch("an edge names an org other than the ambient org")
+        prepared = _ne_graph_ops.prepare_restore_mention_edges(org_id, edges, validator=_VALIDATOR)
+        if not prepared:
+            return 0
+
+        async def _run(tx: Tx) -> int:
+            total = 0
+            for idx in range(0, len(prepared), _MOVE_MENTIONS_BATCH):
+                chunk = prepared[idx : idx + _MOVE_MENTIONS_BATCH]
+                payload = _j([{"fi": rid, "ti": eid, "doc": props} for rid, eid, props in chunk])
+                restored = await tx.fetchval(
+                    """/* pipeshub:graph.restore_named_entity_mentions */
+                    WITH r AS (
+                        INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                        SELECT $1, 'mentionsEntity', 'records', x.fi, 'namedEntities', x.ti, '', x.doc
+                        FROM jsonb_to_recordset($3::jsonb) AS x(fi text, ti text, doc jsonb)
+                        JOIN graph.nodes rec
+                          ON rec.org_id = $1 AND rec.coll = 'records' AND rec.id = x.fi AND rec.doc->>'orgId' = $2
+                        JOIN graph.nodes ent
+                          ON ent.org_id = $1 AND ent.coll = 'namedEntities' AND ent.id = x.ti AND ent.doc->>'orgId' = $2
+                        ORDER BY x.fi COLLATE "C", x.ti COLLATE "C"
+                        ON CONFLICT (org_id, coll, from_id, from_coll, to_id, to_coll, ekey)
+                        DO UPDATE SET doc = EXCLUDED.doc
+                        RETURNING 1
+                    )
+                    SELECT count(*) FROM r""",
+                    org, org_id, payload,
+                )
+                total += int(restored or 0)
+            return total
+
+        return int(await self._q(_run, transaction, write=True))
+
     async def flatten_named_entity_redirects(
         self,
         org_id: str,

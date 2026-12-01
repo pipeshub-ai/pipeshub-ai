@@ -1547,3 +1547,85 @@ async def test_same_as_org_links_transfer_prune_and_clean_up_with_orphans(graph)
 
     await provider.sync_named_entity_org_links(org_id, [], prune_entity_ids=[acme.graph_key])
     assert await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key]) == []
+
+
+async def test_restore_named_entity_mentions_removes_absent_optional_fields(graph) -> None:
+    provider, org_id, _ = graph
+    (rec_id,) = await _records(provider, org_id, 1)
+    winner, loser = _org(org_id, "Acme"), _org(org_id, "Acme Traders")
+    now = get_epoch_timestamp_in_ms()
+    await provider.create_named_entities_if_absent([
+        node_document(org_id, winner, now),
+        node_document(org_id, loser, now),
+    ])
+    await provider.batch_create_edges([
+        {
+            "from_id": rec_id,
+            "from_collection": CollectionNames.RECORDS.value,
+            "to_id": winner.graph_key,
+            "to_collection": NODES,
+            "orgId": org_id,
+            "mentionCount": 1,
+            "extractors": ["agent"],
+            "extractedNames": ["Acme"],
+            "blockIndexes": [0],
+            "blockIds": ["b0"],
+            "createdAtTimestamp": now,
+            "updatedAtTimestamp": now,
+        },
+        {
+            "from_id": rec_id,
+            "from_collection": CollectionNames.RECORDS.value,
+            "to_id": loser.graph_key,
+            "to_collection": NODES,
+            "orgId": org_id,
+            "mentionCount": 2,
+            "extractors": ["agent"],
+            "extractedNames": ["Acme Traders"],
+            "blockIndexes": [1],
+            "blockIds": ["b1"],
+            "maxEvidence": 0.9,
+            "createdAtTimestamp": now,
+            "updatedAtTimestamp": now + 1,
+        },
+    ], CollectionNames.MENTIONS_ENTITY.value)
+
+    await provider.move_named_entity_mentions(
+        org_id, loser.graph_key, winner.graph_key, set_merged_from=loser.graph_key,
+    )
+    folded = await provider.get_edge(
+        f"{CollectionNames.RECORDS.value}/{rec_id}",
+        f"{NODES}/{winner.graph_key}",
+        CollectionNames.MENTIONS_ENTITY.value,
+    )
+    assert folded is not None and folded.get("maxEvidence") == 0.9
+
+    restored = await provider.restore_named_entity_mentions(
+        org_id,
+        [
+            {
+                "from_id": rec_id,
+                "from_collection": CollectionNames.RECORDS.value,
+                "to_id": winner.graph_key,
+                "to_collection": NODES,
+                "orgId": org_id,
+                "mentionCount": 1,
+                "extractors": ["agent"],
+                "extractedNames": ["Acme"],
+                "blockIndexes": [0],
+                "blockIds": ["b0"],
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            },
+        ],
+    )
+    assert restored == 1
+    after = await provider.get_edge(
+        f"{CollectionNames.RECORDS.value}/{rec_id}",
+        f"{NODES}/{winner.graph_key}",
+        CollectionNames.MENTIONS_ENTITY.value,
+    )
+    assert after is not None
+    assert after.get("mentionCount") == 1
+    assert after.get("maxEvidence") is None
+    assert "maxEvidence" not in after or after["maxEvidence"] is None

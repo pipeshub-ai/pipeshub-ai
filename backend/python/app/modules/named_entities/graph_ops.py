@@ -1229,6 +1229,100 @@ DELETE e
 RETURN count(*) AS moved
 """
 
+RESTORE_MENTIONS_AQL = f"""
+FOR row IN @edges
+  LET rec = DOCUMENT(row._from)
+  LET ent = DOCUMENT(row._to)
+  FILTER rec != null AND ent != null
+    AND rec.orgId == @orgId AND ent.orgId == @orgId
+  LET doc = MERGE(row.props, {{ _from: row._from, _to: row._to }})
+  UPSERT {{ _from: row._from, _to: row._to }}
+  INSERT doc
+  REPLACE UNSET(doc, "_key")
+  IN {_EDGE}
+  RETURN 1
+"""
+
+RESTORE_MENTIONS_CYPHER = f"""
+UNWIND $edges AS row
+MATCH (r:{_RECORD_LABEL} {{id: row.recordId, orgId: $orgId}})
+MATCH (n:{_LABEL} {{id: row.entityId, orgId: $orgId}})
+MERGE (r)-[e:{_REL}]->(n)
+SET e = row.props
+RETURN count(e) AS restored
+"""
+
+_RESTORE_META_KEYS = frozenset({
+    "from_id",
+    "from_collection",
+    "to_id",
+    "to_collection",
+    "_from",
+    "_to",
+    "_key",
+    "_id",
+    "_rev",
+    "recordId",
+    "entityId",
+})
+
+
+def _restore_endpoint(
+    edge: dict[str, Any],
+    key_fields: tuple[str, ...],
+    arango_field: str,
+    expected_collection: str,
+) -> str:
+    for field in key_fields:
+        val = edge.get(field)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    raw_ref = edge.get(arango_field)
+    if isinstance(raw_ref, str) and "/" in raw_ref:
+        coll, ident = raw_ref.split("/", 1)
+        if coll != expected_collection or not ident.strip():
+            raise ValueError(
+                f"restore_named_entity_mentions {arango_field} must target {expected_collection}",
+            )
+        return ident.strip()
+    raise ValueError(
+        f"restore_named_entity_mentions requires {' or '.join(key_fields)} ({expected_collection})",
+    )
+
+
+def prepare_restore_mention_edges(
+    org_id: str,
+    edges: list[dict[str, Any]],
+    *,
+    validator: NodeSchemaValidator | None = None,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Validate and deduplicate ``mentionsEntity`` snapshots for full edge replacement."""
+    if not org_id:
+        raise ValueError("restoring named-entity mentions requires org_id")
+    check = validator or _validator
+    dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    for raw in edges or ():
+        if not isinstance(raw, dict):
+            raise ValueError("restore_named_entity_mentions expects edge dicts")
+        from_coll = raw.get("from_collection")
+        if from_coll is not None and from_coll != _RECORDS:
+            raise ValueError(f"restore_named_entity_mentions from_collection must be {_RECORDS}")
+        to_coll = raw.get("to_collection")
+        if to_coll is not None and to_coll != _COLLECTION:
+            raise ValueError(f"restore_named_entity_mentions to_collection must be {_COLLECTION}")
+        record_id = _restore_endpoint(raw, ("from_id", "recordId"), "_from", _RECORDS)
+        entity_id = _restore_endpoint(raw, ("to_id", "entityId"), "_to", _COLLECTION)
+        props = {k: v for k, v in raw.items() if k not in _RESTORE_META_KEYS and v is not None}
+        if props.get("orgId") is not None and props["orgId"] != org_id:
+            raise ValueError("edge document orgId does not match target org_id")
+        props.setdefault("orgId", org_id)
+        check.validate_edge(
+            _EDGE,
+            {"_from": f"{_RECORDS}/{record_id}", "_to": f"{_COLLECTION}/{entity_id}", **props},
+        )
+        dedup[(record_id, entity_id)] = props
+    return [(rid, eid, props) for (rid, eid), props in sorted(dedup.items())]
+
 DEDUPE_MOVE_SAME_AS_AQL = f"""
 FOR e IN {_SAME_AS}
   FILTER e._from == @fromId AND e.orgId == @orgId
@@ -1889,6 +1983,7 @@ class NamedEntityGraph:
             comention_rows,
             max(1, int(max_shared_records)),
             max(1, int(max_shared_comentions)),
+            valid_entity_ids=entity_ids,
         )
 
     async def move_mentions(
@@ -2005,6 +2100,47 @@ class NamedEntityGraph:
         if only_merged_from is None:
             now = get_epoch_timestamp_in_ms()
             await self._write(MOVE_SAME_AS_CYPHER, {**base_binds, "now": now}, transaction)
+        return total
+
+    async def restore_mentions(
+        self,
+        org_id: str,
+        edges: list[dict[str, Any]],
+        transaction: str | None = None,
+    ) -> int:
+        prepared = prepare_restore_mention_edges(org_id, edges)
+        if not prepared:
+            return 0
+        total = 0
+        for idx in range(0, len(prepared), _EDGE_MOVE_BATCH):
+            chunk = prepared[idx : idx + _EDGE_MOVE_BATCH]
+            if self._dialect == "arango":
+                payload = [
+                    {"_from": f"{_RECORDS}/{rid}", "_to": f"{_COLLECTION}/{eid}", "props": props}
+                    for rid, eid, props in chunk
+                ]
+                rows = await self._in_arango_txn(
+                    [_RECORDS, _COLLECTION],
+                    [_EDGE],
+                    lambda txn, rows_payload=payload: self._write(
+                        RESTORE_MENTIONS_AQL,
+                        {"orgId": org_id, "edges": rows_payload},
+                        txn,
+                    ),
+                    transaction,
+                )
+                total += len(rows or [])
+            else:
+                payload = [
+                    {"recordId": rid, "entityId": eid, "props": props}
+                    for rid, eid, props in chunk
+                ]
+                rows = await self._write(
+                    RESTORE_MENTIONS_CYPHER,
+                    {"orgId": org_id, "edges": payload},
+                    transaction,
+                ) or []
+                total += int((rows[0] or {}).get("restored") or 0) if rows else 0
         return total
 
     async def flatten_redirects(
@@ -2549,6 +2685,14 @@ class NamedEntityGraphMixin:
             dry_run=dry_run,
             transaction=transaction,
         )
+
+    async def restore_named_entity_mentions(
+        self,
+        org_id: str,
+        edges: list[dict[str, Any]],
+        transaction: str | None = None,
+    ) -> int:
+        return await self._named_entity_graph().restore_mentions(org_id, edges, transaction)
 
     async def flatten_named_entity_redirects(
         self,

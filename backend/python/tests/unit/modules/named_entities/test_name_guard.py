@@ -38,6 +38,9 @@ K = EntityKind
         (K.PERSON, "ABC-16", "identifier"),
         (K.LOCATION, "ABC-16", "identifier"),
         (K.LOCATION, "PA-2404", "identifier"),
+        (K.LOCATION, "US-101", "identifier"),
+        (K.LOCATION, "IH-35", "identifier"),
+        (K.LOCATION, "I-95", "identifier"),
         (K.CITY, "ABC-16", "identifier"),
         (K.STATE, "ABC-16", "identifier"),
         (K.COUNTRY_REGION, "ABC-16", "identifier"),
@@ -94,9 +97,6 @@ def test_what_is_never_a_name(kind: EntityKind, text: str, reason: str) -> None:
         (K.PRODUCT, "PA-2404"),
         (K.CITY, "new york"),
         (K.COUNTRY_REGION, "united states"),
-        (K.LOCATION, "I-95"),
-        (K.LOCATION, "US-101"),
-        (K.LOCATION, "SR-9"),
         (K.PRODUCT, "React/Node.js"),
         (K.SKILL, "Vue/Nuxt.js"),
         (K.PRODUCT, "Node.js"),
@@ -108,6 +108,42 @@ def test_what_is_never_a_name(kind: EntityKind, text: str, reason: str) -> None:
 )
 def test_real_names_are_kept(kind: EntityKind, text: str) -> None:
     assert name_rejection(kind, text) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "context", "expected"),
+    [
+        (K.LOCATION, "IH-35", "Take exit 234 off IH-35 northbound toward Austin.", None),
+        (K.LOCATION, "I-95", "The warehouse sits along the I-95 corridor.", None),
+        (K.LOCATION, "US-101", "Drive south on Highway US-101 past San Jose.", None),
+        (K.LOCATION, "SR-9", "Route SR-9 is closed for bridge work.", None),
+        (K.LOCATION, "TX-71", "Head east along TX-71 near the airport.", None),
+        (K.LOCATION, "HWY-1", "Scenic overlook off HWY-1.", None),
+        (K.LOCATION, "US-101", "Assign Jira ticket US-101 to the platform sprint.", "identifier"),
+        (K.LOCATION, "IH-35", "Track issue IH-35 before the next release.", "identifier"),
+        (K.LOCATION, "US-101", "Working on US-101 this afternoon.", "identifier"),
+        (K.LOCATION, "ABC-16", "Take highway ABC-16 to the depot.", "identifier"),
+        (K.ADDRESS, "IH-35", "Drive north on Highway IH-35.", "identifier"),
+    ],
+)
+def test_location_routes_require_route_context_and_reject_tickets(
+    kind: EntityKind, text: str, context: str, expected: str | None,
+) -> None:
+    assert name_rejection(kind, text, context=context) == expected
+
+
+def test_stage_wire_entity_judges_routes_by_surrounding_context() -> None:
+    session = _session(
+        "Close Jira ticket US-101 before shipping. Deliver along IH-35 to the depot.",
+        K.LOCATION,
+    )
+    ticket = stage_wire_entity(session, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))
+    highway = stage_wire_entity(session, 1, WireEntity(text="IH-35", block=0, kind="location", normalized=""))
+
+    assert ticket["status"] == "dropped"
+    assert session.staging.rejected_reasons == {"not_a_name:identifier": 1}
+    assert highway["status"] == "accepted"
+    assert [m.surface for m in session.staging.mentions()] == ["IH-35"]
 
 
 def _session(text: str, *kinds: EntityKind) -> ExtractionSession:

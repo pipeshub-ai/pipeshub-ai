@@ -325,8 +325,15 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
         )
         monkeypatch.setattr(co_mentions, "record_line", lambda row, *_: f"- {row['_key']}")
 
+        events: list[str] = []
+
         async def slow_links(*_a: object, **_kw: object) -> dict[str, list[dict[str, str]]]:
-            await asyncio.sleep(0.5)
+            events.append("started")
+            try:
+                await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                events.append("cancelled")
+                raise
             return {}
 
         monkeypatch.setattr(co_mentions, "readable_linked_named_entities", slow_links)
@@ -346,6 +353,7 @@ class TestEntityDiscoveryAndCoMentionsWithSameAs:
         ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[CRM_ACME])
         assert ok
         assert "Jane Doe" in body
+        assert events == ["started", "cancelled"]
 
     async def test_search_route_never_returns_unpermitted_linked_entity_in_response(self) -> None:
         from app.core.org_context import OrgContext, bind

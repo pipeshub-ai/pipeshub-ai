@@ -9709,15 +9709,36 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def create_named_entities_if_absent(self, nodes: list[dict]) -> None:
+        """Create named-entity nodes not yet present and reclaim any ``orphanedAt`` marks.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when any node fails named-entity schema validation.
+            OrgMismatch: on PostgreSQL when any node names an org other than the ambient org.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def find_named_entities(self, org_id: str, kind: str, norm_keys: list[str]) -> list[dict]:
+        """Look up live named-entity nodes in ``org_id`` matching ``kind`` and ``norm_keys``.
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def get_named_entities_by_ids(self, org_id: str, ids: list[str]) -> list[dict]:
-        """``{id, kind, name, normKey, normalizedAliases}`` of the org's named-entity nodes among ``ids``."""
+        """``{id, kind, name, normKey, normalizedAliases}`` of the org's named-entity nodes among ``ids``.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9725,7 +9746,10 @@ class IGraphDBProvider(ABC):
         self, org_id: str, pairs: list[tuple[str, str]], limit: int = 3
     ) -> list[dict]:
         """Nodes carrying a ``(kind, key)`` pair's key as an alias other than their own
-        key, at most ``limit`` per pair, each row tagged with that ``key``."""
+        key, at most ``limit`` per pair, each row tagged with that ``key``.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9733,7 +9757,10 @@ class IGraphDBProvider(ABC):
         self, org_id: str, prefixes: list[tuple[str, str]], limit: int = 21
     ) -> list[dict]:
         """Nodes whose key is a ``(kind, key)`` pair's key followed by more words,
-        at most ``limit`` per pair, each row tagged with that ``key``."""
+        at most ``limit`` per pair, each row tagged with that ``key``.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9741,13 +9768,19 @@ class IGraphDBProvider(ABC):
         self, org_id: str, entity_ids: list[str], record_ids: list[str]
     ) -> list[dict]:
         """Mention edges between ``record_ids`` (records the caller already resolved)
-        and ``entity_ids``: ``{recordId, entityId, blockIndexes, extractedNames, mentionCount}``."""
+        and ``entity_ids``: ``{recordId, entityId, blockIndexes, extractedNames, mentionCount}``.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict]:
         """Every named-entity mention edge from ``record_ids`` (records the caller can
-        read): ``{recordId, entityId, kind, extractedNames}``; merged nodes left out."""
+        read): ``{recordId, entityId, kind, extractedNames}``; merged nodes left out.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9756,7 +9789,10 @@ class IGraphDBProvider(ABC):
     ) -> dict[str, tuple[bool, int]]:
         """Each record among ``record_ids`` with a date value overlapping [start_ms, end_ms):
         whether it names a date in it (one starting in it, no longer than it or than a day),
-        and the narrowest span in milliseconds of its dates overlapping it."""
+        and the narrowest span in milliseconds of its dates overlapping it.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9765,24 +9801,54 @@ class IGraphDBProvider(ABC):
     ) -> dict[str, list[str]]:
         """For ``record_ids`` (records the caller already resolved), the names of
         their values that satisfy ``query``'s value constraints, up to
-        ``per_record`` each, largest first. Entity-node constraints are ignored."""
+        ``per_record`` each, largest first. Entity-node constraints are ignored.
+
+        Does not accept ``raise_on_error``: store query failures propagate cleanly.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def add_named_entity_aliases(
         self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]
     ) -> None:
+        """Union ``aliases`` and ``normalized`` spellings onto ``key`` within ``org_id`` and ``kind``.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when aliases or timestamp fail update schema validation.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store read/write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def remove_named_entity_aliases(
         self, org_id: str, kind: str, key: str, aliases: list[str], normalized: list[str]
     ) -> None:
-        """Remove ``normalized`` (and matching ``aliases``) from ``key`` within ``org_id`` and ``kind``."""
+        """Remove ``normalized`` and any matching ``aliases`` from ``key`` within ``org_id`` and ``kind``.
+
+        Does not accept ``raise_on_error``: store failures propagate rather than being swallowed.
+
+        Raises:
+            SchemaValidationError: when the alias/timestamp update fails named-entity schema validation
+                before any write is issued (for example non-string aliases).
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store read/write failure (driver, HTTP, or transaction errors).
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def query_named_entities(self, org_id: str, query) -> dict:
+        """Query named-entity nodes and typed value facets for ``org_id`` matching ``query``.
+
+        Does not accept ``raise_on_error``: store failures propagate so callers can distinguish
+        a failed store query from a successful query with no matches.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9795,18 +9861,43 @@ class IGraphDBProvider(ABC):
         within: list[str] | None = None,
     ) -> dict:
         """Records matching every constraint. With ``within``, only those record ids
-        are considered, so a caller's answer never depends on records it cannot read."""
+        are considered, so a caller's answer never depends on records it cannot read.
+
+        Does not accept ``raise_on_error``: store failures propagate rather than returning empty results.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def get_named_entities_for_record(self, record_id: str) -> list[dict]:
+        """Named-entity mentions and typed value mentions extracted from ``record_id``.
+
+        Does not accept ``raise_on_error``: store failures propagate rather than returning ``[]``.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def copy_named_entity_mentions(self, source_key: str, target_key: str) -> int:
+        """Copy named-entity mentions and value rows from ``source_key`` to ``target_key``.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate.
+
+        Raises:
+            SchemaValidationError: when copied value rows fail value-mention schema validation.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store read/write failure.
+        """
         raise NotImplementedError
 
     def is_named_entity_write_retryable(self, error: BaseException) -> bool:
+        """Return whether ``error`` represents a transient write/conflict error safe to retry."""
         return False
 
     @abstractmethod
@@ -9818,7 +9909,15 @@ class IGraphDBProvider(ABC):
         skip_kinds: list[str] | None = None,
     ) -> list[str]:
         """Keys :meth:`delete_orphan_named_entities` would delete now, without deleting
-        them, leaving out ``skip_kinds``."""
+        them, leaving out ``skip_kinds``.
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than
+        returning ``[]``, distinguishing a failed lookup from zero candidates.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9831,19 +9930,51 @@ class IGraphDBProvider(ABC):
     ) -> list[str]:
         """Delete entities no record mentions. With ``marked_before_ms``, only those
         marked orphaned at or before it, so a node written a moment ago and not yet
-        linked is not removed. With ``entity_ids``, only those of them still orphaned."""
+        linked is not removed. With ``entity_ids``, only those of them still orphaned.
+
+        Does not accept ``raise_on_error``: store failures propagate cleanly.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def mark_orphan_named_entities(self, org_id: str, now_ms: int, batch_size: int = 200) -> int:
+        """Stamp ``orphanedAt = now_ms`` on unmerged entities with no mentions and return how many changed.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when ``now_ms`` is not a valid numeric timestamp.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def clear_orphan_named_entity_marks(self, org_id: str, batch_size: int = 200) -> int:
+        """Clear stale ``orphanedAt`` marks on entities that now have mentions and return how many changed.
+
+        Does not accept ``raise_on_error``: store failures propagate cleanly.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def delete_dangling_named_entity_mentions(self, entity_ids: list[str]) -> int:
+        """Delete ``mentionsEntity`` edges targeting vanished entities (or all dangling mentions) and return count.
+
+        Does not accept ``raise_on_error``: store failures propagate cleanly.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9853,25 +9984,59 @@ class IGraphDBProvider(ABC):
         """Record that ``record_id``'s named-entity write failed: due again after a
         backoff that doubles per failure. ``attempts_so_far`` carries a retry's count
         when its marker is already gone (its claim committed before the failure).
-        Returns the record's failure count."""
+        Returns the record's failure count.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when marker fields fail validation before writing.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def schedule_named_entity_reproject(self, org_id: str, record_id: str) -> None:
         """Queue the record's stored extraction to be written again, due now, counting no
-        failure; a record with a pending retry or re-extraction keeps that one."""
+        failure; a record with a pending retry or re-extraction keeps that one.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when marker fields fail validation before writing.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def get_due_named_entity_persist_retries(self, limit: int, *, reextract: bool = False) -> list[dict]:
         """Retries due now, oldest first: ``recordId``, ``orgId``, ``attempts``, ``dueAt``.
-        ``reextract`` selects the re-extraction jobs instead of the write retries."""
+        ``reextract`` selects the re-extraction jobs instead of the write retries.
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def schedule_named_entity_reextract(self, org_id: str, record_id: str) -> None:
         """Queue ``record_id`` to have its named entities extracted again from its
-        stored blocks, due now. A normal write of the record drops it."""
+        stored blocks, due now. A normal write of the record drops it.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when marker fields fail validation before writing.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9879,12 +10044,27 @@ class IGraphDBProvider(ABC):
         self, record_id: str, due_at: int | None, transaction: str | None = None,
     ) -> bool:
         """Drop the retry, only while its due time is still ``due_at``; with no
-        ``due_at``, whatever is pending. Returns whether one was dropped."""
+        ``due_at``, whatever is pending. Returns whether one was dropped.
+
+        Does not accept ``raise_on_error``: store failures propagate cleanly.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def resolve_named_entity_redirects(self, org_id: str, ids: list[str]) -> dict[str, str]:
-        """Each named-entity id mapped to the node it was finally merged into."""
+        """Each named-entity id mapped to the canonical node id it resolves to.
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than returning ``{}``,
+        allowing callers to distinguish a failed resolution query from unmerged nodes.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9896,7 +10076,15 @@ class IGraphDBProvider(ABC):
         after_key: str | None = None,
         transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Live (non-merged) named entities of ``org_id`` and ``kinds`` ordered by id after ``after_key``."""
+        """Live (non-merged) named entities of ``org_id`` and ``kinds`` ordered by id after ``after_key``.
+
+        Does not accept ``raise_on_error``: store query failures propagate directly so a
+        failed page read is never mistaken for the end of consolidation pagination.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9915,6 +10103,13 @@ class IGraphDBProvider(ABC):
         ``max_bridge_degree`` caps the total stored incoming ``mentionsEntity`` edges on a
         co-mentioned bridge entity across all three stores (fast degree cutoff), while
         shared-record and sampled record lookups exclude deleted records.
+
+        Does not accept ``raise_on_error``: query failures propagate directly so callers can
+        distinguish a failed store query from a successful query with zero pair evidence.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
         """
         raise NotImplementedError
 
@@ -9930,7 +10125,44 @@ class IGraphDBProvider(ABC):
         dry_run: bool = False,
         transaction: str | None = None,
     ) -> int:
-        """Move ``mentionsEntity`` edges of ``org_id``'s records from ``from_key`` to ``to_key``, folding collisions."""
+        """Move ``mentionsEntity`` edges of ``org_id``'s records from ``from_key`` to ``to_key``, folding collisions.
+
+        Does not accept ``raise_on_error``: validation, target-state, and store errors propagate.
+
+        Raises:
+            ValueError: when ``org_id``/``from_key``/``to_key`` are empty, ``from_key == to_key``,
+                ``set_merged_from`` is omitted on a forward move, or ``to_key`` is missing, belongs
+                to another org, or is already merged.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query/write/transaction failure.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def restore_named_entity_mentions(
+        self,
+        org_id: str,
+        edges: list[dict],
+        transaction: str | None = None,
+    ) -> int:
+        """Replace stored ``mentionsEntity`` edges with snapshot documents, dropping absent optional keys.
+
+        Unlike ``batch_create_edges``, this performs a full document replacement on ArangoDB as well as
+        Neo4j and PostgreSQL so optional attributes (such as ``maxEvidence`` and ``mergedFrom``) absent
+        from the restored snapshot are removed rather than retained from pre-unmerge state.
+
+        Does not accept ``raise_on_error``: validation and store failures propagate cleanly.
+
+        Raises:
+            ValueError: when ``org_id`` is empty, an edge lacks valid ``records``/``namedEntities``
+                endpoints, or an edge specifies a mismatched collection or ``orgId``.
+            SchemaValidationError: when any edge payload fails ``mentionsEntity`` schema validation
+                before any write is issued.
+            OrgMismatch: on PostgreSQL when ``org_id`` or an edge's ``orgId`` differs from the ambient org.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write/transaction failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9941,7 +10173,16 @@ class IGraphDBProvider(ABC):
         winner_key: str,
         transaction: str | None = None,
     ) -> int:
-        """Rewrite ``org_id`` named entities pointing to ``loser_key`` so they redirect straight to ``winner_key``."""
+        """Rewrite ``org_id`` named entities pointing to ``loser_key`` so they redirect straight to ``winner_key``.
+
+        Does not accept ``raise_on_error``: validation and store failures propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when ``winner_key`` or timestamp fails update schema validation.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9951,7 +10192,15 @@ class IGraphDBProvider(ABC):
         entity_ids: list[str],
         transaction: str | None = None,
     ) -> dict[str, dict[str, list[str]]]:
-        """Connector and record-group ids of live ``org_id`` records mentioning each entity in ``entity_ids``."""
+        """Connector and record-group ids of live ``org_id`` records mentioning each entity in ``entity_ids``.
+
+        Does not accept ``raise_on_error``: store query failures propagate directly so callers never
+        treat a failed lookup as empty record/connector membership during permission projection.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9962,7 +10211,16 @@ class IGraphDBProvider(ABC):
         prune_entity_ids: list[str] | None = None,
         transaction: str | None = None,
     ) -> int:
-        """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones."""
+        """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when any built ``sameAs`` edge fails schema validation before writing.
+            OrgMismatch: on PostgreSQL when ``org_id`` differs from the ambient org context.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9972,7 +10230,14 @@ class IGraphDBProvider(ABC):
         entity_ids: list[str],
         transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """External organisations linked by ``sameAs`` from live named entities in ``entity_ids`` (not access-checked)."""
+        """External organisations linked by ``sameAs`` from live named entities in ``entity_ids`` (not access-checked).
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -9982,17 +10247,40 @@ class IGraphDBProvider(ABC):
         organization_ids: list[str],
         transaction: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Live named entities linked by ``sameAs`` to external organisations in ``organization_ids`` (not access-checked)."""
+        """Live named entities linked by ``sameAs`` to external organisations in ``organization_ids`` (not access-checked).
+
+        Does not accept ``raise_on_error``: store query failures propagate rather than returning ``[]``.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store query failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def replace_named_entity_values(
         self, record_id: str, docs: list[dict], transaction: str | None = None,
     ) -> None:
-        """Make ``docs`` the typed values (dates, amounts, quantities…) the record mentions."""
+        """Make ``docs`` the typed values (dates, amounts, quantities…) the record mentions.
+
+        Does not accept ``raise_on_error``: validation and store errors propagate cleanly.
+
+        Raises:
+            SchemaValidationError: when any value row fails ``valueMentions`` schema validation.
+            ValueError: when a value row specifies a ``recordId`` other than ``record_id``.
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def delete_dangling_named_entity_values(self, org_id: str, batch_size: int = 200) -> int:
-        """Remove value rows whose record no longer exists; returns how many."""
+        """Remove value rows whose record no longer exists; returns how many.
+
+        Does not accept ``raise_on_error``: store failures propagate cleanly.
+
+        Raises:
+            MissingOrgContext: on PostgreSQL when no ambient org context is bound.
+            Exception: on store write failure.
+        """
         raise NotImplementedError

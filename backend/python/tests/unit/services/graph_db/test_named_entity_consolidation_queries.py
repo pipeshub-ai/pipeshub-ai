@@ -43,6 +43,8 @@ from app.modules.named_entities.graph_ops import (
     REMOVE_ALIAS_AQL,
     REMOVE_ALIAS_CYPHER,
     REPOINT_MOVE_SAME_AS_AQL,
+    RESTORE_MENTIONS_AQL,
+    RESTORE_MENTIONS_CYPHER,
     SCAN_DANGLING_SAME_AS_AQL,
     SHARED_RECORDS_AQL,
     SYNC_SAME_AS_AQL,
@@ -388,8 +390,10 @@ class TestMoveNamedEntityMentions:
     async def test_arango_move_folds_repoints_and_transfers_same_as(self) -> None:
         left = ["k1", "k2"]
         seen_repoint_keys: list[list[str]] = []
+        seen_txns: list[tuple[str, str | None]] = []
 
         async def answer(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
+            seen_txns.append((stmt, transaction))
             if "LET t = DOCUMENT(@toId)" in stmt:
                 return [{"orgId": ORG, "mergedInto": None}]
             if stmt == MOVE_MENTIONS_FIND_AQL:
@@ -418,6 +422,9 @@ class TestMoveNamedEntityMentions:
         stmts = [c.args[0] for c in p.execute_query.await_args_list]
         assert MOVE_MENTIONS_FOLD_AQL in stmts and MOVE_MENTIONS_FOLD_REMOVE_AQL in stmts
         assert DEDUPE_MOVE_SAME_AS_AQL in stmts and REPOINT_MOVE_SAME_AS_AQL in stmts
+        assert (MOVE_MENTIONS_FOLD_AQL, "txn-1") in seen_txns
+        assert (MOVE_MENTIONS_FOLD_REMOVE_AQL, "txn-1") in seen_txns
+        assert (MOVE_MENTIONS_REPOINT_AQL, "txn-1") in seen_txns
         assert f"REMOVE e IN {CollectionNames.MENTIONS_ENTITY.value}" not in MOVE_MENTIONS_FOLD_AQL
         assert "existing.maxEvidence != null OR e.maxEvidence != null" in MOVE_MENTIONS_FOLD_AQL
         assert p.commit_transaction.await_count >= 2
@@ -428,8 +435,10 @@ class TestMoveNamedEntityMentions:
         failing.begin_transaction = AsyncMock(return_value="txn-fail")
         failing.commit_transaction = AsyncMock()
         failing.rollback_transaction = AsyncMock()
+        fail_txns: list[tuple[str, str | None]] = []
 
         async def fail_remove(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
+            fail_txns.append((stmt, transaction))
             if "LET t = DOCUMENT(@toId)" in stmt:
                 return [{"orgId": ORG, "mergedInto": None}]
             if stmt == MOVE_MENTIONS_FIND_AQL:
@@ -443,6 +452,8 @@ class TestMoveNamedEntityMentions:
         failing.execute_query = AsyncMock(side_effect=fail_remove)
         with pytest.raises(RuntimeError, match="fold remove boom"):
             await failing.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+        assert (MOVE_MENTIONS_FOLD_AQL, "txn-fail") in fail_txns
+        assert (MOVE_MENTIONS_FOLD_REMOVE_AQL, "txn-fail") in fail_txns
         failing.rollback_transaction.assert_awaited_once_with("txn-fail")
         failing.commit_transaction.assert_not_awaited()
 
@@ -679,3 +690,70 @@ class TestOrgLinksAndOrphanCleanup:
         with _in_org():
             assert await pg.delete_orphan_named_entities(ORG) == ["e1"]
         assert "del_same_as" in tx.calls[0][1] and "s.coll = 'sameAs'" in tx.calls[0][1]
+
+    async def test_restore_named_entity_mentions_replaces_edge_documents_across_backends(self) -> None:
+        from app.schema.node_validator import SchemaValidationError
+
+        edge = {
+            "from_id": "r1",
+            "from_collection": "records",
+            "to_id": "e1",
+            "to_collection": "namedEntities",
+            "orgId": ORG,
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 2,
+            "mentionCount": 2,
+            "maxEvidence": None,
+        }
+        arango = _arango([1])
+        arango.begin_transaction = AsyncMock(return_value="txn-restore")
+        arango.commit_transaction = AsyncMock()
+        arango.rollback_transaction = AsyncMock()
+        assert await arango.restore_named_entity_mentions(ORG, [edge]) == 1
+        stmt, binds = arango.execute_query.await_args.args[:2]
+        assert stmt == RESTORE_MENTIONS_AQL
+        assert 'REPLACE UNSET(doc, "_key")' in RESTORE_MENTIONS_AQL
+        assert "maxEvidence" not in binds["edges"][0]["props"]
+        assert arango.execute_query.await_args.kwargs.get("transaction") == "txn-restore"
+        arango.commit_transaction.assert_awaited_once_with("txn-restore")
+
+        neo = _neo4j([{"restored": 1}])
+        assert await neo.restore_named_entity_mentions(ORG, [edge]) == 1
+        assert neo.execute_query.await_args.args[0] == RESTORE_MENTIONS_CYPHER
+        assert "SET e = row.props" in RESTORE_MENTIONS_CYPHER
+
+        pg, tx = _pg(AsyncMock(return_value=1))
+        with pytest.raises(MissingOrgContext):
+            await pg.restore_named_entity_mentions(ORG, [edge])
+        with _in_org("other-org"), pytest.raises(OrgMismatch):
+            await pg.restore_named_entity_mentions(ORG, [edge])
+        with _in_org(), pytest.raises(SchemaValidationError):
+            await pg.restore_named_entity_mentions(ORG, [{**edge, "mentionCount": "bad"}])
+        assert tx.calls == []
+        with _in_org():
+            assert await pg.restore_named_entity_mentions(ORG, [edge]) == 1
+        assert "pipeshub:graph.restore_named_entity_mentions" in tx.calls[0][1]
+        assert "DO UPDATE SET doc = EXCLUDED.doc" in tx.calls[0][1]
+
+    async def test_pair_evidence_passes_valid_entity_ids_independently_of_sample_rows(self) -> None:
+        async def answer_arango(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
+            if stmt == SHARED_RECORDS_AQL:
+                return [{"leftId": "e1", "rightId": "e2", "recordId": "r1", "recordName": "Memo", "leftNames": ["Acme"], "rightNames": ["Acme Co"], "updatedAtTimestamp": 5}]
+            return []
+
+        arango = _arango()
+        arango.execute_query = AsyncMock(side_effect=answer_arango)
+        res = await arango.get_named_entity_pair_evidence(ORG, [("e1", "e2")])
+        assert len(res) == 1
+        assert [r["recordId"] for r in res[0]["sharedRecords"]] == ["r1"]
+
+        async def handler_pg(kind: str, sql: str, args: tuple[object, ...]) -> list[dict[str, Any]]:
+            if "get_named_entity_pair_evidence_shared" in sql:
+                return [{"left_id": "e1", "right_id": "e2", "record_id": "r1", "v": {"recordName": "Memo", "leftNames": ["Acme"], "rightNames": ["Acme Co"]}}]
+            return []
+
+        pg, _ = _pg(handler_pg)
+        with _in_org():
+            res_pg = await pg.get_named_entity_pair_evidence(ORG, [("e1", "e2")])
+        assert len(res_pg) == 1
+        assert [r["recordId"] for r in res_pg[0]["sharedRecords"]] == ["r1"]

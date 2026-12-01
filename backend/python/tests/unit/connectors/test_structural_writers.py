@@ -653,8 +653,6 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/vector_db/membership.py", "delete_nodes"): "virtual-record mapping rows",
     # a user's belongsTo edge to the organisation (user to org), not a record or a record group
     ("app/services/messaging/kafka/handlers/entity.py", "batch_create_edges"): "a user's belongsTo edge to the organisation",
-    # restores mentionsEntity collision snapshots during unmerge: never hierarchy, group, or permission edges
-    ("app/modules/named_entities/consolidation.py", "batch_create_edges"): "restores mentionsEntity edges on merge reversal, never hierarchy or permission edges",
     # example scripts of a connector family, never run by the service
     ("app/connectors/sources/google/drive/team/example.py", "batch_create_edges"): "an example script, not run by the service",
     ("app/connectors/sources/google/gmail/team/example.py", "batch_create_edges"): "an example script, not run by the service",

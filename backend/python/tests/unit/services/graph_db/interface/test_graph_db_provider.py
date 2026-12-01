@@ -566,6 +566,7 @@ class TestAbstractMethodInventory:
         "page_named_entities_for_consolidation",
         "get_named_entity_pair_evidence",
         "move_named_entity_mentions",
+        "restore_named_entity_mentions",
         "flatten_named_entity_redirects",
         "get_named_entity_membership",
         "sync_named_entity_org_links",
