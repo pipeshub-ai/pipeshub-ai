@@ -1092,7 +1092,7 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
 
-    def test_a_failed_user_read_leaves_the_role_unknown(self):
+    def test_a_failed_user_read_leaves_the_role_unknown(self) -> None:
         """The update went through; a store failure while reloading the person is not a revoked role."""
         app, kb_svc, _ = _make_app()
         kb_svc.update_record = AsyncMock(return_value={
@@ -1102,10 +1102,10 @@ class TestUpdateRecord:
         })
         gp = app.state.graph_provider
 
-        async def read(_user_id, *, org_id=None, raise_on_error=False):
+        async def read(_user_id: str, *, org_id: str | None = None, raise_on_error: bool = False) -> dict | None:
             if raise_on_error:
                 raise RuntimeError("graph down")
-            return None
+            return {"_key": "uk1", "orgId": org_id}
 
         gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
         gp.get_user_by_user_id = AsyncMock(side_effect=read)
