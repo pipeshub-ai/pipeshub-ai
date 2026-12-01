@@ -30,7 +30,7 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-q-{suffix}", f"org-r-{suffix}"
     creator, member = f"c-{suffix}", f"m-{suffix}"
-    ids = {k: f"{k}-{suffix}" for k in ("c", "m", "limMine", "limOrg", "limThere", "limForeign")}
+    ids = {k: f"{k}-{suffix}" for k in ("c", "m", "limMine", "limOrg", "limThere", "limForeign", "limStamped", "open")}
 
     def _limited(key: str, limit: str, created_by: str, **props) -> dict:
         return app(ids[key], ids[key], connector="JIRA", app_group="Test", permissionModel="APP_LEVEL", accessLimit=limit,
@@ -43,11 +43,13 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
         _limited("limMine", "CREATOR", creator, with_org=False), _limited("limOrg", "ORG", member, with_org=False),
         _limited("limThere", "CREATOR", creator, with_org=False), _limited("limForeign", "CREATOR", creator, orgId=other),
+        _limited("limStamped", "CREATOR", creator, orgId=org),
+        app(ids["open"], ids["open"], connector="JIRA", app_group="Test", orgId=org, vectorMembershipBackfilled=True),
     ]
     edges = [bt(ids["c"], org, entity_type="ORGANIZATION"), bt(ids["m"], org, entity_type="ORGANIZATION")] + [
         {"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
-        for o, k in ((org, "limMine"), (org, "limOrg"), (other, "limThere"), (org, "limForeign"))]
-    for key in ("limMine", "limOrg", "limThere", "limForeign"):
+        for o, k in ((org, "limMine"), (org, "limOrg"), (other, "limThere"), (org, "limForeign"), (org, "limStamped"), (org, "open"))]
+    for key in ("limMine", "limOrg", "limThere", "limForeign", "limStamped"):
         group, record = f"g-{ids[key]}", f"r-{ids[key]}"
         nodes += [rg(group, group, group_type="PROJECT", connector="JIRA", connectorId=ids[key], orgId=org),
                   rec(record, record, record_type="TICKET", connector_id=ids[key], orgId=org, virtualRecordId=f"v-{ids[key]}",
@@ -57,9 +59,9 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
-    ours = {ids[k] for k in ("limMine", "limOrg", "limThere", "limForeign")}
+    ours = {ids[k] for k in ("limMine", "limOrg", "limThere", "limForeign", "limStamped")}
 
-    for who, key, reached in ((creator, "c", {ids["limMine"]}), (member, "m", set())):
+    for who, key, reached in ((creator, "c", {ids["limMine"], ids["limStamped"]}), (member, "m", set())):
         gated = {a.get("_key") or a.get("id") for a in await provider.get_gated_apps(ids[key], org)}
         assert gated & ours == reached, who
         found = await provider.get_accessible_virtual_record_ids(who, org, raise_on_error=True)
@@ -73,3 +75,17 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
             user_id=who, scope="team", search=suffix, limit=50, is_admin=False)
         assert {d.get("_key") or d.get("id") for d in listed} & ours == reached, who
+        # With no scope a member's list hides the limited team connectors the limit does not admit; an unlimited one stays.
+        listed, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
+            user_id=who, search=suffix, limit=50, is_admin=False)
+        assert {d.get("_key") or d.get("id") for d in listed} & (ours | {ids["open"]}) == reached | {ids["open"]}, who
+        containers = await provider.get_accessible_containers(who, org)
+        assert set(containers.app_ids) & ours == reached, who
+        access = await provider.get_knowledge_hub_access_v3(ids[key], org)
+        for app_id in reached:      # the connector's page lists its group for whom passes the gate
+            page = await provider.get_knowledge_hub_connector_page_v3(
+                app_id=app_id, org_id=org, grantee_ids=access["grantee_ids"], gated_app_ids=access["gated_app_ids"],
+                grants_by_connector=access["by_connector"], limit=50, flatten=False, sort_field="name", sort_dir="ASC",
+                include_total=True)
+            assert {row["id"] for row in page["rows"]} == {f"g-{app_id}"}, (who, app_id)

@@ -5369,6 +5369,11 @@ class TestDeleteRecordsAndRelationsWithTransaction:
 
 
 class TestGetFilteredConnectorInstancesOptions:
+    @pytest.fixture(autouse=True)
+    def _team_keys(self, connected_provider):
+        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_personal_scope(self, connected_provider):
         with patch.object(
