@@ -208,11 +208,11 @@ async def list_my_per_user_connectors(
     config_service = _config_service(request)
     out: list[dict[str, Any]] = []
     for connector_type in sorted(_SUPPORTED_TYPES):
-        documents, _ = await graph_provider.get_filtered_connector_instances(
+        documents, _ = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, limit=200,
-            is_admin=True, is_active=True, connector_type_filter=connector_type,
-        )
+            is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
+        ))
         for app in documents:
             connector_id = str(app.get("_key") or app.get("id") or "")
             if not connector_id or app.get("type") != connector_type:
