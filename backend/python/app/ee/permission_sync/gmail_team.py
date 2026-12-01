@@ -80,10 +80,10 @@ class GmailWorkspacePermissionsMixin:
                     self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
                     raise
 
-            self.logger.info(f"✅ Successfully synced {total_groups_processed} user groups")
+            self.logger.info(f"Successfully synced {total_groups_processed} user groups")
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
             raise
 
     async def _process_group(self, group: Dict) -> None:

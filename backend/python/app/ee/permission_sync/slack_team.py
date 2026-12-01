@@ -44,11 +44,11 @@ class SlackWorkspacePermissionsMixin:
         if getattr(self, "_users_read_failed", False):
             # Written from a short user list, the role would drop every member
             # not yet read, and with it their access to every public channel.
-            self.logger.warning("ℹ️ User list was not read in full; workspace role left as it is")
+            self.logger.warning("User list was not read in full; workspace role left as it is")
             return
         non_guests = getattr(self, "_non_guest_app_users", [])
         if not non_guests:
-            self.logger.info("ℹ️ No non-guest users to sync workspace role for")
+            self.logger.info("No non-guest users to sync workspace role for")
             return
 
         role = AppRole(
@@ -60,14 +60,14 @@ class SlackWorkspacePermissionsMixin:
         )
         await self.data_entities_processor.on_new_app_roles([(role, non_guests)])
         self.logger.info(
-            f"✅ Workspace role synced — {len(non_guests)} non-guest members"
+            f"Workspace role synced — {len(non_guests)} non-guest members"
         )
 
     async def _sync_user_groups(self) -> None:
         """Sync Slack usergroups and their members."""
         if await self._copies_no_source_access():
             return
-        self.logger.info("👥 Syncing user groups…")
+        self.logger.info("Syncing user groups…")
         try:
             await self.rate_limiter.acquire(Tier.T2)
             ds = await self._fresh_datasource()
@@ -81,7 +81,7 @@ class SlackWorkspacePermissionsMixin:
                 if error != "missing_scope":
                     self._full_sync_read_failed = True
                 self.logger.warning(
-                    f"⚠️  Could not fetch usergroups (scope missing?): {error}"
+                    f" Could not fetch usergroups (scope missing?): {error}"
                 )
                 return
 
@@ -136,11 +136,11 @@ class SlackWorkspacePermissionsMixin:
                 await self.data_entities_processor.on_new_user_groups(batch)
 
             self.logger.info(
-                f"✅ User groups — groups: {g_synced}, memberships: {m_synced}"
+                f"User groups — groups: {g_synced}, memberships: {m_synced}"
             )
 
         except Exception as exc:
-            self.logger.error(f"❌ User group sync failed: {exc}", exc_info=True)
+            self.logger.error(f"User group sync failed: {exc}", exc_info=True)
             raise
 
     def _to_user_group(self, gd: dict[str, Any]) -> Optional[AppUserGroup]:
