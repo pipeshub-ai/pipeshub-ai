@@ -62,7 +62,7 @@
     "cluster-key-slot": "^1.1.2",
     "cross-env": "^10.1.0",
     "eslint": "^10.13.0",
-    "eslint-config-prettier": "^9.1.0",
+    "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-prettier": "^5.5.7",
     "fast-check": "^4.10.2",
     "json-schema-to-zod": "2.8.1",
