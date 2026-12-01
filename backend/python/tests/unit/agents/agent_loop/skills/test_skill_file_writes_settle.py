@@ -166,6 +166,23 @@ class TestFailedCommits:
             await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
         assert await store.get_resource(_NAME, "a.md") == "a"
 
+    async def test_a_create_whose_reply_was_lost_keeps_files_a_version_names_after_a_delete(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        landed = graph.create_node_if_absent
+
+        async def landed_then_deleted(*args: object, **kwargs: object) -> bool:
+            assert await landed(*args, **kwargs)  # type: ignore[arg-type]
+            assert await _store(graph).delete_skill(_NAME)  # archives the version that names the files
+            raise TimeoutError("reply lost")
+
+        with patch.object(graph, "create_node_if_absent", landed_then_deleted), pytest.raises(TimeoutError):
+            await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
+        archived = list(graph._col(_VERSIONS).values())
+        assert archived and all(doc in skill_blobs.documents for doc in archived[0]["resourceDocIds"])
+
     async def test_a_full_update_that_loses_purges_what_it_stored(self, skill_blobs: InMemorySkillResourceBlobs) -> None:
         graph = FakeGraphProvider()
         store = _store(graph)

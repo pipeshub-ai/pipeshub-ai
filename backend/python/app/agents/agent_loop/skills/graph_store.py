@@ -1505,22 +1505,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         await self._sync_relation_edges(metadata.name, metadata, get_epoch_timestamp_in_ms())
 
     async def _discard_unsaved_files(self, name: str, refs: Mapping[str, _ResourceRef]) -> None:
-        """Files a create stored for a skill document it did not write: nothing names them, so they go now. Kept
-        when the document turns out to name them after all (a write that failed late). Best effort: a failed read
-        or purge is logged and leaves them unreferenced."""
-        document_ids = {r.document_id for r in refs.values()}
-        if not document_ids:
-            return
-        try:
-            current = await self._graph.get_document(self._key(name), _SKILLS, raise_on_error=True)
-            if current is not None and document_ids & _document_ids([current]):
-                return
-            await purge_many(self._org_id, document_ids)
-        except Exception:
-            logger.warning(
-                "skill %s: %d file(s) stored for a create that was not saved are left unreferenced",
-                self._key(name), len(document_ids), exc_info=True,
-            )
+        """Files a create stored for a skill document it may not have written. The write can have landed with its
+        reply lost, and the skill been deleted since, archiving a version that names them: `_reclaim` keeps every
+        file the live skill or a version names, and all of them when the graph can't be read."""
+        await self._reclaim(name, {r.document_id for r in refs.values()})
 
     async def update_skill(
         self,
