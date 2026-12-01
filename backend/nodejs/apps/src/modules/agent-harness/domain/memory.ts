@@ -10,6 +10,7 @@
  */
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
+import { rankForRequest } from './memory-ranking';
 import type { TurnLabel } from './turn-labels';
 
 export const MEMORY_SCOPES = ['user', 'session', 'agent'] as const;
@@ -39,8 +40,12 @@ export const GOVERNED_MEMORY_FEATURE = 'governed_memory';
 export const MAX_MEMORY_CHARS = RELEASE_DEFAULTS.memory.maxChars;
 /** Memories one admission pins; the renderer bounds the text again. */
 export const MAX_RECALLED_MEMORIES = 20;
-/** Candidates one admission checks, newest first; older ones are not recalled. */
+/** Candidates one admission checks, in recall order (ADR-MEM-03 D1); the rest are not recalled. */
 export const MAX_RECALL_CANDIDATES = 50;
+/** Matches one memory search checks the labels of (ADR-MEM-03 D3), best first. */
+export const MAX_SEARCH_CANDIDATES = 20;
+/** Memories one search answers. */
+export const MAX_SEARCHED_MEMORIES = 10;
 /** Proposals one run may make; more are refused. */
 export const MAX_PROPOSALS_PER_RUN = 10;
 /** A user's list answers at most this many. */
@@ -203,9 +208,34 @@ export interface RecallSubject {
 /**
  * The memories a run may be given, before the label check: accepted, complete
  * label, not superseded by a correction, and the actor's own (user; session in this conversation) or this
- * agent's when the policy allows agent memory. Newest first, bounded.
+ * agent's when the policy allows agent memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
+ * what `query` matches, then newest first) over every eligible memory, then bounded to the first
+ * MAX_RECALL_CANDIDATES and the first MAX_RECALLED_MEMORIES a shared pin keeps.
  */
 export function recallCandidates(
+  entries: readonly MemoryEntry[],
+  subject: RecallSubject,
+  policy: MemoryPolicy,
+  query = '',
+): MemoryEntry[] {
+  const ranked = rankForRequest(
+    currentRecallable(entries, subject, policy),
+    query,
+  );
+  // The admission store decides whether the audience is shared, and memoryPin then drops every `user` memory: the
+  // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
+  let shareable = 0;
+  return ranked.filter((entry, rank) => {
+    const kept =
+      rank < MAX_RECALL_CANDIDATES ||
+      (entry.scope !== 'user' && shareable < MAX_RECALLED_MEMORIES);
+    if (entry.scope !== 'user') shareable += 1;
+    return kept;
+  });
+}
+
+/** Every memory `subject`'s run may be given or find before the label check, newest first and unbounded. */
+export function currentRecallable(
   entries: readonly MemoryEntry[],
   subject: RecallSubject,
   policy: MemoryPolicy,
@@ -219,8 +249,7 @@ export function recallCandidates(
         isCurrent(entry) &&
         recallableFor(entry, subject, policy),
     )
-    .sort(newestFirst)
-    .slice(0, MAX_RECALL_CANDIDATES);
+    .sort(newestFirst);
 }
 
 /** Whether `entry` belongs to what `subject`'s run may be given (owner and scope only). */
@@ -275,9 +304,9 @@ export interface MemoryPin {
 }
 
 /**
- * The pin for the run's context. In a shared context (SS2) the actor's
- * personal memories stay out (ARCHITECTURE 4.9) and their writes go to the
- * conversation. Null when there is nothing to pin.
+ * The pin for the run's context. `shared`: a shared context (SS2), or a chat anyone besides its owner reads now (shared
+ * with someone, or open to its project), as the history rule decides it. There the actor's personal memories stay out
+ * (ARCHITECTURE 4.9) and their writes go to the conversation. Null when there is nothing to pin.
  */
 export function memoryPin(
   admission: MemoryAdmission | undefined,

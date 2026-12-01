@@ -15,7 +15,7 @@ parse and return what the unit fakes assume:
 
 Needs the graph services, and skips each one whose variable is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it        # or arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_record_label_scope_real_backends.py -m integration

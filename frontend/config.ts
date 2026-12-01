@@ -29,7 +29,6 @@ export { takeSignInRefusal } from '@/lib/auth/sign-in-refusal';
 export { SignInNotices } from '@/app/(public)/components/sign-in-notices';
 export { AgentBuilder } from '@/app/(main)/agents/agent-builder/agent-builder';
 export { CreateAgentDialog } from '@/app/(main)/agents/components/create-agent-dialog';
-export { AgentSidebarListRow } from '@/app/(main)/chat/sidebar/agent-sidebar-list-row';
 export { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';
 export { AgentChatHeader } from '@/app/(main)/chat/components/agent-chat-header';
 export { OAuthAppSelector } from '@/app/(main)/workspace/connectors/components/authenticate-tab/oauth-app-selector';
@@ -43,6 +42,7 @@ export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/compone
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
+export { useAgentRowShare } from '@/app/(main)/chat/sidebar/agent-row-share';
 export { InheritedConfigNotice } from '@/app/(main)/workspace/components/inherited-config-notice';
 export { KbListView } from '@/app/(main)/knowledge-base/components/kb-list-view';
 export { KbGridView } from '@/app/(main)/knowledge-base/components/kb-grid-view';
@@ -78,6 +78,10 @@ export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/conne
 export { ToolsetToolRulesNotice as ToolsetToolRulesDialog } from '@/app/(main)/workspace/actions/components/toolset-tool-rules-notice';
 // Notices for features this edition does not include (OSS: shown)
 export { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
+// More sections after the feature flags on the Labs page (OSS: a notice for a capability the other edition has)
+export { LabsExtras } from '@/app/(main)/workspace/labs/components/labs-extras';
+// Which edition this is, on General settings (OSS: Community Edition, with a link to what Enterprise adds)
+export { WorkspaceEditionSection } from '@/app/(main)/workspace/general/edition-section';
 export { McpAgentApprovalsNotice } from '@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice';
 // Rules beyond the usual one that decide who approves an ask, and the card's note for one (OSS: none; nothing shown)
 export { approvalAskRules } from '@/app/(main)/chat/approval-ask-rules';
@@ -128,6 +132,8 @@ export { workspaceNavExtras } from '@/app/(main)/workspace/sidebar/workspace-nav
 export type { WorkspaceNavExtra, WorkspaceNavSection } from '@/app/(main)/workspace/sidebar/workspace-nav';
 // Pages an edition adds that shared views link to, by name (OSS: none; the views show no link)
 export { workspacePageLinks } from '@/app/(main)/workspace/sidebar/workspace-page-links';
+// Settings pages an edition reaches from outside the workspace sidebar, with the way in (OSS: none)
+export { workspacePagesElsewhere } from '@/app/(main)/workspace/sidebar/workspace-pages-elsewhere';
 // An org MCP server's panel: a tab and settings an edition adds (OSS: none)
 export { McpInstanceConfigExtras, useMcpInstanceAdminTab } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
 export type { McpInstanceAdminProps } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
@@ -136,3 +142,15 @@ export { useSkillsPageAction } from '@/app/(main)/workspace/skills/personal/comp
 // Why agents can't use an imported skill, in an edition's own words for its review states (OSS: the card's own)
 export { skillReviewNoticeKey } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 export type { SkillsPageAction } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
+
+// Chat extension points
+export { defaultChatExtension as chatExtension, defaultChatSlots as chatSlots } from '@/app/(main)/chat/chat-extension';
+
+// Notification panel and socket
+export { defaultNotificationExtension as notificationExtension } from '@/app/(main)/notifications/notification-extension';
+
+// Profile page sections
+export { ProfileExtraSections } from '@/app/(main)/workspace/profile/components/profile-extra-sections';
+
+// Agent builder
+export { defaultAgentBuilderExtension as agentBuilderExtension } from '@/app/(main)/agents/agent-builder/agent-builder-extension';

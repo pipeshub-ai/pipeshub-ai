@@ -3,7 +3,7 @@
 A later release may add a stage-state field or a status value; a pod still on this schema must accept and
 read the row. Record nodes stay strict, and rolling back past this release is the documented floor.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_stage_state_forward_compat.py -m integration
 """
 
