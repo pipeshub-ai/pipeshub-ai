@@ -586,6 +586,9 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
+      # Skip sentence points with fewer letters and digits than this (default 5),
+      # such as `}` or `try {` cut from code. Set 0 to keep them all.
+      - EMBED_SENTENCE_MIN_ALNUM=${EMBED_SENTENCE_MIN_ALNUM:-}
       # Vector points per record: A (default), B (one per text block), C (B plus
       # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
       # default 32, sentence points a block; a block over 50,000 characters or longer than
