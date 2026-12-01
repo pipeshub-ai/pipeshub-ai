@@ -146,6 +146,36 @@ def test_stage_wire_entity_judges_routes_by_surrounding_context() -> None:
     assert [m.surface for m in session.staging.mentions()] == ["IH-35"]
 
 
+def test_stage_wire_entity_uses_full_clause_and_occurrence_position() -> None:
+    long_highway = (
+        "After the quarterly West Coast supply-chain planning review concluded with every logistics team lead, "
+        "route regional freight along Highway US-101 toward San Jose."
+    )
+    long_ticket = (
+        "After the quarterly platform infrastructure reliability review concluded with every engineering team lead, "
+        "close Jira ticket US-101 before Friday."
+    )
+    mixed = "Close ticket US-101, then deliver along Highway US-101 to the depot."
+
+    s_hw = _session(long_highway, K.LOCATION)
+    assert stage_wire_entity(s_hw, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))["status"] == "accepted"
+
+    s_tkt = _session(long_ticket, K.LOCATION)
+    assert stage_wire_entity(s_tkt, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))["status"] == "dropped"
+
+    s_mix = _session(mixed, K.LOCATION)
+    first = stage_wire_entity(s_mix, 0, WireEntity(text="US-101", block=0, kind="location", normalized=""))
+    # First match hits "Close ticket US-101" and is dropped.
+    assert first["status"] == "dropped"
+    # With full clause + occurrence position checked separately, highway clause is accepted when aligned there.
+    from app.modules.named_entities.guardrails import extract_clause_with_position
+
+    hw_start = mixed.rindex("US-101")
+    clause, rel_pos = extract_clause_with_position(mixed, hw_start, hw_start + len("US-101"))
+    assert name_rejection(K.LOCATION, "US-101", context=clause, position=rel_pos) is None
+    assert name_rejection(K.LOCATION, "US-101", context=clause, position=mixed.index("US-101")) == "identifier"
+
+
 def _session(text: str, *kinds: EntityKind) -> ExtractionSession:
     return ExtractionSession(
         [TextUnit(0, "b", text)], enabled=frozenset(kinds), norm_ctx=NormalizationContext(), seed_count=0,

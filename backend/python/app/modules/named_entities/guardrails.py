@@ -121,18 +121,52 @@ _ROUTE_CONTEXT = re.compile(
 )
 
 
-def _is_route_in_context(text: str, context: str) -> bool:
+def extract_clause_with_position(text: str, start: int, end: int) -> tuple[str, int]:
+    """Return the full sentence/clause containing ``[start, end)`` and the match's relative offset."""
+    left = 0
+    for sep in (".", ";", "\n"):
+        idx = text.rfind(sep, 0, max(0, start))
+        if idx >= 0:
+            left = max(left, idx + 1)
+    right = len(text)
+    for sep in (".", ";", "\n"):
+        idx = text.find(sep, min(len(text), end))
+        if idx != -1:
+            right = min(right, idx)
+    raw = text[left:right]
+    leading = len(raw) - len(raw.lstrip())
+    clause = raw.strip()
+    rel_start = max(0, start - left - leading)
+    return clause, rel_start
+
+
+def _is_route_in_context(text: str, context: str, position: int | None = None) -> bool:
     if not context or not _LOCATION_ROUTE.match(text):
         return False
-    # Check the sentence containing `text` when available so an adjacent ticket
+    # Check the sentence containing the matched occurrence so an adjacent ticket
     # mention and route mention in the same paragraph do not cross-contaminate.
-    clauses = re.split(r"[.;\n]+", context)
-    local = next(
-        (c for c in clauses if re.search(rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])", c)),
-        context,
-    )
+    if position is not None and 0 <= position <= len(context):
+        local, local_pos = extract_clause_with_position(
+            context, position, min(len(context), position + len(text)),
+        )
+    else:
+        clauses = re.split(r"[.;\n]+", context)
+        local = next(
+            (c for c in clauses if re.search(rf"(?<![A-Za-z0-9-]){re.escape(text)}(?![A-Za-z0-9-])", c)),
+            context,
+        )
+        local_pos = None
     if _TICKET_CONTEXT.search(local):
-        return False
+        if local_pos is None:
+            return False
+        comma_left = local.rfind(",", 0, local_pos)
+        sub_left = comma_left + 1 if comma_left >= 0 else 0
+        comma_right = local.find(",", min(len(local), local_pos + len(text)))
+        sub_right = comma_right if comma_right != -1 else len(local)
+        sub = local[sub_left:sub_right]
+        if _TICKET_CONTEXT.search(sub):
+            return False
+        return bool(_ROUTE_CONTEXT.search(sub))
     return bool(_ROUTE_CONTEXT.search(local))
 
 
@@ -146,7 +180,13 @@ def _is_lowercase(text: str) -> bool:
     return text == text.lower() and text != text.upper()
 
 
-def name_rejection(kind: EntityKind, surface: str, *, context: str = "") -> str | None:
+def name_rejection(
+    kind: EntityKind,
+    surface: str,
+    *,
+    context: str = "",
+    position: int | None = None,
+) -> str | None:
     """Why ``surface`` is not a name of ``kind``, or None when it may be.
 
     Conservative on purpose: it rejects only what is never a name of the kind,
@@ -160,7 +200,7 @@ def name_rejection(kind: EntityKind, surface: str, *, context: str = "") -> str 
     if _URL.match(text) or is_email_shaped(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
         return "identifier"
     if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text) and not (
-        kind is EntityKind.LOCATION and _is_route_in_context(text, context)
+        kind is EntityKind.LOCATION and _is_route_in_context(text, context, position)
     ):
         return "identifier"
     if kind not in _PROPER_NAME_KINDS:

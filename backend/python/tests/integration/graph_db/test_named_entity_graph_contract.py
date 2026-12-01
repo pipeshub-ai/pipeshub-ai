@@ -1629,3 +1629,51 @@ async def test_restore_named_entity_mentions_removes_absent_optional_fields(grap
     assert after.get("mentionCount") == 1
     assert after.get("maxEvidence") is None
     assert "maxEvidence" not in after or after["maxEvidence"] is None
+
+
+async def test_get_linked_organizations_omits_stale_same_as_when_org_mutates(graph) -> None:
+    provider, org_id, _ = graph
+    acme = _org(org_id, "Acme")
+    now = get_epoch_timestamp_in_ms()
+    ext_org_id = f"{org_id}-crm-stale"
+    await provider.create_named_entities_if_absent([node_document(org_id, acme, now)])
+    await provider.batch_upsert_nodes(
+        [
+            {
+                "id": ext_org_id,
+                "name": "Acme Inc.",
+                "accountType": "enterprise",
+                "isActive": True,
+                "isExternal": True,
+                "parentOrgId": org_id,
+                "normalizedName": "acme",
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            },
+        ],
+        CollectionNames.ORGS.value,
+    )
+    assert await provider.sync_named_entity_org_links(
+        org_id,
+        [{"entityId": acme.graph_key, "organizationId": ext_org_id, "normalizedName": "acme", "linkSource": "normalized_name"}],
+    ) == 1
+    assert [
+        r["organizationId"]
+        for r in await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key])
+    ] == [ext_org_id]
+
+    await provider.update_node(ext_org_id, CollectionNames.ORGS.value, {"isExternal": False})
+    assert await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key]) == []
+
+    await provider.update_node(
+        ext_org_id,
+        CollectionNames.ORGS.value,
+        {"isExternal": True, "parentOrgId": f"{org_id}-other"},
+    )
+    assert await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key]) == []
+
+    await provider.update_node(ext_org_id, CollectionNames.ORGS.value, {"parentOrgId": org_id})
+    assert [
+        r["organizationId"]
+        for r in await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key])
+    ] == [ext_org_id]
