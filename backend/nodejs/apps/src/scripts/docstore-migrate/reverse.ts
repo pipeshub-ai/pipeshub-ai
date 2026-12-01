@@ -86,6 +86,18 @@ export function replaceOp(
       (v === null || (typeof v === 'object' && !Array.isArray(v)))
     )
       cast[k] = v;
+    // and the _id of a list entry whose schema declares none: the row stored it, so the document gets it back
+    else if (Array.isArray(v) && Array.isArray(cast[k]))
+      v.forEach((e, i) => {
+        const c = (cast[k] as unknown[])[i];
+        if (
+          e?._id !== undefined &&
+          c &&
+          typeof c === 'object' &&
+          (c as { _id?: unknown })._id === undefined
+        )
+          (c as { _id?: unknown })._id = e._id;
+      });
   return {
     replaceOne: {
       filter: { _id: idFilter(String(_id)) },

@@ -8,7 +8,9 @@ import { expect } from 'chai';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
-import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse';
+import { replaceOp, unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse';
+import mongoose, { Schema } from 'mongoose';
+import { ObjectId } from 'mongodb';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import {
   JobState,
@@ -252,5 +254,17 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
           .message,
       ).to.contain('end the job and');
     });
+  });
+});
+
+describe('docstore-migrate: the reverse write of one document', () => {
+  it('gives a list entry back the _id its row stored, also when the schema of the entry declares none', () => {
+    const entry = new Schema({ userId: { type: Schema.Types.ObjectId } }, { _id: false });
+    const model = mongoose.model('ReverseOpEntryIds', new Schema({ list: [entry] }), 'reverseOpEntryIds');
+    const [id, user] = [new ObjectId(), new ObjectId()];
+    const op = replaceOp(model, { _id: String(new ObjectId()), list: [{ _id: id, userId: user }, { userId: user }] });
+    const list = (op.replaceOne.replacement as { list: Array<{ _id?: unknown; userId: unknown }> }).list;
+    expect(list.map((e) => e._id && String(e._id))).to.deep.equal([String(id), undefined]);
+    expect(String(list[0]!.userId)).to.equal(String(user));
   });
 });
