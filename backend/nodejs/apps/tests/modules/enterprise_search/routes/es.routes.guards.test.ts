@@ -121,6 +121,8 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'DELETE /attachments/:recordId': null,
   // Service-to-service purge calls: a CONVERSATION_PURGE scoped token, no user to authorize.
   'POST /internal/exists': null,
+  // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
+  'POST /internal/attachments/carried': null,
 }
 
 const AGENT_OTHER: Record<string, Mark | null> = {
