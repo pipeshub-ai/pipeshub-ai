@@ -348,6 +348,23 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     ]);
   });
 
+  it('one send that may have gone out keeps the claim, even with another worth retrying', async () => {
+    const mixed = replica({
+      send: async (mail) => {
+        sent.push(mail);
+        return reminderOutcome(
+          mail.to.includes('admin@example.com') ? 'indeterminate' : 'transient',
+        );
+      },
+    });
+    expect(await sendGraceReminder(mixed, left(7))).to.equal(null);
+    expect(await sendGraceReminder(replica(), left(7))).to.equal(null);
+    expect(sent.map((mail) => mail.to)).to.deep.equal([
+      ['admin@example.com'],
+      ['second@example.com'],
+    ]);
+  });
+
   it('nobody mailed with one send worth retrying gives the claim back', async () => {
     const mixed = replica({
       send: async (mail) => {
@@ -366,7 +383,8 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     expect(reminderOutcome('unavailable')).to.equal('retry');
     // A refused login retried every check could lock the SMTP account.
     expect(reminderOutcome('permanent')).to.equal('failed');
-    expect(reminderOutcome('indeterminate')).to.equal('failed');
+    // The SMTP deadline fired: the mail may already have gone out.
+    expect(reminderOutcome('indeterminate')).to.equal('indeterminate');
   });
 
   it('a send that throws gives the claim back, so the next check sends it', async () => {

@@ -18,18 +18,21 @@ export const GRACE_REMINDERS_KEY = '/services/licence/graceReminders';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How a reminder send ended: `retry` gives the claim back, so a later check sends it. */
-export type ReminderOutcome = 'sent' | 'retry' | 'failed';
+/**
+ * How a reminder send ended: `retry` may give the claim back, so a later check sends it; `indeterminate` may
+ * already have been delivered.
+ */
+export type ReminderOutcome = 'sent' | 'retry' | 'failed' | 'indeterminate';
 
 /**
  * What a mail send's result means for the reminder's claim. Only a failure that may pass (`transient`,
- * `unavailable`) gives the claim back for the next check. `indeterminate` may have gone out, and `permanent`
- * (refused login, rejected address, bad template) fails the same way every time: retrying it every check could
- * lock the SMTP account. Both keep the claim.
+ * `unavailable`) can give the claim back for the next check. `indeterminate` (the SMTP deadline fired) may have
+ * gone out, so it keeps the claim. `permanent` (refused login, rejected address, bad template) fails the same way
+ * every time: retrying it every check could lock the SMTP account.
  */
 export const reminderOutcome = (status: string): ReminderOutcome =>
-  status === 'sent'
-    ? 'sent'
+  status === 'sent' || status === 'indeterminate'
+    ? status
     : status === 'transient' || status === 'unavailable'
       ? 'retry'
       : 'failed';
@@ -172,12 +175,17 @@ export async function sendGraceReminder(
     }
     return days;
   }
-  // Nobody was mailed: give the claim back when any send may pass next time.
-  if (failed.includes('retry')) await deps.release(key);
+  // Nobody is known to have it: give the claim back when a send may pass next time, unless one may have gone out.
+  const outcome = failed.includes('indeterminate')
+    ? 'indeterminate'
+    : failed.includes('retry')
+      ? 'retry'
+      : 'failed';
+  if (outcome === 'retry') await deps.release(key);
   if (thrown !== undefined) throw thrown;
   deps.log.warn('Could not mail the upgrade grace reminder', {
     days,
-    outcome: failed.includes('retry') ? 'retry' : 'failed',
+    outcome,
   });
   return null;
 }
