@@ -57,6 +57,7 @@ export interface SessionRow {
   version: number;
   nulls: string[];
   is_pinned: boolean;
+  rev: number;
   created_at: Date;
   updated_at: Date;
   shared_with: Array<{ userId: string; accessLevel: 'read' | 'write' }>;
@@ -184,6 +185,8 @@ export function sessionDto(
     o.compactedAtTimestamp = Number(r.compacted_at_timestamp);
   put(o, 'projectId', r.project_id);
   put(o, 'projectVisibility', r.project_visibility);
+  // The change counter readers holding a copy compare, as the document store returns it.
+  o.rev = r.rev;
   o.createdAt = r.created_at;
   o.updatedAt = r.updated_at;
   if (s.version) o.__v = r.version;

@@ -85,16 +85,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const other = await world.newOrg();
         const scopedUsers = world.scoped(new PgUserRepository(), USER_SPEC);
         const u = await scopedUsers.create(org, { email: `fc-${newId()}@example.com`, fullName: 'Failclosed Person', hasLoggedIn: true });
-        await world.scoped(new PgPictureRepository(), PICTURE_SPEC).set(org, u._id, 'P', 'image/jpeg');
         const users = new PgUserRepository();
-        const pictures = new PgPictureRepository();
         const orgs = new PgOrgRepository();
         const reads: Array<[string, () => Promise<unknown>]> = [
           ['searchActiveMembers', () => users.searchActiveMembers(org, ['failclosed'], { tier: 2, excludeIds: [], limit: 5 })],
           ['listNamedActiveMembers', () => users.listNamedActiveMembers(org, 5, [])],
           ['listNamesByIds', () => users.listNamesByIds(org, [u._id])],
           ['listLiveByIds', () => users.listLiveByIds(org, [u._id])],
-          ['idsWithPicture', () => pictures.idsWithPicture(org, [u._id])],
           ['getNames', () => orgs.getNames(org)],
         ];
         for (const [name, read] of reads) {
@@ -105,7 +102,6 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         }
         const bound = <T>(fn: () => Promise<T>): Promise<T> => forOrg(org, 'fail-closed-test', fn);
         expect((await bound(() => users.searchActiveMembers(org, ['failclosed'], { tier: 2, excludeIds: [], limit: 5 }))).map((r) => r._id)).to.deep.equal([u._id]);
-        expect(await bound(() => pictures.idsWithPicture(org, [u._id]))).to.deep.equal([u._id]);
       });
     });
 

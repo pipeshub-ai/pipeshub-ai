@@ -10,6 +10,7 @@ import { expect } from 'chai';
 import mongoose from 'mongoose';
 import sinon from 'sinon';
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
+import { PgUnitOfWork } from '../../../src/libs/repositories/pg';
 import { getConversationRepository, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import type { MessageDto } from '../../../src/libs/repositories/conversation';
 import { repositoryClosureStore } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
@@ -81,6 +82,72 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect((await repo.listAnswerClosures(org, [key])).get(key)?.digest, 'kept').to.equal('d');
         expect((await repo.listMessagesOfRuns(org, [s._id], ['run-1'])).map((r) => r._id)).to.deep.equal([a._id]);
         expect(await repo.clearAnswerConsent(ref)).to.have.nested.property('consent.scope', 'everyone');
+      });
+    });
+
+    /** A chat with one answer by its owner, as a turn leaves it. */
+    const chatWithAnswer = async (org: string, owner: string) => {
+      const repo = getConversationRepository();
+      const s = await repo.openSession(
+        { orgId: org, userId: owner, initiator: owner, title: 'c', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
+        { messageType: 'user_query', content: 'q', createdAt: new Date(), updatedAt: new Date() },
+      );
+      const [a] = (await repo.appendMessages(s._id, org, [
+        { messageType: 'bot_response', content: 'v1', requestedBy: owner, createdAt: new Date(), updatedAt: new Date() } as never,
+      ])) as [MessageDto];
+      return { s, a, repo };
+    };
+    const closureOf = (org: string, sessionId: string, rowId: string, ver: string) => ({
+      _id: `${rowId}@${ver}`, orgId: org, sessionId, rowId, ver, rev: 1, self: {}, add: {}, chain: [], folded: [], size: 0,
+      spans: [], pub: { self: false, below: false, rows: [], chats: [] }, shares: {}, digest: 'd', at: new Date(),
+    });
+
+    // The reader check saves closures in a unit of its own; one that waited on a lock another unit holds on the chat would
+    // hold the read up until the lock timeout. A turn takes its stamps with an update of the counter, which leaves the
+    // chat's key alone, so a closure of that chat is saved meanwhile.
+    it('a closure is saved while a turn holds its chat for its stamps, without waiting', async () => {
+      const org = newId(), owner = newId();
+      await inOrg(org, async () => {
+        const { s, a, repo } = await chatWithAnswer(org, owner);
+        let release!: () => void;
+        const held = new Promise<void>((r) => (release = r));
+        let holding!: () => void;
+        const isHolding = new Promise<void>((r) => (holding = r));
+        const turn = new PgUnitOfWork().run(async (tx) => {
+          await repo.reserveChangeRevs(s._id, org, 1, tx);
+          holding();
+          await held;
+        });
+        await isHolding;
+        const started = Date.now();
+        await repo.saveAnswerClosures(org, [closureOf(org, s._id, a._id, a.labelVer as string) as never]);
+        const took = Date.now() - started;
+        release();
+        await turn;
+        expect(took, 'the save did not wait on the turn').to.be.below(2000);
+        expect((await repo.listAnswerClosures(org, [`${a._id}@${a.labelVer}`])).size).to.equal(1);
+      });
+    });
+
+    // A share and a regeneration of the same answer, at once: each locks the answer row, then the chat, so neither
+    // deadlocks the other, and the share holds only if it was made on the version that is still current.
+    it('a share and a regeneration of one answer at once leave it shared only at its current version', async () => {
+      const org = newId(), owner = newId();
+      await inOrg(org, async () => {
+        for (let round = 0; round < 5; round += 1) {
+          const { a, repo } = await chatWithAnswer(org, owner);
+          const ref = { orgId: org, sessionId: a.sessionId as string, messageId: a._id };
+          const ver = a.labelVer as string;
+          const [shared, replaced] = await Promise.allSettled([
+            repo.setAnswerConsent(ref, { labelVer: ver, expected: null, consent: { by: owner, at: new Date(), ver, scope: 'everyone' }, covers: 'everyone' }),
+            repo.replaceMessage(a._id, org, { messageType: 'bot_response', content: `v2-${round}`, requestedBy: owner, createdAt: new Date(), updatedAt: new Date() } as never),
+          ]);
+          expect(replaced.status, 'the regeneration lands').to.equal('fulfilled');
+          expect(shared.status, 'the share is refused or lands, never fails').to.equal('fulfilled');
+          const now = (await repo.findMessage(a.sessionId as string, org, a._id)) as MessageDto & { consent?: { ver?: string } };
+          expect(now.labelVer).to.not.equal(ver);
+          expect(now.consent?.ver ?? now.labelVer, 'a share names the current version, or there is none').to.equal(now.labelVer);
+        }
       });
     });
   });

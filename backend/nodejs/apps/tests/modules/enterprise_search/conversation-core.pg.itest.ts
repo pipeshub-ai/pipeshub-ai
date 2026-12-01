@@ -99,7 +99,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           status: CONVERSATION_STATUS.INPROGRESS,
           sessionType: 'chat',
         },
-        buildUserQueryMessage('what is new?', undefined, 'quick', undefined, { authorUserId: user }),
+        buildUserQueryMessage('what is new?', undefined, 'quick', undefined, undefined, { authorUserId: user }),
       );
 
     it('a first turn opens the chat with its question, stamped and authored', async () => {
@@ -118,7 +118,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const { conversation, userRow } = await firstTurn(org, user);
         const [a] = await appendMessages(conversation._id, org, [answer('an answer', { requestedBy: user, inReplyTo: userRow._id })]);
         const q2 = await inShortTransaction(async (tx) => {
-          const [row] = await appendMessages(conversation._id, org, [buildUserQueryMessage('and then?', undefined, 'quick', undefined, { authorUserId: user })], tx);
+          const [row] = await appendMessages(conversation._id, org, [buildUserQueryMessage('and then?', undefined, 'quick', undefined, undefined, { authorUserId: user })], tx);
           expect(await patchTurnSession(conversation, { status: CONVERSATION_STATUS.INPROGRESS, clearFailReason: true, lastActivityAt: Date.now() }, {}, tx)).to.equal(true);
           return row!;
         });

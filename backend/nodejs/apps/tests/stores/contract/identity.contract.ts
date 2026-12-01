@@ -1547,7 +1547,6 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(removed).to.include({ pic: null, mimeType: null });
       expect((await pictures.get(org, u1))!.pic).to.equal(null);
       expect((await pictures.listSet(org, [u1, u2])).map((x) => x.userId)).to.deep.equal([u2]);
-      expect(await pictures.idsWithPicture(org, [u1, u2, fx.newId()])).to.deep.equal([u2]);
     });
   });
 
@@ -1573,7 +1572,6 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await credentials.find(u._id, other)).to.equal(null);
       expect(await pictures.get(other, u._id)).to.equal(null);
       expect(await pictures.listSet(other, [u._id])).to.deep.equal([]);
-      expect(await pictures.idsWithPicture(other, [u._id])).to.deep.equal([]);
       expect(await orgAuth.getLive(other)).to.equal(null);
     });
   });

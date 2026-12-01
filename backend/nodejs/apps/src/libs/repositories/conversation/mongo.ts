@@ -1287,7 +1287,9 @@ export class MongoConversationRepository implements ConversationRepository {
           },
         }),
       },
-      opts(tx),
+      // A schema without `activeRun` (no edition keeps leases) would drop the lease condition and write anyway: kept, it
+      // matches nothing there.
+      { ...opts(tx), strictQuery: false },
     );
     return result.matchedCount > 0;
   }
