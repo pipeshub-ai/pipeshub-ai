@@ -1163,6 +1163,9 @@ async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig:
     # A base URL written without its scheme is still the admin's host, never the default one.
     ("ghe.example.com/api/v3", "https://ghe.example.com"),
     ("api.acme.ghe.com", "https://acme.ghe.com"),
+    ("https://localhost:8443/api/v3", "https://localhost:8443"),
+    ("https://10.0.0.5/api/v3", "https://10.0.0.5"),
+    ("https://[::1]:8443/api/v3", "https://[::1]:8443"),
 ])
 async def test_the_git_host_of_each_kind_of_github_base_url(rig: SyncRig, api: str, web: str) -> None:
     """A GHE.com data-residency API base maps to its git host, not to itself."""
@@ -1232,4 +1235,17 @@ async def test_a_base_url_that_names_no_host_sends_the_token_nowhere(rig: SyncRi
     repos, _ = rig.repos()
     repos.git.c.external_client = SimpleNamespace(client=SimpleNamespace(get_base_url=lambda: "https:///api/v3"))
     with pytest.raises(ValueError, match="no host"):
+        repos.git._web_base()
+
+
+@pytest.mark.parametrize(("base", "why"), [
+    ("/api/v3", "not a fully qualified name"),
+    ("https://api/v3", "not a fully qualified name"),
+    ("https://corp/api/v3", "not a fully qualified name"),
+    ("https://ghe.example.com:abc/api/v3", "not a number"),
+])
+async def test_a_base_url_the_token_could_reach_the_wrong_host_through_is_refused_in_words(rig: SyncRig, base: str, why: str) -> None:
+    repos, _ = rig.repos()
+    repos.git.c.external_client = SimpleNamespace(client=SimpleNamespace(get_base_url=lambda: base))
+    with pytest.raises(ValueError, match=why):
         repos.git._web_base()

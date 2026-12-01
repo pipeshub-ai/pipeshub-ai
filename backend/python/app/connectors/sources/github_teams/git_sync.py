@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import ipaddress
 import logging
 import math
 import os
@@ -225,6 +226,14 @@ class SyncStats:
     source: str = "none"
 
 
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 class GitSync:
     def __init__(
         self,
@@ -332,13 +341,22 @@ class GitSync:
         if parsed and not host:
             raise ValueError("the GitHub base URL names no host")      # the token goes nowhere rather than to the default host
         if parsed and host != "api.github.com":
+            if "." not in host and host != "localhost" and not _is_ip(host):
+                # A single-label name (``api`` from ``/api/v3`` written without its host) can resolve through a DNS search domain to a
+                # server nobody chose; the token is sent to this host, so only a name with a dot, ``localhost`` or an address is taken.
+                raise ValueError(f"the GitHub base URL host {host!r} is not a fully qualified name")
+            try:
+                port = parsed.port
+            except ValueError as exc:
+                raise ValueError("the GitHub base URL has a port that is not a number") from exc
             # The host is compared as a host, not as text: ``api.github.com.example`` is another server. It is written lower-case, with no
             # trailing dot and no user information, because the token is sent to exactly this host.
             if re.fullmatch(r"api\.[^.]+\.ghe\.com", host):
                 # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``.
                 # No other host is known to be the same server without its ``api.``.
                 host = host.removeprefix("api.")
-            netloc = f"{host}:{parsed.port}" if parsed.port else host
+            shown = f"[{host}]" if ":" in host else host      # an IPv6 address is written in brackets
+            netloc = f"{shown}:{port}" if port else shown
             path = (parsed.path.split("/api/")[0] if "/api/" in parsed.path else parsed.path).rstrip("/")
             return f"{parsed.scheme}://{netloc}{path}"
         return "https://github.com"
