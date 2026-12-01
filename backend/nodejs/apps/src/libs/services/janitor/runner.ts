@@ -7,7 +7,7 @@ import {
   taskSwitches,
   upperSnake,
 } from '../../janitor/data-retention';
-import { janitorMetrics } from '../telemetry/modules/janitor-metrics';
+import { janitorMetrics } from '../telemetry/telemetry-impl';
 import { JanitorLease, LeaseFactory, nullLease } from './lease';
 import { readRetention } from './settings';
 import { AttemptLedger, TaskState, loadState, saveState } from './state';
