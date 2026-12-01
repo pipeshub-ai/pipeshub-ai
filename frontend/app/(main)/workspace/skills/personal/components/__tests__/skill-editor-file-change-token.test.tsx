@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
     listVersions: vi.fn(),
   },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  // The callback the upload was last given: an upload that ends late calls the one it started with.
+  lastUploaded: null as null | (() => Promise<void>),
 }));
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -31,9 +33,10 @@ vi.mock('../../api', async (importOriginal) => {
 });
 // Stands in for an upload that finished: the panel reloads the skill as it does after a real one.
 vi.mock('@/config', () => ({
-  SkillFileUpload: (props: SkillFileUploadProps) => (
-    <button onClick={() => void props.onUploaded()}>File uploaded</button>
-  ),
+  SkillFileUpload: (props: SkillFileUploadProps) => {
+    mocks.lastUploaded = props.onUploaded;
+    return <button onClick={() => void props.onUploaded()}>File uploaded</button>;
+  },
 }));
 
 import { SkillEditorPanel } from '../skill-editor-panel';
@@ -119,6 +122,23 @@ describe('saving after a file change', () => {
     });
     await screen.findByDisplayValue('Writes memos');
     await act(async () => answer({ ...AFTER_UPLOAD, description: 'Builds decks, now with a file' }));
+    expect(screen.getByDisplayValue('Writes memos')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Builds decks, now with a file')).toBeNull();
+  });
+
+  it('drops the refresh of an upload that ends after the editor moved to another skill', async () => {
+    await screen.findByDisplayValue('Builds decks');
+    act(() => useSkillsStore.getState().setEditorTab('resources'));
+    await screen.findByRole('button', { name: 'File uploaded' });
+    const startedForDeck = mocks.lastUploaded!; // the upload began while the editor showed deck
+
+    mocks.api.getSkill.mockResolvedValueOnce({ ...LOADED, name: 'memo', description: 'Writes memos' });
+    act(() => {
+      useSkillsStore.setState({ editingSkillName: 'memo', editorTab: 'content' });
+    });
+    await screen.findByDisplayValue('Writes memos');
+    mocks.api.getSkill.mockResolvedValueOnce({ ...AFTER_UPLOAD, description: 'Builds decks, now with a file' });
+    await act(async () => startedForDeck());
     expect(screen.getByDisplayValue('Writes memos')).toBeTruthy();
     expect(screen.queryByDisplayValue('Builds decks, now with a file')).toBeNull();
   });

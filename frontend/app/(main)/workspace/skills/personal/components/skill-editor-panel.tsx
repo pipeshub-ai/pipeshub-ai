@@ -575,10 +575,13 @@ export function SkillEditorPanel() {
                     // form reloads. With some, it takes the new token only while the skill's text on the server is
                     // still the text the form loaded: if someone else saved new text meanwhile, the old token
                     // stays, so the next save gets a 409 and the conflict dialog instead of overwriting their text.
+                    const requested = editingSkillName!;
                     const session = editorSession.current;
-                    const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
-                    // The editor was closed or moved to another skill meanwhile: this answer is not its skill's.
-                    if (editorSession.current !== session) return;
+                    const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
+                    // This callback may have been made for an editor that has moved on since (even before the file
+                    // change it follows finished): its answer applies only to the same skill, still open.
+                    const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
+                    if (editorSession.current !== session || !openNow || showing !== requested) return;
                     const freshShare = shareOf(fresh);
                     const freshForm = formSnapshot(fresh, fresh.name, freshShare);
                     // Read after the await: the author may have typed while the skill was fetched.
@@ -618,10 +621,13 @@ export function SkillEditorPanel() {
                 <VersionsTab
                   skillName={editingSkillName!}
                   onRolledBack={async () => {
+                    const requested = editingSkillName!;
                     const session = editorSession.current;
-                    const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
-                    // The editor was closed or moved to another skill meanwhile: this answer is not its skill's.
-                    if (editorSession.current !== session) return;
+                    const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
+                    // This callback may have been made for an editor that has moved on since (even before the file
+                    // change it follows finished): its answer applies only to the same skill, still open.
+                    const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
+                    if (editorSession.current !== session || !openNow || showing !== requested) return;
                     setSkill(fresh);
                     setBaseline(formSnapshot(fresh, name, share));
                     await refreshCatalog();
