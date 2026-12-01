@@ -25,6 +25,7 @@ import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
+  uploadErrorMessage,
   logUploadBatchEnd,
   FileUploadMetadata,
   PlaceholderResultWithMetadata,
@@ -834,17 +835,9 @@ export const deleteFolder =
     }
   };
 
-/** Best-effort human-readable message from a placeholder-creation failure. */
-const placeholderErrorMessage = (err: unknown): string => {
-  if (axios.isAxiosError(err)) {
-    return (
-      err.response?.data?.error?.message ||
-      err.response?.data?.message ||
-      err.message
-    );
-  }
-  return err instanceof Error ? err.message : 'Failed to create placeholder document';
-};
+/** What the uploader is told when a file's placeholder could not be created. */
+const placeholderErrorMessage = (err: unknown): string =>
+  uploadErrorMessage(err, 'Failed to create placeholder document');
 
 // SSE headers for the streaming upload response. No global compression is
 // applied (it would buffer SSE), `X-Accel-Buffering: no` disables proxy
@@ -905,6 +898,8 @@ const streamKbUpload = async (opts: {
   keyValueStoreService: KeyValueStoreService;
   appConfig: AppConfig;
   pythonServiceUrl: string;
+  /** The destination folder, when the upload targets one; bound into the upload grant. */
+  folderId?: string;
 }): Promise<void> => {
   const {
     req,
@@ -917,6 +912,7 @@ const streamKbUpload = async (opts: {
     keyValueStoreService,
     appConfig,
     pythonServiceUrl,
+    folderId,
   } = opts;
 
   const userId = req.user?.userId;
@@ -1064,6 +1060,11 @@ const streamKbUpload = async (opts: {
         req.headers as Record<string, string>,
         logger,
         publish,
+        {
+          secret: appConfig.scopedJwtSecret,
+          userId: String(userId ?? ''),
+          folderId,
+        },
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
@@ -1228,6 +1229,7 @@ export const uploadRecords =
         keyValueStoreService,
         appConfig,
         pythonServiceUrl,
+        folderId,
       });
     } catch (error: any) {
       // streamKbUpload handles its own errors after headers are sent, so this

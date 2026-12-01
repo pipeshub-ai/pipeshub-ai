@@ -157,7 +157,8 @@ def _install_flags() -> frozenset[str]:
 @cache
 def _compose_services() -> frozenset[str]:
     services: set[str] = set()
-    for file in (REPO_ROOT / "deployment/docker-compose").glob("docker-compose*.yml"):
+    compose_dir = REPO_ROOT / "deployment/docker-compose"
+    for file in [*compose_dir.glob("docker-compose*.yml"), *compose_dir.glob("integration/docker-compose*.yml")]:
         services.update(re.findall(r"^  ([a-z][a-z0-9-]+):\s*$", file.read_text(encoding="utf-8"), re.M))
     return frozenset(services)
 

@@ -6,7 +6,7 @@ them back. Only the model, the agent's app scope and the per-record permission
 answer are fakes; the real permission query is covered by
 ``test_record_visibility_e2e.test_search_permission_checks``.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_named_entity_indexing_e2e.py -m integration
 """

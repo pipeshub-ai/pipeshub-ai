@@ -82,6 +82,10 @@ export const MemoriesApi = {
       return [...proposed, ...pending].sort((a, b) => b.createdAt - a.createdAt);
     }),
 
+  /** One of the caller's own memories, as they may read it now (ADR-MEM-04 D2: a forget card shows its words). */
+  get: (memoryId: string) =>
+    harnessCall(async () => memoryOf((await apiClient.get(`${OWN}/${seg(memoryId)}`, QUIET)).data)),
+
   edit: (memoryId: string, content: string) =>
     harnessCall(async () => memoryOf((await apiClient.patch(`${OWN}/${seg(memoryId)}`, { content }, QUIET)).data), true),
 
@@ -111,4 +115,5 @@ export const MEMORY_REFUSALS: Readonly<Record<ErrorCodeOf<'memory'>, string>> = 
   MEMORY_REPLACE_UNKNOWN: 'memories.refusal.replaceUnknown',
   MEMORY_NOT_REVIEWABLE: 'memories.refusal.notReviewable',
   MEMORY_POLICY_INVALID: 'memories.refusal.policyInvalid',
+  MEMORY_FORGET_NOT_APPROVED: 'memories.refusal.forgetNotApproved',
 };

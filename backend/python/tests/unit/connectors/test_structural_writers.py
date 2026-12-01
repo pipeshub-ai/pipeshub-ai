@@ -183,7 +183,8 @@ async def test_a_grant_is_structural_only_when_it_flips_whether_the_node_has_one
         store, provider = _store()
         store.graph_provider = SimpleNamespace(get_nodes_by_field_in=_by_field_in, logger=provider.logger,
                                                get_structure_of_nodes=provider_answering(structures),
-                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock())
+                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock(),
+                                               lock_external_app_memberships=AsyncMock())
         await getattr(store, writer)([edge], perm)
         return store.structural_connectors
 
@@ -610,11 +611,17 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # rolls back / deletes conversation attachments: records created by the chat upload, which have no connector and are never stamped
     ("app/api/routes/chatbot.py", "delete_nodes_and_edges"): "conversation attachments: records with no connector and no stamp",
     # teams: a user-to-team permission edge, and a team node
-    ("app/api/routes/entity.py", "batch_create_edges"): "user-to-team permission edges: a team is not a record or group",
     ("app/api/routes/entity.py", "delete_nodes"): "a team node",
     # agent templates, tools, toolsets, knowledge links: the collection is a variable holding agent resources, never records or groups
     ("app/api/routes/agent.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
-    ("app/api/routes/agent.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, templates, skills), never a record or group",
+    # the agent routes' bodies, moved into the agents service: the same agent resources
+    ("app/modules/agents/service/agent_service.py", "delete_nodes"): "agent resources, not records or record groups",
+    ("app/modules/agents/service/agent_service.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, tools), never a record or group",
+    ("app/modules/agents/service/agent_service.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
+    ("app/modules/agents/service/agent_service.py", "batch_delete_edges"): "an agent's own org permission edge, not a record or group",
+    ("app/modules/agents/service/builders.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
+    ("app/modules/agents/service/builders.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, knowledge, skills), never a record or group",
+    ("app/modules/agents/service/builders.py", "batch_create_edges"): "agent, toolset, tool, server, knowledge and skill links",
     ("app/modules/code_graph/block_projection.py", "delete_edges_touching_nodes"): "edges of code blocks, not records",
     ("app/modules/code_graph/edge_builder.py", "delete_edges_by_source_keys"): "code-block relations, not the hierarchy",
     ("app/api/routes/agent.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
