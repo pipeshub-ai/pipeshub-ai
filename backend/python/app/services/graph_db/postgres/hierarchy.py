@@ -675,12 +675,15 @@ _COLL_OF_CODE = {1: "apps", 2: "recordGroups", 3: "records"}
 
 
 class HubMixin(PgBase):
-    async def get_knowledge_hub_filter_options(self, user_key: str, org_id: str, transaction: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    async def get_knowledge_hub_filter_options(self, user_key: str, org_id: str, transaction: str | None = None, *,
+                                               raise_on_error: bool = False) -> dict[str, list[dict[str, Any]]]:
         """The connector apps the user passes the gate for (a collection is not one), by name. An unreadable gate lists none."""
         org = current_org_id()
         try:
             apps = await self.get_gated_apps(user_key, org_id, transaction=transaction) if org_id == org else []
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_knowledge_hub_filter_options")
             return {"apps": []}

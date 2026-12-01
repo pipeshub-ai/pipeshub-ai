@@ -4334,12 +4334,12 @@ describe('Enterprise Search Controller', () => {
       expect(res.json.firstCall.args[0].agents[0]).to.not.have.property('id')
     })
 
-    it('should return empty array on non-200 response', async () => {
+    it('should answer an empty list when the AI backend does not hold the user yet (404)', async () => {
       const handler = listAgents(createMockAppConfig())
 
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
         statusCode: 404,
-        data: null,
+        data: { detail: 'User not found' },
       } as any)
 
       const req = createMockRequest({
@@ -4350,13 +4350,33 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('success', true)
-        expect(response).to.have.property('agents').that.deep.equals([])
-        expect(response).to.have.property('pagination')
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledOnceWith(200)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response).to.have.property('success', true)
+      expect(response).to.have.property('agents').that.deep.equals([])
+      expect(response).to.have.property('pagination')
+    })
+
+    it('should pass any other non-200 backend answer on as an error, never as empty agents', async () => {
+      const handler = listAgents(createMockAppConfig())
+
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 503,
+        data: { detail: 'busy' },
+      } as any)
+
+      const req = createMockRequest({
+        user: { userId: VALID_OID, orgId: VALID_OID2 },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(res.json.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should call next when orgId is missing', async () => {
@@ -6316,6 +6336,7 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should handle backend error with response status 504 in updateAgent', async () => {
