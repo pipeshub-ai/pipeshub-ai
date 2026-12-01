@@ -871,7 +871,7 @@ class ConnectorRegistry:
 
             # Collect keys of instances that need to be deactivated
             keys_to_deactivate = []
-            stale_permission_models: list[tuple[str, str]] = []
+            stale_permission_models: list[tuple[str, str, Any]] = []
             needs_root_membership: list[str] = []
             for document in all_documents:
                 connector_type = document.get('type')
@@ -902,7 +902,7 @@ class ConnectorRegistry:
                         else self._permission_model_for(registered)
                     )
                     if document.get('permissionModel') != expected:
-                        stale_permission_models.append((doc_key, expected))
+                        stale_permission_models.append((doc_key, expected, document.get('accessLimit')))
 
                     # Instances synced before rootRecordGroupId existed have no
                     # roots on their vector points, and search scopes these
@@ -931,11 +931,17 @@ class ConnectorRegistry:
             # Backfill instances created before the flag existed, and pick up
             # reclassifications. Best-effort: a failure here only costs the
             # query service some cache sharing, never correctness.
-            for doc_key, expected in stale_permission_models:
+            for doc_key, expected, access_limit in stale_permission_models:
                 try:
-                    await graph_provider.update_node(
-                        doc_key, self._collection_name, {'permissionModel': expected}
-                    )
+                    # Only while the limit is the one the model was chosen from: a limit
+                    # set or cleared since then wrote its own model with it.
+                    if not await graph_provider.update_node_fields_if_match(
+                        doc_key, self._collection_name, {'permissionModel': expected},
+                        {'accessLimit': access_limit},
+                    ):
+                        self.logger.info(
+                            f"Left permissionModel of connector instance {doc_key}: its access limit changed"
+                        )
                 except Exception as e:
                     self.logger.warning(
                         f"Could not set permissionModel on connector instance {doc_key}: {e}"
