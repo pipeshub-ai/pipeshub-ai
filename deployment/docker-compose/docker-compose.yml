@@ -594,6 +594,9 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
+      # Skip sentence points with fewer letters and digits than this (default 5),
+      # such as `}` or `try {` cut from code. Set 0 to keep them all.
+      - EMBED_SENTENCE_MIN_ALNUM=${EMBED_SENTENCE_MIN_ALNUM:-}
       # Vector points per record: A (default), B (one per text block), C (B plus
       # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
       # default 32, sentence points a block; a block over 50,000 characters or longer than
@@ -624,6 +627,7 @@ services:
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -1393,7 +1397,7 @@ services:
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
       - QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=20000
-      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=256
+      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
       - QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE=1000
     volumes:
       - qdrant_storage:/qdrant/storage

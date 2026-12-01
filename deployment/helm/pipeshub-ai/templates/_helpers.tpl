@@ -1945,7 +1945,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
-                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling }}
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
             - name: {{ $name }}

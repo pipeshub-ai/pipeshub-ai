@@ -104,9 +104,14 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return updated === null ? null : entryOf(updated);
   }
 
-  async delete(orgId: string, memoryId: string): Promise<boolean> {
+  async delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean> {
     const result = await AgentMemoryModel.deleteOne({
       _id: documentId(orgId, memoryId),
+      ...(expected !== undefined ? { content: expected.content } : {}),
     });
     if (result.deletedCount !== 1) return false;
     await this.eraseSuperseded(orgId, [memoryId]);
@@ -114,9 +119,10 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async bury(tombstone: MemoryTombstone): Promise<void> {
+    const { memoryIds, ...first } = tombstone;
     await AgentMemoryTombstoneModel.updateOne(
       { _id: documentId(tombstone.orgId, tombstone.tombstoneId) },
-      { $setOnInsert: { ...tombstone } },
+      { $setOnInsert: first, $addToSet: { memoryIds: { $each: memoryIds } } },
       { upsert: true },
     );
   }
@@ -133,9 +139,15 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return new Set(found.map((document) => document.tombstoneId));
   }
 
-  async unbury(orgId: string, tombstoneId: string): Promise<void> {
+  async unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
     await AgentMemoryTombstoneModel.deleteOne({
       _id: documentId(orgId, tombstoneId),
+      // No element of memoryIds is that memory (an array of ids, not an id field the guard reads).
+      ...(keep !== undefined ? { memoryIds: { $ne: keep.buriedBy } } : {}),
     });
   }
 

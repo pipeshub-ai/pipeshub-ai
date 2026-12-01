@@ -191,6 +191,7 @@ class TestEmbeddingModelCaching:
             vs.config_service.get_config = AsyncMock(
                 return_value=self._config("text-embedding-3-large")
             )
+            vs._on_config_change("/services/aiModels")  # the change event the configuration service delivers
             await vs.get_embedding_model_instance()
 
         assert build.call_count == 2

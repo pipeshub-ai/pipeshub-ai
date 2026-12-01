@@ -78,6 +78,7 @@ from app.modules.indexing.embed_resume import (
     EmbedAttempt,
     current_attempt,
     digest_of,
+    is_fresh_vrid,
 )
 from app.modules.indexing.record_progress import carried_counters, current_progress
 from app.modules.indexing.stray_sweep import (
@@ -300,6 +301,22 @@ _RECORD_PRESENCE_MAX_AGE_S = 2.0
 
 # Ids per existence request: bounds the request on every backend (one mget, one pipeline, one query).
 _EXISTENCE_CHUNK = 500
+
+
+_CONFIG_SAFETY_NET_SECONDS = 300.0
+
+
+def _config_max_age(raw: str | None) -> float:
+    try:
+        value = float(raw) if raw is not None else _CONFIG_SAFETY_NET_SECONDS
+    except ValueError:
+        return _CONFIG_SAFETY_NET_SECONDS
+    return value if value > 0 else _CONFIG_SAFETY_NET_SECONDS
+
+
+#: A safety net, not the way a change is noticed (the configuration service's change event is): the longest the embedding settings
+#: are taken as unchanged without a look, for a change event that never arrived (the subscription is down). ``EMBED_CONFIG_MAX_AGE_SECONDS``, default 300.
+EMBED_CONFIG_MAX_AGE_SECONDS = _config_max_age(os.getenv("EMBED_CONFIG_MAX_AGE_SECONDS"))
 
 # Blocks are already capped at this size by the parsers (text_splitting.MAX_TEXT_BLOCK_CHARS),
 # but connector-authored blocks can bypass that path — guard defensively here too.
@@ -629,6 +646,37 @@ def _min_words_for_sentence_embeddings() -> int:
         return max(0, int(raw))
     except (TypeError, ValueError):
         return _DEFAULT_SENTENCE_EMBED_MIN_WORDS
+
+
+# The sentence splitter cuts code and markup at line breaks, so a block of either yields pieces such as `"""`,
+# `else:`, `) -> None:` or `| --- |`: 12% of the sentence points of connector source and 6% of the docs' prose had
+# 4 or fewer letters and digits, and none of those was a sentence. Such a point matches no question, and its text
+# is still in the block point. At 6 to 8 real fragments ("It asks", "A sandbox") start to appear.
+_DEFAULT_SENTENCE_MIN_ALNUM = 5
+
+
+def _min_alnum_for_sentence_point() -> int:
+    """Sentence points with fewer letters and digits than this are not written.
+
+    ``EMBED_SENTENCE_MIN_ALNUM`` (default 5). ``0`` keeps every sentence point.
+    """
+    raw = os.getenv("EMBED_SENTENCE_MIN_ALNUM", str(_DEFAULT_SENTENCE_MIN_ALNUM))
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return _DEFAULT_SENTENCE_MIN_ALNUM
+
+
+def _has_alnum(text: str, at_least: int) -> bool:
+    if at_least <= 0:
+        return True
+    found = 0
+    for ch in text:
+        if ch.isalnum():
+            found += 1
+            if found >= at_least:
+                return True
+    return False
 
 
 # Token-aware sizing for the embedder's context limit.
@@ -971,6 +1019,8 @@ def _build_text_documents(
     Under policies B and C a block over the model's window is cut into as few
     windows as fit, all carrying the block's id and index. Policy W packs the
     sentences of a block that has many into windows (``_sentence_windows``).
+    Under A and W a sentence point with too few letters and digits is not
+    written (``_min_alnum_for_sentence_point``).
 
     CPU-bound (regex/rule-based sentence segmentation); callers should run
     this via ``asyncio.to_thread`` to keep the event loop responsive.
@@ -1033,10 +1083,12 @@ def _build_text_documents(
             # One window is the whole block again: the block point below already holds it.
             if len(sentences) > 1:
                 ceiling = _embed_token_ceiling()
+                min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
                     Document(page_content=piece, metadata={**metadata, "isBlock": False})
                     for sentence in sentences
                     for piece in _split_to_token_ceiling(sentence, ceiling)
+                    if _has_alnum(piece, min_alnum)
                 )
         documents.append(
             Document(
@@ -1448,6 +1500,16 @@ class VectorStore(Transformer):
 
         self.dense_embeddings = None
         self._embedding_config_hash: str | None = None
+        # Set by the configuration service's change event for the AI-model settings; cleared before each look at them.
+        self._embedding_settings_dirty = True
+        self._embedding_read_seq = 0
+        self._embedding_change_events = 0
+        self._embedding_published_seq = 0
+        self._embedding_checked_at = float("-inf")
+        self._embedding_entry: dict[str, Any] | None = None
+        listen = getattr(config_service, "add_change_listener", None)
+        if callable(listen) and not inspect.iscoroutinefunction(listen):
+            listen(self._on_config_change)
         self._embedding_model_lock = asyncio.Lock()
         self.api_key = None
         self.embedding_endpoint = None
@@ -1727,8 +1789,9 @@ class VectorStore(Transformer):
             titles=titles,
             member_blocks=member_blocks,
         )
-        await self._heal_lost_points(
-            record, await self._sweep_stray_points(record, record.block_containers), log, titles, member_blocks)
+        with stage("vector.stray_sweep"):
+            swept = await self._sweep_stray_points(record, record.block_containers)
+        await self._heal_lost_points(record, swept, log, titles, member_blocks)
         return indexed
 
     async def _move_points_to_new_ids(
@@ -2479,6 +2542,14 @@ class VectorStore(Transformer):
     # Embedding model initialisation
     # ------------------------------------------------------------------
 
+    def _on_config_change(self, key: str) -> None:
+        """The configuration service's change event (from its watch thread: only sets a flag)."""
+        from app.config.constants.service import config_node_constants
+
+        if key in (config_node_constants.AI_MODELS.value, "__CLEAR_ALL__"):
+            self._embedding_change_events += 1
+            self._embedding_settings_dirty = True
+
     async def get_embedding_model_instance(self) -> bool:
         """Initialise dense embeddings.
 
@@ -2490,29 +2561,75 @@ class VectorStore(Transformer):
         """
         self.logger.debug("Getting embedding model")
 
+        # Nothing changed since the last look (no change event, inside the safety net): the settings are not read at all. The
+        # placement pin is another setting and is asked again for every record.
+        if (
+            self.dense_embeddings is not None
+            and not self._embedding_settings_dirty
+            and time.monotonic() - self._embedding_checked_at < EMBED_CONFIG_MAX_AGE_SECONDS
+        ):
+            await require_embeddings_placement(self.config_service, self._embedding_entry)
+            return self.is_multimodal_embedding
+
+        # The flag stays set while the read runs, so a record that arrives meanwhile does not take the fast path with the client the
+        # change made stale (it reads too; the read order below keeps the newest). The refresh clears it only when it ends in a
+        # usable client and no change event came in since it began.
+        try:
+            return await self._refresh_embedding_settings(self._embedding_change_events)
+        except BaseException:
+            self._embedding_settings_dirty = True
+            raise
+
+    async def _refresh_embedding_settings(self, events_seen: int) -> bool:
+        # Reads are numbered in the order they start: a read that was overtaken by a newer one that has already published must
+        # not build or publish what it read (it would put the older settings back, with a fresh timestamp).
+        self._embedding_read_seq += 1
+        seq = self._embedding_read_seq
+
         # Settings never saved means the default model, like an empty list.
-        ai_models = await load_ai_models(self.config_service)
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception:
+            # An unreadable store is not "no model saved": the default model would be built from it. Stay dirty, so the next record
+            # looks again, and go on with the client already built (a first record has none, and fails to be retried).
+            self._embedding_settings_dirty = True
+            if self.dense_embeddings is not None:
+                await require_embeddings_placement(self.config_service, self._embedding_entry)
+                return self.is_multimodal_embedding
+            raise
+        if seq < self._embedding_published_seq and self.dense_embeddings is not None:
+            return self.is_multimodal_embedding
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
+        entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
 
-        # The config is re-read every record so an admin-UI change takes effect
-        # immediately, but rebuilding the client is not free: it opens a fresh
+        # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
+        # the next record. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
             # A pin saved after the client was built binds it from the next record on (MG-15).
-            await require_embeddings_placement(
-                self.config_service,
-                next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0])
-                if embedding_configs
-                else None,
-            )
+            await require_embeddings_placement(self.config_service, entry)
+            self._publish_embedding_check(entry, seq, events_seen)
             return self.is_multimodal_embedding
 
         async with self._embedding_model_lock:
+            if seq < self._embedding_published_seq and self.dense_embeddings is not None:
+                return self.is_multimodal_embedding  # a newer read published while this one waited for the lock
             if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
-                return self.is_multimodal_embedding
-            return await self._build_embedding_model(embedding_configs, config_hash)
+                multimodal = self.is_multimodal_embedding
+            else:
+                multimodal = await self._build_embedding_model(embedding_configs, config_hash)
+            # Only a client that is ready makes the check current: a replacement that failed leaves the settings dirty (the caller).
+            self._publish_embedding_check(entry, seq, events_seen)
+        return multimodal
+
+    def _publish_embedding_check(self, entry: dict[str, Any] | None, seq: int, events_seen: int) -> None:
+        self._embedding_published_seq = max(self._embedding_published_seq, seq)
+        if self._embedding_change_events == events_seen:
+            self._embedding_settings_dirty = False  # no change event arrived while this read ran
+        self._embedding_entry = entry
+        self._embedding_checked_at = time.monotonic()
 
     async def _build_embedding_model(
         self, embedding_configs: List[dict] | None, config_hash: str
@@ -3262,7 +3379,9 @@ class VectorStore(Transformer):
         return found
 
     async def _write_embed_marker(self, record_id: str, fields: dict[str, Any]) -> None:
-        if not await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields):
+        with stage("graph.embed_marker"):
+            written = await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields)
+        if not written:
             raise IndexingError(
                 f"Could not record the embedding progress of record {record_id}",
                 details={"record_id": record_id},
@@ -3316,7 +3435,9 @@ class VectorStore(Transformer):
         progress = current_progress()
 
         if not resuming:
-            await self.require_matching_precision_before_delete(collection_name, org_id)
+            fresh = is_fresh_vrid(virtual_record_id)
+            if not fresh:
+                await self.require_matching_precision_before_delete(collection_name, org_id)
             await self._write_embed_marker(record_id, {
                 EMBED_VRID: virtual_record_id,
                 EMBED_REV: attempt.rev,
@@ -3329,8 +3450,11 @@ class VectorStore(Transformer):
                 EMBED_UNCOUNTED: carried_uncounted or 0,
                 EMBED_DONE: 0,
             })
-            with stage("vector.delete"):
-                await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+            if not fresh:
+                with stage("vector.delete"):
+                    await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+            else:
+                note(vector_delete="skipped_first_index")
             todo = documents
             present = set()
         else:
@@ -3458,9 +3582,12 @@ class VectorStore(Transformer):
             return
 
         # Delete existing embeddings first (full replace, non-reconciliation path)
-        await self.require_matching_precision_before_delete(collection_name, org_id)
-        with stage("vector.delete"):
-            await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+        if is_fresh_vrid(virtual_record_id):
+            note(vector_delete="skipped_first_index")
+        else:
+            await self.require_matching_precision_before_delete(collection_name, org_id)
+            with stage("vector.delete"):
+                await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
 
         self.logger.debug(
             f"Processing {len(langchain_docs)} text + {len(image_chunks)} image chunks"
@@ -3587,7 +3714,8 @@ class VectorStore(Transformer):
         if titles is None:
             titles = table_titles(blocks, block_groups)
 
-        tokens = await self._bind_membership(virtual_record_id, record)
+        with stage("graph.membership"):
+            tokens = await self._bind_membership(virtual_record_id, record)
         progress = current_progress()
 
         async def embed_section(docs: list[Document]) -> None:

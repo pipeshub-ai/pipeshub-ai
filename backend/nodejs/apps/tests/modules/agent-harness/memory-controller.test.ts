@@ -45,6 +45,8 @@ const world = () => {
     recallForRun: sinon.stub(),
     proposedInTurn: sinon.stub().resolves([]),
     searchForRun: sinon.stub().resolves([]),
+    forgettableForRun: sinon.stub(),
+    forgetForRun: sinon.stub(),
   };
   const authority = { authorizeAttempt: sinon.stub().resolves() };
   const controller = new AgentHarnessMemoryController(
@@ -115,6 +117,83 @@ describe('agent harness memory controller refusals (P7.3)', () => {
       'run-1',
       { content: 'Prefers metric units', kind: 'preference', scope: 'user' },
     ]);
+  });
+
+  describe('ADR-MEM-04: forget_memory', () => {
+    const DIGEST = `sha256:${'a'.repeat(64)}`;
+    const forgetRequest = (body: Record<string, unknown>) =>
+      ({
+        params: { runId: 'run-1', memoryId: 'm-1' },
+        query: {},
+        body,
+        method: 'POST',
+        baseUrl: '/internal',
+        path: '/runs/run-1/memories/m-1/forget',
+        harnessAttempt: claims,
+      }) as never;
+
+    it("hands the service the approved call's interaction and digest, the attempt checked first", async () => {
+      const w = world();
+      w.memories.forgetForRun.resolves({ forgotten: true });
+      const next = sinon.spy();
+      await w.controller.forget(
+        forgetRequest({ attemptId: 'a-1', fence: 1, interactionId: 'ix-1', callArgsDigest: DIGEST }),
+        w.res as never,
+        next,
+      );
+      expect(next.called).to.equal(false);
+      expect(w.authority.authorizeAttempt.firstCall.args[1]).to.deep.equal({ attemptId: 'a-1', fence: 1 });
+      expect(w.memories.forgetForRun.firstCall.args).to.deep.equal([
+        'org-1',
+        'run-1',
+        'm-1',
+        { interactionId: 'ix-1', callArgsDigest: DIGEST },
+      ]);
+      expect(w.res.json.firstCall.args[0]).to.deep.equal({ forgotten: true });
+    });
+
+    it('refuses a forget without an approved call, or with a digest that is not one, before the service', async () => {
+      for (const body of [
+        { attemptId: 'a-1', fence: 1 },
+        { attemptId: 'a-1', fence: 1, interactionId: 'ix-1', callArgsDigest: 'not-a-digest' },
+        // The worker's digests are `sha256:` + hex (harness_core args_digest); a bare hex digest is not one.
+        { attemptId: 'a-1', fence: 1, interactionId: 'ix-1', callArgsDigest: 'a'.repeat(64) },
+      ]) {
+        const w = world();
+        const next = sinon.spy();
+        await w.controller.forget(forgetRequest(body), w.res as never, next);
+        expect((next.firstCall.args[0] as BaseError).statusCode).to.equal(400);
+        expect(w.memories.forgetForRun.called).to.equal(false);
+      }
+    });
+
+    it("keeps the service's refusal: not approved is 403", async () => {
+      const w = world();
+      w.memories.forgetForRun.rejects(new HarnessMemoryRefusedError('MEMORY_FORGET_NOT_APPROVED', 'no'));
+      const next = sinon.spy();
+      await w.controller.forget(
+        forgetRequest({ attemptId: 'a-1', fence: 1, interactionId: 'ix-1', callArgsDigest: DIGEST }),
+        w.res as never,
+        next,
+      );
+      const error = next.firstCall.args[0] as BaseError;
+      expect(error.statusCode).to.equal(403);
+      expect(error.code).to.equal('HTTP_AGENT_HARNESS_MEMORY_FORGET_NOT_APPROVED');
+    });
+
+    it('asks whether a memory is forgettable with the attempt only', async () => {
+      const w = world();
+      w.memories.forgettableForRun.resolves({ memoryId: 'm-1', scope: 'user' });
+      const next = sinon.spy();
+      await w.controller.forgettable(
+        { ...(forgetRequest({}) as object), method: 'GET', query: { attemptId: 'a-1', fence: '1' } } as never,
+        w.res as never,
+        next,
+      );
+      expect(next.called).to.equal(false);
+      expect(w.memories.forgettableForRun.firstCall.args).to.deep.equal(['org-1', 'run-1', 'm-1']);
+      expect(w.res.json.firstCall.args[0]).to.deep.equal({ memoryId: 'm-1', scope: 'user' });
+    });
   });
 
   describe('ADR-MEM-03 D3: a run looks a memory up', () => {

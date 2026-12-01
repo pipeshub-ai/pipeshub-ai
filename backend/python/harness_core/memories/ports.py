@@ -8,7 +8,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from harness_core.memories.types import (
+        ForgetApproval,
         MemoryProposal,
+        MemoryScope,
         ProposedMemory,
         RecalledMemory,
     )
@@ -36,6 +38,18 @@ class MemorySource(Protocol):
     async def turn_proposals(self) -> Sequence[RecalledMemory]:
         """What this turn has proposed so far, from any of its runs (a hand-off's engine child included): a later pass
         is shown them as known and drops an exact repeat (ADR-MEM-02). Raises ``MemoryUnavailable``."""
+        ...
+
+    async def forgettable(self, memory_id: str) -> MemoryScope:
+        """Whether the run may ask its person to forget ``memory_id`` (ADR-MEM-04 D1): the memory's scope when it may.
+        Raises ``MemoryRefused`` (``MEMORY_NOT_FOUND``: not one this run may forget; ``MEMORY_WRITE_NOT_GRANTED``: the
+        run may not change memories) and ``MemoryUnavailable``."""
+        ...
+
+    async def forget_approved(self, memory_id: str, approval: ForgetApproval) -> bool:
+        """Forgets ``memory_id`` on the person's ``approval`` of exactly this call (ADR-MEM-04 D3); the host re-reads the
+        decision. True: forgotten. False: it was already gone. Raises ``MemoryRefused``
+        (``MEMORY_FORGET_NOT_APPROVED`` among others) and ``MemoryUnavailable``."""
         ...
 
 
