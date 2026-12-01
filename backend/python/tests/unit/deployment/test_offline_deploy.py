@@ -57,10 +57,7 @@ def test_the_env_template_and_guide_document_it() -> None:
     assert "slim image has no" in guide.split("## Air-gapped installs", 1)[1] or "slim image has none" in guide
 
 
-@pytest.mark.parametrize(
-    "compose",
-    ["docker-compose.yml", "hot-reload/docker-compose.dev.arango.yml", "hot-reload/docker-compose.dev.neo4j.yml"],
-)
+@pytest.mark.parametrize("compose", APP_COMPOSE)
 def test_the_compose_file_passes_all_seven_switches(compose) -> None:
     """An explicit value in .env (HF_HUB_OFFLINE=0) must reach the container, or the offline default replaces it."""
     text = (COMPOSE_DIR / compose).read_text()

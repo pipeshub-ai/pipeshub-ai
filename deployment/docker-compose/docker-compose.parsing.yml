@@ -40,6 +40,14 @@ services:
       - PIPESHUB_ROLE=parsing
       # Air-gapped install: 1 turns telemetry and every model/price-list download off. Empty keeps the online behaviour.
       - PIPESHUB_OFFLINE=${PIPESHUB_OFFLINE:-}
+      # Passed through so a value set in .env wins over the offline default.
+      - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-}
+      - TRANSFORMERS_OFFLINE=${TRANSFORMERS_OFFLINE:-}
+      - HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-}
+      - HF_HUB_DISABLE_TELEMETRY=${HF_HUB_DISABLE_TELEMETRY:-}
+      - LITELLM_LOCAL_MODEL_COST_MAP=${LITELLM_LOCAL_MODEL_COST_MAP:-}
+      - DO_NOT_TRACK=${DO_NOT_TRACK:-}
       - PARSING_SERVICE_PORT=8092
       # Requests in the route beyond this get 429 at once; empty = not limited by count.
       - PARSING_MAX_CONCURRENT=${PARSING_MAX_CONCURRENT:-}
