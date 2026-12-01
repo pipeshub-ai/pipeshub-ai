@@ -10,7 +10,7 @@ import {
 } from '../../../src/libs/services/pg-queue.service'
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../../src/libs/errors/etcd.errors'
 import { Logger } from '../../../src/libs/services/logger.service'
-import { configurePg } from '../../../src/libs/db'
+import { activeUnit, configurePg } from '../../../src/libs/db'
 import { ensurePgRuntime } from '../../../src/libs/db/runtime-boot'
 import { Client } from 'pg'
 import type { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service'
@@ -141,6 +141,55 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       })
       expect(await s.getKey(`${p}u`)).to.equal(null)
       expect(await s.getKey(`${p}kept`)).to.equal(4)
+    })
+
+    it('in the caller\'s unit, a compare-and-set that loses a lock is false and leaves that unit usable; another error propagates', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      await s.createKey(`${p}lock`, 1)
+      const holder = new Client({ connectionString: URL })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SET LOCAL ROLE pipeshub_node')
+        await holder.query('UPDATE platform.kv_entries SET updated_at = now() WHERE key = $1', [`${p}lock`])
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async (tx) => {
+          await tx.query(`/* pipeshub:test.kv.lock_timeout */ SELECT set_config('lock_timeout', '200ms', true)`)
+          expect(await s.compareAndSet(`${p}lock`, 1, 2)).to.equal(false)
+          await s.createKey(`${p}after`, 3)
+        })
+      } finally {
+        await holder.query('ROLLBACK')
+        await holder.end()
+      }
+      expect(await s.getKey(`${p}lock`)).to.equal(1)
+      expect(await s.getKey(`${p}after`)).to.equal(3)
+      let err: unknown
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await s.createKey(`${p}gone`, 4)
+          await s.compareAndSet(`${p}bad\u0000`, null, 5)
+        })
+      } catch (e) { err = e }
+      expect(err).to.be.instanceOf(Error)
+      expect(await s.getKey(`${p}gone`)).to.equal(null)
+    })
+
+    it('announces a write made in the caller\'s unit to watchers once, after it commits and outside it, and never when it rolls back', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      const seen: Array<{ value: unknown; inUnit: boolean }> = []
+      await s.watchKey(`${p}w`, (value) => seen.push({ value, inUnit: activeUnit() !== undefined }))
+      try {
+        await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+          await s.createKey(`${p}w`, 1)
+          throw new Error('roll back')
+        })
+      } catch { /* expected */ }
+      expect(seen).to.deep.equal([])
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async () => {
+        await s.createKey(`${p}w`, 2)
+        expect(seen).to.deep.equal([])
+      })
+      expect(seen).to.deep.equal([{ value: 2, inUnit: false }])
     })
 
     it('saves a Labs flag as a control-plane write: the settings and their audit entry commit together', async () => {

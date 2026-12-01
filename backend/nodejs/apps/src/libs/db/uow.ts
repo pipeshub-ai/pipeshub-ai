@@ -177,6 +177,8 @@ class Attempt {
 
 export class Tx {
   private active = true;
+  /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
+  readonly committedHooks: Array<() => void> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -193,6 +195,11 @@ export class Tx {
 
   get isActive(): boolean {
     return this.active;
+  }
+
+  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. `fn` must not throw. */
+  afterCommit(fn: () => void): void {
+    this.committedHooks.push(fn);
   }
 
   /**
@@ -436,6 +443,7 @@ export class PgRuntime {
     metrics.poolWait.observe({}, secondsSince(waited));
     let destroy = false;
     let tx: Tx | undefined;
+    let out: T;
     // The pool detaches its own handler while a client is checked out; a connection killed between two statements
     // would otherwise be an uncaught 'error' event. The next statement reports the loss.
     const onClientError = (): void => {
@@ -479,13 +487,12 @@ export class PgRuntime {
         b.requestId,
       );
       const unit = tx;
-      const out = await unitStorage.run(unit, () => fn(unit));
+      out = await unitStorage.run(unit, () => fn(unit));
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });
       // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
       if (done.command === 'ROLLBACK') throw new FailedTransaction();
-      return out;
     } catch (e) {
       const mapped = mapPgError(e, run.commitSent);
       if (mapped instanceof ConnectionLost || run.broken) destroy = true;
@@ -502,6 +509,8 @@ export class PgRuntime {
       client.removeListener?.('error', onClientError);
       client.release(destroy || undefined);
     }
+    for (const hook of tx.committedHooks) hook();
+    return out;
   }
 
   /**
