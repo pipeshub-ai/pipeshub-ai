@@ -4102,11 +4102,16 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 break
         if refresh_complete and not self._sign_in_refused:
             if reconciler.marks:
+                owed_stored = True
                 if grantees := reconciler.new_grantees():
-                    await self.raise_seer_marks(grantees, "shared_with")
+                    owed_stored = await self.raise_seer_marks(grantees, "shared_with")
                     await self._run_seer_marks(users)
                 await reconciler.apply()
                 if not await reconciler.save():
+                    return
+                # A grantee's root read the store refused would be lost once the position moves past its event: the
+                # marks still apply (removals are not held up), and the next run reads the same changes again.
+                if not owed_stored:
                     return
             # The position moves once what the marks met out of scope is removed (or owed a read): a removal that
             # fails part way keeps it, and the next run reads the same changes again.

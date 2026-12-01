@@ -614,6 +614,29 @@ class TestGroupsAndUsers:
         assert not {"fold-t", "doc"} & db.readable(mail("u-cat"))
         assert checkpoints.cursor()["cursor"] == box_api.stream_head
 
+    async def test_a_direct_grantees_root_read_that_could_not_be_stored_holds_the_stream(self, box_api, db, checkpoints) -> None:
+        """Team is shared with cat directly while KV refuses the root read that share owes: the stream stays before
+        the event, and the next run, with KV back, reads it again and Team joins cat's "Shared with Me"."""
+        team(box_api, db)
+        store = SeerMarksRefused(CONNECTOR_ID, ccg_config(), checkpoints.kv)
+        connector = await ready_connector(db, checkpoints, config_service=store)
+        await connector.run_sync()
+        assert f"0S:{mail('u-cat')}" not in db.shared_links.get("fold-t", set())
+        box_api.collaborate("fold-t", "u-cat")
+        collab_event(box_api, "COLLABORATION_INVITE", "fold-t", user="u-cat", role="viewer")
+        store.refusing = True
+
+        await connector.run_sync()
+
+        assert checkpoints.cursor()["cursor"] != box_api.stream_head
+        store.refusing = False
+
+        await connector.run_sync()
+
+        assert f"0S:{mail('u-cat')}" in db.shared_links["fold-t"]
+        assert {"fold-t", "doc"} <= db.readable(mail("u-cat"))
+        assert checkpoints.cursor()["cursor"] == box_api.stream_head
+
     async def test_a_member_who_leaves_a_group_keeps_a_folder_also_shared_with_them(self, box_api, db, checkpoints) -> None:
         """cat leaves Engineering but has their own share of Team: Team is still at cat's root, so it stays in their
         "Shared with Me"."""
