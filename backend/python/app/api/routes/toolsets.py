@@ -3493,10 +3493,10 @@ async def _resolve_agent_with_permission(
     try:
         user = await get_user_or_503(graph_provider, user_id)
         if not user:
-            raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User not found.")
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
         user_doc_key = user.get("_key") or user.get("id")
         if not user_doc_key:
-            raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User record is malformed.")
+            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
 
         # check_agent_permission(agent_id, user_id, org_id) — correct positional order
         perm = await graph_provider.check_agent_permission(agent_key, user_doc_key, org_id)

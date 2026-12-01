@@ -1983,7 +1983,7 @@ class TestBuildToolsetsListResponseBranches:
 class TestResolveAgentMalformedUser:
 
     @pytest.mark.asyncio
-    async def test_user_without_key_or_id_raises_401(self):
+    async def test_user_without_key_or_id_raises_500(self):
         """Line 2934 — user record has no _key or id."""
         from app.api.routes.toolsets import _resolve_agent_with_permission
         req = _make_request()
@@ -1994,7 +1994,7 @@ class TestResolveAgentMalformedUser:
              patch("app.api.routes.toolsets._get_graph_provider", return_value=gp):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", req)
-        assert exc.value.status_code == 401
+        assert exc.value.status_code == 500
         assert "malformed" in exc.value.detail
 
 

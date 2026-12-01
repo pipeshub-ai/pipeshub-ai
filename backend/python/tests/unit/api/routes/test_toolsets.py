@@ -7297,7 +7297,7 @@ class TestAgentScopedToolsets:
     # _resolve_agent_with_permission
     # ------------------------------------------------------------------
     @pytest.mark.asyncio
-    async def test_resolve_agent_user_not_found_raises_401(self) -> None:
+    async def test_resolve_agent_user_not_found_raises_404(self) -> None:
         from app.api.routes.toolsets import _resolve_agent_with_permission
 
         request = _make_request()
@@ -7308,21 +7308,21 @@ class TestAgentScopedToolsets:
              patch("app.api.routes.toolsets._get_graph_provider", return_value=graph_provider):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", request)
-        assert exc.value.status_code == 401
+        assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_resolve_agent_malformed_user_raises_401(self) -> None:
+    async def test_resolve_agent_malformed_user_raises_500(self) -> None:
         from app.api.routes.toolsets import _resolve_agent_with_permission
 
         request = _make_request()
         graph_provider = AsyncMock()
-        graph_provider.get_user_by_user_id = AsyncMock(return_value={})
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"email": "ann@acme.com"})
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=graph_provider):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", request)
-        assert exc.value.status_code == 401
+        assert exc.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_resolve_agent_no_permission_raises_404(self) -> None:
