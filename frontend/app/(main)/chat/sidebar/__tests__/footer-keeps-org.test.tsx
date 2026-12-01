@@ -43,13 +43,13 @@ describe('the rail footer keeps the org', () => {
       Promise.resolve({ _id: 'o1', registeredName: 'Acme Inc', shortName: 'Acme', domain: 'x', accountType: 'business' }),
     );
     const first = renderFooter();
-    await waitFor(() => expect(label()).toBe('Acme workspaceMenu.triggerLabel'));
+    await waitFor(() => expect(label()).toBe('Acme workspaceMenu.triggerLabelNoName'));
     first.unmount();
     h.getOrg.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
 
     renderFooter();
 
-    expect(label()).toBe('Acme workspaceMenu.triggerLabel');
+    expect(label()).toBe('Acme workspaceMenu.triggerLabelNoName');
     answer(null);
   });
 });

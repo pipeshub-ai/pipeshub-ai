@@ -45,9 +45,7 @@ export function ChatSidebarFooter() {
   // compared with the drawn text by axe's label-content-name-mismatch, which reads the avatar's initials and the name run together
   // ("E2E2E") whether or not they are aria-hidden. The initials only repeat the name, so the avatar is hidden from the name; the words that
   // say what the button is follow the name, visually hidden.
-  const triggerWords = orgName
-    ? t('workspaceMenu.triggerLabel', { name: '' }).trim()
-    : t('workspaceMenu.triggerLabelNoName');
+  const triggerWords = t('workspaceMenu.triggerLabelNoName');
 
   return (
     <Box style={{ padding: 'var(--space-2)', position: 'relative' }}>

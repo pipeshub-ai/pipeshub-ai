@@ -363,6 +363,10 @@ export const ChatResponse = React.memo(function ChatResponse({
   // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
   // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
   const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
+  // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
+  // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
+  const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
+  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
   const isMobile = useIsMobile();
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
@@ -1192,8 +1196,6 @@ export const ChatResponse = React.memo(function ChatResponse({
         if (answerFailed) {
           // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
           // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
-          const ownStep = streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
-          const stepIsNotARetry = ownStep === 'new_conversation' || ownStep === 'reload';
           return (
             <Box style={spacing}>
               <AnswerFailed
@@ -1524,6 +1526,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     !questionPending &&
     (!rowHasCard || cardAnswered) &&
     !ranApprovedCall &&
+    !stepIsNotARetry &&
     !question.trimStart().startsWith('Tool approval:');
 
   const handleEditQuery = useCallback(() => {
@@ -1673,7 +1676,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       isLastMessage={isLastMessage && !questionPending}
       appliedFilters={appliedFilters}
       feedbackInfo={feedbackInfo}
-      canRegenerate={!ranApprovedCall}
+      canRegenerate={!ranApprovedCall && !stepIsNotARetry}
       runLinked={runId !== undefined}
       parts={effectiveParts}
     />

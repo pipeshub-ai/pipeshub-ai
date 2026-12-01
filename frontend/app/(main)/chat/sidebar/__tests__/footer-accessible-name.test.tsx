@@ -10,10 +10,13 @@ import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({ getOrg: vi.fn(), getLogoUrl: vi.fn() }));
 
+// The real strings of the locale under test, interpolated the way i18next does ({{name}}); an unknown key reads as itself.
+const locale = vi.hoisted(() => ({ strings: {} as Record<string, string> }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, vars?: { name?: string }) => (key === 'workspaceMenu.triggerLabel' ? `${vars?.name ?? ''} workspace and account menu` : 'Workspace and account menu'),
+    t: (key: string, vars?: Record<string, string>) =>
+      (locale.strings[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_m, name: string) => vars?.[name] ?? ''),
     i18n: { language: 'en-US' },
   }),
 }));
@@ -33,16 +36,22 @@ const { ChatSidebarFooter } = await import('../footer');
 
 afterEach(() => cleanup());
 
+const LOCALES = ['cs-CZ', 'de-DE', 'en-IN', 'en-US', 'es-ES', 'hi-IN', 'ko-KR', 'zh-CN', 'zh-SG', 'zh-TW'];
+
 describe('the rail footer button', () => {
-  it('is named by its content: the org name and what the button is, not the avatar initials', async () => {
+  it.each(LOCALES)('is named by the org name and then the locale\'s own words for the button, with nothing dangling (%s)', async (code) => {
+    const json = (await import(`@/lib/i18n/locales/${code}.json`)).default as { workspaceMenu: Record<string, string> };
+    locale.strings = { 'workspaceMenu.triggerLabelNoName': json.workspaceMenu.triggerLabelNoName, 'workspaceMenu.triggerLabel': json.workspaceMenu.triggerLabel };
     h.getLogoUrl.mockResolvedValue(null);
-    h.getOrg.mockResolvedValue({ _id: 'o1', registeredName: 'E2E Inc', shortName: 'E2E', domain: 'x', accountType: 'business' });
+    h.getOrg.mockResolvedValue({ _id: 'o1', registeredName: 'Acme Inc', shortName: 'Acme', domain: 'x', accountType: 'business' });
     render(
       <Theme>
         <ChatSidebarFooter />
       </Theme>,
     );
-    const button = await screen.findByRole('button', { name: 'E2E workspace and account menu' });
+    const words = json.workspaceMenu.triggerLabelNoName;
+    expect(words, 'the words that follow the name must not need one').not.toContain('{{');
+    const button = await screen.findByRole('button', { name: `Acme ${words}` });
     expect(button.hasAttribute('aria-label'), 'an aria-label is what axe compares with the drawn text').toBe(false);
   });
 });
