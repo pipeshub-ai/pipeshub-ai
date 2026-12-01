@@ -1331,6 +1331,12 @@ class ServiceNowConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"Could not send the notification \"{event}\": {e}")
 
+    async def _register_after_user_sync(self) -> None:
+        """Register once the user sync has finished its listing and withdrawals, and before the groups,
+        roles and grants read the run's user snapshot: an account the registration stores is then in it."""
+        await self._register_authenticated_identity()
+        self._app_users = self._email_by_source_id = None
+
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
@@ -1555,10 +1561,10 @@ class ServiceNowConnector(BaseConnector):
                 self.logger.info("Access is unchanged: reading user and organizational entity changes only")
                 await self._sync_organizational_entities()
                 await self._sync_users()
+                await self._register_after_user_sync()
                 self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
             else:
                 await self._sync_users_and_groups()
-            await self._register_authenticated_identity()
 
             # Step 2: Get admin users from ServiceNow
             self.logger.info("Step 2/5: Fetching admin users from ServiceNow...")
@@ -2163,6 +2169,7 @@ class ServiceNowConnector(BaseConnector):
 
         self.logger.info("Syncing users...")
         await self._sync_users()
+        await self._register_after_user_sync()
 
         self.logger.info("Syncing user groups...")
         group_listing = await self._sync_user_groups()

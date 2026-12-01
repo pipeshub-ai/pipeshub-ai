@@ -40,19 +40,23 @@ class FakeGraph:
 
 
 class FakeConfig:
+    """The config store as a dict: create-if-absent and a directory listing, as the marker uses it."""
+
     def __init__(self) -> None:
         self.values: dict[str, Any] = {}
 
-    async def get_config(self, key: str, **_: object) -> Any:  # noqa: ANN401
-        return self.values.get(key)
-
-    async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
+    async def create_config_if_absent(self, key: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if key in self.values:
+            return False
         self.values[key] = value
         return True
 
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
 
-def marker_key(connector_id: str) -> str:
-    return f"/services/connectors/{connector_id}/listedAuthenticators"
+
+def marker_key(connector_id: str, user_key: str) -> str:
+    return f"/services/connectors/{connector_id}/listedAuthenticators/{user_key}"
 
 
 @pytest.fixture(autouse=True)
@@ -86,8 +90,8 @@ async def test_every_startup_runs_again_and_removes_a_link_an_old_replica_wrote(
 
     assert await service.migrate() == {"success": True, "removed": 1}
     assert "gm-1" not in graph.links
-    assert set(config.values) == {marker_key(c) for c in ("gm-1", "dr-1", "db-1")}, "the markers only, no once-only flag"
-    assert config.values[marker_key("gm-1")] == ["creator-gm-1"], "recorded once"
+    assert set(config.values) == {marker_key(c, f"creator-{c}") for c in ("gm-1", "dr-1", "db-1")}, \
+        "the markers only, recorded once, no once-only flag"
 
 
 class TestTheMarker:
@@ -99,38 +103,28 @@ class TestTheMarker:
 
     async def test_each_removed_creator_is_added_beside_the_ones_already_there(self) -> None:
         graph, config = FakeGraph(), FakeConfig()
-        config.values[marker_key("gm-1")] = ["earlier"]
+        config.values[marker_key("gm-1", "earlier")] = True
 
         await self._migrate(graph, config)
 
-        assert config.values == {
-            marker_key("gm-1"): ["earlier", "creator-gm-1"],
-            marker_key("dr-1"): ["creator-dr-1"],
-            marker_key("db-1"): ["creator-db-1"],
+        assert set(config.values) == {
+            marker_key("gm-1", "earlier"), marker_key("gm-1", "creator-gm-1"),
+            marker_key("dr-1", "creator-dr-1"), marker_key("db-1", "creator-db-1"),
         }, "a link that stays records nobody"
 
-    async def test_it_is_read_and_written_in_the_links_own_org(self) -> None:
-        seen: list[tuple[str, str, str | None, str | None]] = []
+    async def test_it_is_written_in_the_links_own_org(self) -> None:
+        seen: list[tuple[str, str | None, str | None]] = []
 
         class Spy(FakeConfig):
-            def _note(self, op: str, key: str) -> None:
+            async def create_config_if_absent(self, key: str, value: Any, **kw: object) -> bool:  # noqa: ANN401
                 ctx = peek()
-                seen.append((op, key, ctx.kind if ctx else None, ctx.org_id if ctx else None))
-
-            async def get_config(self, key: str, **kw: object) -> Any:  # noqa: ANN401
-                self._note("get", key)
-                assert kw == {"use_cache": False, "raise_on_error": True}, "a strict read"
-                return await super().get_config(key)
-
-            async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-                self._note("set", key)
-                return await super().set_config(key, value)
+                seen.append((key, ctx.kind if ctx else None, ctx.org_id if ctx else None))
+                return await super().create_config_if_absent(key, value, **kw)
 
         await self._migrate(FakeGraph(), Spy())
 
         assert sorted(seen) == sorted(
-            (op, marker_key(c), "job", org)
-            for c, org in (("gm-1", "org-1"), ("dr-1", "org-1"), ("db-1", "org-2")) for op in ("get", "set")
+            (marker_key(c, f"creator-{c}"), "job", org) for c, org in (("gm-1", "org-1"), ("dr-1", "org-1"), ("db-1", "org-2"))
         ), "never the cross-org context the removal runs in"
         assert peek() is None
 
@@ -148,63 +142,52 @@ class TestTheMarker:
         graph.links = {"gm-1": ("creator", "src")}
 
         with caplog.at_level(logging.WARNING):
-            assert await self._migrate(graph, config) == {"success": True, "removed": 1}
+            assert await self._migrate(graph, config) == {"success": False, "removed": 1, "unrecorded": 1}
 
         assert config.values == {} and "not recorded as listed" in caplog.text
         assert _no_notify == [("gm-1", None)]
 
-    @pytest.mark.parametrize("stored", ["creator", [None], {"a": 1}], ids=["string", "null-entry", "mapping"])
-    async def test_a_marker_that_cannot_be_read_is_not_rewritten(self, _no_notify, caplog, stored: object) -> None:
+    async def test_a_creator_already_recorded_is_success(self) -> None:
         graph, config = FakeGraph(), FakeConfig()
-        config.values[marker_key("gm-1")] = stored
+        graph.apps = graph.apps[:1]
+        config.values[marker_key("gm-1", "creator-gm-1")] = True
 
-        with caplog.at_level(logging.WARNING):
-            assert await self._migrate(graph, config) == {"success": True, "removed": 3}
+        assert await self._migrate(graph, config) == {"success": True, "removed": 1}
+        assert list(config.values) == [marker_key("gm-1", "creator-gm-1")]
 
-        assert config.values[marker_key("gm-1")] == stored
-        assert config.values[marker_key("dr-1")] == ["creator-dr-1"], "the others are still recorded"
-        assert "gm-1" not in graph.links and ("gm-1", "org-1") in _no_notify
-        assert "could not read" in caplog.text
-
-    @pytest.mark.parametrize("failing", ["get", "set"])
-    async def test_a_store_that_is_down_stops_neither_the_removal_nor_the_cache_drops(
-        self, _no_notify, caplog, failing: str,
-    ) -> None:
+    async def test_a_store_that_is_down_stops_neither_the_removal_nor_the_cache_drops(self, _no_notify, caplog) -> None:
         graph = FakeGraph()
 
         class Down(FakeConfig):
-            async def get_config(self, key: str, **kw: object) -> Any:  # noqa: ANN401
-                if failing == "get":
-                    raise RuntimeError("secret-looking detail")
-                return await super().get_config(key, **kw)
-
-            async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
+            async def create_config_if_absent(self, key: str, value: Any, **_: object) -> bool:  # noqa: ANN401
                 raise RuntimeError("secret-looking detail")
 
         with caplog.at_level(logging.WARNING):
-            assert await self._migrate(graph, Down()) == {"success": True, "removed": 3}
+            assert await self._migrate(graph, Down()) == {"success": False, "removed": 3, "unrecorded": 3}
 
         assert sorted(graph.links) == ["dbp-1", "gm-out", "jira-1"]
         assert sorted(_no_notify) == [("db-1", "org-2"), ("dr-1", "org-1"), ("gm-1", "org-1")]
         assert "secret-looking detail" not in caplog.text
 
-    @pytest.mark.parametrize(("answers", "stored"), [([False, True], True), ([False, False], False)],
-                             ids=["retried-once", "given-up"])
-    async def test_a_refused_write_is_retried_once_then_warned(self, caplog, answers: list[bool], stored: bool) -> None:
+    @pytest.mark.parametrize(("fails", "stored"), [(1, True), (2, False)], ids=["retried-once", "given-up"])
+    async def test_a_failed_write_is_retried_once_then_warned(self, caplog, fails: int, stored: bool) -> None:
         graph, config = FakeGraph(), FakeConfig()
         graph.apps = graph.apps[:1]
-        left = list(answers)
+        left = [fails]
+        create = config.create_config_if_absent
 
-        async def set_config(key: str, value: object) -> bool:
-            if ok := left.pop(0):
-                config.values[key] = value
-            return ok
+        async def flaky(key: str, value: object, **kw: object) -> bool:
+            if left[0]:
+                left[0] -= 1
+                raise ConnectionError("down")
+            return await create(key, value, **kw)
 
-        config.set_config = set_config
+        config.create_config_if_absent = flaky
         with caplog.at_level(logging.WARNING):
-            assert await self._migrate(graph, config) == {"success": True, "removed": 1}
+            result = await self._migrate(graph, config)
 
-        assert left == [] and (marker_key("gm-1") in config.values) is stored
+        assert result["success"] is stored
+        assert (marker_key("gm-1", "creator-gm-1") in config.values) is stored
         assert ("could not record the listed authenticator" in caplog.text) is (not stored)
 
 

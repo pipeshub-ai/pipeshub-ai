@@ -688,6 +688,8 @@ class UsersSync:
 
         # The walk ended; a member read it skipped or lost has cut the listing.
         listing.finish()
+        # Before the creator stub: it is no row, and its email is the creator's, not the account's.
+        c._stored_member_emails = {u.source_user_id: u.email.strip().lower() for u in app_users}
         await c._decide_creator_token_view()
         stub = self._build_creator_member_stub() if c._creator_token_view else None
         # Also when the token account is a listed row that showed no email and GET /user gave none either: it

@@ -32,8 +32,8 @@ from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
 from app.connectors.core.base.connector.listed_authenticators import (
+    add_listed_authenticator,
     read_listed_authenticators,
-    write_listed_authenticators,
 )
 from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_processor.record_people import link_record_people
@@ -6033,16 +6033,15 @@ class DataSourceEntitiesProcessor:
             marker_read = False
 
         async def record_listed(authenticator_key: str) -> None:
-            await write_listed_authenticators(
-                self.config_service, self.logger, connector_id, [*marker, authenticator_key],
-            )
+            # Its own key, created if absent: recorded also when the marker could not be read, and never
+            # overwriting what another writer recorded meanwhile.
+            await add_listed_authenticator(self.config_service, self.logger, connector_id, authenticator_key)
 
         async with self.data_store_provider.transaction() as tx_store:
             result = await self._decide_authenticator_link(
                 tx_store, connector_id, created_by, email, source_user_id, app_name,
                 presence=presence, listing=listing, marker=marker, may_create=marker_read,
-                # An unreadable marker is not rewritten: its other entries would be lost.
-                record_listed=record_listed if marker_read else None,
+                record_listed=record_listed,
             )
 
         if result.outcome is not AuthenticatorLink.UNCHANGED:
@@ -6118,13 +6117,20 @@ class DataSourceEntitiesProcessor:
 
         # A failed read raises: read as "no such user", it would create a second user for the address.
         source_user = await tx_store.get_user_by_email(email, org_id=self.org_id, raise_on_error=True)
+        account = AppUser(
+            app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
+            email=email, full_name=email, org_id=self.org_id,
+        )
         if source_user is None:
             # Same inactive stub + userAppRelation the user sync would create for this email
-            await tx_store.batch_upsert_app_users([AppUser(
-                app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
-                email=email, full_name=email, org_id=self.org_id,
-            )], self.org_id)
+            await tx_store.batch_upsert_app_users([account], self.org_id)
             source_user = await tx_store.get_user_by_email(email, org_id=self.org_id)
+        elif not await self._has_app_relation(tx_store, source_user.id, connector_id):
+            # The account's user exists (another connector authenticated as it made it), but not as this
+            # connector's: without the relation no grant of this connector reaches it, so the link shows
+            # the authenticator nothing. For an existing user the upsert writes only that relation; one
+            # already there is left alone, so its sync state is not reset.
+            await tx_store.batch_upsert_app_users([account], self.org_id)
         if source_user is None:
             raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
 
@@ -6137,6 +6143,14 @@ class DataSourceEntitiesProcessor:
             return unchanged
         self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
         return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email)
+
+    @staticmethod
+    async def _has_app_relation(tx_store: TransactionStore, user_id: str, connector_id: str) -> bool:
+        # A failed read raises: read as "none", it would rewrite a relation that exists.
+        relations = await tx_store.get_edges_from_node(
+            f"{CollectionNames.USERS.value}/{user_id}", CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+        ) or []
+        return any(r.get("_to") == f"{CollectionNames.APPS.value}/{connector_id}" for r in relations)
 
     @staticmethod
     async def _authenticator(

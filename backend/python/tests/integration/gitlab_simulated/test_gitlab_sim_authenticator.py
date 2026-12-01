@@ -17,7 +17,8 @@ USERS, PERMISSION = "users", "permission"
 
 def marker(world: World) -> list[str]:
     """The users a listing of this connector has named: the keys in the listed-authenticators marker."""
-    return world.config_service.kv.get(f"/services/connectors/{world.connector_id}/listedAuthenticators") or []
+    directory = f"/services/connectors/{world.connector_id}/listedAuthenticators/"
+    return [k[len(directory):] for k in world.config_service.kv if k.startswith(directory)]
 
 
 def become_creator(world: World, email: str) -> None:

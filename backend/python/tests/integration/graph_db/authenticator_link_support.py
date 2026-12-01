@@ -53,6 +53,15 @@ class MemoryConfig:
         self.values[key] = copy.deepcopy(value)
         return True
 
+    async def create_config_if_absent(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        if key in self.values:
+            return False
+        self.values[key] = copy.deepcopy(value)
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
+
 
 @dataclass
 class LinkWorld:
@@ -100,7 +109,12 @@ class LinkWorld:
 
     @property
     def marker(self) -> list[str]:
-        return self.values_of(LISTED_AUTHENTICATORS_KEY.format(connector_id=self.connector_id)) or []
+        return self.marker_of(self.connector_id)
+
+    def marker_of(self, connector_id: str) -> list[str]:
+        """The user keys the connector's listed-authenticators marker holds, in the order they were recorded."""
+        directory = LISTED_AUTHENTICATORS_KEY.format(connector_id=connector_id)
+        return [k[len(directory):] for k in self.config.values if k.startswith(directory)]
 
     def values_of(self, key: str) -> Any:  # noqa: ANN401
         return self.config.values.get(key)
@@ -319,11 +333,24 @@ async def a_membership_without_a_source_account_is_not_a_listing(w: LinkWorld) -
 
 async def a_listing_by_another_connector_does_not_count(w: LinkWorld) -> None:
     assert await link(w, listing(w, "creator"), connector_id=w.other_connector_id) is AuthenticatorLink.UNCHANGED
-    assert w.values_of(LISTED_AUTHENTICATORS_KEY.format(connector_id=w.other_connector_id)) == [w.creator[1]]
+    assert w.marker_of(w.other_connector_id) == [w.creator[1]]
 
     outcome = await link(w)
     assert await linked_to(w) == {await service_account_key(w)}, "the marker is the other connector's"
     assert outcome is AuthenticatorLink.LINKED
+
+
+async def a_second_connector_authenticated_as_the_same_account_gets_its_own_relation(w: LinkWorld) -> None:
+    # The first link creates the account's user; the second connector finds it, and still needs its own
+    # userAppRelation, or none of its grants reach the account and its link shows the creator nothing.
+    assert await link(w) is AuthenticatorLink.LINKED
+    assert await link(w, connector_id=w.other_connector_id) is AuthenticatorLink.LINKED
+    assert await link(w, connector_id=w.other_connector_id) is AuthenticatorLink.UNCHANGED
+
+    source = await service_account_key(w)
+    relations = await w.graph.get_edges_from_node(f"{USERS}/{source}", CollectionNames.USER_APP_RELATION.value)
+    targets = sorted(e["_to"] for e in relations or [])
+    assert targets == sorted([f"{APPS}/{w.connector_id}", f"{APPS}/{w.other_connector_id}"]), "one relation per connector"
 
 
 async def a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(w: LinkWorld) -> None:

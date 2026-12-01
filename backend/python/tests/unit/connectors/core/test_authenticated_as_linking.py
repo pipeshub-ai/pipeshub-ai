@@ -37,6 +37,8 @@ def _processor(tx_store) -> DataSourceEntitiesProcessor:
     provider.transaction = MagicMock(return_value=ctx)
     config_service = AsyncMock()
     config_service.get_config = AsyncMock(return_value=None)
+    config_service.list_keys_in_directory = AsyncMock(return_value=[])
+    config_service.create_config_if_absent = AsyncMock(return_value=True)
     proc = DataSourceEntitiesProcessor(MagicMock(), provider, config_service)
     proc.org_id = "org-1"
     return proc
@@ -44,11 +46,13 @@ def _processor(tx_store) -> DataSourceEntitiesProcessor:
 
 def _tx_store(
     creator_email="dash@gmail.com", source_user=None, authenticated_by=None,
-    edges: list[dict] = (), links: list[dict] = (),
+    edges: list[dict] = (), links: list[dict] = (), source_relations: list[dict] = ({"_to": "apps/jira-1"},),
 ) -> AsyncMock:
+    """``edges``: the authenticator's user-app relations; ``source_relations``: the source account's (by default
+    one to this connector, as its user sync writes)."""
     tx = AsyncMock()
     tx.get_edges_from_node = AsyncMock(
-        side_effect=lambda node, coll, **kw: list(edges)
+        side_effect=lambda node, coll, **kw: (list(edges) if node == "users/creator-key" else list(source_relations))
         if coll == CollectionNames.USER_APP_RELATION.value
         else list(links)
     )
@@ -62,7 +66,8 @@ def _user(key: str, email: str) -> User:
     return User(id=key, email=email, org_id="org-1")
 
 
-LISTED_KEY = "/services/connectors/jira-1/listedAuthenticators"
+LISTED_KEY = "/services/connectors/jira-1/listedAuthenticators/"
+CREATOR_MARK = f"{LISTED_KEY}creator-key"
 LISTED_EDGE = {"_to": f"apps/{CONNECTOR}", "sourceUserId": "acct-own"}
 # The authenticator's own link for this connector, to an earlier source account.
 OWN_LINK = {"connectorId": CONNECTOR, "_to": "users/old-src"}
@@ -79,15 +84,46 @@ async def _link(
 
 
 def _unreadable_marker(proc: DataSourceEntitiesProcessor) -> None:
-    async def get_config(key: str, use_cache: bool = True, default: object = None, raise_on_error: bool = False) -> object:
-        if raise_on_error:
-            raise RuntimeError("kv down")
-        return default
+    proc.config_service.list_keys_in_directory = AsyncMock(side_effect=RuntimeError("kv down"))
 
-    proc.config_service.get_config = AsyncMock(side_effect=get_config)
+
+def _marked(proc: DataSourceEntitiesProcessor, *user_keys: str) -> None:
+    """The listed-authenticators marker holds these users."""
+    proc.config_service.list_keys_in_directory = AsyncMock(return_value=[f"{LISTED_KEY}{k}" for k in user_keys])
 
 
 class TestLinkAuthenticatorToSourceUser:
+    async def test_an_existing_source_user_without_this_connectors_relation_gets_one(self) -> None:
+        # Another connector authenticated as the same account made its user: without this connector's own
+        # relation none of this connector's grants reach it.
+        tx = _tx_store(source_user=SOURCE, source_relations=[{"_to": "apps/drive-1"}])
+
+        result = await _link(_processor(tx))
+
+        (users, org), _ = tx.batch_upsert_app_users.await_args
+        assert org == "org-1" and [(u.connector_id, u.source_user_id, u.email) for u in users] == [
+            (CONNECTOR, "acct-123", "darshan@pipeshub.com")]
+        tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
+        assert result.outcome is AuthenticatorLink.LINKED
+
+    async def test_a_failed_relation_read_writes_nothing(self) -> None:
+        tx = _tx_store(source_user=SOURCE)
+        relations = tx.get_edges_from_node.side_effect
+
+        async def failing(node: str, coll: str, **kw: object) -> list[dict]:
+            if node == "users/src-key":
+                assert kw.get("raise_on_error") is True
+                raise RuntimeError("graph down")
+            return relations(node, coll, **kw)
+
+        tx.get_edges_from_node = AsyncMock(side_effect=failing)
+
+        with pytest.raises(RuntimeError):
+            await _link(_processor(tx))
+
+        tx.batch_upsert_app_users.assert_not_called()
+        tx.upsert_authenticated_as.assert_not_called()
+
     async def test_an_absent_authenticator_is_linked_to_the_existing_source_user(self) -> None:
         tx = _tx_store(source_user=SOURCE)
 
@@ -134,7 +170,7 @@ class TestLinkAuthenticatorToSourceUser:
 
         tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
         tx.upsert_authenticated_as.assert_not_called()
-        proc.config_service.set_config.assert_not_called()
+        proc.config_service.create_config_if_absent.assert_not_called()
         assert result.outcome is (AuthenticatorLink.UNLINKED if existed else AuthenticatorLink.UNCHANGED)
 
     @pytest.mark.parametrize("failing", ["get_app_by_id", "get_user_by_user_id"])
@@ -190,7 +226,7 @@ class TestTheListingIsReadForTheAuthenticatorItResolves:
 
         tx.upsert_authenticated_as.assert_not_called()
         tx.remove_authenticated_as.assert_awaited_once_with(CONNECTOR)
-        proc.config_service.set_config.assert_awaited_once_with(LISTED_KEY, ["creator-key"])
+        proc.config_service.create_config_if_absent.assert_awaited_once_with(CREATOR_MARK, True)
         assert result.outcome is not AuthenticatorLink.LINKED
 
     async def test_an_unlisted_authenticator_is_linked_whatever_the_callers_presence(self) -> None:
@@ -237,9 +273,9 @@ class TestPresenceAndMarker:
     def _proc(tx: AsyncMock, marker: str) -> DataSourceEntitiesProcessor:
         proc = _processor(tx)
         if marker == "holds":
-            proc.config_service.get_config = AsyncMock(return_value=["other-key", "creator-key"])
+            _marked(proc, "other-key", "creator-key")
         elif marker == "others":
-            proc.config_service.get_config = AsyncMock(return_value=["other-key"])
+            _marked(proc, "other-key")
         elif marker == "unreadable":
             _unreadable_marker(proc)
         return proc
@@ -249,7 +285,7 @@ class TestPresenceAndMarker:
         (P, "empty", False, True, True),
         (P, "others", False, True, True),
         (P, "holds", False, True, False),
-        (P, "unreadable", False, True, False),
+        (P, "unreadable", False, True, True),
         (A, "empty", True, False, False),
         (A, "others", True, False, False),
         (A, "holds", False, True, False),
@@ -275,7 +311,7 @@ class TestPresenceAndMarker:
 
         assert tx.upsert_authenticated_as.await_count == (1 if linked else 0)
         assert tx.remove_authenticated_as.await_count == (1 if unlinked else 0)
-        assert proc.config_service.set_config.await_count == (1 if written else 0)
+        assert proc.config_service.create_config_if_absent.await_count == (1 if written else 0)
         expected = AuthenticatorLink.LINKED if linked else AuthenticatorLink.UNLINKED if unlinked else AuthenticatorLink.UNCHANGED
         assert result.outcome is expected
 
@@ -285,7 +321,7 @@ class TestPresenceAndMarker:
 
         await _link(proc, presence=P)
 
-        proc.config_service.set_config.assert_awaited_once_with(LISTED_KEY, ["other-key", "creator-key"])
+        proc.config_service.create_config_if_absent.assert_awaited_once_with(CREATOR_MARK, True)
 
     @pytest.mark.parametrize("presence", [A, U])
     async def test_a_user_app_edge_is_not_evidence(self, presence: Presence) -> None:
@@ -296,15 +332,15 @@ class TestPresenceAndMarker:
 
         tx.upsert_authenticated_as.assert_awaited_once()
         tx.remove_authenticated_as.assert_not_called()
-        assert CollectionNames.USER_APP_RELATION.value not in [c.args[1] for c in tx.get_edges_from_node.await_args_list]
+        assert ("users/creator-key", CollectionNames.USER_APP_RELATION.value) not in [
+            c.args[:2] for c in tx.get_edges_from_node.await_args_list
+        ]
 
-    @pytest.mark.parametrize("stored", [
-        "creator-key", {"creator-key": 1}, 7, [None], [""], ["  "], ["creator-key", 3], [["creator-key"]],
-    ])
+    @pytest.mark.parametrize("stored", [f"{LISTED_KEY}creator-key", {"creator-key": 1}, 7, None])
     async def test_a_malformed_marker_is_a_failed_read_and_never_links(self, stored: object) -> None:
         tx = _tx_store(source_user=SOURCE, links=[OWN_LINK])
         proc = _processor(tx)
-        proc.config_service.get_config = AsyncMock(return_value=stored)
+        proc.config_service.list_keys_in_directory = AsyncMock(return_value=stored)
 
         result = await _link(proc)
 
@@ -327,45 +363,46 @@ class TestPresenceAndMarker:
         order: list[str] = []
         tx.remove_authenticated_as = AsyncMock(side_effect=lambda *_: order.append("unlink") or True)
         proc = _processor(tx)
-        proc.config_service.set_config = AsyncMock(side_effect=lambda *_: order.append("marker") or True)
+        proc.config_service.create_config_if_absent = AsyncMock(side_effect=lambda *_: order.append("marker") or True)
 
         await _link(proc, presence=P)
 
         assert order == ["marker", "unlink"]
 
-    @pytest.mark.parametrize("failure", [{"return_value": False}, {"side_effect": RuntimeError("kv down")}])
+    @pytest.mark.parametrize("failure", [{"side_effect": RuntimeError("kv down")}, {"side_effect": ConnectionError("kv")}])
     async def test_a_failed_marker_write_is_retried_once_then_warned_and_the_link_still_goes(
         self, failure: dict,
     ) -> None:
         tx = _tx_store(source_user=SOURCE)
         tx.remove_authenticated_as = AsyncMock(return_value=True)
         proc = _processor(tx)
-        proc.config_service.set_config = AsyncMock(**failure)
+        proc.config_service.create_config_if_absent = AsyncMock(**failure)
 
         result = await _link(proc, presence=P)
 
-        assert proc.config_service.set_config.await_count == 2
+        assert proc.config_service.create_config_if_absent.await_count == 2
         proc.logger.warning.assert_called_once()
         assert result.outcome is AuthenticatorLink.UNLINKED
 
     async def test_a_marker_write_that_fails_once_is_written_on_the_retry(self) -> None:
         tx = _tx_store(source_user=SOURCE)
         proc = _processor(tx)
-        proc.config_service.set_config = AsyncMock(side_effect=[False, True])
+        proc.config_service.create_config_if_absent = AsyncMock(side_effect=[RuntimeError("blip"), True])
 
         await _link(proc, presence=P)
 
-        assert proc.config_service.set_config.await_count == 2
+        assert proc.config_service.create_config_if_absent.await_count == 2
         proc.logger.warning.assert_not_called()
 
-    async def test_a_failed_marker_read_never_rewrites_the_marker(self) -> None:
+    async def test_a_failed_marker_read_still_records_a_listed_authenticator(self) -> None:
+        # The entry is its own key, created if absent: writing it needs no read and cannot drop another one.
         tx = _tx_store(source_user=SOURCE)
         proc = _processor(tx)
         _unreadable_marker(proc)
 
         await _link(proc, presence=P)
 
-        proc.config_service.set_config.assert_not_called()
+        proc.config_service.create_config_if_absent.assert_awaited_once_with(CREATOR_MARK, True)
 
     async def test_unchanged_link_drops_nothing(self, monkeypatch) -> None:
         notify = AsyncMock()
@@ -400,12 +437,12 @@ class TestPresenceAndMarker:
         tx = _tx_store(source_user=SOURCE)
         tx.remove_authenticated_as = AsyncMock(return_value=False)
         proc = _processor(tx)
-        proc.config_service.get_config = AsyncMock(return_value=["creator-key"])
+        _marked(proc, "creator-key")
 
         result = await _link(proc, presence=P)
 
         assert result.outcome is AuthenticatorLink.UNCHANGED
-        proc.config_service.set_config.assert_not_called()
+        proc.config_service.create_config_if_absent.assert_not_called()
         notify.assert_not_called()
 
 
@@ -516,7 +553,7 @@ class TestCacheInvalidation:
         tx.remove_authenticated_as = AsyncMock(return_value=True)
         proc = _processor(tx)
         if listed_by == "marker":
-            proc.config_service.get_config = AsyncMock(return_value=["creator-key"])
+            _marked(proc, "creator-key")
 
         result = await _link(proc, None, None, presence=P if listed_by == "listing" else U)
 
@@ -778,19 +815,21 @@ class TestAuthenticatorGetsTokenView:
     ) -> MagicMock:
         from app.connectors.core.base.connector.connector_service import BaseConnector
 
-        async def get_config(key: str, **_: object) -> object:
-            assert key == LISTED_KEY, key
+        async def list_keys_in_directory(directory: str) -> object:
+            assert directory == LISTED_KEY, directory
             if marker_error:
                 raise marker_error
-            return marker
+            if marker is None:
+                return []
+            return [f"{LISTED_KEY}{k}" for k in marker] if isinstance(marker, list) else marker
 
         conn = MagicMock(spec=BaseConnector)
         conn.logger = MagicMock()
         conn.connector_id = CONNECTOR
         conn.created_by = CREATED_BY
         conn.config_service = MagicMock(
-            get_config=AsyncMock(side_effect=get_config), set_config=AsyncMock(return_value=True),
-            delete_config=AsyncMock(return_value=True),
+            list_keys_in_directory=AsyncMock(side_effect=list_keys_in_directory),
+            create_config_if_absent=AsyncMock(return_value=True), delete_config=AsyncMock(return_value=True),
         )
         conn.data_entities_processor = MagicMock(get_app_authenticator_user=AsyncMock(
             return_value={"_key": "creator-key", "email": "Admin@Corp.com"} if authenticator is None else authenticator,
@@ -809,21 +848,21 @@ class TestAuthenticatorGetsTokenView:
         conn = self._connector()
 
         assert await self._gets(conn, _listing("a@corp.com", "b@corp.com")) is True
-        conn.config_service.get_config.assert_awaited_once_with(LISTED_KEY, use_cache=False, raise_on_error=True)
-        conn.config_service.set_config.assert_not_awaited()
+        conn.config_service.list_keys_in_directory.assert_awaited_once_with(LISTED_KEY)
+        conn.config_service.create_config_if_absent.assert_not_awaited()
         conn.config_service.delete_config.assert_not_awaited()
 
     async def test_an_authenticator_the_listing_names_gets_nothing(self) -> None:
         conn = self._connector()
 
         assert await self._gets(conn, _listing("a@corp.com", " admin@corp.com ")) is False
-        conn.config_service.get_config.assert_not_awaited()
+        conn.config_service.list_keys_in_directory.assert_not_awaited()
 
     async def test_a_sync_that_built_no_listing_gives_nothing(self) -> None:
         conn = self._connector()
 
         assert await self._gets(conn, None) is False
-        conn.config_service.get_config.assert_not_awaited()
+        conn.config_service.list_keys_in_directory.assert_not_awaited()
 
     @pytest.mark.parametrize("listing", [
         _listing("a@corp.com", complete=False),
@@ -835,7 +874,7 @@ class TestAuthenticatorGetsTokenView:
         conn = self._connector()
 
         assert await self._gets(conn, listing) is True
-        conn.config_service.get_config.assert_awaited_once_with(LISTED_KEY, use_cache=False, raise_on_error=True)
+        conn.config_service.list_keys_in_directory.assert_awaited_once_with(LISTED_KEY)
 
     async def test_an_authenticator_once_listed_gets_nothing(self) -> None:
         conn = self._connector(marker=["other-key", "creator-key"])
@@ -858,9 +897,9 @@ class TestAuthenticatorGetsTokenView:
 
     @pytest.mark.parametrize("unreadable", [
         {"marker_error": RuntimeError("kv down")},
-        {"marker": [None]},
+        {"marker": 7},
         {"marker": "creator-key"},
-    ], ids=["marker-read-fails", "marker-entry-null", "marker-not-a-list"])
+    ], ids=["marker-read-fails", "marker-a-number", "marker-not-a-list"])
     async def test_a_marker_that_cannot_be_checked_gives_nothing(self, unreadable: dict) -> None:
         conn = self._connector(**unreadable)
 
@@ -871,7 +910,7 @@ class TestAuthenticatorGetsTokenView:
         conn = self._connector(authenticator_error=RuntimeError("graph down"))
 
         assert await self._gets(conn, _listing("a@corp.com")) is False
-        conn.config_service.get_config.assert_not_awaited()
+        conn.config_service.list_keys_in_directory.assert_not_awaited()
 
     async def test_no_authenticator_email_gets_nothing(self) -> None:
         conn = self._connector(authenticator={"_key": "creator-key", "email": None})

@@ -301,6 +301,8 @@ class GitLabConnector(BaseConnector):
         self._token_account_email: str | None = None
         self._token_account_id: str | None = None
         self._token_account_read = False
+        # The email UsersSync stored each listed member under this run, by GitLab id (lower-cased).
+        self._stored_member_emails: dict[str, str] = {}
         # Whether the creator gets the token's view this run (_decide_creator_token_view).
         self._creator_token_view = False
         # GitLab ids of each project's members at Guest or above, from this run's member read.
@@ -459,8 +461,15 @@ class GitLabConnector(BaseConnector):
         await self.drop_authenticator_link_if_listed(self._user_listing)
         if not self._token_account_read:
             return
+        email = self._token_account_email
+        stored = self._stored_member_emails.get(self._token_account_id or "")
+        if stored and email != (self.creator_email or "").strip().lower():
+            # The user sync stored the token's row under its public address; linked by its own one, the
+            # authenticator would get a new user without that row's grants. An own address that is the
+            # authenticator's is kept: the account is theirs, and that unlinks it.
+            email = stored
         await self.register_authenticated_source_user(
-            self._token_account_email, self._token_account_id, listing=self._user_listing,
+            email, self._token_account_id, listing=self._user_listing,
         )
 
     @reports_failed_sync("GitLab")

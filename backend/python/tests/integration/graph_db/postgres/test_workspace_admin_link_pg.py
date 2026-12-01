@@ -33,6 +33,15 @@ class _Config:
         self.values[key] = value
         return True
 
+    async def create_config_if_absent(self, key: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
+
 
 async def _seed(p, org_ctx, org: str, types: dict[str, str]) -> None:
     with org_ctx(org):
@@ -100,8 +109,8 @@ async def test_pg_migration_removes_only_the_three_types_in_each_org_and_access_
         result = await WorkspaceAdminLinkMigrationService(pg_provider, config, logging.getLogger("wsleak-it")).migrate()
     assert result == {"success": True, "removed": 6}, result
     # org b reuses org a's connector ids, so the keys below are the ids either org lost a link on
-    assert config.values == {
-        f"/services/connectors/{k}/listedAuthenticators": ["creator"] for k in ("gm", "dr", "db", "dbp", "jira")
+    assert set(config.values) == {
+        f"/services/connectors/{k}/listedAuthenticators/creator" for k in ("gm", "dr", "db", "dbp", "jira")
     }
     assert await _links(pg_provider, org_ctx, a) == {"dbp", "jira"}
     assert await _links(pg_provider, org_ctx, b) == {"gm", "dr"}, "org b keeps the links of its own non-admin types, whatever ids org a uses"

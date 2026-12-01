@@ -66,6 +66,10 @@ async def test_a_listing_by_another_connector_does_not_count(world: cases.LinkWo
     await cases.a_listing_by_another_connector_does_not_count(world)
 
 
+async def test_a_second_connector_authenticated_as_the_same_account_gets_its_own_relation(world: cases.LinkWorld) -> None:
+    await cases.a_second_connector_authenticated_as_the_same_account_gets_its_own_relation(world)
+
+
 async def test_a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(world: cases.LinkWorld) -> None:
     await cases.a_former_authenticators_link_moves_to_the_new_one_on_a_cut_listing(world)
 

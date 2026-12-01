@@ -141,6 +141,15 @@ class ConfigService:
             self.kv[path] = json.loads(json.dumps(value))
         return True
 
+    async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        if path in self.kv:
+            return False
+        self.kv[path] = json.loads(json.dumps(value))
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.kv if k.startswith(directory)]
+
 
 class LogCapture(logging.Handler):
     def __init__(self) -> None:

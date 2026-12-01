@@ -34,7 +34,16 @@ pytestmark = pytest.mark.anyio
 
 CREATOR = "creator@corp.com"
 NOBODY = "nobody@corp.com"
-MARKER_KEY = "/services/connectors/gitlab-conn-1/listedAuthenticators"
+MARKER_KEY = "/services/connectors/gitlab-conn-1/listedAuthenticators/"
+
+
+def _marked(*user_keys: str) -> dict[str, bool]:
+    """Stored config values that record these users in the connector's listed-authenticators marker."""
+    return {f"{MARKER_KEY}{k}": True for k in user_keys}
+
+
+def _marker(kv: "_Kv") -> list[str]:
+    return [k[len(MARKER_KEY):] for k in kv.values if k.startswith(MARKER_KEY)]
 
 
 def _member(uid: int, email: str | None = "m@corp.com") -> SimpleNamespace:
@@ -423,7 +432,7 @@ class TestCreatorStub:
 
     async def test_a_creator_once_listed_has_no_stub(self) -> None:
         c, users = _scoped(_ok([_member(1, "other@corp.com")]))
-        _with_creator_gate(c, _Kv({MARKER_KEY: ["creator-key"]}))
+        _with_creator_gate(c, _Kv(_marked("creator-key")))
         c._gitlab_user_id, c._token_account_email = 9, "bot@corp.com"
 
         await users.sync_users()
@@ -486,6 +495,19 @@ class _Kv:
     async def set_config(self, key: str, value: object) -> bool:
         self.values[key] = value
         return True
+
+    async def create_config_if_absent(self, key: str, value: object, **_: object) -> bool:
+        if self.error:
+            raise self.error
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        if self.error:
+            raise self.error
+        return [k for k in self.values if k.startswith(directory)]
 
 
 _LISTED = {CREATOR, "bot@corp.com"}
@@ -588,7 +610,7 @@ class TestCreatorTokenViewOnGroups:
         assert await _group_grantees(c) == {CREATOR}
 
     async def test_a_creator_once_listed_gets_no_grant(self) -> None:
-        c = await _decided(listed=_UNLISTED, kv=_Kv({MARKER_KEY: ["creator-key"]}))
+        c = await _decided(listed=_UNLISTED, kv=_Kv(_marked("creator-key")))
 
         assert await _group_grantees(c) == set()
 
@@ -716,11 +738,15 @@ def _processor_store(kv: _Kv) -> tuple[DataSourceEntitiesProcessor, AsyncMock]:
 class TestEndToEnd:
     """The real member listing, the real link decision of the processor and the real grant gate."""
 
-    async def _sync(self, rows: list, *, token_account_email: str) -> tuple[MagicMock, AsyncMock, _Kv]:
+    async def _sync(
+        self, rows: list, *, token_account_email: str, users_by_email: dict | None = None,
+    ) -> tuple[MagicMock, AsyncMock, _Kv]:
         kv = _Kv()
         c, users = _scoped(_ok(rows))
         _with_creator_gate(c, kv)
         proc, tx = _processor_store(kv)
+        if users_by_email is not None:
+            tx.get_user_by_email = AsyncMock(side_effect=lambda email, **_k: users_by_email.get(email))
         c.created_by = "creator-user-id"
         c.connector_name = Connectors.GITLAB
         c.notify = AsyncMock()
@@ -749,7 +775,7 @@ class TestEndToEnd:
         assert _presence(c, CREATOR) is Presence.ABSENT, "the injected stub is no row"
         tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "bot-user-key", "gitlab-conn-1", "org-1")
         assert await _group_grantees(c) == {CREATOR}
-        assert MARKER_KEY not in kv.values
+        assert _marker(kv) == []
 
     async def test_a_creator_listed_under_their_own_account_gets_neither(self) -> None:
         c, tx, kv = await self._sync(
@@ -759,8 +785,32 @@ class TestEndToEnd:
 
         tx.upsert_authenticated_as.assert_not_called()
         tx.remove_authenticated_as.assert_awaited_once_with("gitlab-conn-1")
-        assert kv.values[MARKER_KEY] == ["creator-key"], "never linked or granted again"
+        assert _marker(kv) == ["creator-key"], "never linked or granted again"
         assert await _group_grantees(c) == set()
+
+    async def test_a_token_row_stored_under_its_public_email_is_the_one_linked(self) -> None:
+        # GET /user gives the account's own address; the member row shows only its public one, which
+        # is what the user sync stored. No user exists for the own address.
+        row = SimpleNamespace(id=9, email=None, public_email="bot@home.com", username="bot", name="Bot")
+        synced = MagicMock(id="synced-bot-key", email="bot@home.com")
+        c, tx, _kv = await self._sync(
+            [row, _member(1, "other@corp.com")], token_account_email="bot@corp.com",
+            users_by_email={"bot@home.com": synced},
+        )
+
+        assert _app_user_ids(c)["9"] == "bot@home.com"
+        # No user for the own address is made; the synced one gets this connector's relation.
+        written = [u.email for call in tx.batch_upsert_app_users.await_args_list for u in call.args[0]]
+        assert written == ["bot@home.com"]
+        tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "synced-bot-key", "gitlab-conn-1", "org-1")
+
+    async def test_a_token_account_whose_own_email_is_the_creators_is_still_unlinked(self) -> None:
+        # The stored row shows a public address, but the token's own one is the creator's: the account is theirs.
+        row = SimpleNamespace(id=9, email=None, public_email="me@home.com", username="me", name="Me")
+        c, tx, _kv = await self._sync([row], token_account_email=CREATOR, users_by_email={})
+
+        tx.upsert_authenticated_as.assert_not_called()
+        tx.batch_upsert_app_users.assert_not_called()
 
     async def test_a_bot_token_whose_email_is_hidden_leaves_its_row_unidentified(self) -> None:
         # The bot's GET /user email is not the creator's: the creator does not hold the token, so

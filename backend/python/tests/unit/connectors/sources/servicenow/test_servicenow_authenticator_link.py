@@ -262,7 +262,9 @@ async def test_a_listing_that_raises_never_proves_absence(servicenow_connector) 
 
 
 class TestSyncOrder:
-    def _wire(self, sc, order: list[str], users_error: Exception | None = None) -> None:
+    def _wire(
+        self, sc, order: list[str], users_error: Exception | None = None, register_error: Exception | None = _Stop(),
+    ) -> None:
         def step(name: str, error: Exception | None = None, result: object = None) -> AsyncMock:
             async def _run(*_: object, **__: object) -> object:
                 order.append(name)
@@ -275,8 +277,10 @@ class TestSyncOrder:
         sc.drop_authenticator_link_if_listed = step("drop")
         sc._load_filters = step("filters")
         sc._read_access_state = step("access", result=(None, True))
-        sc._sync_users_and_groups = step("users", users_error)
-        sc._register_authenticated_identity = step("register", _Stop())
+        sc._sync_organizational_entities = step("entities")
+        sc._sync_users = step("users", users_error)
+        sc._register_authenticated_identity = step("register", register_error)
+        sc._sync_user_groups = step("groups", _Stop())
 
     async def test_the_removal_pass_runs_first_and_the_full_pass_after_the_users(self, servicenow_connector) -> None:
         order: list[str] = []
@@ -285,7 +289,30 @@ class TestSyncOrder:
         with pytest.raises(_Stop):
             await servicenow_connector.run_sync()
 
-        assert order == ["drop", "filters", "access", "users", "register"]
+        assert order == ["drop", "filters", "access", "entities", "users", "register"]
+
+    async def test_the_full_pass_runs_before_the_groups_read_the_user_snapshot(self, servicenow_connector) -> None:
+        sc = servicenow_connector
+        order: list[str] = []
+        self._wire(sc, order, register_error=None)
+        sc._app_users, sc._email_by_source_id = [], {}  # a snapshot read before the registration
+
+        with pytest.raises(_Stop):
+            await sc.run_sync()
+
+        assert order[-3:] == ["users", "register", "groups"]
+        assert (sc._app_users, sc._email_by_source_id) == (None, None), "read again with the registered account"
+
+    async def test_a_quiet_run_also_registers_right_after_the_users(self, servicenow_connector) -> None:
+        sc = servicenow_connector
+        order: list[str] = []
+        self._wire(sc, order)
+        sc._read_access_state = AsyncMock(return_value=(None, False))
+
+        with pytest.raises(_Stop):
+            await sc.run_sync()
+
+        assert order[-3:] == ["entities", "users", "register"]
 
     async def test_the_removal_pass_runs_even_when_the_filters_cannot_be_read(self, servicenow_connector) -> None:
         order: list[str] = []

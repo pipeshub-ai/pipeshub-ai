@@ -108,8 +108,9 @@ async def _check(p, seed, left) -> None:
 
     assert result["success"] is True and result["removed"] >= len(REMOVED)
     # the removal sweeps the whole store: only this world's markers are looked at
-    markers = {k: config.values.get(f"/services/connectors/{k}-{t}/listedAuthenticators") for k in WORLD}
-    assert markers == {k: [f"creator-{t}"] if k in REMOVED - {"selfl"} else None for k in WORLD}, (
+    markers = {k: sorted(key.rsplit("/", 1)[1] for key in config.values
+                         if key.startswith(f"/services/connectors/{k}-{t}/listedAuthenticators/")) for k in WORLD}
+    assert markers == {k: [f"creator-{t}"] if k in REMOVED - {"selfl"} else [] for k in WORLD}, (
         "each creator listed stays recorded; a link to oneself shows no listing"
     )
     assert await left(p, t) == set(WORLD) - REMOVED, (
@@ -120,7 +121,8 @@ async def _check(p, seed, left) -> None:
     await p.upsert_authenticated_as(f"creator-{t}", f"admin-{t}", f"gm-{t}", f"org-{t}")
     again = await service.migrate()
     assert again["removed"] >= 1 and "gm" not in await left(p, t)
-    assert config.values[f"/services/connectors/gm-{t}/listedAuthenticators"] == [f"creator-{t}"], "recorded once"
+    assert [k for k in config.values if k.startswith(f"/services/connectors/gm-{t}/listedAuthenticators/")] == [
+        f"/services/connectors/gm-{t}/listedAuthenticators/creator-{t}"], "recorded once"
 
 
 async def test_arango_the_startup_removes_the_wrong_links_only(arango_provider) -> None:  # noqa: F811

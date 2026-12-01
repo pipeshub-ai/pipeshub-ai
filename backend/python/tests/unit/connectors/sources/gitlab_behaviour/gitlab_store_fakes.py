@@ -369,6 +369,15 @@ class FakeConfigService:
         config = self.configs.get(path)
         return copy.deepcopy(config)
 
+    async def create_config_if_absent(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if path in self.configs:
+            return False
+        self.configs[path] = copy.deepcopy(value)
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.configs if k.startswith(directory)]
+
 
 class FakeTokenRefresher:
     """Stands in for ``TokenRefreshService``: rotates the stored OAuth token and tells GitLab about it."""

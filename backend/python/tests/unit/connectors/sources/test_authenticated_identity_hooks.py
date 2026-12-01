@@ -842,8 +842,13 @@ class _Kv:
             raise self.error
         return self.values.get(key)
 
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        if self.error:
+            raise self.error
+        return [k for k in self.values if k.startswith(directory)]
 
-MARKER_KEY = "/services/connectors/connector-1/listedAuthenticators"
+
+MARKER_KEY = "/services/connectors/connector-1/listedAuthenticators/"
 
 
 class TestSlackWorkspace:
@@ -924,7 +929,7 @@ class TestSlackWorkspace:
 
     async def test_an_authenticator_once_listed_gets_no_grant(self) -> None:
         conn = self._conn(
-            authenticator="admin@corp.com", kv=_Kv({MARKER_KEY: ["admin-key"]}), listing=_finished("bob@corp.com"),
+            authenticator="admin@corp.com", kv=_Kv({f"{MARKER_KEY}admin-key": True}), listing=_finished("bob@corp.com"),
         )
 
         assert await SlackConnector._authenticator_grant(conn) is None
@@ -963,7 +968,9 @@ class TestSlackWorkspace:
 
 class TestGitLab:
     def _conn(self, result: object = None, error: Exception | None = None) -> MagicMock:
-        conn = _connector(GitLabConnector, data_source=MagicMock(), runtime=MagicMock(), _user_listing=None)
+        conn = _connector(
+            GitLabConnector, data_source=MagicMock(), runtime=MagicMock(), _user_listing=None, _stored_member_emails={},
+        )
         conn.runtime.ds_call = AsyncMock(return_value=result, side_effect=error)
         return conn
 
