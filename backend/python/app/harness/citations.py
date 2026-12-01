@@ -50,35 +50,124 @@ DELTA_MAX_BYTES = 4 * 1024 * 1024
 # Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
 # the citation refs, which nothing upstream bounds either.
 _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
+# The fields a call's label and integrity are read from (``labels.citation_sources``, ``provenance.untrusted_in``).
+_SOURCE_FIELDS = frozenset({"toolRecords", "finalResults", "records"})
+# What a trimmed web record keeps: enough to say a web page was read.
+_WEB_STUB_KEYS = ("url", "sourceKind", "origin")
+
+
+def _cut(data: dict[str, Any]) -> tuple[set[int], dict[int, str]]:
+    """The source entries a trim must keep (by ``id``), and the record id each droppable one leaves behind.
+
+    A dropped entry's record id goes to ``knownRecordIds``, so the call's label still names it. An entry the label
+    cannot name (no readable id, or a live item without its record id) is kept, as is the smallest entry for each
+    outside-written source, so a trimmed delta names the same sources and the same integrity as the whole one.
+    """
+    from app.harness.knowledge.provenance import source_label
+    from app.harness.labels import classify_record
+    from harness_core.contracts import canonical_json
+
+    keep: set[int] = set()
+    ids: dict[int, str] = {}
+    smallest: dict[str, tuple[int, int]] = {}
+    for field in _SOURCE_FIELDS:
+        items = data.get(field)
+        entries = list(items.values()) if isinstance(items, dict) else items if isinstance(items, list) else []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                keep.add(id(entry))
+                continue
+            metadata = entry.get("metadata")
+            record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
+            untrusted = source_label(record) or (source_label(entry) if record is not entry else None)
+            if untrusted is not None:
+                size = len(canonical_json(entry))
+                if untrusted not in smallest or size < smallest[untrusted][1]:
+                    smallest[untrusted] = (id(entry), size)
+            source = classify_record(record)
+            record_id = next(
+                (v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v),
+                None,
+            )
+            if source == "web":
+                continue
+            if source is None or record_id is None:
+                keep.add(id(entry))
+            else:
+                ids[id(entry)] = record_id
+    keep.update(entry_id for entry_id, _ in smallest.values())
+    return keep, ids
 
 
 def _bound(data: dict[str, Any]) -> int:
-    """Drops the newest entries of ``data``'s bounded fields until it fits ``DELTA_MAX_BYTES``; how many were
-    dropped."""
+    """Trims ``data`` toward ``DELTA_MAX_BYTES``: web records down to their address, then the newest entries of its
+    bounded fields, keeping what ``_cut`` keeps; how many entries were trimmed."""
     from harness_core.contracts import canonical_json
 
     size = len(canonical_json(data))
     if size <= DELTA_MAX_BYTES:
         return 0
+    keep, ids = _cut(data)
+    known = data.get("knownRecordIds")
+    named = list(known) if isinstance(known, list) else []
+    seen = set(named)
     dropped = 0
+    web = data.get("webRecords")
+    if isinstance(web, list):
+        for i in range(len(web) - 1, -1, -1):
+            if size <= DELTA_MAX_BYTES:
+                break
+            entry = web[i]
+            if isinstance(entry, dict):
+                stub = {k: entry[k] for k in _WEB_STUB_KEYS if k in entry}
+                if stub != entry:
+                    size -= len(canonical_json(entry)) - len(canonical_json(stub))
+                    web[i] = stub
+                    dropped += 1
     for field in _BOUNDED_FIELDS:
         items = data.get(field)
-        while isinstance(items, list | dict) and items and size > DELTA_MAX_BYTES:
+        if field == "webRecords" or not isinstance(items, list | dict):
+            continue
+        keys = list(reversed(items)) if isinstance(items, dict) else list(range(len(items) - 1, -1, -1))
+        for key in keys:
+            if size <= DELTA_MAX_BYTES:
+                break
+            entry = items[key]
+            if field in _SOURCE_FIELDS and id(entry) in keep:
+                continue
             if isinstance(items, list):
-                size -= len(canonical_json(items.pop()))
+                del items[key]
+                size -= len(canonical_json(entry))
             else:
-                key = next(reversed(items))
-                size -= len(canonical_json(key)) + 1 + len(canonical_json(items.pop(key)))  # and its colon
+                del items[key]
+                size -= len(canonical_json(key)) + 1 + len(canonical_json(entry))  # and its colon
             size -= 1 if items else 0  # the comma that went with it
             dropped += 1
+            record_id = ids.get(id(entry)) if field in _SOURCE_FIELDS else None
+            if record_id is not None and record_id not in seen:
+                seen.add(record_id)
+                named.append(record_id)
+                size += len(canonical_json(record_id)) + (1 if len(named) > 1 else len('"knownRecordIds":[],'))
+    if len(named) > (len(known) if isinstance(known, list) else 0):
+        data["knownRecordIds"] = named
     return dropped
 
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
-    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged when blocks were dropped."""
+    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged with its size after when it was trimmed."""
     dropped = _bound(data)
     if dropped:
-        log.warning("citations.delta_bounded", callId=call_id, dropped=dropped, maxBytes=DELTA_MAX_BYTES)
+        from harness_core.contracts import canonical_json
+
+        after = len(canonical_json(data))
+        log.warning(
+            "citations.delta_bounded",
+            callId=call_id,
+            dropped=dropped,
+            maxBytes=DELTA_MAX_BYTES,
+            bytesAfter=after,
+            fit=after <= DELTA_MAX_BYTES,
+        )
 
 
 def _plain(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of tool state

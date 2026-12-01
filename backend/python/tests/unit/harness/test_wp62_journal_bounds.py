@@ -110,7 +110,7 @@ def test_wp62_jrnl_3_a_citation_delta_of_whole_records_and_refs_stays_under_its_
     """A record's blob holds its document's blocks, and refs grow with every page read: neither is bounded upstream."""
     context = _context([], {f"https://example.com/{i}": f"ref{i}" for i in range(1000)})
     context.tool_state["virtual_record_id_to_result"] = {
-        f"vr{i}": {"record_name": f"doc {i}", "block_containers": {"blocks": [{"data": QUOTED[:200_000]}]}}
+        f"vr{i}": {"id": f"r{i}", "record_name": f"doc {i}", "block_containers": {"blocks": [{"data": QUOTED[:200_000]}]}}
         for i in range(40)
     }
     delta = CitationJournal(context).delta("call-1")
@@ -118,6 +118,7 @@ def test_wp62_jrnl_3_a_citation_delta_of_whole_records_and_refs_stays_under_its_
     assert len(canonical_json(delta)) <= DELTA_MAX_BYTES
     assert isinstance(delta["records"], dict) and "vr0" in delta["records"], "the oldest records are kept"
     assert "vr39" not in delta["records"]
+    assert "r39" in delta["knownRecordIds"], "a trimmed record is still named"
 
     refs = CitationJournal(_context([], {f"https://example.com/{i}": f"ref{i}" for i in range(200_000)})).delta("c")
     assert refs is not None
@@ -126,14 +127,18 @@ def test_wp62_jrnl_3_a_citation_delta_of_whole_records_and_refs_stays_under_its_
 
 
 def test_wp62_jrnl_3_a_delta_at_its_bound_once_the_newest_record_goes_keeps_the_older_one() -> None:
-    """What dropping an entry frees is counted exactly, its separators included: nothing is dropped past the bound."""
+    """What dropping an entry frees, and what naming it in ``knownRecordIds`` costs, is counted exactly: nothing is
+    dropped past the bound."""
     from app.harness.citations import _bound  # pyright: ignore[reportPrivateUsage]
 
-    data: dict[str, Any] = {"records": {"old": "x" * (DELTA_MAX_BYTES - len('{"records":{"old":""}}'))}}
-    assert len(canonical_json(data)) == DELTA_MAX_BYTES
-    data["records"]["new"] = "y" * 10
+    named = len(',"knownRecordIds":["n"]')
+    data: dict[str, Any] = {"records": {"old": {"id": "o", "d": ""}}}
+    data["records"]["old"]["d"] = "x" * (DELTA_MAX_BYTES - len(canonical_json(data)) - named)
+    data["records"]["new"] = {"id": "n", "d": "y" * 10}
+    assert len(canonical_json(data)) > DELTA_MAX_BYTES
     assert _bound(data) == 1
     assert list(data["records"]) == ["old"]
+    assert data["knownRecordIds"] == ["n"]
     assert len(canonical_json(data)) == DELTA_MAX_BYTES
 
 
@@ -192,3 +197,98 @@ def test_wp62_part_3_a_failed_child_with_saved_work_is_not_said_to_have_returned
     assert "returned no answer" not in said
     assert "25 versions of its working files" in said and "'continue'" in said
     assert engine_failed_instruction({"error": "crash_loop", "success": False}).text == ENGINE_FAILED_INSTRUCTION
+
+
+_MIB = 1024 * 1024
+
+
+def _record(rid: str, size: int, connector: str = "DRIVE") -> dict[str, Any]:
+    return {"id": rid, "record_name": rid, "connector_name": connector, "block_containers": {"blocks": [{"data": "x" * size}]}}
+
+
+def _block(rid: str, size: int, connector: str = "DRIVE") -> dict[str, Any]:
+    return {"metadata": {"recordId": rid, "connector": connector}, "content": "y" * size}
+
+
+def _trim_cases() -> dict[str, dict[str, Any]]:
+    return {
+        "records only": {"records": {f"vr{i}": _record(f"r{i}", _MIB) for i in range(8)}},
+        "blocks only": {"finalResults": [_block(f"b{i}", _MIB) for i in range(8)]},
+        "mixed": {
+            "records": {f"vr{i}": _record(f"r{i}", _MIB) for i in range(4)},
+            "finalResults": [_block(f"b{i}", _MIB) for i in range(4)],
+            "toolRecords": [_block(f"t{i}", _MIB) for i in range(4)],
+            "knownRecordIds": ["r0"],
+        },
+        "every entry": {"records": {"vr0": _record("r0", 5 * _MIB)}, "finalResults": [_block("b0", 5 * _MIB)]},
+        "outside-written": {
+            "records": {f"vr{i}": _record(f"r{i}", _MIB, "SLACK") for i in range(3)},
+            "finalResults": [_block(f"b{i}", _MIB, "CONFLUENCE") for i in range(3)],
+        },
+    }
+
+
+def _ids(label: Any) -> set[str]:  # noqa: ANN401 - a TurnLabel
+    return {s.record_id for s in label.sources}
+
+
+def test_a_trimmed_delta_names_the_sources_and_integrity_of_the_whole_one() -> None:
+    import copy
+
+    from app.harness.citations import _bound  # pyright: ignore[reportPrivateUsage]
+    from app.harness.knowledge.provenance import untrusted_in
+    from app.harness.labels import citation_provenance, citation_sources
+
+    for name, whole in _trim_cases().items():
+        trimmed = copy.deepcopy(whole)
+        assert _bound(trimmed) > 0, name
+        before, after = citation_sources(whole), citation_sources(trimmed)
+        assert before.complete and before.sources, name
+        assert not after.complete or _ids(after) >= _ids(before), name
+        assert citation_provenance(trimmed).readers != "public", name
+        assert untrusted_in(trimmed) == untrusted_in(whole), name
+        known = trimmed.get("knownRecordIds", [])
+        assert len(known) == len(set(known)), name
+
+
+def test_a_trimmed_delta_keeps_entries_it_cannot_name() -> None:
+    from app.harness.citations import _bound  # pyright: ignore[reportPrivateUsage]
+    from app.harness.labels import citation_provenance, citation_sources
+
+    data: dict[str, Any] = {
+        "records": {
+            "vr0": {"record_name": "no id", "block_containers": {"blocks": [{"data": "x" * 100}]}},
+            **{f"vr{i}": _record(f"r{i}", _MIB) for i in range(1, 8)},
+        }
+    }
+    assert not citation_sources(data).complete
+    assert _bound(data) > 0
+    assert "vr0" in data["records"]
+    assert not citation_sources(data).complete
+    assert citation_provenance(data).readers == "unknown"
+
+
+def test_trimmed_web_records_keep_their_addresses_and_external_integrity() -> None:
+    from app.harness.knowledge.provenance import WEB, untrusted_in
+    from app.harness.labels import citation_provenance
+
+    records, refs = _recorded_records()
+    delta = CitationJournal(_context(records, refs)).delta("call-1")
+    assert delta is not None
+    assert len(canonical_json(delta)) <= DELTA_MAX_BYTES
+    web = delta["webRecords"]
+    assert isinstance(web, list) and len(web) == len(records)
+    assert all(isinstance(r, dict) and r.get("url") for r in web)
+    assert WEB in untrusted_in(delta)
+    assert citation_provenance(delta).integrity == "external"
+
+
+def test_a_trimmed_delta_logs_its_size_after() -> None:
+    from app.harness.citations import bound_delta
+
+    log = MagicMock()
+    data: dict[str, Any] = {"records": {f"vr{i}": _record(f"r{i}", _MIB) for i in range(8)}}
+    bound_delta(data, log=log, call_id="c")
+    kwargs = log.warning.call_args.kwargs
+    assert kwargs["bytesAfter"] == len(canonical_json(data))
+    assert kwargs["fit"] is True
