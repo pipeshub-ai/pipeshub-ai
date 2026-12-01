@@ -1,6 +1,6 @@
 """The commit is a background build: it returns at once with an epoch, reports progress, takes in pushes that land during it, and resumes after a restart."""
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib

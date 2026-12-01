@@ -1,6 +1,6 @@
 """The background build against pushes, deletions, janitors and locks that arrive while it runs."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S603
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import errno
@@ -246,7 +246,7 @@ def test_a_summary_left_stale_by_a_crash_is_rebuilt_at_start(repo):
     repo.store([e(f"f{i}.py", "x" * 5000) for i in range(4)])
     good = repo.budget().held
     base = repo.dir.parents[2]
-    budget.write_summary(base, {k: 0 for k in budget.read_summary(base, store._physical_of)})  # valid checksum, wrong numbers
+    budget.write_summary(base, dict.fromkeys(budget.read_summary(base, store._physical_of), 0))  # valid checksum, wrong numbers
     assert repo.budget().held != good
     store.janitor_all(base, revalidate=True)
     assert repo.budget().held == good

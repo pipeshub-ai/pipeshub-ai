@@ -4,7 +4,7 @@ The reference is the definition the push used before the index existed: ``ignore
 put rule-like names at every depth, as folders and as files, because a rule that is not dir-only also applies to folders.
 """
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import os
@@ -69,7 +69,7 @@ def test_the_fast_path_equals_the_matcher_for_random_plain_stacks(seed):
             used += lines
             stack = stack.extended("", scan.parse_ignore(lines))
         # a star-slash pattern ("*/x") is not a plain rule: only the matcher decides it
-        assert (stack._index() is None) == any(line.startswith("*/") or line.startswith("*.d/") for line in used)
+        assert (stack._index() is None) == any(line.startswith(("*/", "*.d/")) for line in used)
         for path in worlds(rng.randrange(2**31), 150):
             assert stack.path_ignored(path) == reference(stack, path), (path, [[r.regex.tokens for r in rs] for _, rs in stack.layers][:1])
 

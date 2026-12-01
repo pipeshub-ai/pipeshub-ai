@@ -14,8 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from app.connectors.sources.local_repo import store  # noqa: E402
-
+from app.connectors.sources.local_repo import store
 
 FOLDERS = int(os.environ.get("BENCH_FOLDERS") or 0)  # with it set, files spread over this many folders (a large monorepo: about 35,000 folders for 315,000 files)
 

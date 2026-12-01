@@ -1,6 +1,6 @@
 """The durability points: every object a batch names, the new generation, and the switch, before any row says they are committed."""
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib

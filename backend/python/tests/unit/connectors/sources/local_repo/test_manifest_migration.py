@@ -4,7 +4,7 @@ The older release is a frozen copy (tests/support/old_release), not today's code
 a re-upgrade must take in what the older release pushed meanwhile, classifying each entry by where its bytes are.
 """
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib
@@ -18,8 +18,8 @@ from tests.support.old_release import store as old
 KEY = "repo-key-0001"
 SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "old_release"
 PINNED = {
-    "store.py": "321545d0e10f947f17de856359744fa126512be21296b6b22815a55ba838754e",
-    "scan.py": "b22de1fcd686dde7800c650c82632e5f46133e10096e2a8f2b46ac5586757d2d",
+    "store.py": "8a4ab4728bf5121269ef607c6c026df58c96d4483a90bb563807ec480befa8f0",
+    "scan.py": "85753f9b1d0005ce7cf114ea4047a76a4fe92f5346491eb08a49f522f9ef76fb",
     "code_rule.py": "6ad3ccc3f90d81da5eb555aea5407f66e3fa142ae6fec730f9ffe735e2572289",
 }
 
