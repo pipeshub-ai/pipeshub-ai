@@ -405,7 +405,7 @@ class FolderConnector(BaseConnector):
         """The descriptor a content read gets."""
         return self._open_fd(rel)
 
-    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
         """For a content read just opened as ``fd``: something with ``update(bytes)`` and ``finish()`` that checks the read as it goes (``finish`` raises when
         the bytes are not the right ones), or None, and headers that let the receiver check it too (a length and a digest). A connector that holds a
         record of what a file must contain overrides it."""
@@ -655,12 +655,10 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"Folder is not available: {exc}") from exc
         rel = record.external_record_id or ""
         fd = None
-        opened = rel
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
                 fd = self._open_for_reading(cand)
-                opened = cand
                 break
             except scan.PathRefused as exc:
                 last = exc

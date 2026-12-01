@@ -138,9 +138,8 @@ class LocalRepoConnector(FolderConnector):
 
         self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
         rows = repo.snapshot_entries(g)
-        out = [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
-               if _ext_allowed(e.rel, sync_filters)]
-        return out
+        return [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+                if _ext_allowed(e.rel, sync_filters)]
 
     @staticmethod
     def _read_ignore_file(repo: store.Repo, g: int, folder: str) -> str | None:
@@ -170,7 +169,7 @@ class LocalRepoConnector(FolderConnector):
             raise scan.PathRefused("the stored bytes are not what their row says")
         return sha, binary
 
-    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
         """In snapshot mode every content read, whatever its size, carries its length and the row's sha-256 in headers, so the receiver can refuse a short
         or wrong body whatever happens to the stream in between, and is hashed as it is served and checked at the end of the file, before the last chunk
         goes out. The sha and size are the ones captured when the object was opened (a commit that lands meanwhile changes neither). Nothing is buffered."""
@@ -210,7 +209,7 @@ class LocalRepoConnector(FolderConnector):
         repo = self._repo()
         try:
             g = lease["g"] if lease is not None else repo.generation()
-            row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))  # noqa: SLF001 - ids are in safe_name form
+            row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))
             if row is None:
                 raise scan.PathRefused("no such file at this generation")
             return repo.open_object(row[0], row[1]), row

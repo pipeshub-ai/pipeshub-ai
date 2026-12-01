@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
-from app.connectors.sources.local_folder import scan  # noqa: E402
-from app.connectors.sources.local_repo import snapshot_walk, store  # noqa: E402
+from app.connectors.sources.local_folder import scan
+from app.connectors.sources.local_repo import snapshot_walk, store
 
 base, n = Path(sys.argv[2]), int(sys.argv[3])
 os.environ[store.BASE_ENV] = str(base)
@@ -28,7 +28,7 @@ repo.commit()
 lease, g = repo.pin_lease(3600)
 
 
-def read_gitignore(folder):
+def read_gitignore(folder) -> object:
     row = repo.snapshot_row(g, f"{folder}/.gitignore" if folder else ".gitignore")
     if row is None:
         return None

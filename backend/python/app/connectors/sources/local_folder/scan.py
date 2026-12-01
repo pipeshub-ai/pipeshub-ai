@@ -362,7 +362,7 @@ class _PathIndex:
         alit: dict[bool, set[str]] = {True: set(), False: set()}
         asuf: dict[bool, list[str]] = {True: [], False: []}
         for r in rules:
-            assert r.simple is not None  # noqa: S101
+            assert r.simple is not None
             kind, text = r.simple
             if kind == "lit":
                 (alit if r.anchored else lit)[r.dir_only].add(text)

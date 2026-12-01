@@ -1,20 +1,26 @@
 """The Local Repository sync reading a snapshot of the manifest instead of the tree: the same records for the same repository, the lease checked before
 anything is deleted, change detection by sha, and the object reader's checks."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S101
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
+import os
 import random
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from app.connectors.sources.local_folder import scan
-from app.connectors.sources.local_repo import store
+from app.connectors.sources.local_repo import snapshot_walk, store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from tests.support.read_while_held import returns_while_held
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
-from tests.unit.connectors.sources.local_repo.test_connector import KEY, connector, push, sha
+from tests.unit.connectors.sources.local_repo.test_connector import (
+    KEY,
+    connector,
+    push,
+    sha,
+)
 
 PRE_SORT = [" lead.tmp", "#hash.tmp", "%pct.tmp", "(paren).tmp", "+plus.tmp", ",comma.tmp", "-dash.tmp", "!bang.tmp"]  # names that sort before ".gitignore"
 
@@ -211,10 +217,6 @@ def test_the_object_reader_checks_what_it_opens(world):
 
 
 # ---- repairs after the first review -----------------------------------------------------------------------------------------------------------------
-import os
-
-from app.connectors.sources.local_repo import snapshot_walk
-
 RULE_LINES = ["node_modules/", "*.lock", "*.png", ".DS_Store", "build/", "/vendor/", "/coverage/", "*.min.js", "docs/", "*.so/", "tmp", "/top.log", "a/b",
               "!keep.lock", "!docs/*.png", "*.[ch]", "a/**/c", "*/x", "?.tmp", "-gen/", "out/*.o"]
 NAMES = ["src", "lib", "a", "b", "c", "x", "node_modules", "build", "docs", "keep.lock", "y.lock", "z.png", "t.min.js", "tmp", "vendor", "top.log", "q.c", "?.tmp",
@@ -234,7 +236,7 @@ def test_the_compiled_decision_equals_the_stack_for_stacks_with_plain_and_genera
             base = rng.choice(["", "", "a", "a/b"])
             stack = stack.extended(base, scan.parse_ignore(lines))
         stack = stack.extended("", scan.parse_ignore(rng.sample(RULE_LINES, rng.randint(0, 3))))  # the user's patterns last
-        compiled = snapshot_walk._Compiled(stack.layers, {})  # noqa: SLF001
+        compiled = snapshot_walk._Compiled(stack.layers, {})
         for _p in range(150):
             path = "/".join(rng.choice(NAMES) for _ in range(rng.randint(1, 5)))
             for is_dir in (False, True):
@@ -286,7 +288,7 @@ async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch)
     served = []
     with pytest.raises(scan.PathRefused):
         async for chunk in response.body_iterator:  # the read fails at the end of the file, before the last chunk is handed over
-            served.append(chunk)
+            served.append(chunk)  # noqa: PERF401 - what was served before the refusal is kept
     assert served == [] and not obj.exists()  # a file of one chunk: not a byte of the damaged object went out, and the object is taken away
 
 
@@ -401,7 +403,7 @@ async def test_a_repair_that_cannot_be_done_keeps_the_path_and_its_record_and_as
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
     c, graph = connector()
     await c.run_sync()
-    obj = world._object(sha("x = 1\n"))
+    world._object(sha("x = 1\n"))
     (world.current_tree() / "a.py").write_text("x = 9\n")  # damaged in place: the tree file shares the object's inode, so there is no intact source
     world.report_damaged_object(sha("x = 1\n"))  # what a read that found the object damaged does
     world.repair_objects()
@@ -442,14 +444,13 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
     c, graph = connector(extra_sync={"max_file_size_mb": 64})
     await c.run_sync()
     seen = set()
-    real_update = hashlib_update = None
     loop_thread = threading.get_ident()
     import hashlib
 
     real = hashlib.sha256
 
     class Spy:
-        def __init__(self):
+        def __init__(self) -> None:
             self.h = real()
 
         def update(self, b):

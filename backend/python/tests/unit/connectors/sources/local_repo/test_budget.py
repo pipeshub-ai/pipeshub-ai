@@ -1,6 +1,6 @@
 """What a push may take from the volume: live free space, the bytes the store already holds, and a reserve derived from the other writers."""
 
-# ruff: noqa: ANN201, ANN202, ANN001
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
