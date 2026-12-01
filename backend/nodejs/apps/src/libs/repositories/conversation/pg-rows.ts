@@ -5,7 +5,6 @@
  */
 import {
   shapeAppliedFilters,
-  shapeCitationMetadata,
   shapeCitationRef,
   shapeFeedback,
   shapeFollowUp,
@@ -16,13 +15,13 @@ import {
   shapeAttachment,
   shapeHarnessFields,
 } from './pg-schema';
+import { clean } from './stored-shapes';
 import { sanitizeUnavailableTools } from '../../../modules/enterprise_search/utils/unavailable-tools';
 import type {
   ChatSessionDto,
   CitationDto,
   MessageDto,
   MessageRow,
-  NewCitation,
   NewMessage,
   SessionErrorDto,
 } from './types';
@@ -221,8 +220,6 @@ export function storedModelInfo(
   return out;
 }
 
-const clean = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? null)) as T;
-
 /** A feedback entry as the document schema stored it: unknown fields dropped, defaults filled. */
 export const storedFeedback = (
   f: Record<string, unknown>,
@@ -349,8 +346,3 @@ export function citationDto(
   if (withVersion) o.__v = r.version;
   return o as unknown as CitationDto;
 }
-
-/** Citation metadata as the document schema stored it: its fields only, defaults filled, an id on each bounding box. */
-export const storedCitationMetadata = (
-  c: NewCitation,
-): Record<string, unknown> => clean(shapeCitationMetadata(c.metadata));

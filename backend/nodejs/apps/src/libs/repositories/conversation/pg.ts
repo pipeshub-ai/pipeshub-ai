@@ -46,12 +46,12 @@ import {
   citationDto,
   messageDto,
   sessionDto,
-  storedCitationMetadata,
   storedAttachments,
   storedFeedback,
   storedMessage,
   storedModelInfo,
 } from './pg-rows';
+import { storedCitationMetadata } from './stored-shapes';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
