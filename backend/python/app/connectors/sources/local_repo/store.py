@@ -171,8 +171,11 @@ def _syncfs(path: Path) -> bool:
 
 def _physical_of(db_file: Path) -> int:
     """One repository's physical bytes, from its database (the summary's rebuild reads these)."""
-    with ManifestDB(db_file).read() as conn:
-        return int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
+    try:
+        with ManifestDB(db_file).read() as conn:
+            return int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
+    except FileNotFoundError:
+        return 0  # removed since it was listed
 
 
 def _clone_or_copy(src: Path, dest: Path) -> None:
@@ -465,17 +468,25 @@ class Repo:
         """The repository's manifest database, after any ``files.json`` of an older release has been taken in (see ``_take_in_legacy``).
 
         None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
+        legacy = self.dir / "files.json"
+        db = ManifestDB(self.dir / "manifest.db", guard=self._guard)
+        if db.exists() and not legacy.is_file():
+            try:
+                if not self._versioned_work(db):
+                    return db  # the usual open: decided from reads, so a read never waits for an upload batch or a commit
+            except FileNotFoundError:
+                pass  # removed since: the locked path below decides
         with self._lock:
-            legacy = self.dir / "files.json"
-            db = ManifestDB(self.dir / "manifest.db", guard=self._guard)
             if legacy.is_file():
                 self._take_in_legacy(db, legacy)
             elif not db.exists():
                 if not create:
                     return None
                 self.dir.mkdir(parents=True, exist_ok=True)
+                with db.tx():  # the database is made by a write, never by a read
+                    pass
             if db.exists():
-                self._open_versioned(db)  # every call: an earlier release can write at any time during a rolling restart (three values read, nothing written)
+                self._open_versioned(db)  # an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
 
     def _guard(self, conn: sqlite3.Connection) -> Callable[[], None] | None:
@@ -500,34 +511,51 @@ class Repo:
 
         return repair
 
-    def _open_versioned(self, db: ManifestDB) -> None:
-        """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
-        wrote to it since, and re-derive what it left if one did.
+    def _versioned_work(self, db: ManifestDB) -> tuple[str, ...]:
+        """What opening this database must do, decided from reads alone (no repository lock, no write lock, no wait): ``adopt``, ``rederive``,
+        ``recount``, or nothing. Raises for a database a newer release wrote.
 
         An earlier writer is noticed from everything its writes change: ``change_seq`` beyond ``e1_seq`` (its uploads, removals, import), a
         ``committed_epoch`` other than ``e1_epoch`` (its commit, which it also resumes by itself from a janitor), or a ``repo.json`` generation other
         than ``e1_repo_generation`` (its commit writes the generation there)."""
-        db.ensure()  # the open path waits (once per process) for the counts to be made; the reads below and every later one do not
         stored = read_json_object(self.dir / "repo.json")
         with db.read() as conn:
             version = ManifestDB.get_meta(conn, "schema_version")
             seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
             epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
             e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+            counted = ManifestDB.get_meta(conn, "refs_built") is not None
         if version is not None and int(version) > SCHEMA_VERSION:
             raise StoreError("state_unreadable")  # written by a release newer than this one: not touched, nothing is written to it
-        with db.read() as conn:
-            counted = ManifestDB.get_meta(conn, "refs_built") is not None
-            refs_seq = int(ManifestDB.get_meta(conn, "refs_seq", "0") or 0)
-        if counted and seq > refs_seq:
+        if not counted and version is not None and db.prepare_nowait():  # a database made before the counts: counted now if nobody holds the write lock, else by the first write
+            counted = True
+        work: list[str] = []
+        if counted:
+            with db.read() as conn:
+                refs_seq = int(ManifestDB.get_meta(conn, "refs_seq", "0") or 0)
+            if seq > refs_seq:
+                work.append("recount")
+        if version is None:
+            work.append("adopt")
+        elif seq > e1_seq or epoch != e1_epoch or int(stored.get("generation", 0)) != e1_repo:
+            work.append("rederive")
+        return tuple(work)
+
+    def _open_versioned(self, db: ManifestDB) -> None:
+        """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
+        wrote to it since, and re-derive what it left if one did. The caller holds the repository lock."""
+        stored = read_json_object(self.dir / "repo.json")
+        work = self._versioned_work(db)
+        if "recount" in work:
             # A release that does not count distinct objects wrote here since: its figure for the counter (per row, over what the triggers keep) is
             # wrong, and its removals subtracted twice. ``refs`` itself is right (the triggers ran under it too), so the counter is set from it.
             with db.tx() as conn:
+                seq = int(ManifestDB.get_meta(conn, "change_seq", "0") or 0)
                 ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])
                 ManifestDB.set_meta(conn, "refs_seq", seq)
-        if version is None:
+        if "adopt" in work:
             self._adopt(db, stored)
-        elif seq > e1_seq or epoch != e1_epoch or int(stored.get("generation", 0)) != e1_repo:
+        elif "rederive" in work:
             self._rederive(db, stored)
 
     def _adopt(self, db: ManifestDB, stored: dict[str, Any]) -> None:
@@ -1349,6 +1377,8 @@ class Repo:
                 elif dbfile.is_file():
                     with ManifestDB(dbfile).read() as conn:
                         total += ManifestDB.counters(conn)[1]
+            except FileNotFoundError:
+                continue  # removed since it was listed
             except (TypeError, ValueError, IndexError, OSError, sqlite3.Error) as exc:
                 raise StoreError("state_unreadable") from exc
         return total

@@ -10,11 +10,9 @@ not held: the next diff asks for them again).
 from __future__ import annotations
 
 import contextlib
-import logging
 import sqlite3
-import threading
-import time
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -93,10 +91,20 @@ _RECOUNT_ROWS = ("SELECT sha, size, blocks, 0 AS ch FROM files WHERE state = 1 U
 
 # Databases whose schema this process has already made current, by path and the file's identity (a database deleted and made again is prepared again).
 _PREPARED: dict[str, tuple[int, int]] = {}
-_PREPARE_LOCK = threading.Lock()
-# What a database must hold for a read to go ahead without the write path (every table and index the readers and writers use).
-_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "files_sha", "files_born", "files_sha_all", "history_died",
-                       "history_sha", "refs", "files_refs_ins", "files_refs_del", "files_refs_upd", "history_refs_ins", "history_refs_del", "history_refs_upd"})
+
+
+def _statements(script: str) -> list[str]:
+    """The statements of a script of ours (none has a semicolon inside a string; a trigger body is one statement ending ``END;``)."""
+    out, current = [], ""
+    for line in script.splitlines():
+        current += line + "\n"
+        stripped = line.strip()
+        if stripped.endswith(";") and (not current.lstrip().upper().startswith("CREATE TRIGGER") or stripped.upper().endswith("END;")):
+            out.append(current.strip().rstrip(";"))
+            current = ""
+    if current.strip():
+        out.append(current.strip().rstrip(";"))
+    return [x for x in out if x]
 
 
 def _identity(path: Path) -> tuple[int, int]:
@@ -127,22 +135,22 @@ class ManifestDB:
             return False
 
     def _connect(self) -> sqlite3.Connection:
-        """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection."""
-        if self._prepared():
-            return self._open()
-        with _PREPARE_LOCK:
-            conn = self._open()
+        """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection.
+        A writer may wait for another writer here, so nothing process-wide is held while it does."""
+        prepared = self._prepared()  # before the connection can create the file
+        conn = self._open()
+        if not prepared:
             try:
-                if self._prepare(conn):
-                    _PREPARED[str(self.path)] = _identity(self.path)
+                self._prepare(conn)
+                _PREPARED[str(self.path)] = _identity(self.path)
             except BaseException:
                 conn.close()
                 raise
-            return conn
+        return conn
 
     @staticmethod
-    def _prepare(conn: sqlite3.Connection, wait: bool = True) -> bool:
-        """Make the schema current. False when the object count could not be made yet (it is tried again on the next write connection)."""
+    def _prepare(conn: sqlite3.Connection) -> None:
+        """The schema, the object-count table and its triggers (all idempotent). The count itself is made by ``_count_objects``, in a transaction."""
         conn.executescript(_SCHEMA)
         columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
         for column in ("born", "mtime_ns"):
@@ -151,90 +159,51 @@ class ManifestDB:
                     conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_VERSIONED)
         conn.executescript(_REFS)
-        return ManifestDB._backfill_refs(conn, wait)
 
     @staticmethod
-    def _backfill_refs(conn: sqlite3.Connection, wait: bool = True) -> bool:
-        """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them.
-        Whether it is done (False when the database stayed busy: the next open tries again)."""
+    def _count_objects(conn: sqlite3.Connection) -> None:
+        """Once per database, inside a transaction that holds the write lock: count the rows that already exist (made before ``refs`` did) and set
+        ``physical_bytes`` from them. The first write does it before anything else, so no write ever runs on a partial ``refs``."""
         if conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
-            return True
-        conn.execute("PRAGMA busy_timeout = 50")  # fail fast, so the loop below decides how long to wait
-        for attempt in range(100 if wait else 1):  # another process may be writing: wait for it, and say so if it does not let go
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                break
-            except sqlite3.OperationalError:
-                if not wait:  # a reader does not wait: the next write connection counts
-                    conn.execute("PRAGMA busy_timeout = 60000")
-                    return False
-                if attempt == 99:
-                    logging.getLogger(__name__).warning("local repo: could not count the objects of %s (the database stayed busy); it is counted on a later open", conn.execute("PRAGMA database_list").fetchone()[2])
-                    conn.execute("PRAGMA busy_timeout = 60000")
-                    return False
-                time.sleep(0.05)
+            return
+        conn.execute("DELETE FROM refs")
+        # the triggers are not firing for this bulk insert into refs itself; it counts files and history together
+        conn.execute(f"INSERT INTO refs (sha, n_all, n_ch, blocks) SELECT sha, COUNT(*), SUM(ch), MAX({_ROW_BYTES.format(r='u')}) "
+                     f"FROM ({_RECOUNT_ROWS}) u GROUP BY sha")
+        conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks * MAX(1, n_ch)), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
+        conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
+
+    def prepare_nowait(self) -> bool:
+        """Bring a database an earlier release made up to date if the write lock is free this instant (False when it is held: nothing is waited for,
+        and the first write does it). The open path calls this; a read never does."""
+        conn = sqlite3.connect(self.path, timeout=0, isolation_level=None)
         try:
-            if not conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
-                conn.execute("DELETE FROM refs")
-                # the triggers are not firing for this bulk insert into refs itself; it counts files and history together
-                conn.execute(f"INSERT INTO refs (sha, n_all, n_ch, blocks) SELECT sha, COUNT(*), SUM(ch), MAX({_ROW_BYTES.format(r='u')}) "
-                             f"FROM ({_RECOUNT_ROWS}) u GROUP BY sha")
-                conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks * MAX(1, n_ch)), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
-                conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
-                conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
-            conn.execute("COMMIT")
-            return True
-        except BaseException:
-            conn.execute("ROLLBACK")
+            conn.execute("PRAGMA busy_timeout = 0")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for part in _statements(_SCHEMA):  # DDL is transactional: all of it or none
+                    conn.execute(part)
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
+                for column in ("born", "mtime_ns"):
+                    if column not in columns:
+                        conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+                for part in (*_statements(_VERSIONED), *_statements(_REFS)):
+                    conn.execute(part)
+                self._count_objects(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                return False
             raise
         finally:
-            conn.execute("PRAGMA busy_timeout = 60000")
-
-    def ensure(self) -> None:
-        """Make the schema and the object counts current, waiting for a writer if one holds the lock (the open path; a read never waits)."""
-        if not self._prepared():
-            self._connect().close()
-
-    def _prepare_for_read(self) -> None:
-        """Bring the database up to date for a reader without waiting for anyone: if the write lock is held, the reader goes on with what is there
-        (the object counts it would have made wait for the next write connection) and the schema is tried again on the next read."""
-        if not _PREPARE_LOCK.acquire(blocking=False):
-            return
-        try:
-            conn = self._open()
-            try:
-                conn.execute("PRAGMA busy_timeout = 0")
-                if self._prepare(conn, wait=False):
-                    _PREPARED[str(self.path)] = _identity(self.path)
-            except sqlite3.OperationalError as exc:
-                if "locked" not in str(exc) and "busy" not in str(exc):
-                    raise
-            finally:
-                conn.close()
-        finally:
-            _PREPARE_LOCK.release()
-
-    def _connect_read(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
-        conn.execute("PRAGMA query_only = ON")
-        return conn
-
-    def _current(self) -> bool:
-        """Whether the database already has the whole schema, found by reading it (no lock is taken, nothing is written)."""
-        if not self.path.is_file():
-            return False
-        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
-        try:
-            conn.execute("PRAGMA query_only = ON")
-            have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
-            if not _REQUIRED <= have:
-                return False
-            columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
-            return {"born", "mtime_ns"} <= columns and conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone() is not None
-        except sqlite3.DatabaseError:
-            return False
-        finally:
             conn.close()
+        with contextlib.suppress(OSError):
+            _PREPARED[str(self.path)] = _identity(self.path)
+        return True
 
     def _begin(self) -> sqlite3.Connection:
         """A connection inside ``BEGIN IMMEDIATE`` whose guard has passed. A guard that finds something to repair (an earlier release wrote since this
@@ -244,6 +213,7 @@ class ManifestDB:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self._count_objects(conn)
                 repair = self.guard(conn) if self.guard is not None else None
                 if repair is None:
                     return conn
@@ -271,18 +241,15 @@ class ManifestDB:
 
     @contextlib.contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
-        """A connection that cannot write: it never takes the write lock, so it does not wait behind a writer (WAL), and a write on it raises.
+        """A connection that cannot write and never creates the file: it takes no write lock, so it does not wait behind a writer (WAL), and a write
+        on it raises. It reads what is there; making the schema current is the write path's job (and ``prepare_nowait``'s, when the lock is free).
 
-        A database that does not exist yet, or that an earlier release made, is brought up to date first (once), without waiting for a writer: behind a
-        held write lock the read goes on with what is there; a database that is already current is only read."""
-        if not self._prepared():
-            if self._current():
-                with contextlib.suppress(OSError):
-                    _PREPARED[str(self.path)] = _identity(self.path)
-            else:
-                self._prepare_for_read()
-        conn = self._connect_read()
+        Raises ``FileNotFoundError`` for a database that does not exist."""
+        if not self.path.is_file():
+            raise FileNotFoundError(str(self.path))
+        conn = sqlite3.connect(f"file:{quote(str(self.path))}?mode=rw", uri=True, timeout=60, isolation_level=None)  # mode=rw: never created
         try:
+            conn.execute("PRAGMA query_only = ON")
             yield conn
         finally:
             conn.close()

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import time
 
 import pytest
 
@@ -207,7 +208,7 @@ def test_an_object_folder_removed_by_another_sweep_does_not_fail_the_pass(repo, 
     repo._sweep_objects(until=store._monotonic() + 5)  # does not raise
 
 
-def test_the_first_open_count_waits_for_a_busy_database_and_says_when_it_gives_up(tmp_path, monkeypatch, caplog):
+def test_a_busy_database_is_not_waited_for_by_the_open_and_the_first_write_counts_inside_its_own_transaction(tmp_path, monkeypatch):
     import sqlite3
     import threading
 
@@ -224,28 +225,12 @@ def test_the_first_open_count_waits_for_a_busy_database_and_says_when_it_gives_u
     manifest_db._PREPARED.clear()  # as in a process that has not opened this database yet
     holder = sqlite3.connect(r.dir / "manifest.db", isolation_level=None, timeout=30, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")
+    t = time.monotonic()
+    store.Repo("org1", "user1", KEY, base=tmp_path)._db()  # does not wait for the holder
+    assert time.monotonic() - t < 1.0
     threading.Timer(0.6, lambda: (holder.execute("COMMIT"), holder.close())).start()
-    store.Repo("org1", "user1", KEY, base=tmp_path)._db()  # waits for the holder rather than reading an empty refs
-    assert held(store.Repo("org1", "user1", KEY, base=tmp_path)) == 4096
-    calls = []
-
-    class Busy:
-        """A connection on which the write lock never comes."""
-
-        def execute(self, sql, *args):
-            calls.append(sql)
-            if sql.startswith("BEGIN"):
-                raise sqlite3.OperationalError("database is locked")
-            if "refs_built" in sql:
-                return type("C", (), {"fetchone": staticmethod(lambda: None)})()
-            if "database_list" in sql:
-                return type("C", (), {"fetchone": staticmethod(lambda: (0, "main", "/x/manifest.db"))})()
-            return type("C", (), {"fetchone": staticmethod(lambda: None)})()
-
-    monkeypatch.setattr(manifest_db.time, "sleep", lambda s: None)
-    with caplog.at_level("WARNING"):
-        assert manifest_db.ManifestDB._backfill_refs(Busy()) is False  # not done: the next open tries again
-    assert sum(1 for c in calls if c.startswith("BEGIN")) == 100 and "could not count" in caplog.text  # it tried for a while, then said so
+    store.Repo("org1", "user1", KEY, base=tmp_path).store([e("b.py", "y\n")])  # the first write waits for the holder, then counts what was there first
+    assert held(store.Repo("org1", "user1", KEY, base=tmp_path)) == 2 * 4096
 
 
 def test_a_database_made_before_the_counts_is_counted_on_first_open(tmp_path, monkeypatch):

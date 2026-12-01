@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import random
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -567,8 +568,13 @@ def test_a_repair_pass_that_runs_out_of_its_share_resumes_where_it_stopped(base,
     repo.commit()
     for i in range(6):
         repo._object(sha(f"{i}\n")).unlink()
-    ticks = iter([0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5])  # the share is gone after the first row each pass
-    monkeypatch.setattr(store, "_monotonic", lambda: next(ticks, 99))
+
+    def clock():
+        if sys._getframe(1).f_code.co_name == "_take":  # taking the repository lock is not the pass's own work
+            return 0
+        return 5  # the share is gone after the first row each pass
+
+    monkeypatch.setattr(store, "_monotonic", clock)
     fixed = [repo.repair_objects(until=1) for _ in range(8)]
     assert sum(fixed) == 6 and all(n <= 1 for n in fixed)
 
