@@ -271,7 +271,9 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
     const given = async (user: typeof owner) => {
       const out = await call(env, 'C14', user, s, { body: { isHelpful: true, categories: ['excellent_answer'] } })
       expect(out.status, 'feedback status').to.equal(200)
-      const { timestamp: _at, metrics: _metrics, feedbackProvider: _by, ...rest } = (out.body as { feedback: Record<string, unknown> }).feedback
+      // Who gave it, when and the metrics differ between the two ratings by nature; the rating itself must not.
+      const rest = { ...(out.body as { feedback: Record<string, unknown> }).feedback }
+      for (const key of ['timestamp', 'metrics', 'feedbackProvider']) delete rest[key]
       return rest
     }
     const owners = await given(owner)
