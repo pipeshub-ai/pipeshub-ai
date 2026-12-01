@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_index
 from db.lib.run_sql import run_sql
 
-revision = "conversation_0005"
-down_revision = "conversation_0004"
+revision = "conversation_0007"
+down_revision = "conversation_0006"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds nullable columns without defaults and non-unique indexes; older code neither reads nor writes them"

@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.run_sql import run_sql
 from db.lib.vetted import run_vetted
 
-revision = "identity_0010"
-down_revision = "identity_0009"
+revision = "identity_0011"
+down_revision = "identity_0010"
 branch_labels = None
 depends_on = None
 older_code_compatible = "only adds nullable columns and two functions; older code never reads them and never erases a removed organisation"

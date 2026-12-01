@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_data_0011"
-down_revision = "platform_data_0010"
+revision = "platform_data_0013"
+down_revision = "platform_data_0012"
 branch_labels = None
 depends_on = None
 older_code_compatible = "only the jobs role gains access to one table; older code never purges it and keeps every privilege it had"

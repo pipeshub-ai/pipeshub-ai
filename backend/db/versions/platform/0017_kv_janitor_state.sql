@@ -1,6 +1,6 @@
 -- The janitor (services/janitor/) runs in the connectors service and saves each task's progress under /services/janitor/<task>/state.
 -- Those keys were in no write allow-list of the connectors role, so in enforce every save failed with 42501 and no task got past
--- its first batch. Built on platform_0013's definition (the PDF page limit audit's keys). The matrix grants exactly this: one prefix,
+-- its first batch. Built on platform_0016's definition (the PDF page limit audit's keys). The matrix grants exactly this: one prefix,
 -- to write, for connectors (it already reads every key but the Node API's own; the Node role writes every key).
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
@@ -42,6 +42,7 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/platform/artifactRollout/membership/') OR pg_catalog.starts_with(p_key, '/services/entityCleanup/')
       OR pg_catalog.starts_with(p_key, '/migrations/class_units_backfill/') OR p_key = '/services/indexing/spendGuard/hmacKey'
       OR pg_catalog.starts_with(p_key, '/migrations/pdf_page_limit_audit')
+      OR p_key = '/services/vectorStorage/autotune/rebuildClaim'
       OR (NOT p_write AND (
         p_key IN ('/services/secretKeys', '/services/endpoints', '/services/storage', '/services/arangodb', '/services/kafka', '/services/redis',
                   '/services/qdrant', '/services/pgvector', '/services/opensearch', '/services/redis-vector', '/services/aiModels',

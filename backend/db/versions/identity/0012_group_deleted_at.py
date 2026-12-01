@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "identity_0011"
-down_revision = "identity_0010"
+revision = "identity_0012"
+down_revision = "identity_0011"
 branch_labels = None
 depends_on = None
 older_code_compatible = "only adds a nullable column; older code never reads it, and the purge falls back to the last write where it is unset"

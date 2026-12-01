@@ -1,4 +1,4 @@
-"""identity_0008: the jobs role reads and deletes used reset links in every organisation, for the TTL sweeper, and does nothing else
+"""identity_0009: the jobs role reads and deletes used reset links in every organisation, for the TTL sweeper, and does nothing else
 with them; the application keeps its own organisation's rows only."""
 import psycopg
 import pytest

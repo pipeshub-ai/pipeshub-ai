@@ -146,9 +146,10 @@ describe('knowledge base upload cleanup', () => {
   })
 
   describe('processUploadsInBackground', () => {
+    const GRANT = { secret: 'test-secret', userId: 'user-1' }
     const indexing = () => sinon.stub(ConnectorServiceCommand.prototype, 'execute')
     const batch = (results: PlaceholderResultWithMetadata[], cleanup: UploadCleanup) =>
-      processUploadsInBackground(results, 'org-1', 'kb-1', Date.now(), PY, {}, logger, sinon.stub(), cleanup)
+      processUploadsInBackground(results, 'org-1', 'kb-1', Date.now(), PY, {}, logger, sinon.stub(), GRANT, cleanup)
 
     it('skipped duplicates and failed files are purged; succeeded files are never cleaned', async () => {
       indexing().resolves({
@@ -207,7 +208,7 @@ describe('knowledge base upload cleanup', () => {
     it('without a cleanup the batch behaves as before', async () => {
       indexing().resolves({ statusCode: 500, data: {} } as any)
 
-      const counts = await processUploadsInBackground([placeholder('a')], 'org-1', 'kb-1', Date.now(), PY, {}, logger, sinon.stub())
+      const counts = await processUploadsInBackground([placeholder('a')], 'org-1', 'kb-1', Date.now(), PY, {}, logger, sinon.stub(), GRANT)
 
       expect(counts).to.include({ succeeded: 0, failed: 1 })
     })

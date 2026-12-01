@@ -44,7 +44,7 @@ export class PgMailLogRepository implements MailLogRepository, Importable {
     });
   }
 
-  /** As the jobs role, across organisations (`platform_data_0011`); the table is partitioned by month, so rows go by key. */
+  /** As the jobs role, across organisations (`platform_data_0013`); the table is partitioned by month, so rows go by key. */
   async purgeBatch(opts: {
     cutoff: Date;
     limit: number;

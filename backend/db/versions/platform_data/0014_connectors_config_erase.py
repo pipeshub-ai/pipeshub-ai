@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_data_0012"
-down_revision = "platform_data_0011"
+revision = "platform_data_0014"
+down_revision = "platform_data_0013"
 branch_labels = None
 depends_on = None
 older_code_compatible = "only the node role gains DELETE on one table, under its row policy; older code never deletes from it"

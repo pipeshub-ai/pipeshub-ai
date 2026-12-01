@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 
-revision = "conversation_0006"
-down_revision = "conversation_0005"
+revision = "conversation_0008"
+down_revision = "conversation_0007"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds an index only; older code never reads through it"

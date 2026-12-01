@@ -650,7 +650,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     grants = "SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' ORDER BY 1, 2"
     gauges = {"gauge_user_counts": ["org_id", "n"], "gauge_live_orgs": ["org_id", "account_type", "domain"], "gauge_auth_configs": ["org_id", "auth_steps"]}
     readable_before = ("users", "orgs", "org_auth_config")      # what identity_0004 left the jobs role and identity_0006 takes away
-    # identity_0007 (session families) and identity_0008 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
+    # identity_0007 (session families) and identity_0009 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
     # expiry sweep, each under its own policy
     swept = ("session_families", "used_reset_links")
     families = [(t, p) for t in swept for p in ("DELETE", "SELECT")]
@@ -1111,7 +1111,7 @@ KV_MATRIX = [
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
     ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
     ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
-    ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0015)
+    ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0017)
     ("query", "/services/janitor/heartbeat/state", True, False), ("indexing", "/services/janitor/heartbeat/state", False, False),
     ("connectors", "/services/janitorx", True, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",

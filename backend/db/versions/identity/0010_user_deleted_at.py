@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "identity_0009"
-down_revision = "identity_0008"
+revision = "identity_0010"
+down_revision = "identity_0009"
 branch_labels = None
 depends_on = None
 older_code_compatible = "only adds nullable columns; older code never reads them and never erases a removed account"
