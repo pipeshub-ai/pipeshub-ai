@@ -1,4 +1,4 @@
-"""In-memory ``SkillContentSource``: each publish adds a version; old versions stay readable until the skill is deleted."""
+"""In-memory ``SkillContentSource``: each publish adds a version; old versions and deleted skills stay readable."""
 
 from __future__ import annotations
 
@@ -30,7 +30,9 @@ class InMemorySkillContentSource:
         return assigned
 
     def delete(self, tenant_id: str, name: str) -> None:
-        _ = self._skills.pop((tenant_id, name), None)
+        history = self._skills.get((tenant_id, name))
+        if history is not None:
+            history.current = None
 
     async def files(self, tenant_id: str, skill: SkillRef) -> Mapping[str, bytes] | None:
         history = self._skills.get((tenant_id, skill.name))

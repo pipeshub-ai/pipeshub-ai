@@ -74,25 +74,10 @@ async def world() -> World:
     return w
 
 
-async def test_ad4_a_content_edit_after_admission_does_not_reach_the_run(world: World) -> None:
+async def test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run(world: World) -> None:
     pin = await world.admit()
     admitted = (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]
     _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
-    assert await world.skill_md_seen_by_the_run(pin) == admitted
-
-
-async def test_ad4_a_delete_before_the_first_materialization_is_refused_not_served(world: World) -> None:
-    # A delete takes the skill's archived versions with it, so the pin cannot be found, never replaced.
-    pin = await world.admit()
-    _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
-    assert await world.skills.delete_skill("deploy")
-    with pytest.raises(SkillBundleUnavailable):
-        _ = await world.bundles.resolve(world.scope, pin)
-
-
-async def test_ad4_a_delete_after_materialization_leaves_the_session_its_bundle(world: World) -> None:
-    pin = await world.admit()
-    admitted = await world.skill_md_seen_by_the_run(pin)
     assert await world.skills.delete_skill("deploy")
     assert await world.skill_md_seen_by_the_run(pin) == admitted
 

@@ -113,13 +113,12 @@ class SkillContentSourceContract:
         assert await harness.source.files(harness.other_tenant, SkillRef("ss-five")) is None
         assert list(await harness.source.versions(harness.other_tenant, "ss-five")) == []
 
-    async def test_a_deleted_skill_takes_its_versions_with_it(self, harness: SkillSourceHarness) -> None:
-        first = await harness.publish(harness.tenant, "ss-gone", harness.content("ss-gone", "first"))
-        _ = await harness.publish(harness.tenant, "ss-gone", harness.content("ss-gone", "second"))
+    async def test_a_deleted_skill_keeps_its_content_readable_by_version(self, harness: SkillSourceHarness) -> None:
+        version = await harness.publish(harness.tenant, "ss-gone", harness.content("ss-gone", "first"))
+        before = await harness.source.files(harness.tenant, SkillRef("ss-gone"))
         await harness.delete(harness.tenant, "ss-gone")
         assert await harness.source.files(harness.tenant, SkillRef("ss-gone")) is None
-        assert await harness.source.files(harness.tenant, SkillRef("ss-gone", first)) is None
-        assert list(await harness.source.versions(harness.tenant, "ss-gone")) == []
+        assert await harness.source.files(harness.tenant, SkillRef("ss-gone", version)) == before
 
 
 class SkillBuilderHarness(SkillSourceHarness, Protocol):
@@ -199,7 +198,9 @@ class SkillBundleBuilderContract:
             _ = await harness.builder.resolve(harness.other_scope, SkillPin("bb-six", bundle.digest))
 
     @pytest.mark.parametrize("found_in", ["stored", "history"])
-    async def test_bb7_a_content_pin_survives_edits(self, harness: SkillBuilderHarness, found_in: str) -> None:
+    async def test_bb7_a_content_pin_survives_edits_and_deletion(
+        self, harness: SkillBuilderHarness, found_in: str
+    ) -> None:
         name = f"bb-seven-{found_in}"
         _ = await harness.publish(harness.tenant, name, harness.content(name, "pinned"))
         pinned = await harness.source.files(harness.tenant, SkillRef(name))
@@ -208,28 +209,10 @@ class SkillBundleBuilderContract:
         if found_in == "stored":
             _ = await harness.builder.build(harness.scope, SkillRef(name))
         _ = await harness.publish(harness.tenant, name, harness.content(name, "edited"))
+        await harness.delete(harness.tenant, name)
         bundle = await harness.builder.resolve(harness.scope, pin)
         assert bundle.digest == pin.bundle_digest
         assert await _bundle_bytes(harness, harness.scope, bundle) == dict(pinned)
-
-    async def test_bb7_a_stored_pin_survives_deletion_and_an_unstored_one_is_refused(
-        self, harness: SkillBuilderHarness
-    ) -> None:
-        pins: dict[str, tuple[SkillPin, dict[str, bytes]]] = {}
-        for name in ("bb-seven-kept", "bb-seven-lost"):
-            _ = await harness.publish(harness.tenant, name, harness.content(name, "pinned"))
-            files = await harness.source.files(harness.tenant, SkillRef(name))
-            assert files is not None
-            pins[name] = (SkillPin(name, skill_bundle_digest(files)), dict(files))
-        _ = await harness.builder.build(harness.scope, SkillRef("bb-seven-kept"))
-        for name in pins:
-            await harness.delete(harness.tenant, name)
-
-        kept_pin, kept_files = pins["bb-seven-kept"]
-        bundle = await harness.builder.resolve(harness.scope, kept_pin)
-        assert await _bundle_bytes(harness, harness.scope, bundle) == kept_files
-        with pytest.raises(SkillBundleUnavailable):
-            _ = await harness.builder.resolve(harness.scope, pins["bb-seven-lost"][0])
 
     async def test_bb8_legacy_pins_resolve_to_the_version_they_named(self, harness: SkillBuilderHarness) -> None:
         old = await harness.publish(harness.tenant, "bb-eight", harness.content("bb-eight", "old"))

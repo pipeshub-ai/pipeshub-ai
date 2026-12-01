@@ -1349,7 +1349,7 @@ Built (creator scoping landed with CPS, merged at `a168c7d5c`); owner HL. Covers
 
 | # | Type | Case (given / when / then) | Level | Fakes or suite | Exists |
 |---|---|---|---|---|---|
-| SKL-01 | happy | Skill pinned at admission; author edits content after admission → run sees the pinned version | U | in-memory skills store | `tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_after_admission_does_not_reach_the_run` |
+| SKL-01 | happy | Skill pinned at admission; author edits content after admission → run sees the pinned version | U | in-memory skills store | `tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run` |
 | SKL-02 | edge | Resource edited before the first materialisation → refused, not served | U | — | `test_pins_end_to_end.py::test_ad4_a_resource_edit_before_the_first_materialization_is_refused_not_served` |
 | SKL-03 | edge | Legacy pin naming a version → resolves to that version | U | — | `test_pins_end_to_end.py::test_ad4_a_legacy_pin_still_resolves_*` |
 | SKL-04 | happy | Digest is stable across key order and changes with content | U | — | `tests/unit/harness_core/skills/test_digest.py` |

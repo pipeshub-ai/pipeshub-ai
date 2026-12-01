@@ -1132,7 +1132,7 @@ Updated by the work packages in the project tracker. ☐ not started · ◐ part
 | SK-01 | ✅ | `backend/python/tests/unit/harness/engines/test_engine_skills_wiring.py::test_sk8_the_production_engine_services_build_skill_bundles` |
 | SK-02 | ☐ | |
 | SK-03 | ✅ | `backend/python/tests/unit/harness/sandbox_broker/test_sk03_builtin_packs_docker.py`: every built-in pack (pdf, docx, xlsx, pptx, data-analysis) on its preferred path on every `-ph5` run image, 44 passed with the tools-image checks (57) on 2026-11-02 (WP-68) |
-| SK-04 | ✅ | `backend/python/tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_after_admission_does_not_reach_the_run` |
+| SK-04 | ✅ | `backend/python/tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run` |
 | SK-05 | ✅ | `backend/python/tests/unit/harness_engines/pipeshub/test_sk05_ph_skill_and_policy.py::test_sk05_*` (WP-42); see C3.56 in the project tracker |
 | SK-06 | ✅ | `backend/python/tests/unit/harness/supply_chain_trust/test_skill_admission_scanned.py::test_a_flagged_import_is_held_with_its_findings_whatever_the_package_claims`, `backend/python/tests/unit/harness_core/supply_chain/test_sk06_skill_scan.py` (SC-1..SC-4: the scanner names `curl … \| sh` and the other shapes at file and line); egress blocks the fetch anyway (SEC-NET); see C3.57 in the project tracker (the SK1 pack lane stays open) |
 | SK-07 | ◐ | see C3.58 in the project tracker |

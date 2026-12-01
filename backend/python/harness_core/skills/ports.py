@@ -17,8 +17,7 @@ class SkillContentSource(Protocol):
 
     Pins stay resolvable only if every content a skill ever had is still
     returned for some version, so a source must keep old content when a
-    skill changes. Deleting a skill removes its versions too: a pin then
-    resolves only from a bundle stored before the delete.
+    skill changes or is deleted.
     """
 
     async def files(self, tenant_id: str, skill: SkillRef) -> Mapping[str, bytes] | None:
