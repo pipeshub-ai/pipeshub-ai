@@ -411,7 +411,8 @@ async def test_a_limited_connector_is_reached_by_whom_its_limit_admits_whatever_
 
 
 async def test_a_limited_connector_without_an_org_id_is_reached_by_whom_its_limit_admits(w: World) -> None:
-    """A connector from before apps carried an orgId keeps its limit: CREATOR, its creator alone; ORG names no org, so nobody."""
+    """A connector from before apps carried an orgId is the org's once the org links it, and keeps its limit: CREATOR, its creator alone; ORG names
+    no org, so nobody."""
     await user(w, "c2")
     await user(w, "c3")
     await w.nodes("organizations", {"_key": w.org})
@@ -422,6 +423,9 @@ async def test_a_limited_connector_without_an_org_id_is_reached_by_whom_its_limi
 
     async def apps(user_id: str) -> set[str]:
         return {a["id"] for a in (await w.p.get_entity_access_context(user_id, w.org))["apps"]}
+    assert await apps("uid-c2") == set()                                         # not linked by the org yet: nobody's
+    for app in ("blankMine", "blankOrg"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
     assert await apps("uid-c2") == {"blankMine"}
     assert await apps("uid-c3") == set()
 
