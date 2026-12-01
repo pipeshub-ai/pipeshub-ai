@@ -2794,11 +2794,12 @@ def memory_forget_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     asked = [c for t in (denied, allowed) for c in cards_of(t) if "forget_memory" in str(c.get("toolName") or "")]
     handed = [child_check(ctx, t) for t in (denied, allowed)]
     ok = (kept.last == "RUN_FINISHED" and bool(memory_id) and len(asked) == 2 and memory_id in after_deny
-          and memory_id not in after_allow and allowed.last == "RUN_FINISHED" and again.last == "RUN_FINISHED"
+          and denied.last == "RUN_FINISHED" and memory_id not in after_allow and allowed.last == "RUN_FINISHED"
+          and again.last == "RUN_FINISHED"
           and statuses == ["proposed"] and all(h for h, _ in handed))
     detail = (f"kept {memory_id or 'nothing'} (conversation {kept.session} ended {kept.last}); forget cards "
-              f"{len(asked)} (want 2); after Deny it is {'kept' if memory_id in after_deny else 'gone'} (want kept), "
-              f"after Allow {'gone' if memory_id not in after_allow else 'kept'} (want gone, run ended {allowed.last}); "
+              f"{len(asked)} (want 2); after Deny it is {'kept' if memory_id in after_deny else 'gone'} "
+              f"(want kept, run ended {denied.last}), after Allow {'gone' if memory_id not in after_allow else 'kept'} (want gone, run ended {allowed.last}); "
               f"said again it is {statuses or 'not stored'} (want ['proposed'], waiting for review); after Deny "
               f"{handed[0][1]}, after Allow {handed[1][1]}")
     return [(f, ok, detail) for f in features]
