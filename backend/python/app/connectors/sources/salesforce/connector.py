@@ -839,7 +839,7 @@ class SalesforceConnector(BaseConnector):
     salesforce_instance_url: str
 
     def _get_parent_org_id(self) -> str | None:
-        """Extension point: returns this connector's org_id for parentOrgId graph filters."""
+        """Extension point: an org id for the ``parentOrgId`` graph filter; ``None`` here, so no filter is applied."""
         return None
 
     def _create_person(self, **kwargs) -> Person:
