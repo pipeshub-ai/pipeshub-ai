@@ -228,6 +228,73 @@ class TestNavigateRemembers:
         assert ENTITY_INDEX_CACHE_KEY not in state
 
 
+    @pytest.mark.asyncio
+    async def test_a_group_the_reply_left_out_is_not_remembered(self) -> None:
+        """Past the byte cap, or the opened node on a cursor page, a group was never shown."""
+        from app.agents.actions.knowledge_graph import knowledge_graph as kg_module
+        from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
+            _make_knowledge_hub_response,
+            _make_node_item,
+            _make_state,
+        )
+
+        state = _make_state()
+        graph_provider = state["graph_provider"]
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        graph_provider.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
+        graph_provider.get_knowledge_hub_node_access = AsyncMock(return_value=None)
+        items = [
+            _make_node_item("grp-shown", "Payments", node_type="recordGroup"),
+            _make_node_item("grp-cut", "Past the cap", node_type="recordGroup"),
+        ]
+        real = kg_module.render_navigation_view_with_ids
+
+        def capped(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            text, emitted = real(*args, **kwargs)
+            return text, [node_id for node_id in emitted if node_id != "grp-cut"]
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=_make_knowledge_hub_response(items=items, total=len(items))),
+        ), patch.object(kg_module, "render_navigation_view_with_ids", capped):
+            success, _text = await KnowledgeGraph(state=state).navigate()
+
+        assert success
+        assert state[RECORD_SCOPED_ENTITY_CACHE_KEY] == {"grp-shown": "record_group"}
+
+    @pytest.mark.asyncio
+    async def test_a_group_on_the_path_shown_is_remembered(self) -> None:
+        from app.connectors.sources.localKB.api.knowledge_hub_models import BreadcrumbItem
+        from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
+            _make_knowledge_hub_response,
+            _make_node_item,
+            _make_state,
+        )
+
+        state = _make_state()
+        graph_provider = state["graph_provider"]
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        graph_provider.get_knowledge_hub_node_access = AsyncMock(return_value={
+            "id": "rec1", "name": "PA-1787 Payment outage", "nodeType": "record", "subType": "TICKET",
+            "connector": "JIRA", "indexingStatus": "COMPLETED",
+        })
+        graph_provider.get_linked_records = AsyncMock(return_value=[])
+        response = _make_knowledge_hub_response(items=[_make_node_item("child1", "PA-1801", "record")], total=1)
+        response.breadcrumbs = [
+            BreadcrumbItem(id="app1", name="Jira", nodeType="app", subType="JIRA"),
+            BreadcrumbItem(id="rg1", name="Payments", nodeType="recordGroup", subType="PROJECT"),
+            BreadcrumbItem(id="rec1", name="PA-1787 Payment outage", nodeType="record", subType="TICKET"),
+        ]
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=response),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="rec1")
+
+        assert success and "Payments" in text
+        assert state[RECORD_SCOPED_ENTITY_CACHE_KEY] == {"rg1": "record_group"}
+
+
 class TestTheErrorCode:
     def test_an_invalid_call_carries_its_code(self) -> None:
         payload = json.dumps({"status": "error", "message": "bad", "error_code": "invalid_call"})

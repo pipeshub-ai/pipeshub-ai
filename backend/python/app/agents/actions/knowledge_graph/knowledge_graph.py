@@ -663,16 +663,21 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
-        # The opened node passed selection_browse_refusal and the rows the
-        # access filter above; search(entity_ids) re-checks every record anyway.
-        remember_record_groups(state, [
-            node.id for node in (*([view.current] if view.current else []), *view.rows)
-            if node.node_type == "recordGroup"
-        ])
         fetchable = set(_record_ids_in_view(view))
         cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
-        text, emitted = render_navigation_view_with_ids(view, 2 if cursor else page, record_id_shortener, cite_refs)
+        shown_page = 2 if cursor else page
+        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
+        # Only the groups this reply shows: the opened node and rows past the byte cap or the
+        # access filters above are left out, and the path only on the first page.
+        # search(entity_ids) re-checks every record anyway.
+        path = view.breadcrumbs if shown_page == 1 else []
+        shown = set(emitted) | {crumb.id for crumb in path}
+        remember_record_groups(state, [
+            node.id
+            for node in (*path, *([view.current] if view.current else []), *view.rows)
+            if node.node_type == "recordGroup" and node.id in shown
+        ])
         remember_record_ids(
             state,
             [rid for rid in emitted if rid in fetchable],
