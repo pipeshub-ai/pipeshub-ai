@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
 from app.connectors.sources.localKB.push.contract import canonical_properties
 from app.models.record_metadata import MetadataProvenance, RecordMetadata
-from app.modules.record_metadata import push_properties as module
 from app.modules.record_metadata.projection import NOT_PROVIDED
 from app.modules.record_metadata.push_properties import PUSH_SOURCE, push_properties
+from tests.support.platform_event_capture import event_calls
 
 pytestmark = pytest.mark.unit
 
@@ -100,7 +99,7 @@ def test_malformed_is_logged_by_type_only_and_counted(
 ) -> None:
     secret = "do-not-log-this-value"
     with (
-        patch.object(module, "pushed_properties_refused") as counter,
+        event_calls("record.pushed_properties.refused", "outcome") as counter,
         caplog.at_level(logging.WARNING),
     ):
         push_properties(

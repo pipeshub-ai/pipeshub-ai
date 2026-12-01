@@ -17,9 +17,9 @@ from typing import Final
 
 from pydantic import ValidationError
 
+from app import platform_events
 from app.models.record_metadata import MetadataProvenance, MetadataValue, RecordMetadata
 from app.modules.record_metadata.projection import NOT_PROVIDED, _NotProvided
-from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
 
 #: ``MetadataValue.source`` of a pushed value: the string the push validated it with (``push/worker.py``).
 PUSH_SOURCE: Final = "push"
@@ -69,5 +69,5 @@ def _malformed(kind: type[BaseException]) -> _NotProvided:
         "Pushed properties are unreadable (%s); the record's earlier values are kept",
         kind.__name__,
     )
-    pushed_properties_refused("malformed")
+    platform_events.emit("record.pushed_properties.refused", outcome="malformed")
     return NOT_PROVIDED

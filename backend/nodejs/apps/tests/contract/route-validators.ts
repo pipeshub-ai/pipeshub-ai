@@ -4,7 +4,7 @@ import sinon from 'sinon'
 import { ValidationMiddleware } from '../../src/libs/middlewares/validation.middleware'
 
 /**
- * Builds every router factory under src/modules with stand-in services and
+ * Builds every router factory under src/modules and src/plugins with stand-in services and
  * returns each ValidationMiddleware mount (the real middleware function) with
  * the route it sits on, so a test can drive the real validation of the real
  * route schemas.
@@ -84,9 +84,13 @@ export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
     }
   }
   try {
-    const files = (fs.readdirSync(path.join(SRC, 'modules'), { recursive: true }) as string[])
-      .filter((f) => /(^|\/)routes\/[^/]+\.ts$/.test(f) || /(^|\/)[^/]+\.routes\.ts$/.test(f))
-      .map((f) => path.join(SRC, 'modules', f))
+    // A plug-in's routes are part of every build that ships the plug-in.
+    const files = ['modules', 'plugins']
+      .flatMap((dir) =>
+        (fs.readdirSync(path.join(SRC, dir), { recursive: true }) as string[])
+          .filter((f) => /(^|\/)routes\/[^/]+\.ts$/.test(f) || /(^|\/)[^/]+\.routes\.ts$/.test(f))
+          .map((f) => path.join(SRC, dir, f)),
+      )
       .sort()
     for (const file of files) {
       const mod = (await import(file)) as Record<string, unknown>

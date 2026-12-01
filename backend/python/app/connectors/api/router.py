@@ -35,6 +35,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 
+from app import platform_events
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -256,7 +257,6 @@ from app.utils.oauth_config import (
     oauth_app_usable_by,
     pin_oauth_urls,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
 from app.utils.credential_refresh_log import token_endpoint_error_class
 from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
@@ -276,6 +276,7 @@ from app.utils.user_lookup import (
     raise_if_unavailable,
     read_or_503,
 )
+from app.utils.http_client_events import aiohttp_tracing
 from harness_core.knowledge.errors import PublicationAnswerOnly
 from harness_core.knowledge.publications import require_raw
 
@@ -2855,7 +2856,7 @@ async def delete_record(
                         f"its vectors stay until the purge: {str(e)}"
                     )
                     failed_ids.extend(event["payload"]["virtualRecordIds"])
-            record_soft_deleted(DeleteSource.USER.value, len(result.get("softDeletedRecords") or []))
+            platform_events.emit("record.soft_deleted", source=DeleteSource.USER.value, count=len(result.get("softDeletedRecords") or []))
             if result.get("isKb") and result.get("connectorId"):
                 await notify_kb_records_changed(result["connectorId"], result.get("orgId"))
             response = {
@@ -8015,7 +8016,7 @@ async def _fetch_filter_options_from_api(
             headers["Authorization"] = f"Bearer {token_or_credentials['token']}"
 
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("connector_source")) as session:
             async with session.get(endpoint, headers=headers) as response:
                 if response.status == HttpStatusCode.SUCCESS.value:
                     data = await response.json()
