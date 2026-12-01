@@ -660,6 +660,14 @@ config:
   indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
   indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
   indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
+  # GitHub code sync over git smart HTTP (per-file REST is the fallback). The cache of fetched repositories and its scratch
+  # indexes need a persistent directory: they default to folders of the data volume (persistence.enabled, mounted at
+  # /data/pipeshub); without persistence they are in the pod's writable layer and a large first sync can get the pod evicted,
+  # so set githubFullSyncContentSource to "api" then.
+  githubFullSyncContentSource: "auto"  # auto: git when cheaper, REST on any failure; api: git off
+  connectorCacheDir: "/data/pipeshub/connector-cache"  # the repositories' cache (private source code: keep it on the data volume)
+  connectorScratchDir: "/data/pipeshub/connector-scratch"  # per-sync scratch indexes
+  connectorCacheMaxBytes: ""  # (the volume's free space) the most bytes the cache may use
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
