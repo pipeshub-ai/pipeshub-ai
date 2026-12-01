@@ -136,6 +136,28 @@ async def test_a_gitignore_that_was_pushed_does_not_leave_out_what_the_client_se
     assert sorted(env.graph.records) == [".gitignore", "a.local", "app.py", "secrets", "secrets/key.py"]
 
 
+async def test_a_sync_that_ends_after_its_repository_was_removed_does_not_make_it_again(env):
+    push(env.repo, **{"a.py": "a = 1\n"})
+    await env.c.run_sync()
+    env.repo.destroy()
+    await env.c._sync_finished({}, set())
+    assert not env.repo.dir.exists()  # no ghost directory for the next sync to walk (and unlink every record of)
+
+
+def test_a_removed_repository_is_refused_with_the_one_message(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    c, _ = connector()
+    cfg = {"customValues": {"repo_key": KEY}}
+    with pytest.raises(scan.PathRefused, match="or it was removed"):
+        c._resolve_root(cfg)  # never created
+    repo = store.Repo("org-1", "u1", KEY)
+    repo.save_meta(name="x")
+    push(repo, **{"a.py": "a = 1\n"})
+    repo.destroy()
+    with pytest.raises(scan.PathRefused, match="or it was removed"):
+        c._resolve_root(cfg)
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()
@@ -695,3 +717,24 @@ def test_a_minified_stylesheet_under_dist_is_left_out_but_other_long_lines_are_k
     assert code_rule.decide("dist/app.js", lambda: minified)[:1] == (False,)
     assert code_rule.decide("src/app.css", lambda: minified)[:1] == (True,)  # outside build output a long line is source
     assert code_rule.decide("dist/data.json", lambda: minified)[:1] == (True,)  # not a type that is minified
+
+
+# ---- a repository removed under a sync: one refusal, on every path -----------------------------------------------------------------------------
+@pytest.mark.parametrize("snapshots", [False, True])
+def test_opening_a_file_of_a_removed_repository_gives_the_one_refusal(env, monkeypatch, snapshots):
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1" if snapshots else "0")
+    push(env.repo, **{"a.py": "a = 1\n"})
+    env.c._repo_key = KEY
+    env.c.root = env.repo.current_tree()
+    env.repo.destroy()
+    with pytest.raises(scan.PathRefused, match="or it was removed"):
+        env.c._open_for_reading("a.py")
+
+
+async def test_a_sync_whose_repository_was_removed_does_not_blame_its_lease(env):
+    push(env.repo, **{"a.py": "a = 1\n"})
+    env.c._repo_key = KEY
+    env.c._lease = {"id": 1, "g": 1, "seconds": 60, "lost": True}
+    env.repo.destroy()
+    with pytest.raises(scan.WalkFailed, match="or it was removed"):
+        await env.c._before_delete()

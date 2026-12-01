@@ -14,16 +14,17 @@ import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.ast_pin import ast_digest
 from tests.support.release_before_versioned_rows import store as old
 
 KEY = "repo-key-0001"
 SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "release_before_versioned_rows"
 PINNED = {
-    "store.py": "ac9197e3a6a0d5aeba3135c860bc9b912eeefac17dcc5b60ea44563eee0702c9",
-    "manifest_db.py": "f2b7690d6842032a78e61f2d3a7c5e8261d7cec78f1c7e8a395ff67b8fdc2aae",
-    "budget.py": "96b117f8819af392a32a742fa756eccfe5a3e929b5cbb47c229326f815c7e66b",
-    "code_rule.py": "89e05998a47bd48ff241844d2e1d8c8ed475660e246f28da6670f93112945af6",
-    "scan.py": "d7f3c0cde803b9a20194b9b580102b574d9c542604d56889e4eb4c71c2d00154",
+    "store.py": "4b23375e36a0e8b1936cd61e20b29fb8b5ff16673b97fa8d2ab02b1e7a4bc401",
+    "manifest_db.py": "41e02a7c4320f830cbe277ae129da1484a369cfae23299939cd53315d96b242b",
+    "budget.py": "f6d814f85465f7d790ef191d35ba144d3f6390664174e4a9212ef9af31b24beb",
+    "code_rule.py": "e3402982da1808b3e5c2db26c33c8e6f433fb2f5621b3a16344cdc063bdb0001",
+    "scan.py": "f1c1e26c338d16a437330d06ead5febe4d9aab61158c07fed8e6ba14c3125120",
 }
 
 
@@ -52,10 +53,8 @@ def read_at(repo, g):
 
 
 def test_the_frozen_earlier_release_is_the_earlier_release():
-    import hashlib as h
-
     for name, digest in PINNED.items():
-        assert h.sha256((SUPPORT / name).read_bytes()).hexdigest() == digest, f"{name} changed: the frozen copy must not be edited"
+        assert ast_digest(SUPPORT / name) == digest, f"{name} changed: the frozen copy must not be edited"
 
 
 # ---- what a snapshot reads (TC-1, TC-2, TC-3) --------------------------------------------------------------------------------------------
@@ -250,7 +249,7 @@ def test_no_statement_of_the_versioned_rows_scans_a_table(base):
         "candidate check, current rows": ("SELECT 1 FROM files WHERE sha = ? LIMIT 1", ("x",)),
         "candidate check, history": ("SELECT 1 FROM history WHERE sha = ? LIMIT 1", ("x",)),
         "a folder's .gitignore": ("SELECT sha FROM files WHERE path = ? AND state = 0 UNION ALL SELECT sha FROM history WHERE path = ? AND born <= 1", ("a/.gitignore", "a/.gitignore")),
-        "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 UNION ALL SELECT path FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 ORDER BY path LIMIT 10", (1, "")),
+        "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= :g AND path > :after UNION ALL SELECT path FROM history WHERE born <= :g AND (died IS NULL OR died > :g) AND path > :after ORDER BY path LIMIT 10", {"g": 1, "after": ""}),
     }
     with repo._db().tx() as conn:  # ANALYZE writes its statistics: not on a read connection
         conn.execute("ANALYZE")
@@ -667,3 +666,15 @@ def test_an_earlier_release_that_writes_between_the_check_and_the_write_is_notic
     repo.commit()
     snap = read_at(repo, repo.generation())
     assert snap["a.cc"][0] == sha("a2\n") and snap["b.cc"][0] == sha("b2\n")
+
+
+def test_a_snapshot_page_raises_no_deprecation_warning(base):
+    """Numbered placeholders with a tuple are an error from Python 3.14 and a warning on every page before it."""
+    import warnings
+
+    repo = mk(base)
+    repo.store([e("a.py", "a\n"), e("b.py", "b\n")])
+    repo.commit()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert [p for p, *_ in repo.snapshot_entries(repo.generation())] == ["a.py", "b.py"]

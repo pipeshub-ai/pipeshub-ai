@@ -930,6 +930,15 @@ class Repo:
         with db.read() as conn:
             return bool(ManifestDB.get_meta(conn, "schema_version"))
 
+    def update_meta(self, **updates: Any) -> bool:  # noqa: ANN401
+        """``save_meta`` for a repository that still exists: False, and nothing written, when it was removed. A sync that ends after its repository was
+        removed must not make it again (``save_meta`` starts a new repository)."""
+        with self._lock:
+            if not self.exists():
+                return False
+            self.save_meta(**updates)
+            return True
+
     def commit(self) -> dict[str, Any]:
         """Publish what is staged as one new generation: the tree the sync walks becomes exactly the files the manifest lists.
 
@@ -1657,12 +1666,19 @@ class Repo:
             raise StoreError("object_missing") from exc
         finally:
             os.close(root)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_dev != os.stat(self.objects).st_dev or (size is not None and st.st_size != size):
+        try:
+            st = os.fstat(fd)
+            ok = stat.S_ISREG(st.st_mode) and st.st_dev == os.stat(self.objects).st_dev and (size is None or st.st_size == size)
+            if ok:
+                os.set_blocking(fd, True)
+                return fd
+        except BaseException as exc:  # the repository went between the open and the check: the descriptor must not outlive this call
             os.close(fd)
-            raise StoreError("object_missing")
-        os.set_blocking(fd, True)
-        return fd
+            if isinstance(exc, OSError):
+                raise StoreError("object_missing") from exc
+            raise
+        os.close(fd)
+        raise StoreError("object_missing")
 
     def report_damaged_object(self, sha: str) -> None:
         """An object whose bytes are not its sha: take it away, so the repair pass finds the committed row without its object and makes it again from

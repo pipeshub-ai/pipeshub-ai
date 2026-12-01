@@ -1,7 +1,7 @@
 """A download whose sender says what it must hash to (``X-Content-SHA256``) is checked as it is read, on every read path of ``make_api_call`` (whole,
 limited, and spooled to a file), and a body that is cut short, damaged or another file never reaches a parser, is never retried, and leaves nothing in
 the spool. The spool is the service's own (``app.utils.spool``)."""
-# ruff: noqa: ANN001, ANN201, ANN202, S101
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,7 @@ from aiohttp import web
 
 from app.utils import api_call
 from app.utils import spool as sp
-from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
+from tests.unit.services.messaging.spool_support import spool_files
 
 CHUNK = 256 * 1024
 
@@ -62,7 +62,7 @@ def sender(hits: list[str]):
     return handler
 
 
-async def mount(serve, hits: list[str]) -> str:  # noqa: ANN001
+async def mount(serve, hits: list[str]) -> str:
     serve.add("/b/{name}", sender(hits))
     return await serve.up()
 
@@ -131,7 +131,7 @@ async def _lying_sender(how: str):
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    port = site._server.sockets[0].getsockname()[1]  # noqa: SLF001
+    port = site._server.sockets[0].getsockname()[1]
     try:
         return await fetch(f"http://127.0.0.1:{port}/lie", how)
     finally:

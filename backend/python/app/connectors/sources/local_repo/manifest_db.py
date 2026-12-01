@@ -412,9 +412,9 @@ class ManifestDB:
         staged or missing row is never part of a snapshot. Two rows for one path in a page mean the rows are wrong, and the caller must not go on."""
         # One row more than the page: two rows for one path are adjacent in this order, and a pair split by the page's edge is caught by it.
         rows = conn.execute(
-            "SELECT path, sha, size, mtime_ns FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 "
-            "UNION ALL SELECT path, sha, size, mtime_ns FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 "
-            "ORDER BY path LIMIT ?3", (g, after, limit + 1)).fetchall()
+            "SELECT path, sha, size, mtime_ns FROM files WHERE state = 0 AND born <= :g AND path > :after "
+            "UNION ALL SELECT path, sha, size, mtime_ns FROM history WHERE born <= :g AND (died IS NULL OR died > :g) AND path > :after "
+            "ORDER BY path LIMIT :lim", {"g": g, "after": after, "lim": limit + 1}).fetchall()
         for first, second in zip(rows, rows[1:]):
             if first[0] == second[0]:
                 raise ValueError(f"two rows for {first[0]!r} at generation {g}")

@@ -29,6 +29,8 @@ from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, R
 from app.models.entities import FileRecord
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
+REPOSITORY_REMOVED = "nothing has been pushed to this repository, or it was removed"  # the one refusal for a repository that is not there, on every path
+
 
 
 @(
@@ -128,6 +130,8 @@ class LocalRepoConnector(FolderConnector):
         if lease["lost"] or not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
             if not lease["lost"]:
                 await self._lease_lost(lease)
+            if not self._repo().exists():
+                raise scan.WalkFailed(f"{REPOSITORY_REMOVED}; nothing was deleted")
             raise scan.WalkFailed("the sync's lease on its generation ran out; nothing was deleted, and the next sync reads the whole repository again")
 
     def _list_entries(self, sync_filters: Any) -> list[scan.Entry]:  # noqa: ANN401
@@ -196,7 +200,12 @@ class LocalRepoConnector(FolderConnector):
     def _open_for_reading(self, rel: str) -> int:
         """A content read: the descriptor, and (in snapshot mode) the sha and size of the row it was opened for, remembered for ``_stream_info``."""
         if not self._reads_snapshots():
-            return super()._open_for_reading(rel)
+            try:
+                return super()._open_for_reading(rel)
+            except scan.PathRefused as exc:
+                if not self._repo().exists():
+                    raise scan.PathRefused(REPOSITORY_REMOVED) from exc
+                raise
         fd, row = self._open_row(rel)
         if not hasattr(self, "_opened"):
             self._opened: dict[int, tuple[str, int]] = {}
@@ -211,7 +220,7 @@ class LocalRepoConnector(FolderConnector):
             g = lease["g"] if lease is not None else repo.generation()
             row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))
             if row is None:
-                raise scan.PathRefused("no such file at this generation")
+                raise scan.PathRefused(REPOSITORY_REMOVED if not repo.exists() else "no such file at this generation")
             return repo.open_object(row[0], row[1]), row
         except store.StoreError as exc:
             raise scan.PathRefused(f"cannot open: {exc.reason}") from exc
@@ -237,6 +246,7 @@ class LocalRepoConnector(FolderConnector):
         # then forgot every file refused before it. A stale entry is harmless: _sync_finished drops paths that are gone or have a record.
         self.__dict__.setdefault("_excluded", {})
         key = self._repo_key = str(_cfg(sync_cfg, REPO_KEY, "")).strip()
+        repo: store.Repo | None = None
         try:
             repo = store.Repo(self.data_entities_processor.org_id, self.created_by, key)
             if getattr(self, "_syncing", False):
@@ -247,13 +257,15 @@ class LocalRepoConnector(FolderConnector):
             else:
                 root = repo.current_tree()
         except store.StoreError as exc:
+            if repo is not None and not repo.exists():
+                raise scan.PathRefused(REPOSITORY_REMOVED) from exc
             if exc.reason == "not_pushed":
                 raise scan.PathRefused("nothing has been pushed to this repository yet") from exc
             raise scan.PathRefused(f"repository is not available ({exc.reason})") from exc
         except FileNotFoundError as exc:  # the repository was removed while the sync ran
             raise scan.PathRefused("repository is not available (gone)") from exc
         if root is None:
-            raise scan.PathRefused("nothing has been pushed to this repository yet")
+            raise scan.PathRefused(REPOSITORY_REMOVED if not repo.exists() else "nothing has been pushed to this repository yet")
         self._repo_dir = str(repo.dir)
         try:
             self.repo_name = repo.meta().get("name")
@@ -310,7 +322,7 @@ class LocalRepoConnector(FolderConnector):
         excluded = {rel: why for rel, why in {**repo.meta().get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
         # a file that has a record now is no longer excluded
         excluded = {rel: why for rel, why in excluded.items() if rel not in live}
-        await asyncio.to_thread(repo.save_meta, excludedFiles=excluded)
+        await asyncio.to_thread(repo.update_meta, excludedFiles=excluded)  # not save_meta: a repository removed during the sync stays removed
 
     def _find_repos(self, entries: list[scan.Entry]) -> tuple[str, ...]:
         return ("",)  # the mirror is one repository, with no .git of its own
