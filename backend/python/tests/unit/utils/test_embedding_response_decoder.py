@@ -42,7 +42,7 @@ def _sdk_vectors(body: bytes) -> list[list[float]]:
     return out
 
 
-class TestDecodesLikeTheSdk:  # T1
+class TestDecodesLikeTheSdk:
     def test_float_lists_are_element_exact(self) -> None:
         vectors = [[0.1 * i + 1e-9, -2.5e-7 * i, 3.14159265358979] for i in range(1, 6)]
         body = _body([{"index": i, "embedding": v} for i, v in enumerate(vectors)])
@@ -110,14 +110,14 @@ GOOD = [0.5, 1.5]
         ("base64 empty", _body([{"embedding": ""}]), None),
     ],
 )
-def test_malformed_bodies_raise_a_typed_error_and_return_nothing(label: str, body: bytes, expected_count: int | None) -> None:  # T2
+def test_malformed_bodies_raise_a_typed_error_and_return_nothing(label: str, body: bytes, expected_count: int | None) -> None:
     with pytest.raises(EmbeddingResponseError):
         decode_embedding_response(body, expected_count=expected_count)
 
 
 def _realistic_float_body(count: int = 50, dims: int = 3072) -> bytes:
     rng = np.random.default_rng(11)
-    # About 13 characters per number, as the gateway of the 2026-11-27 probe sent (40 KB per 3072-float vector).
+    # About 13 characters per number, as a gateway sends (40 KB per 3072-float vector).
     vectors_text = np.round(rng.standard_normal((count, dims)), 9).tolist()
     return _body([{"index": i, "embedding": v} for i, v in enumerate(vectors_text)], usage={"prompt_tokens": 1, "total_tokens": 1})
 
@@ -142,7 +142,7 @@ class _LoopWatch:
         self._stop = True
 
 
-async def test_the_loop_stays_responsive_while_a_float_body_is_decoded() -> None:  # T3
+async def test_the_loop_stays_responsive_while_a_float_body_is_decoded() -> None:
     """A 50 x 3072 float reply through the client: no stretch of 20 ms in which the loop could not run."""
     class BigFloats(FakeEmbeddingServer):
         def vectors_for(self, count: int) -> list[list[float]]:
@@ -184,8 +184,8 @@ def _cpu(fn: Callable[[], object]) -> float:
 
 
 @pytest.mark.perf
-def test_decoding_50_float_vectors_costs_a_tenth_of_the_sdk_parse() -> None:  # T7
-    """Relative to the SDK parse of the same body in the same run: no host-clock bound (WALLCLOCK-1)."""
+def test_decoding_50_float_vectors_costs_a_tenth_of_the_sdk_parse() -> None:
+    """Relative to the SDK parse of the same body in the same run: no host-clock bound."""
     body = _realistic_float_body()
     decode_embedding_response(body)  # warm numpy and orjson
     ours = _cpu(lambda: decode_embedding_response(body, expected_count=50))

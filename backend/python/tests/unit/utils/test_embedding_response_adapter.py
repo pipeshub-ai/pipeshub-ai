@@ -51,7 +51,7 @@ def _client(url: str, adapted: bool, monkeypatch: pytest.MonkeyPatch) -> OpenAIE
 TEXTS = ["alpha", "beta", "gamma", "delta"]
 
 
-class TestSameAnswersAsTheUnpatchedClient:  # T4
+class TestSameAnswersAsTheUnpatchedClient:
     @pytest.mark.parametrize("mode", ["float", "base64", "honour"])
     async def test_async_documents_and_query(self, server: FakeEmbeddingServer, mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
         server.mode = mode
@@ -129,7 +129,7 @@ class TestSameAnswersAsTheUnpatchedClient:  # T4
             client.embed_documents(TEXTS)
 
 
-class TestRequestsAreUnchanged:  # T6
+class TestRequestsAreUnchanged:
     async def test_the_request_reaches_the_server_as_before_and_usage_is_kept(
         self, server: FakeEmbeddingServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -174,7 +174,7 @@ OTHER_PROVIDERS: dict[str, Callable[[], Any]] = {
 }
 
 
-class TestEveryOpenAIProtocolProviderGetsTheAdapter:  # T5
+class TestEveryOpenAIProtocolProviderGetsTheAdapter:
     @pytest.mark.parametrize("name", list(OPENAI_PROTOCOL))
     def test_adapted(self, name: str) -> None:
         model = OPENAI_PROTOCOL[name]()
