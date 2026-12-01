@@ -135,6 +135,41 @@ async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  #
     return await tx.fetch(*call)
 
 
+_WAITING_FUNCTION_ID_MAX = 200        # the vetted functions' longest connector id and cursor
+
+
+def _plain_due(org: str, status: str, connector_id: str, bound: float, clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
+          AND jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' AND n.doc->'queuedAtTimestamp' <= to_jsonb($4::numeric)
+          AND n.doc->'queuedAtTimestamp' >= to_jsonb($5::numeric)
+          AND (n.doc->'queuedAtTimestamp' > to_jsonb($5::numeric) OR (n.doc->'queuedAtTimestamp' = to_jsonb($5::numeric) AND n.id COLLATE ucs_basic > $6::text COLLATE ucs_basic))
+        ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.doc->'queuedAtTimestamp', n.id COLLATE ucs_basic LIMIT $7""",
+            (org, status, connector_id, bound, clock, after_id, take))
+
+
+def _plain_deferral(org: str, status: str, _connector_id: str, bound: float, clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'deferralPending' = 'true'
+          AND jsonb_typeof(n.doc->'retryNotBefore') = 'number' AND n.doc->'retryNotBefore' <= to_jsonb($3::numeric)
+          AND n.doc->'retryNotBefore' >= to_jsonb($4::numeric)
+          AND (n.doc->'retryNotBefore' > to_jsonb($4::numeric) OR (n.doc->'retryNotBefore' = to_jsonb($4::numeric) AND n.id COLLATE ucs_basic > $5::text COLLATE ucs_basic))
+        ORDER BY n.doc->>'indexingStatus', n.doc->'retryNotBefore', n.id COLLATE ucs_basic LIMIT $6""",
+            (org, status, bound, clock, after_id, take))
+
+
+def _plain_upload(org: str, status: str, connector_id: str, _bound: float, _clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3 AND n.doc->>'strandRepublish' = 'true'
+          AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
+        ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.id COLLATE ucs_basic LIMIT $5""",
+            (org, status, connector_id, after_id, take))
+
+
+# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0028).
+_WAITING_SPLIT_PLAIN = {"due": _plain_due, "deferral": _plain_deferral, "upload": _plain_upload}
+
+
 class RecordsMixin(PgBase):
     # ---- single reads ------------------------------------------------------------------------------------------
     async def get_record_by_external_id(self, connector_id: str, external_id: str, transaction: str | None = None,
@@ -515,13 +550,20 @@ class RecordsMixin(PgBase):
         current_org_id()                    # no org is an error here, as in every read of this module
         n = max(1, int(limit))
         clock, after_id = after if after is not None else (0, "")
+        org = current_org_id()
         rows: list[Any] = []
         try:
             while len(rows) < n:
                 take = min(_WAITING_FUNCTION_MAX, n - len(rows))
-                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: _ordered_by_the_index(tx, (
-                    "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
-                    kind, connector_id or "", status, bound, clock, after_id, take)), None)
+                if len(connector_id or "") > _WAITING_FUNCTION_ID_MAX or len(after_id) > _WAITING_FUNCTION_ID_MAX:
+                    # An id the function refuses (a connector id, or a cursor that a chunk ended on, of more than 200 characters): the plain statement reads the same rows
+                    # in the same order, as the legacy reader does for the same inputs.
+                    sql, args = _WAITING_SPLIT_PLAIN[kind](org, status, connector_id or "", bound, clock, after_id, take)
+                    page = await self._q(lambda tx, sql=sql, args=args: _ordered_by_the_index(tx, (sql, *args)), None)
+                else:
+                    page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: _ordered_by_the_index(tx, (
+                        "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
+                        kind, connector_id or "", status, bound, clock, after_id, take)), None)
                 rows += page
                 if len(page) < take:
                     break
