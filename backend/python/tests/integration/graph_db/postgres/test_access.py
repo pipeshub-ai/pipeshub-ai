@@ -88,6 +88,26 @@ async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only
     assert await w.allowed("u", "lim", "r") == set()                     # u belongs to no org
 
 
+async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
+    """A limited connector the orgId backfill could not stamp is the partition's, so its limit decides: CREATOR opens it to its creator alone, and
+    ORG, which names no org, to nobody. One whose orgId names another org stays shut."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c", "m"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    limited = {"type": "DRIVE", "permissionModel": "APP_LEVEL", "createdBy": "uid-c"}
+    await w.nodes("apps", {"_key": "mine", "accessLimit": "CREATOR", "orgId": None, **limited},
+                  {"_key": "empty", "accessLimit": "CREATOR", "orgId": "", **limited},
+                  {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
+                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
+    for app in ("mine", "empty", "orgWide", "foreign"):
+        await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
+        await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
+    assert await w.allowed("c", *records) == {"r-mine", "r-empty"}
+    assert await w.allowed("m", *records) == set()
+
+
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
     await w.nodes("records", rec("r"))
     await w.child(("apps", APP), ("records", "r"))
