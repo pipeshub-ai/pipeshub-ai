@@ -20,8 +20,24 @@
     "createPageDescription": "Página dedicada para crear un agente. Conecte aquí su formulario o redirija a su constructor de agentes.",
     "pageTitle": "Agentes",
     "comingSoon": "Próximamente",
-    "missingAgentKey": "Falta la clave del agente. Abra un agente desde la barra lateral del chat o use un enlace válido.",
-    "loading": "Cargando…"
+    "missingAgentKey": "Falta la clave del agente. Abra un agente desde la página Agentes o use un enlace válido.",
+    "loading": "Cargando…",
+    "index": {
+      "columnAgent": "Agente",
+      "columnOwner": "Propietario",
+      "rowActions": "Acciones para {{name}}",
+      "loading": "Cargando agentes…",
+      "loadFailedTitle": "No se pudieron cargar los agentes",
+      "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
+      "emptyTitle": "Aún no hay agentes",
+      "emptyDescription": "Aquí aparecen los agentes que creas o que puedes usar.",
+      "emptyDescriptionCanCreate": "Aquí aparecen los agentes que creas o que puedes usar. Para crear uno, selecciona Nuevo agente.",
+      "searchPlaceholder": "Buscar agentes…",
+      "searchLabel": "Buscar agentes",
+      "closeSearch": "Cerrar búsqueda",
+      "noSearchMatchesTitle": "Ningún agente coincide con tu búsqueda",
+      "noSearchMatchesDescription": "Prueba con otra búsqueda."
+    }
   },
   "projects": {
     "pageTitle": "Proyectos",
@@ -45,7 +61,8 @@
     "noSearchResults": "Ningún proyecto coincide con «{{query}}»",
     "noSearchResultsHint": "Prueba con otro nombre o borra la búsqueda.",
     "clearSearch": "Borrar búsqueda",
-    "cardActionsLabel": "Acciones para {{name}}"
+    "cardActionsLabel": "Acciones para {{name}}",
+    "loadingList": "Cargando proyectos…"
   },
   "timeGroup": {
     "today": "Hoy",
@@ -75,8 +92,6 @@
       "historyTooLarge": "Esta conversación es demasiado larga para continuar. Inicia un chat nuevo para seguir.",
       "engineUnavailable": "El motor de programación de este agente no puede ejecutarse ahora en esta instalación. Consulta a tu administrador.",
       "engineProfileUntrusted": "El motor de código de este agente no está firmado para este despliegue, así que no puede ejecutarse aquí. Pregunta a tu administrador.",
-      "engineSandboxMissing": "Los motores de código necesitan el complemento de sandbox, que no está instalado en este despliegue. Consulta a tu administrador.",
-      "engineRunsOff": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "configUnavailable": "No se pudo cargar la configuración de tu organización, así que no se inició nada. Vuelve a enviar tu mensaje en un momento.",
       "placement": "Este agente no puede ejecutarse en este servidor para tu organización. Consulta a tu administrador.",
       "accountMissing": "La cuenta de modelo de este agente no está configurada aquí. Pide a tu administrador que configure un modelo para este motor en Modelos de IA y vuelve a enviar.",
@@ -118,7 +133,6 @@
       "sandboxUnavailable": "No había ningún sandbox libre para esta tarea, así que no se hizo nada. Inténtalo de nuevo en unos minutos; si sigue ocurriendo, consulta a tu administrador.",
       "storeUnavailable": "No se pudo acceder al almacenamiento de archivos durante varios minutos, así que esta tarea se detuvo. Inténtalo de nuevo en unos minutos; si sigue ocurriendo, consulta a tu administrador.",
       "eventFlood": "El motor de programación envió muchas más actualizaciones de las que admite una tarea, así que se detuvo. Envía tu mensaje de nuevo; si sigue ocurriendo, consulta a tu administrador.",
-      "gvisorUnavailable": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor. Pide a tu administrador que lo instale — guía de instalación: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "El motor de código no pudo conectar con las herramientas de PipesHub, así que esta tarea se detuvo antes de terminar. Vuelve a enviar tu mensaje; si sigue ocurriendo, consulta a tu administrador.",
       "egressVolumeExceeded": "Esta tarea transfirió más datos de los que una tarea puede transferir en este servidor, así que se detuvo. Pide una tarea más pequeña o pregunta a tu administrador por el límite.",
       "secretBlocked": "PipesHub bloqueó una solicitud de esta tarea porque parecía contener un secreto (una clave de API o un token de acceso), así que la tarea se detuvo. Quita el secreto de tu mensaje o tus archivos y vuelve a enviarlo.",
@@ -132,7 +146,8 @@
       "operatorStoppedEgress": "Tu administrador ha desactivado el acceso a internet de los entornos aislados de código, así que esta tarea se ha detenido. Vuelve a enviar tu mensaje; el asistente responderá sin el motor de código.",
       "imageUntrusted": "La imagen de sandbox de este agente no está firmada con una clave en la que confíe este servidor, así que no se inició nada. Consulta con tu administrador.",
       "outOfMemory": "Esta tarea se quedó sin memoria y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
-      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código."
+      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
+      "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA."
     },
     "toolFailure": {
       "unavailable": "No se pudo conectar con {{tool}}.",
@@ -169,6 +184,8 @@
     "remoteImageBlocked": "Imagen externa no cargada",
     "remoteImageFrom": "de {{host}}",
     "remoteImageLoad": "Cargar imagen",
+    "usingTool": "Usando una herramienta…",
+    "delegatingTo": "Delegando en {{name}}…",
     "linkDataHint": "Envía datos adicionales a {{host}}",
     "linkDataTitle": "Este enlace envía datos adicionales",
     "linkDataBody": "Al abrirlo, la información de la dirección se envía a {{host}}. Ábrelo solo si confías en su origen.",
@@ -215,6 +232,7 @@
       "sizeLimitDescription": "Límite de {{maxMb}} MB por archivo. Contacte a su administrador para solicitar un límite mayor.",
       "sizeLimitDescriptionAdmin": "Límite de {{maxMb}} MB por archivo. Puede aumentarlo en Workspace Labs.",
       "unsupportedDescription": "Tipo de archivo no admitido.",
+      "emptyDescription": "Este archivo está vacío. Añade contenido y vuelve a subirlo.",
       "duplicateDescription": "Ya existe un archivo con este nombre aquí.",
       "trackerHint": "Los detalles están en el panel de subida abajo.",
       "openLabs": "Abrir Labs",
@@ -226,6 +244,9 @@
       "tooLarge_other": "{{count}} superan {{maxMb}} MB",
       "unsupported_one": "{{count}} tipo no admitido",
       "unsupported_other": "{{count}} tipos no admitidos",
+      "empty_one": "{{count}} archivo vacío",
+      "empty_many": "{{count}} de archivos vacíos",
+      "empty_other": "{{count}} archivos vacíos",
       "duplicate_one": "{{count}} nombre duplicado",
       "duplicate_other": "{{count}} nombres duplicados",
       "other_one": "{{count}} otro error",
@@ -368,6 +389,12 @@
     "searchChats": "Buscar chats",
     "inbox": "Bandeja de entrada",
     "notifications": "Notificaciones",
+    "searchChatsPlaceholder": "Buscar chats…",
+    "searchChatsFailed": "No se pudieron buscar tus chats. Inténtalo de nuevo.",
+    "loadChatsFailed": "No se pudieron cargar tus chats. Inténtalo de nuevo.",
+    "loadingChats": "Cargando chats…",
+    "inboxUnread": "Bandeja de entrada, {{count}} sin leer",
+    "inboxTooltip": "Bandeja de entrada: lo que ha pasado y lo que te necesita",
     "home": "Inicio",
     "needsYou": "Te necesita",
     "jobs": "Trabajos",
@@ -455,7 +482,11 @@
     },
     "loadFailed": "No se pudieron cargar las notificaciones",
     "updateFailed": "No se pudo actualizar la notificación",
-    "removeFailed": "No se pudo eliminar la notificación"
+    "removeFailed": "No se pudo eliminar la notificación",
+    "loadingList": "Cargando notificaciones…",
+    "emptyBody": "Aquí aparecen las comparticiones, menciones y cambios en tus chats.",
+    "showMore": "Mostrar más",
+    "showLess": "Mostrar menos"
   },
   "action": {
     "find": "Buscar",
@@ -754,6 +785,10 @@
     "close": "Cerrar la barra lateral",
     "collapse": "Contraer la barra lateral",
     "navigation": "Navegación",
+    "hide": "Ocultar la barra lateral",
+    "show": "Mostrar la barra lateral",
+    "hideWithShortcut": "Ocultar la barra lateral ({{shortcut}})",
+    "showWithShortcut": "Mostrar la barra lateral ({{shortcut}})",
     "dot": {
       "needsYou": "Te necesita",
       "working": "En curso",
@@ -926,6 +961,8 @@
     "heyUser": "Hola, {{name}} 👋",
     "heyUserDefaultName": "amigo",
     "askAnything": "Pregunta lo que quieras...",
+    "askOrSearchWorkspace": "Pregunta o busca lo que quieras en {{workspace}}...",
+    "askAboutPaste": "Pregunta sobre el contenido pegado...",
     "sendMessage": "Enviar mensaje",
     "quick": "Rápido",
     "listening": "Escuchando...",
@@ -946,6 +983,7 @@
       "searchCollections": "Buscar colecciones",
       "searchActions": "Buscar acciones",
       "actionsTab": "Acciones",
+      "filterTabsLabel": "Qué mostrar",
       "noConnectors": "No hay conectores configurados para este agente.",
       "noCollections": "No hay colecciones configuradas para este agente.",
       "noCollectionMatches": "Ninguna colección coincide con tu búsqueda.",
@@ -977,6 +1015,12 @@
       "resetDefaults": "Restablecer a los valores del proyecto"
     },
     "aiModelsTooltip": "Modelos de IA",
+    "modelChip": {
+      "ariaLabel": "Modelo: {{name}}, esfuerzo de razonamiento {{effort}}. Abrir modelos configurados.",
+      "ariaLabelNoEffort": "Modelo: {{name}}. Abrir modelos configurados.",
+      "tooltip": "{{name}} · de {{provider}} · esfuerzo {{effort}}",
+      "tooltipNoEffort": "{{name}} · de {{provider}}"
+    },
     "attachmentTooltip": "Adjuntar archivos",
     "micTooltip": "Entrada de voz",
     "uploadYourFile": "Sube tu archivo",
@@ -988,11 +1032,11 @@
     "recents": "Recientes",
     "sharedChats": "Chats compartidos",
     "sharedBy": "Compartido por {{name}}",
-    "agentChat": "Chat de agente",
     "noSharedChats": "No hay chats compartidos",
     "yourChats": "Tus chats",
     "noChatsFound": "No se encontraron chats",
     "noChatsYet": "Aún no hay chats",
+    "yourChatsEmpty": "Tus chats aparecerán aquí",
     "searchCollections": "Buscar conectores y colecciones",
     "loadingCollections": "Cargando colecciones…",
     "failedToLoadCollections": "Error al cargar colecciones",
@@ -1023,8 +1067,8 @@
     "feedbackCategoryUnclearExplanation": "Explicación poco clara",
     "feedbackCategoryPoorCitations": "Citas deficientes",
     "feedbackCategoryOther": "Otro...",
-    "like": "Útil",
-    "dislike": "No útil",
+    "like": "Me gusta",
+    "dislike": "No me gusta",
     "copy": "Copiar",
     "fork": "Bifurcar chat",
     "forkFromHere": "Bifurcar desde aquí",
@@ -1051,6 +1095,7 @@
     "showMoreCitations_one": "Mostrar {{count}} cita más",
     "showMoreCitations_many": "Mostrar {{count}} de citas más",
     "showMoreCitations_other": "Mostrar {{count}} citas más",
+    "editNotSaved": "No se guardó tu edición. Inténtalo de nuevo.",
     "markdownWithCitations": "Markdown con citas",
     "onlyTextWithoutCitations": "Solo texto sin citas",
     "differentModesOfQuery": "Diferentes modos de consulta",
@@ -1059,15 +1104,11 @@
     "generatingTitle": "Generando chat…",
     "newChat": "Nuevo chat",
     "startChat": "Iniciar un chat",
-    "searchAgents": "Buscar agentes…",
-    "noAgentsFound": "No se encontraron agentes",
-    "failedToLoadAgents": "No se pudieron cargar los agentes",
-    "backToChatHome": "Todos los chats",
+    "backToAgents": "Todos los agentes",
     "agentSidebarLabel": "Agente",
     "agentNameLoading": "Cargando…",
     "sharedAgentChat": "Chat de agente compartido",
     "sharedAgentChatNotice": "Las personas con las que compartas este chat podrán leerlo, pero no podrán abrir el agente a menos que también compartas el agente con ellas.",
-    "myAgents": "Mis agentes",
     "moreAgents": "Más agentes",
     "agentHeaderMenuAria": "Opciones del agente",
     "agentMenuNewChat": "Nuevo chat",
@@ -1149,6 +1190,8 @@
       "allSignedIn": "Sesión iniciada. Vuelve a intentar la solicitud.",
       "retryMessage": "He vuelto a iniciar sesión en {{servers}}. Inténtalo de nuevo, por favor."
     },
+    "loadFailedTitle": "No se pudo cargar este chat",
+    "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
     "toasts": {
       "stopStreamTitle": "Deteniendo…",
       "stopStreamDescription": "La respuesta se detendrá en breve. Se conservará cualquier respuesta parcial.",
@@ -1201,7 +1244,7 @@
         "deep": {
           "label": "Profundo",
           "short": "Profundo",
-          "hint": "Explora más a fondo con razonamiento más largo—cuando la precisión es clave."
+          "hint": "Explora más a fondo con razonamiento más largo, cuando la precisión es clave."
         }
       }
     },
@@ -1285,7 +1328,6 @@
         "¿Qué lecciones se han aprendido hasta ahora?"
       ]
     ],
-    "agentListRowMenuAria": "Opciones del agente",
     "archive": "Archivar",
     "archiveChatConfirm": "¿Estás seguro?",
     "archiveChatDescription": "El chat titulado",
@@ -1301,7 +1343,9 @@
     "deleteChat": "Eliminar",
     "pin": "Fijar",
     "unpin": "Desfijar",
-    "pinned": "Fijados",
+    "pinnedRowSuffix": ", fijado",
+    "sidebarRunning": "Procesando en segundo plano",
+    "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
@@ -1533,6 +1577,7 @@
     "demoHide": "Ocultar los datos de demostración",
     "scrollAttachmentsLeft": "Desplazar los adjuntos hacia la izquierda",
     "scrollAttachmentsRight": "Desplazar los adjuntos hacia la derecha",
+    "attachmentsGroup": "Adjuntos",
     "demoSuggestions": {
       "1": {
         "text": "¿Por qué se cambió la arquitectura del servicio de pagos y cómo se tomó la decisión?",
@@ -1593,12 +1638,15 @@
       "removedTitle": "{{name}} se eliminó al borrar otra conversación que lo incluía.",
       "showInTextField": "Mostrar en el campo de texto",
       "previewLoadFailed": "No se ha podido cargar el contenido",
-      "copyText": "Copiar",
+      "copyText": "Copiar al portapapeles",
+      "copied": "Copiado",
+      "copyFailed": "No se pudo copiar el texto",
       "closePreview": "Cerrar",
       "loadingPreview": "Cargando…",
-      "pasteMeta_one": "{{chars}} caracteres · {{count}} línea",
-      "pasteMeta_other": "{{chars}} caracteres · {{count}} líneas",
-      "pasteMeta_many": "{{chars}} caracteres · {{count}} líneas"
+      "pasteMeta_one": "{{count}} línea · {{chars}} caracteres",
+      "pasteMeta_other": "{{count}} líneas · {{chars}} caracteres",
+      "pasteMeta_many": "{{count}} líneas · {{chars}} caracteres",
+      "pasteChipLabel": "{{label}}, {{meta}}. Abrir para leer."
     },
     "voiceSttNotConfigured": "Configure un modelo de voz a texto (STT) en los ajustes de Modelos de IA para habilitar la entrada por voz.",
     "voiceSttLoading": "Comprobando las funciones de voz…",
@@ -1616,8 +1664,12 @@
     "stopListening": "Dejar de escuchar",
     "voiceInput": "Entrada por voz",
     "regenerateResponse": "Regenerar la respuesta",
-    "quoteSelection": "Citar",
-    "quoteSelectionHint": "Preguntar por esto",
+    "selectionActions": {
+      "label": "Texto seleccionado",
+      "reply": "Responder",
+      "ask": "Preguntar a {{productName}}",
+      "copied": "Copiado"
+    },
     "quotedExcerpt": "Citado",
     "quotedExcerptTruncated": "Citado (recortado)",
     "dismissQuote": "Quitar cita",
@@ -1626,6 +1678,20 @@
     "models": "Modelos",
     "manage": "Gestionar",
     "configuredModels": "Modelos configurados",
+    "seeMoreModels": "Ver más modelos",
+    "loadingModels": "Cargando modelos…",
+    "loadingSources": "Cargando fuentes…",
+    "modelProviderBy": "de {{provider}}",
+    "modelTags": {
+      "default": "Predeterminado",
+      "reasoning": "Razonamiento",
+      "multimodal": "Multimodal"
+    },
+    "noConnectorsYet": "Aún no hay conectores. Las apps que conecte en Conectores aparecen aquí.",
+    "expandPanel": "Expandir panel",
+    "collapsePanel": "Contraer panel",
+    "cancelEditQuery": "Cancelar edición",
+    "cancelRegenerate": "Cancelar regeneración",
     "reasoningEffort": {
       "label": "Esfuerzo de razonamiento",
       "overrideHint": "Vuelva a hacer clic para usar el valor predeterminado.",
@@ -1635,7 +1701,11 @@
       "low": "Bajo",
       "medium": "Medio",
       "high": "Alto",
-      "max": "Máximo"
+      "max": "Máximo",
+      "effortLabel": "Esfuerzo",
+      "faster": "Más rápido",
+      "smarter": "Más inteligente",
+      "noLadder": "Este modelo responde en una sola pasada, sin ajuste de esfuerzo."
     },
     "universalAgent": {
       "toolsLoadError": "No se han podido cargar las acciones disponibles.",
@@ -1711,13 +1781,37 @@
       "notice": {
         "expired": "{{tool}} en {{server}} no se ejecutó: la solicitud caducó. Vuelve a pedirlo si aún lo necesitas.",
         "passed": "{{tool}} en {{server}} no se aprobó, así que no se ejecutó.",
-        "waiting": "{{tool}} en {{server}} espera la aprobación del propietario de la conversación."
+        "askedElse": "Preguntaste otra cosa, así que {{tool}} en {{server}} no se ejecutó.",
+        "waiting": "{{tool}} en {{server}} espera la aprobación del propietario de la conversación.",
+        "waitingFor": "{{tool}} en {{server}} espera la aprobación de {{name}}.",
+        "approvedBy": "{{name}} lo aprobó, así que se ejecutó.",
+        "approvedNotRun": "{{name}} lo aprobó, pero no se ejecutó.",
+        "declinedBy": "{{name}} lo rechazó.",
+        "requestExpired": "Esta solicitud caducó."
+      },
+      "noticeAlone": {
+        "expired": "{{tool}} no se ejecutó: la solicitud caducó. Vuelve a pedirlo si aún lo necesitas.",
+        "passed": "{{tool}} no se aprobó, así que no se ejecutó.",
+        "askedElse": "Preguntaste otra cosa, así que {{tool}} no se ejecutó.",
+        "waiting": "{{tool}} espera la aprobación del propietario de la conversación.",
+        "waitingFor": "{{tool}} espera la aprobación de {{name}}."
+      },
+      "builtIn": {
+        "openWebPage": "Abrir una página web",
+        "runCode": "Ejecutar código",
+        "installPackages": "Instalar paquetes de código"
       },
       "receipt": {
         "allowed": "Permitiste {{tool}}",
         "declined": "Rechazaste {{tool}}",
         "expired": "{{tool}} no se ejecutó: la solicitud caducó",
-        "allowedNotRun": "Permitiste {{tool}}, pero no se ejecutó"
+        "allowedNotRun": "Permitiste {{tool}}, pero no se ejecutó",
+        "accessLost": "No se ejecutó porque ya no tienes acceso a algo que usaba."
+      },
+      "restricted": {
+        "notice": "Esto puede incluir contenido de fuentes que no todos pueden abrir. Cualquiera que pueda leer {{destination}} lo verá.",
+        "goesTo": "Se envía a",
+        "noticeAnywhere": "Esto puede incluir contenido de fuentes que no todos pueden abrir, y podría enviarse fuera de {{productName}}."
       },
       "schedule": {
         "notice": {
@@ -1760,6 +1854,10 @@
       }
     },
     "selectedAlone": "{{name}} (solo este elemento)",
+    "withheldSource": {
+      "label": "Fuente privada",
+      "tooltip": "No puedes abrir esta fuente."
+    },
     "noConnectorsFound": "No se encontraron conectores",
     "treeSearching": "Buscando…",
     "treeSearchFailed": "No se pudo buscar. Inténtalo de nuevo.",
@@ -1788,7 +1886,10 @@
       "preview": "Vista previa del artefacto",
       "loadingPreview": "Cargando vista previa",
       "download": "Descargar artefacto",
-      "downloading": "Descargando artefacto"
+      "downloading": "Descargando artefacto",
+      "previewButton": "Vista previa",
+      "previewFile": "Vista previa de {{name}}",
+      "downloadFile": "Descargar {{name}}"
     },
     "deleteChatArtifactsNote": "Los archivos que el asistente creó en este chat también se eliminarán.",
     "noResultsFor": "No se encontraron resultados para «{{query}}»",
@@ -1804,6 +1905,149 @@
       "internalSearch": "Búsqueda interna",
       "webSearch": "Búsqueda web",
       "internalAndWebSearch": "Búsqueda interna + web"
+    },
+    "stoppedBeforeAnswer": "Detenido antes de que empezara una respuesta",
+    "connectTools": {
+      "blockedTitle": "Conecta estas herramientas para usar este agente",
+      "serviceAccountTitle": "Las herramientas de este agente no están conectadas",
+      "noticeTitle": "Esta respuesta no pudo usar algunas herramientas",
+      "chip": "Algunas herramientas no están conectadas",
+      "chipAction": "Conectar",
+      "kindAction": "Acción",
+      "showMore": "Mostrar {{count}} más",
+      "askAdmin": "Pide a un administrador que la conecte",
+      "serviceAccount": "Este agente usa sus propias conexiones. Pide a un administrador que conecte {{tools}} en Agent Builder.",
+      "toolsetUnavailable": "No se pudo iniciar el inicio de sesión aquí. Conéctala en Workspace → Acciones.",
+      "connectedAskAgain": "Conectada. Vuelve a preguntar para usarla.",
+      "couldNotUse": "{{agent}} no pudo usar {{tools}}",
+      "defaultAgent": "El agente"
+    },
+    "atMenu": {
+      "label": "Sugerencias de menciones",
+      "sources": "Fuentes",
+      "browseSources": "Ver todas las fuentes",
+      "allSources": "Todas las fuentes",
+      "showMore": "Mostrar más",
+      "nMore": "{{count}} más",
+      "noMatches": "Sin resultados",
+      "keysHint": "↑ ↓ para moverte · Intro para elegir · → para abrir una fuente · Esc para cerrar",
+      "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
+      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo."
+    },
+    "answerFailedTitle": "Esta respuesta ha fallado",
+    "answerFailedRetry": "Reintentar",
+    "answerFailedAskAgain": "Preguntar de nuevo",
+    "cannotOpenSource": "No puedes abrir este documento. Es posible que se haya eliminado o que no tengas acceso a él.",
+    "queue": {
+      "title": "En cola · {{count}}",
+      "hint": "Cada uno se envía cuando termina la respuesta anterior.",
+      "clearAll": "Borrar todo",
+      "listLabel": "Mensajes en cola",
+      "edit": "Editar",
+      "editBusy": "Envía o borra el mensaje que estás escribiendo para editar este",
+      "remove": "Quitar de la cola",
+      "retry": "Reintentar",
+      "heldAfterRefusal": "No enviado: el mensaje anterior no se pudo responder.",
+      "files_one": "{{count}} archivo",
+      "files_many": "{{count}} archivos",
+      "files_other": "{{count}} archivos",
+      "full": "Puedes poner en cola hasta {{count}} mensajes. Espera a que se envíe uno o quita uno.",
+      "collapse": "Ocultar mensajes en cola",
+      "expand": "Mostrar mensajes en cola"
+    },
+    "rowActions": "Acciones de {{title}}",
+    "archivedDescription": "{{title}} está en Configuración del espacio de trabajo, en Chats archivados.",
+    "undo": "Deshacer",
+    "renameFailedTitle": "No se pudo renombrar el chat",
+    "renameFailedDescription": "Conserva su nombre anterior. Inténtalo de nuevo.",
+    "renameFieldLabel": "Nuevo nombre",
+    "expandSection": "Expandir la sección",
+    "collapseSection": "Contraer la sección",
+    "addToSection": "Añadir a {{section}}",
+    "agentNotFound": {
+      "title": "Este agente no existe o ya no tienes acceso",
+      "description": "Revisa el enlace o pregunta a la persona que te lo compartió.",
+      "back": "Volver a los chats"
+    },
+    "latestMessages": "Mensajes más recientes",
+    "questionRail": "Preguntas en este chat",
+    "sendFeedback": "Enviar comentarios",
+    "question": {
+      "copied": "Copiado",
+      "edit": "Editar",
+      "pastedCode": "Código pegado",
+      "showMore": "Mostrar más",
+      "showLess": "Mostrar menos"
+    },
+    "confidenceLevel": "Nivel de confianza",
+    "runError": {
+      "stoppedTitle": "Has detenido esta respuesta",
+      "stoppedBody": "Los pasos que terminaron siguen en el registro de arriba.",
+      "stoppedBodyPartial": "Lo que se escribió antes de detenerlo se conserva arriba.",
+      "stoppedByOtherTitle": "La persona que preguntó detuvo esta respuesta",
+      "stoppedByOtherBodyPartial": "Lo que se escribió antes de detenerla se conserva arriba."
+    },
+    "answerPanel": {
+      "label": "Sobre esta respuesta",
+      "opener": "Contexto",
+      "openerHint": "Contexto: fuentes, citas y resultados",
+      "close": "Cerrar contexto",
+      "resize": "Cambiar el tamaño del panel",
+      "sources": "Fuentes",
+      "citations": "Citas",
+      "context": "Contexto",
+      "outputs": "Resultados",
+      "pending": "Se completa cuando llegue la respuesta.",
+      "noOutputsTitle": "Aún no se ha creado nada",
+      "noOutputsBody": "Pide un documento, una hoja o un resumen y los archivos que cree se guardan aquí.",
+      "anythingYouCanOpen": "Podía usar todo lo que tú puedes abrir",
+      "sourcesLabel": "Fuentes: {{names}}",
+      "sourcesEmptyTitle": "Aún no se ha leído nada",
+      "sourcesEmptyBody": "Pregunta algo que necesite tus apps conectadas y los documentos en los que se basa la respuesta se reúnen aquí.",
+      "citationsEmptyTitle": "Aún no se ha citado nada",
+      "citationsEmptyBody": "Cada afirmación de una respuesta está vinculada al pasaje del que procede. Esos vínculos aparecen aquí.",
+      "contextCollections": "Colecciones",
+      "contextConnectors": "Conectores",
+      "contextFiles": "Archivos",
+      "contextFolderInCollection": "Carpeta en una colección",
+      "contextEmptyTitle": "Aún no hay nada adjunto",
+      "contextEmptyBody": "Aquí aparecen las colecciones, las apps conectadas y los archivos a los que diriges este chat.",
+      "anythingTheyCanOpen": "Podía usar todo lo que {{name}} puede abrir",
+      "anythingOwnerCanOpen": "Podía usar todo lo que el propietario del chat puede abrir"
+    },
+    "trail": {
+      "reasoning": "Pensando",
+      "subAgent": "Subagente",
+      "usedSkills_one": "Usó {{count}} habilidad",
+      "usedSkills_other": "Usó {{count}} habilidades",
+      "exploredSearches_one": "Exploró {{count}} búsqueda",
+      "exploredSearches_other": "Exploró {{count}} búsquedas",
+      "ranTools_one": "Ejecutó {{count}} herramienta",
+      "ranTools_other": "Ejecutó {{count}} herramientas",
+      "thoughtFor": "Pensó durante {{duration}}",
+      "thoughtThrough_one": "Pensó en {{count}} paso",
+      "thoughtThrough_other": "Pensó en {{count}} pasos",
+      "steps_one": "{{count}} paso",
+      "steps_other": "{{count}} pasos",
+      "stoppedAfter": "Detenido tras {{duration}}",
+      "stopped": "Detenido",
+      "done": "Listo",
+      "showAllSteps": "Mostrar todos los pasos",
+      "showFewer": "Mostrar menos",
+      "durationSeconds": "{{value}} s",
+      "durationMinutes": "{{minutes}} min {{seconds}} s",
+      "usedSkills_many": "Usó {{count}} habilidades",
+      "exploredSearches_many": "Exploró {{count}} búsquedas",
+      "ranTools_many": "Ejecutó {{count}} herramientas",
+      "thoughtThrough_many": "Pensó en {{count}} pasos",
+      "steps_many": "{{count}} pasos"
+    },
+    "citationPill": {
+      "number": "Cita {{number}}: {{name}}"
+    },
+    "citationPopover": {
+      "page": "Página {{page}}",
+      "paragraph": "Párrafo {{paragraph}}"
     },
     "searchDegraded": "Es posible que los resultados estén incompletos.",
     "compare": {
@@ -1966,7 +2210,9 @@
     "documentation": "Documentación",
     "darkMode": "Modo oscuro",
     "lightMode": "Modo claro",
-    "organisations": "Organizaciones"
+    "organisations": "Organizaciones",
+    "triggerLabel": "Menú del espacio de trabajo y la cuenta de {{name}}",
+    "triggerLabelNoName": "Menú del espacio de trabajo y la cuenta"
   },
   "workspace": {
     "users": {
@@ -2051,7 +2297,12 @@
         "edit": "Editar",
         "resendInviteSuccess": "Invitación reenviada",
         "resendInviteSuccessDescription": "Se ha reenviado la invitación a {{email}}",
-        "resendInviteError": "No se ha podido reenviar la invitación"
+        "resendInviteError": "No se ha podido reenviar la invitación",
+        "changeRoleUndo": "Deshacer",
+        "changeRoleRestored": "Rol restaurado",
+        "changeRoleRestoredDescription": "{{name}} vuelve a ser {{role}}",
+        "changeRoleUndoError": "No se pudo restaurar el rol",
+        "changeRoleUndoErrorDescription": "{{name}} sigue siendo {{role}}. Cambia el rol de nuevo para restaurarlo."
       },
       "profile": {
         "title": "Perfil",
@@ -2135,7 +2386,10 @@
         "importTooLongSkipped_other": "Se omitieron {{count}} entradas de más de 254 caracteres.",
         "invalidBlocksSend_one": "Hay {{count}} dirección no válida marcada en rojo. Corrígela o elimínala para enviar invitaciones.",
         "invalidBlocksSend_many": "Hay {{count}} de direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
-        "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones."
+        "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
+        "warnMember": "{{email}} ya es miembro, así que no se enviará ninguna invitación a esta dirección.",
+        "warnInvited": "{{email}} ya recibió una invitación. Si la envías de nuevo, se reenviará.",
+        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
       },
       "bulk": {
         "resendInvite": "Reenviar invitación",
@@ -2972,7 +3226,8 @@
         "aiAccounts": "Cuentas de IA",
         "schedules": "Programaciones",
         "memories": "Recuerdos",
-        "aiSettings": "Ajustes de IA"
+        "aiSettings": "Ajustes de IA",
+        "agentActivity": "Actividad de agentes"
       }
     },
     "actions": {
@@ -3426,6 +3681,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Respuestas coherentes con caché semántica",
+        "description": "Reutiliza los resultados de una búsqueda anterior y similar para ofrecer respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3854,7 +4113,8 @@
             "time_limit": "Alcanzó su límite de tiempo; la próxima sincronización continúa",
             "stalled": "El sitio dejó de responder; la próxima sincronización continúa",
             "rate_limited": "El sitio pidió repetidamente menos solicitudes; la próxima sincronización continúa",
-            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar"
+            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar",
+            "graph_busy": "La base de datos estaba demasiado ocupada para guardar todos los elementos; la próxima sincronización lo vuelve a intentar"
           },
           "pagesSaved": "{{count}} páginas guardadas",
           "failed": "{{count}} páginas con error",
@@ -4223,8 +4483,12 @@
         "personPlaceholder": "Elegir una persona",
         "peopleLoading": "Cargando personas...",
         "peopleFailed": "No pudimos cargar la lista de personas.",
-        "recordLabel": "ID del registro",
-        "recordHint": "Abra el registro y copie su ID.",
+        "recordLabel": "Registro",
+        "recordHint": "Busque por nombre o pegue el ID de un registro. La búsqueda solo muestra registros que usted puede abrir.",
+        "recordSearching": "Buscando...",
+        "recordSearchFailed": "La búsqueda falló. Aún puede pegar el ID de un registro.",
+        "recordNoMatches": "Ningún registro que pueda abrir coincide. Aún puede pegar el ID de un registro.",
+        "recordMatches": "Registros encontrados",
         "check": "Comprobar",
         "checking": "Comprobando...",
         "close": "Cerrar",
@@ -5596,7 +5860,12 @@
     "common": {
       "loadingUsers": "Cargando usuarios...",
       "noUsersAvailable": "No hay usuarios disponibles",
-      "selected": "{{count}} seleccionados"
+      "selected": "{{count}} seleccionados",
+      "validation": {
+        "nameRequired": "Introduce un nombre.",
+        "nameTooLong": "El nombre debe tener como máximo {{max}} caracteres.",
+        "descriptionTooLong": "La descripción debe tener como máximo {{max}} caracteres."
+      }
     },
     "skills": {
       "title": "Skills",
@@ -6109,6 +6378,29 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
+    },
+    "agentActivity": {
+      "title": "Actividad de agentes",
+      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
+      "filterKind": "Tipo de token",
+      "filterStatus": "Estado",
+      "allKinds": "Todos los tipos de token",
+      "allStatuses": "Todos los estados",
+      "kindPat": "Token de acceso personal",
+      "kindOauth": "Aplicación OAuth",
+      "kindDelegated": "Token de servicio",
+      "columnUser": "Usuario",
+      "columnToken": "Token",
+      "columnRequest": "Solicitud",
+      "columnStatus": "Estado",
+      "columnTime": "Hora",
+      "scopeDenied": "Falta un ámbito",
+      "rolledUp": "{{calls}} llamadas",
+      "loadMore": "Cargar más",
+      "retry": "Reintentar",
+      "loadError": "No se pudo cargar la actividad de agentes.",
+      "emptyTitle": "Aún no hay llamadas",
+      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
@@ -6140,7 +6432,7 @@
     "createdBy": "Creado por",
     "agentNamePlaceholder": "p. ej. Bot de soporte, Asistente de investigación",
     "serviceAgentBadge": "Agente de servicio",
-    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de quien lo creó, por lo que todos los que lo usan ven resultados de lo que esa persona puede leer.",
+    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de la cuenta de servicio a la que está vinculado, o con el de quien lo creó si no está vinculado, por lo que todos los que lo usan ven los mismos resultados.",
     "convertToServiceAgentTooltip": "Permanente: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con el acceso de quien lo creó. No se puede deshacer.",
     "convertToServiceAgentTooltipNewAgent": "Crea este agente como agente de servicio: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con tu acceso.",
     "convertToServiceAgentTooltipNoOrg": "Permanente: conjuntos de herramientas a nivel de agente y búsqueda de conocimiento con el acceso de quien lo creó. Use el botón Compartir para controlar quién puede acceder. No se puede deshacer.",
@@ -6293,6 +6585,8 @@
     "notAuthenticatedReason": "no autenticado",
     "manageAgentCredentialsTooltip": "Administrar credenciales del agente para este conjunto de herramientas",
     "setAgentCredentialsTooltip": "Establecer credenciales del agente para este conjunto de herramientas",
+    "setAgentMcpCredentialsTooltip": "Establecer credenciales del agente para este servidor MCP",
+    "manageAgentMcpCredentialsTooltip": "Administrar credenciales del agente para este servidor MCP",
     "notConfiguredTooltip": "No configurado (solo listado del registro)",
     "configureToolsetTooltip": "Configurar conjunto de herramientas",
     "authenticateToolsetTooltip": "Autenticar este conjunto de herramientas",
@@ -6536,6 +6830,7 @@
       "connectTooltip": "Conéctala en Acciones",
       "serviceAccountBlocked": "Los agentes de cuenta de servicio solo pueden usar acciones de API con credencial compartida o sin inicio de sesión."
     },
+    "nameTooLong": "El nombre debe tener como máximo {{max}} caracteres.",
     "gates": {
       "title": "Seguridad y comprobaciones",
       "planApproval": "Exigir aprobación del plan",
@@ -7000,17 +7295,16 @@
     }
   },
   "askUserQuestion": {
-    "questionsHeadingSingular": "Pregunta :",
-    "questionsHeadingPlural": "Preguntas :",
+    "questionsHeadingSingular": "Pregunta",
+    "questionsHeadingPlural": "Preguntas",
     "answered": "Respondido",
     "showLess": "Mostrar menos",
     "showMore": "Mostrar más",
     "noPreference": "[Sin preferencia]",
+    "skipped": "Omitida",
     "somethingElse": "Otra cosa",
-    "questionAskedSingular": "Pregunta realizada:",
-    "questionAskedPlural": "Preguntas realizadas:",
-    "quickQuestionSingular": "Pregunta rápida :",
-    "quickQuestionPlural": "Preguntas rápidas :",
+    "quickQuestionSingular": "Pregunta rápida",
+    "quickQuestionPlural": "Preguntas rápidas",
     "stepOf": "Paso {{step}} de {{total}}",
     "selectedCount": "{{count}} seleccionados",
     "describeYourAnswer": "Describe tu respuesta…",
@@ -7024,6 +7318,9 @@
     "skipAll": "Omitir todas",
     "expired": "Esta pregunta ha caducado. Responde en el chat para continuar.",
     "repliedInChat": "Respondiste en el chat.",
+    "unknownPerson": "Antiguo miembro",
+    "waitingFor": "Esperando la respuesta de {{name}}",
+    "waitingForYou": "Esperando tu respuesta",
     "grounding": {
       "header": "No encontrado",
       "intent": "Antes de empezar, busqué «{{subject}}» en lo que puedes consultar.",
@@ -7195,6 +7492,12 @@
           "delete": "Deja de ejecutarse y se elimina su historial. Las conversaciones que iniciaron sus ejecuciones se conservan."
         }
       }
+    },
+    "forgetMemory": {
+      "about": "Un recuerdo sobre ti",
+      "here": "Un recuerdo de esta conversación",
+      "unknown": "Uno de tus recuerdos",
+      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
     }
   },
   "codeTaskCard": {
@@ -7386,8 +7689,21 @@
     "serverError": "Error del servidor",
     "timedOut": "La solicitud ha caducado",
     "somethingWentWrong": "Algo salió mal",
-    "tryAgainShortly": "Inténtalo de nuevo en unos momentos",
-    "connectedServiceProblem": "Problema con un servicio conectado"
+    "serverBusy": "El servidor está ocupado",
+    "connectedServiceProblem": "Problema con un servicio conectado",
+    "accessDeniedDescription": "No tienes permiso para hacer esto. Pide acceso al administrador de tu espacio de trabajo.",
+    "invalidRequestDescription": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo.",
+    "notFoundDescription": "Puede que se haya movido o eliminado. Actualiza la página e inténtalo de nuevo.",
+    "actionRequiredDescription": "Algo cambió desde que empezaste. Revisa los datos e inténtalo de nuevo.",
+    "connectionErrorDescription": "Comprueba tu conexión a internet e inténtalo de nuevo.",
+    "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
+    "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
+    "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
+    "serverBusyDescription": "Espera un momento y vuelve a intentarlo."
+  },
+  "loading": {
+    "default": "Cargando…",
+    "items": "Cargando elementos…"
   },
   "validation": {
     "password": {
@@ -7458,7 +7774,13 @@
     "alreadyRemoved": "Ya se había quitado",
     "alreadyRemovedDescription": "{{name}} ya no tenía acceso",
     "removeConfirmTitle": "¿Quitar el acceso?",
-    "removeConfirmDescription": "{{name}} perderá el acceso de inmediato. Puedes volver a compartir más tarde."
+    "removeConfirmDescription": "{{name}} perderá el acceso de inmediato. Puedes volver a compartir más tarde.",
+    "removeSelection": "Quitar a {{name}}",
+    "roleOf": "{{role}}, {{name}}",
+    "peopleCanSee_one": "{{count}} persona puede ver este chat",
+    "peopleCanSee_many": "{{count}} de personas pueden ver este chat",
+    "peopleCanSee_other": "{{count}} personas pueden ver este chat",
+    "loadingPeople": "Cargando personas…"
   },
   "demoData": {
     "badge": {
@@ -7935,8 +8257,7 @@
       },
       "notInstalledHow": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. No es un ajuste: quien administra tu servidor de PipesHub lo instala con {{command}} y después se puede elegir aquí.",
       "notInstalledClaudeCode": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. Necesita Claude Code {{version}}, compilado a partir de tu propio binario de claude: consulta {{command}}.",
-      "runsOffAdmin": "Los motores de código están desactivados en este servidor. Define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
-      "runsOffMember": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
+      "runsOffAdmin": "Los motores de código están desactivados en este servidor. En Docker Compose, ejecuta ./install.sh --enable-engines. Si no, define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
       "isolation": {
         "required": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor —",
         "guide": "guía de instalación",
@@ -7944,7 +8265,66 @@
         "noSyscallFilter": "Los motores de código se ejecutan en gVisor sin su propio filtro de llamadas al sistema: una capa de defensa menos.",
         "syscallFilterGuide": "cómo activarlo"
       },
-      "orgDescription": "El motor al que los chats en modo Agente pasan el trabajo con código y archivos cuando una persona no ha elegido otro."
+      "orgDescription": "El motor al que los chats en modo Agente pasan el trabajo con código y archivos cuando una persona no ha elegido otro.",
+      "setup": {
+        "title": "Configuración de motores",
+        "count": "{{ok}} de {{total}} listas",
+        "ready": "Los motores de código están listos: {{engines}}",
+        "showChecks": "Mostrar comprobaciones",
+        "hideChecks": "Ocultar comprobaciones",
+        "recheck": "Volver a comprobar",
+        "rechecking": "Comprobando…",
+        "recheckFailed": "No se han podido volver a ejecutar las comprobaciones. Inténtalo de nuevo en un momento.",
+        "state": {
+          "ok": "Correcta",
+          "action_needed": "Requiere acción",
+          "unknown": "No se ha podido comprobar"
+        },
+        "names": {
+          "engine_sandbox": "Sandbox de motores",
+          "engine_runs": "Ejecución de motores",
+          "isolation": "Aislamiento del sandbox",
+          "images": "Imágenes de motores",
+          "models": "Acceso a modelos",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "Este servidor no tiene sandbox de motores.",
+          "engine_runs": "Ningún worker de este servidor ejecuta motores de código.",
+          "isolation": "No está instalado el runtime de sandbox que necesitan estos motores: {{engines}}.",
+          "images": "No instalados o sin firma para este servidor: {{engines}}.",
+          "models": "Ninguno de los modelos de IA de tu organización puede usarse con: {{engines}}.",
+          "labs": "Agent harness está desactivado en Labs."
+        },
+        "unknown": "No se ha podido comprobar ahora. No es un fallo; vuelve a comprobar para intentarlo de nuevo.",
+        "copyCommand": "Copiar comando",
+        "copied": "Comando copiado",
+        "copyFailed": "No se ha podido copiar el comando. Selecciónalo y cópialo tú.",
+        "addModel": "Añadir modelo",
+        "turnOn": "Activar",
+        "openPage": "Abrir",
+        "readGuide": "Leer la guía",
+        "adminNotReady": "Los motores de código aún no están configurados.",
+        "finishSetup": "Terminar la configuración en Ajustes de IA",
+        "notSetUpReason": "Aún sin configurar"
+      },
+      "cards": {
+        "title": "Motores",
+        "ready": "Listo",
+        "needsSetup": "Requiere configuración",
+        "offForOrg": "Desactivado en tu organización",
+        "version": "Versión {{version}}",
+        "needs": "Requiere: {{checks}}",
+        "claudeCodeByo": "Claude Code se ejecuta con tu propio binario de claude: su imagen se compila en tu servidor a partir del binario que aportas.",
+        "adminGuide": "Guía de administración",
+        "unavailableGroup": "No disponibles en este servidor",
+        "unavailableHelp": "Estos motores no tienen un perfil firmado para este servidor, así que no pueden ejecutarse aquí."
+      },
+      "banner": {
+        "notReady": "Los motores de código aún no están listos.",
+        "openChecklist": "Abrir la lista de configuración",
+        "dismiss": "Descartar"
+      }
     },
     "org": {
       "title": "Ajustes de IA de la organización",
@@ -8084,7 +8464,8 @@
       "limit": "Demasiados recuerdos a la vez. Vuelve a intentarlo más tarde.",
       "notReviewable": "Este recuerdo ya se revisó.",
       "policyInvalid": "Revisa los ajustes de memoria.",
-      "replaceUnknown": "Ese recuerdo no se puede sustituir aquí."
+      "replaceUnknown": "Ese recuerdo no se puede sustituir aquí.",
+      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí."
     },
     "notSaving": "El agente no guarda recuerdos nuevos mientras el chat de agente persistente está desactivado. Aún puedes revisar, editar y eliminar lo guardado aquí."
   },
@@ -8374,6 +8755,7 @@
   },
   "memoryChip": {
     "saved": "Guardado en tus recuerdos",
+    "waiting": "Pendiente de tu revisión",
     "review": "Revisar"
   },
   "activityPanel": {
@@ -9264,7 +9646,8 @@
     "titleSiteUpload": "¿Permitir subidas a {{destination}} en esta ejecución?",
     "titleSchedule": "Crear una programación",
     "titleScheduleUpdate": "Cambiar una programación",
-    "titleScheduleDelete": "Eliminar una programación"
+    "titleScheduleDelete": "Eliminar una programación",
+    "titleForgetMemory": "Olvidar un recuerdo"
   },
   "engineSignIn": {
     "title": "Inicio de sesión en motores de código",
@@ -9459,6 +9842,10 @@
     "updatePlan": {
       "present": "Actualizando el plan",
       "past": "Actualizó el plan"
+    },
+    "forgetMemory": {
+      "present": "Olvidando un recuerdo",
+      "past": "Recuerdo olvidado"
     }
   },
   "orgDeletion": {

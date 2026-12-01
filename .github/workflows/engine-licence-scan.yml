@@ -74,6 +74,8 @@ jobs:
       - name: Scan as the upgrade gate runs it
         env:
           ENGINE: ${{ matrix.engine }}
+          # The release lookup calls the GitHub API, which rate-limits unauthenticated calls per runner address.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           . scan/pin.env
           set -- "$ENGINE" "$VERSION" --asset "scan/$ASSET" --out scan/out

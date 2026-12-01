@@ -4,7 +4,7 @@ A label another connector still links, and that connector's relationship, stay.
 
 Runs on Neo4j (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_orphan_type_docs_and_labels_real_neo4j.py -m integration
 """

@@ -114,7 +114,7 @@ services:
 
   qdrant:
     profiles: ["degraded"]
-    image: qdrant/qdrant:v1.15.5@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
+    image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     ulimits:
       nofile:
         soft: 50000

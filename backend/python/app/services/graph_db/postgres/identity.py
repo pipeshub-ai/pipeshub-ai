@@ -689,6 +689,7 @@ class IdentityMixin(PgBase):
                   WHERE e.from_coll IN ('users', 'person') AND e.type = 'USER'
                 UNION SELECT e.from_coll, e.from_id, e.to_id, e.ekey, m.from_coll || '/' || m.from_id FROM e
                   JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.to_coll = e.from_coll AND m.to_id = e.from_id AND m.doc->>'type' = 'USER'
+                  JOIN graph.nodes mg ON mg.org_id = $1 AND mg.coll = e.from_coll AND mg.id = e.from_id
                   JOIN graph.edges u ON u.org_id = $1 AND u.coll = 'userAppRelation' AND u.from_coll = m.from_coll AND u.from_id = m.from_id
                     AND u.to_coll = 'apps' AND u.to_id = e.app AND u.doc->>'isExternalUser' = 'true'
                   WHERE e.from_coll IN ('groups', 'roles', 'teams')),
@@ -713,7 +714,8 @@ class IdentityMixin(PgBase):
                 FROM e CROSS JOIN LATERAL jsonb_array_elements_text(e.kept) AS k(v) WHERE e.app IS NOT NULL)
             SELECT DISTINCT x.pc, x.pid, x.app FROM x
             WHERE (x.pc = x.from_coll AND x.pid = x.from_id)
-               OR EXISTS (SELECT 1 FROM graph.edges m WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = x.pc AND m.from_id = x.pid
+               OR EXISTS (SELECT 1 FROM graph.edges m JOIN graph.nodes mg ON mg.org_id = m.org_id AND mg.coll = m.to_coll AND mg.id = m.to_id
+                          WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = x.pc AND m.from_id = x.pid
                             AND m.to_coll = x.from_coll AND m.to_id = x.from_id AND m.doc->>'type' = 'USER')
             ORDER BY 1, 2, 3""", org, list(record_ids)), transaction, write=True)
         return [(r["pc"], r["pid"], r["app"]) for r in rows]
@@ -913,6 +915,16 @@ class IdentityMixin(PgBase):
             teams.append(self._team_dict(_doc(r["doc"]), r["cur"], m, len(m), is_org_admin=everyone))
         await self._enrich_created_by(teams, transaction)
         return teams, (rows[0]["total"] if rows else 0)
+
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+        """The user's teams of the org with their role, by team key. Not soft: an unreadable membership raises, never reads as none."""
+        if not self._named_org(org_id):
+            return []
+        rows = await self._id_rows("""/* pipeshub:graph.get_user_team_roles */ SELECT t.id AS "teamId", p.doc->>'role' AS role FROM graph.edges p
+            JOIN graph.nodes t ON t.org_id = p.org_id AND t.coll = 'teams' AND t.id = p.to_id AND t.doc->>'orgId' = $2
+            WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $3 AND p.to_coll = 'teams' ORDER BY t.id""",
+                                   [current_org_id(), org_id, user_key], None)
+        return [dict(r) for r in rows]
 
     async def _team_view(self, team_id: str, org_id: str, user_key: str, search: str | None, offset: int | None, limit: int | None,
                          transaction: str | None, *, include_service_accounts: bool = False, is_org_admin: bool = False) -> dict | None:

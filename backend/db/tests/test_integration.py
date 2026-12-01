@@ -1107,6 +1107,8 @@ KV_MATRIX = [
     *[("indexing", k, True, True) for k in ("/migrations/pdf_page_limit_audit", "/migrations/pdf_page_limit_audit_cursor",
                                             "/migrations/pdf_page_limit_audit_reruns")],      # the PDF page limit audit (platform_0013)
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],

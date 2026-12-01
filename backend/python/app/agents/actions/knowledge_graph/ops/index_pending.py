@@ -22,6 +22,7 @@ from app.utils.not_indexed import (
     index_not_ready_line,
     is_index_pending,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -49,7 +50,7 @@ async def pending_records(state: Mapping[str, Any], record_ids: list[str]) -> li
     """``{"recordId", "name", "indexingStatus"}`` of each of ``record_ids`` the person may read whose content is still
     being indexed; a failed check names none (the search's own answer stands)."""
     graph = state.get("graph_provider")
-    org_id, user_id = bound_org_id(), state.get("user_id")
+    org_id, user_id = bound_org_id(), knowledge_user_id_of(state)
     if not record_ids or graph is None or not org_id or not user_id:
         return []
     from app.harness.knowledge.read_gate import RecordReadGate

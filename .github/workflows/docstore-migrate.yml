@@ -184,8 +184,8 @@ jobs:
           T="$RUNNER_TEMP"
           case "${{ matrix.shard }}" in
             cli)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 40 \
-                --expect-suite 'docstore-migrate: CLI end to end=40' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 42 \
+                --expect-suite 'docstore-migrate: CLI end to end=42' ;;
             reverse)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
                 --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
@@ -210,7 +210,7 @@ jobs:
                 --expect-suite 'docstore-migrate: durable runs, journal and payloads on PostgreSQL=9' \
                 --expect-suite 'docstore-migrate: every refusal is known past the job state=3' \
                 --expect-suite 'docstore-migrate: table coverage=3' \
-                --expect-suite 'fence cutover waits for fenced writes=3' \
+                --expect-suite 'fence cutover waits for fenced writes=4' \
                 --expect-suite 'pre-flight _id check=1' \
                 --expect-suite 'Mongo store fence deadline=2' \
                 --expect-suite 'store fence against PostgreSQL=15' \

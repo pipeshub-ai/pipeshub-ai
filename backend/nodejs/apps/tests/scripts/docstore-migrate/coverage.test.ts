@@ -327,7 +327,7 @@ describe('docstore-migrate: coverage without a database (R45-MIGR)', () => {
     expect([...by('ledgers'), ...by('peoples-data'), ...by('erasure')].sort()).to.deep.equal(
       [
         'agentHarnessBudgetAccounts', 'agentHarnessBudgetReservations',
-        'agentEngineSignIns', 'agentMemories', 'agentSchedules', 'agentScheduleFirings', 'agentScheduleCounters', 'agentHarnessInboxPreferences', 'agentHarnessRunEndNotices',
+        'agentEngineSignIns', 'agentMemories', 'agentMemoryTombstones', 'agentSchedules', 'agentScheduleFirings', 'agentScheduleCounters', 'agentHarnessInboxPreferences', 'agentHarnessRunEndNotices',
         'agentSessionErasures', 'agentErasures', 'agentPrincipalErasures', 'agentErasureBackfillPlans', 'agentErasureBackfillItems', 'agentErasureBackfillMarkers',
       ].sort(),
     );

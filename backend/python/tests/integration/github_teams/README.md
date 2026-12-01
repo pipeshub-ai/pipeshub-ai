@@ -15,10 +15,10 @@ A test fails when PipesHub and GitHub disagree, when a sync that did not work re
 
 ## Run
 
-They need the integration graph stores from `deployment/docker-compose/docker-compose.integration.graph-db.yml`, and `graphql-core` (in the `dev` extra):
+They need the integration graph stores from `deployment/docker-compose/integration/docker-compose.integration.graph-db.yml`, and `graphql-core` (in the `dev` extra):
 
 ```bash
-cd deployment/docker-compose && docker compose -f docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
+cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
 cd ../../backend/python
 pytest tests/integration/github_teams -m integration -k neo4j --timeout=300
 pytest tests/integration/github_teams -m integration -k arango --timeout=300

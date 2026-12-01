@@ -366,12 +366,39 @@ async def test_a_listing_for_a_user_keeps_only_what_the_access_check_allows(g: G
     assert await g.graph.get_records_by_record_group(group.id, g.conn, g.org, -1, user_key="u") == []
 
 
+async def test_slack_message_records_in_span(g: G) -> None:
+    """Only live message records of the group and connector whose whole span lies inside the asked one, oldest first."""
+    def msg(name: str, first: int | None, last: int | None, *, group: str = "chan", conn: str | None = None,
+            record_type: RecordType = RecordType.MESSAGE) -> MessageRecord:
+        return MessageRecord(id=str(uuid.uuid4()), org_id=g.org, record_name=name, external_record_id=f"ext-{name}", version=1,
+                             origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK_WORKSPACE, connector_id=conn or g.conn,
+                             record_type=record_type, external_record_group_id=group, external_revision_id=f"rev-{name}",
+                             source_created_at=first, source_updated_at=last)
+    late, single, edges = msg("late", 1_700, 1_900), msg("single", 1_000, 1_000), msg("edges", 1_000, 2_000)
+    others = [msg("starts-before", 999, 1_500), msg("ends-after", 1_500, 2_001), msg("no-end", 1_500, None), msg("no-start", None, 1_500),
+              msg("other-channel", 1_500, 1_500, group="chan-2"), msg("thread", 1_500, 1_500, group="thread_chan_1.0"),
+              msg("other-connector", 1_500, 1_500, conn=f"{g.conn}-2"), msg("a-file", 1_500, 1_500, record_type=RecordType.FILE),
+              msg("trashed", 1_500, 1_500)]
+    await g.graph.batch_upsert_records([late, single, edges, *others])
+    g.ids += [r.id for r in (late, single, edges, *others)]
+    await g.graph.update_node(others[-1].id, RECORDS, {"isDeleted": True})
+
+    found = await g.graph.get_slack_message_records_in_span(g.conn, "chan", 1_000, 2_000)
+
+    assert {r.external_record_id for r in found} == {"ext-late", "ext-single", "ext-edges"}
+    assert found[-1].external_record_id == "ext-late"
+    edge = next(r for r in found if r.external_record_id == "ext-edges")
+    assert (edge.source_created_at, edge.source_updated_at, edge.external_revision_id) == (1_000, 2_000, "rev-edges")
+    assert [r.external_record_id for r in await g.graph.get_slack_message_records_in_span(g.conn, "thread_chan_1.0", 1_000, 2_000)] == ["ext-thread"]
+    assert await g.graph.get_slack_message_records_in_span(g.conn, "chan", 2_001, 3_000) == []
+
+
 NO_ORG_CALLS = {
     "get_record_by_weburl": ("u",), "get_record_by_issue_key": ("c", "K-1"), "get_record_by_conversation_index": ("c", "i", "t", "o", "u"),
     "get_record_by_path": ("c", ["a"], "g"), "get_records_by_file_path": ("c", "p"), "get_records_by_record_type": ("c", "FILE"),
     "get_records_by_status": ("o", "c", None), "get_records_by_weburls": (["u"], "o"), "get_records_linking_to_weburls": (["u"], "o", ["GITHUB"]),
     "get_issue_sites": ("o", ["JIRA"]), "find_duplicate_records": ("k", "m", "o"), "get_records_pending_duplicate_reconcile": (1, 1),
-    "find_file_by_name_in_parent": (), "find_slack_burst_record_by_ts": ("c", "ch", "1"), "get_related_node_field": ("records/a", "nodeRelations", "records", "f"),
+    "find_file_by_name_in_parent": (), "find_slack_burst_record_by_ts": ("c", "ch", "1"), "get_slack_message_records_in_span": ("c", "ch", 0, 1), "get_related_node_field": ("records/a", "nodeRelations", "records", "f"),
     "get_edges_from_node_with_target_name": ("records/a", "nodeRelations"), "get_child_record_ids_by_relation_type": ("a", "RELATED"),
     "get_parent_record_ids_by_relation_type": ("a", "RELATED"), "get_address_links_batch": (["a"], "o"), "get_linked_records": ("a", "o", "u", ["RELATED"]),
     "get_record_parent_adjacency": (["a"], "o"), "get_records_by_parent_record": ("a", "c", "o", 0), "get_records_by_record_group": ("g", "c", "o", 0),

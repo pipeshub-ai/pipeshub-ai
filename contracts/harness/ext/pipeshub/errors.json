@@ -546,7 +546,7 @@
       "status": 409,
       "retryable": false,
       "group": "conflict",
-      "meaning": "Live workers prove none of them runs coding engines (none advertises executor_engine): HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started. The sandbox add-on may well be installed (that is ENGINE_SANDBOX_MISSING); an admin sets HARNESS_ENGINE_RUNS=true in .env and restarts the app.",
+      "meaning": "Live workers prove none of them runs coding engines (none advertises executor_engine): HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started. The sandbox add-on may well be installed (that is ENGINE_SANDBOX_MISSING); an admin runs ./install.sh --enable-engines (Docker Compose), or sets HARNESS_ENGINE_RUNS=true in .env and restarts the app.",
       "nextAction": {
         "kind": "ask_admin",
         "text": "Coding engines aren't set up on this server yet. Ask your admin."
@@ -946,6 +946,17 @@
       "nextAction": {
         "kind": "reload",
         "text": "This memory was already reviewed. Reload to see its current state."
+      }
+    },
+    {
+      "code": "MEMORY_FORGET_NOT_APPROVED",
+      "status": 403,
+      "retryable": false,
+      "group": "memory",
+      "meaning": "A run's forget has no approval of exactly that call by the run's own person (ADR-MEM-04 D3).",
+      "nextAction": {
+        "kind": "internal",
+        "text": "Nothing to do: the agent is told the memory was not forgotten, and the person can delete it on the Memories page."
       }
     },
     {

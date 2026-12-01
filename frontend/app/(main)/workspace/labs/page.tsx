@@ -32,6 +32,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { LabsExtras } from '@/config';
 
 // ========================================
 // Local Sub-components
@@ -79,6 +80,9 @@ function FeatureFlagRow({
 }) {
   const { t } = useTranslation();
   const label = flag.label || flag.key;
+  const description = flag.descriptionKey
+    ? t(flag.descriptionKey, { defaultValue: flag.description, description: flag.description })
+    : flag.description;
   return (
     <Flex
       align="center"
@@ -108,7 +112,7 @@ function FeatureFlagRow({
             </Badge>
           ) : null}
         </Flex>
-        {flag.description && (
+        {description && (
           <Text
             size="1"
             style={{
@@ -119,7 +123,7 @@ function FeatureFlagRow({
               fontWeight: 300,
             }}
           >
-            {flag.description}
+            {description}
           </Text>
         )}
       </Box>
@@ -553,7 +557,7 @@ export default function LabsPage() {
 
         {/* ── Feature Flags Section ── */}
         {availableFlags.length > 0 && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
+          <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
             <SettingsSection
               title={t('workspace.labs.featureFlags.title', 'Feature flags')}
               description={t(
@@ -566,6 +570,9 @@ export default function LabsPage() {
             </SettingsSection>
           </Box>
         )}
+
+        {/* ── Sections an edition adds after the feature flags ── */}
+        <LabsExtras />
 
         {/* ── Vector Store Section ── */}
         {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (

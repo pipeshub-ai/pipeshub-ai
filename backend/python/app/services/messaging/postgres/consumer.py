@@ -224,6 +224,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         self._worker = worker  # the loop the indexing handler runs on; claims, heartbeats and settling stay on this one
         self.stage_admission = stage_admission  # a pipeline-stage consumer: its own permits and lease pool, no record lease
         self.priority_lane = priority_lane  # the consumer of the priority topic: its own handler cap and lease pool
+        self.governor = None  # no resource governor (see the module docstring); consumer_concurrency reads it and falls back to MAX_CONCURRENT_INDEXING
         self.concurrency_manager = concurrency_manager  # cluster-wide cap on records indexing at once, across worker processes
         self._leases: set[tuple[str, str]] = set()
         # A delivery's record lease -> the task driving it, and the record leases the manager reported lost: the driver is cancelled

@@ -1,6 +1,6 @@
 """``filter_accessible_record_ids`` against a real Neo4j and a real ArangoDB.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d
 (from the repository root). The backend-matrix workflow runs this file on both graph backends.
 Run: pytest tests/integration/graph_db/ -m integration
 
