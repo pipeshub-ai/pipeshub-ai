@@ -21,6 +21,9 @@ from app.api.routes.chatbot import (
 )
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+)
 from app.core.org_context import for_org
 from app.models.entities import USER_EMAIL_PLACEHOLDER
 from app.modules.retrieval.selection_scope import resolve_user_key
@@ -99,6 +102,11 @@ async def _world(provider, neo4j_settings, arango_settings) -> dict:
     return w
 
 
+def _key(user: object) -> object:
+    """A user record's key, or what came back instead (an error's text, or None)."""
+    return (user.get("_key") or user.get("id")) if isinstance(user, dict) else user
+
+
 async def _answer(call: Awaitable[object]) -> object:
     """The path's answer, or the error it raised, so one run names every wrong path."""
     try:
@@ -143,6 +151,9 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "cached user": (user_info["email"], email),
         # the access check names this org's grants: the collection this org's node owns
         "access check": (await _answer(accessible_node_ids(graph, {w["kb"]}, person, org)), {w["kb"]}),
+        # browsing the Knowledge Hub: whose access context the browse is built from
+        "knowledge hub browse": (_key(await _answer(KnowledgeHubService(logging.getLogger(__name__), graph)._resolve_user(person, org))),
+                                 here),
         # who may open a shared chat's records: through the lookup hook, whose default is the requesting org
         "shared chat reader": (set(await _answer(readable_for_reader(graph, {w["kb"]}, person, org)) or ()), {w["kb"]}),
         # creating a folder in that collection

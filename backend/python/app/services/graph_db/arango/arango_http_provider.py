@@ -12827,15 +12827,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             # Route to connector-specific deletion method
             if origin == OriginTypes.UPLOAD.value or connector_name == Connectors.KNOWLEDGE_BASE.value:
-                return await self.delete_knowledge_base_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_knowledge_base_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             elif connector_name == Connectors.GOOGLE_DRIVE.value:
-                return await self.delete_google_drive_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_google_drive_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             elif connector_name == Connectors.GOOGLE_MAIL.value:
-                return await self.delete_gmail_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_gmail_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             elif connector_name in (Connectors.OUTLOOK.value, Connectors.OUTLOOK_INDIVIDUAL.value):
-                return await self.delete_outlook_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_outlook_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             elif connector_name == Connectors.LOCAL_FS.value:
-                return await self.delete_local_fs_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_local_fs_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             else:
                 return {
                     "success": False,
@@ -14533,13 +14533,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """Delete a Knowledge Base record - handles uploads and KB-specific logic."""
         try:
             self.logger.debug(f"🗂️ Deleting Knowledge Base record {record_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=record.get("orgId"))
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -14618,13 +14619,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """Delete a Google Drive record - handles Drive-specific permissions and logic."""
         try:
             self.logger.debug(f"🔌 Deleting Google Drive record {record_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=record.get("orgId"))
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -14668,13 +14670,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """Delete a Gmail record - handles Gmail-specific permissions and logic."""
         try:
             self.logger.debug(f"📧 Deleting Gmail record {record_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=record.get("orgId"))
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -14718,13 +14721,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """Delete an Outlook record - handles email and its attachments."""
         try:
             self.logger.debug(f"📧 Deleting Outlook record {record_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=record.get("orgId"))
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return {
                     "success": False,
@@ -14769,6 +14773,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """
         Delete a Local FS record. Local FS DELETED events come from the
@@ -14789,7 +14794,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             self.logger.debug(f"📁 Deleting Local FS record {record_id}")
 
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=record.get("orgId"))
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 user = await self.http_client.get_document(
                     collection=CollectionNames.USERS.value,

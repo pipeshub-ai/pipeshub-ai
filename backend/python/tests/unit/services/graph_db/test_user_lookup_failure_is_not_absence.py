@@ -45,7 +45,7 @@ async def test_folder_creation_and_upload_answer_500_when_the_user_read_fails(ma
 async def test_a_local_fs_delete_does_not_fall_back_to_a_key_lookup_when_the_user_read_fails() -> None:
     p = _arango()
     with for_org(ORG, job="t"):
-        result = await p.delete_local_fs_record("rec-1", USER, {"orgId": ORG})
+        result = await p.delete_local_fs_record("rec-1", USER, {"orgId": ORG}, org_id=ORG)
     assert result["success"] is False and result["code"] == 500
     p.http_client.get_document.assert_not_awaited()
 
