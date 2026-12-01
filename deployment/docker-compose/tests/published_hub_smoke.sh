@@ -42,19 +42,22 @@ EXPECTED_IMAGE_PREFIX="pipeshubai/pipeshub-ai"
 
 die() { echo "${LOG_PREFIX}: $*" >&2; exit 1; }
 
-# Files beside docker-compose.yml that Compose reads when it creates a container: a security_opt file (Qdrant's seccomp profile) and the
-# relative source of a bind mount (`- ./dir/file:/target`). The root install.sh downloads them from the ref it installs, so this run, which stands
-# in for it, copies every one the compose file names (a superset of what install.sh downloads, so the two cannot drift apart into a failing smoke).
-# Usage: copy_compose_sidecars SOURCE_DIR COMPOSE_FILE DEST_DIR
-copy_compose_sidecars() {
-  local src="$1" compose="$2" dest="$3" rel
+# The files a real install puts beside docker-compose.yml. The root install.sh (the `curl | bash` path) downloads exactly the set its own
+# ``compose_download_files`` names; this run stands in for it, so it stages that same set, read from install.sh itself rather than copied
+# from it: a file the compose file needs that install.sh does not download is then missing here too and fails the smoke as it would fail an
+# install. Nothing beyond the set is staged.
+# Usage: stage_install_downloads ROOT_INSTALLER SOURCE_DIR COMPOSE_FILE DEST_DIR
+stage_install_downloads() {
+  local root_installer="$1" src="$2" compose="$3" dest="$4" fn rel
+  fn="$(sed -n '/^compose_download_files() {/,/^}/p' "$root_installer")"
+  [[ -n "$fn" ]] || { echo "${LOG_PREFIX:-smoke}: $root_installer has no compose_download_files" >&2; return 1; }
+  eval "$fn"
   while IFS= read -r rel; do
     [[ -n "$rel" ]] || continue
-    [[ -e "$src/$rel" ]] || { echo "${LOG_PREFIX:-smoke}: docker-compose.yml names $rel, which is not beside it" >&2; return 1; }
+    case "$rel" in /* | ../* | */../* | *..) echo "${LOG_PREFIX:-smoke}: $rel leaves the install directory" >&2; return 1 ;; esac
+    [[ -e "$src/$rel" ]] || { echo "${LOG_PREFIX:-smoke}: install.sh downloads $rel, which is not beside the compose file" >&2; return 1; }
     mkdir -p "$dest/$(dirname "$rel")" && cp -R "$src/$rel" "$dest/$rel" || return 1
-  done < <({ grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$compose" | sed 's|^seccomp=\./||'
-             grep -oE '^[[:space:]]*-[[:space:]]+\./[A-Za-z0-9_./-]+:' "$compose" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'
-           } | sort -u)
+  done < <(compose_download_files "$compose")
 }
 
 
@@ -170,7 +173,7 @@ trap cleanup EXIT
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
 chmod +x "$WORK/install.sh"
-copy_compose_sidecars "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
+stage_install_downloads "$(cd "$COMPOSE_DIR/../.." && pwd)/install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
 echo "${LOG_PREFIX}: workdir=${WORK}"
