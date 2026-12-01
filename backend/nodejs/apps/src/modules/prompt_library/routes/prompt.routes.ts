@@ -25,12 +25,13 @@ import { requirePromptLibraryEnabled } from '../utils/prompt-library-feature';
 export function createPromptLibraryRouter(container: Container): Router {
   const router = Router();
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const authenticate = authMiddleware.authenticate.bind(authMiddleware);
   const read = requireScopes(OAuthScopeNames.PROMPT_READ);
   const write = requireScopes(OAuthScopeNames.PROMPT_WRITE);
 
   router.get(
     '/',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     read,
     ValidationMiddleware.validate(listPromptsSchema),
@@ -39,7 +40,7 @@ export function createPromptLibraryRouter(container: Container): Router {
 
   router.post(
     '/',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     write,
     ValidationMiddleware.validate(createPromptSchema),
@@ -48,7 +49,7 @@ export function createPromptLibraryRouter(container: Container): Router {
 
   router.patch(
     '/:promptId',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     write,
     ValidationMiddleware.validate(updatePromptSchema),
@@ -57,7 +58,7 @@ export function createPromptLibraryRouter(container: Container): Router {
 
   router.delete(
     '/:promptId',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     write,
     ValidationMiddleware.validate(promptIdSchema),
@@ -66,7 +67,7 @@ export function createPromptLibraryRouter(container: Container): Router {
 
   router.post(
     '/:promptId/publish',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     write,
     userAdminCheck,
@@ -76,7 +77,7 @@ export function createPromptLibraryRouter(container: Container): Router {
 
   router.post(
     '/:promptId/unpublish',
-    authMiddleware.authenticate,
+    authenticate,
     requirePromptLibraryEnabled,
     write,
     userAdminCheck,

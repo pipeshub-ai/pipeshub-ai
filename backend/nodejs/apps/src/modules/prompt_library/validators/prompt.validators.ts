@@ -59,7 +59,12 @@ export const listPromptsSchema = z.object({
   query: z
     .object({
       scope: z.enum(PROMPT_LIST_SCOPES).default('mine'),
-      search: z.string().trim().max(PROMPT_SEARCH_MAX_LENGTH).optional(),
+      search: z
+        .string()
+        .trim()
+        .max(PROMPT_SEARCH_MAX_LENGTH)
+        .refine(noNul, { message: NUL_MESSAGE })
+        .optional(),
       page: z.coerce.number().int().min(1).max(10_000).default(1),
       limit: z.coerce
         .number()

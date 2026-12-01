@@ -90,6 +90,19 @@ describe('PromptLibraryDialog', () => {
     await waitFor(() => expect(PromptLibraryApi.create).toHaveBeenCalledWith({ title: 'Mine', content: 'my draft' }));
   });
 
+  it('locks the fields while a save is on its way, so nothing typed then is lost', async () => {
+    let finish: () => void = () => {};
+    vi.mocked(PromptLibraryApi.create).mockReturnValue(new Promise((resolve) => { finish = () => resolve(prompt()); }));
+    open('my draft');
+    await row();
+    fireEvent.click(screen.getByRole('button', { name: /Save current text/ }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Mine' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect((screen.getByLabelText('Prompt') as HTMLTextAreaElement).disabled).toBe(true));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).disabled).toBe(true);
+    await act(async () => finish());
+  });
+
   it('refuses text over the limit without cutting it', async () => {
     open('x'.repeat(10_001));
     await row();

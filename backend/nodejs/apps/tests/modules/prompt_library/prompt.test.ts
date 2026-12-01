@@ -11,7 +11,7 @@ import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/org
 import { PromptLibraryFeature, requirePromptLibraryEnabled, setPromptLibrarySettingsSource } from '../../../src/modules/prompt_library/utils/prompt-library-feature';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
-import { createPromptSchema, updatePromptSchema } from '../../../src/modules/prompt_library/validators/prompt.validators';
+import { createPromptSchema, listPromptsSchema, updatePromptSchema } from '../../../src/modules/prompt_library/validators/prompt.validators';
 import * as util from '../../../src/modules/configuration_manager/utils/util';
 import { PLATFORM_FEATURE_FLAGS } from '../../../src/modules/configuration_manager/constants/constants';
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service';
@@ -225,6 +225,11 @@ describe('prompt library: what a write may carry', () => {
     expect(ok(createPromptSchema, { title: 't', content: '   ' })).to.equal(false);
     expect(ok(createPromptSchema, { title: `a${nul}b`, content: 'c' })).to.equal(false);
     expect(ok(createPromptSchema, { title: 't', content: `a${nul}b` })).to.equal(false);
+  });
+
+  it('refuses the null character in a search too, which PostgreSQL cannot compare', () => {
+    expect(listPromptsSchema.safeParse({ query: { search: `a${String.fromCharCode(0)}b` } }).success).to.equal(false);
+    expect(listPromptsSchema.safeParse({ query: { search: 'ab' } }).success).to.equal(true);
   });
 
   it('needs something to change on an edit', () => {

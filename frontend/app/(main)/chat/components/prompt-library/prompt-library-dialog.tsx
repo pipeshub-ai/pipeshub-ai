@@ -291,6 +291,7 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
                 <TextField.Root
                   autoFocus
                   value={editing.title}
+                  disabled={isBusy}
                   maxLength={PROMPT_TITLE_MAX_LENGTH}
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })}
                 />
@@ -300,6 +301,7 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
                 <TextArea
                   rows={8}
                   value={editing.content}
+                  disabled={isBusy}
                   onChange={(e) => setEditing({ ...editing, content: e.target.value })}
                 />
               </label>

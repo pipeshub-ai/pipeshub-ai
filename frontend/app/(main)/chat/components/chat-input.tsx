@@ -3387,7 +3387,11 @@ export function ChatInput({
                 size="2"
                 disabled={isRegenerateMode}
                 aria-label={t('chat.promptLibrary.title')}
-                onClick={() => setIsPromptLibraryOpen(true)}
+                onClick={() => {
+                  // an open panel or upload area hides the text field the prompt goes into
+                  dismissExpansionPanels();
+                  setIsPromptLibraryOpen(true);
+                }}
                 style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
               >
                 <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
