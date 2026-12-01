@@ -11883,6 +11883,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             return promoted
 
+        except RecordSchemaNarrowError:
+            raise        # the schema was narrower than the payload at the write: its owner runs the promotion again, a -1 would leave the copies QUEUED
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="update_queued_duplicates_status")
