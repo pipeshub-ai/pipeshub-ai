@@ -263,16 +263,18 @@ export class MongoProjectRepository implements ProjectRepository {
       principalType: 'user',
       principalId: new Types.ObjectId(userId),
     };
-    // `principalId` is Mixed (a team's id is a string), so a user's id is not cast for us.
-    const rows = await Project.find(
-      { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
-      { _id: 1 },
-    ).lean();
-    await Project.updateMany(
-      { orgId: new Types.ObjectId(orgId) },
-      { $pull: { members: member } },
-    );
-    return rows.map((p) => String(p._id));
+    // `principalId` is Mixed (a team's id is a string), so a user's id is not cast for us. One conditional write per
+    // project, so every project the person is pulled from is one it returns (a project they joined meanwhile too).
+    const ids: string[] = [];
+    for (;;) {
+      const row = await Project.findOneAndUpdate(
+        { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
+        { $pull: { members: member } },
+        { projection: { _id: 1 } },
+      ).lean();
+      if (!row) return ids;
+      ids.push(String(row._id));
+    }
   }
 
   async bumpAclVersion(orgId: string, ids: string[]): Promise<void> {

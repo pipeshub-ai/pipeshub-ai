@@ -2320,7 +2320,8 @@ describe('Enterprise Search Controller', () => {
       // Cross-type isolation: both the initiator lookup and the update must be
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat' })
+      // ... and to a live chat (the write is conditional on what was read).
+      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -5092,6 +5093,9 @@ describe('Enterprise Search Controller', () => {
     it("deletes the chat's artifacts with the caller's token, then the chat", async () => {
       const conv = agentChat()
       sinon.stub(ChatSession, 'findOne').resolves(conv)
+      // The delete itself is one conditional write.
+      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
+      const write = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ ...conv, isDeleted: true } as never)
       const cleanup = conversationArtifacts.deleteConversationArtifacts as unknown as sinon.SinonStub
       const res = createMockResponse()
       const next = createMockNext()
@@ -5102,8 +5106,8 @@ describe('Enterprise Search Controller', () => {
       expect(cleanup.calledOnce).to.be.true
       expect(cleanup.firstCall.args[1]).to.equal(VALID_OID)
       expect(cleanup.firstCall.args[2].headers.authorization).to.equal('Bearer owner-token')
-      expect(cleanup.calledBefore(conv.save)).to.be.true
-      expect(conv.isDeleted).to.be.true
+      expect(cleanup.calledBefore(write)).to.be.true
+      expect((write.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ isDeleted: true })
     })
 
     it('leaves the chat in place when its artifacts could not be deleted', async () => {
@@ -8954,7 +8958,8 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.equal('Failed to update conversation sharing settings')
+      // The chat changed between the read and the write: refused as a conflict, never written over.
+      expect(next.firstCall.args[0].message).to.equal('The conversation was shared or unshared meanwhile; try again')
     })
   })
 
@@ -13092,6 +13097,9 @@ describe('Enterprise Search Controller', () => {
         save: sinon.stub().rejects(new Error('DB write error')),
       }
       sinon.stub(ChatSession, 'findOne').resolves(mockConv as any)
+      // The delete is one conditional write; its failure reaches the error handler.
+      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
+      sinon.stub(ChatSession, 'findOneAndUpdate').rejects(new Error('DB write error'))
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID, agentKey: 'agent-1' },

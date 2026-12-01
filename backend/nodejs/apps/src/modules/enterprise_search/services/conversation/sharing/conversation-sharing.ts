@@ -1,6 +1,6 @@
 import {
   BadRequestError,
-  InternalServerError,
+  ConflictError,
   NotFoundError,
 } from '../../../../../libs/errors/http.errors';
 import { idOf, isValidId } from '../../../../../libs/repositories/ids';
@@ -214,6 +214,7 @@ export class ConversationSharing implements IConversationSharing {
         }
         return this.write(
           grant,
+          conversation,
           { isShared: true, sharedWith: mergedSharedWith },
           tx,
           level,
@@ -276,7 +277,7 @@ export class ConversationSharing implements IConversationSharing {
             clearShareLink: true,
           }),
         };
-        return this.write(grant, patch, tx, 'read');
+        return this.write(grant, conversation, patch, tx, 'read');
       },
     );
     // Again after the commit: a view that read the old list may have granted in between.
@@ -301,19 +302,27 @@ export class ConversationSharing implements IConversationSharing {
 
   private async write(
     grant: ConversationAccessGrant,
+    read: ChatSessionDto,
     patch: SharingPatch,
     tx: Tx,
     appliedAccessLevel: AccessLevel,
   ): Promise<ParticipantChange> {
+    // Only while the chat is as it was read: a share change made meanwhile (without a transaction, on a single MongoDB
+    // server) is never overwritten with a list read before it.
     const updated = await getConversationRepository().setSharing(
       kindScope(grant),
       grant.session._id.toString(),
-      { ...patch, aclBump: conversationExtensions().acl.versionBump() },
+      {
+        ...patch,
+        aclBump: conversationExtensions().acl.versionBump(),
+        orgId: read.orgId,
+        ...(typeof read.rev === 'number' && { expectedRev: read.rev }),
+      },
       tx,
     );
     if (!updated) {
-      throw new InternalServerError(
-        'Failed to update conversation sharing settings',
+      throw new ConflictError(
+        'The conversation was shared or unshared meanwhile; try again',
       );
     }
     return { result: toResult(updated, appliedAccessLevel), updated };

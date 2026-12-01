@@ -1169,17 +1169,18 @@ export class MongoConversationRepository implements ConversationRepository {
   }
 
   async unlinkProject(projectId: string, tx?: Tx): Promise<string[]> {
-    const rows = await ChatSession.find(
-      { projectId: oid(projectId) },
-      { _id: 1 },
-      opts(tx),
-    ).lean();
-    await ChatSession.updateMany(
-      { projectId: oid(projectId) },
-      { $unset: { projectId: '', projectVisibility: '' } },
-      opts(tx),
-    );
-    return rows.map((r) => String(r._id));
+    // One conditional write per chat, so every chat this unlinks is the one it returns (a chat linked meanwhile is
+    // unlinked and named too), with or without a transaction.
+    const ids: string[] = [];
+    for (;;) {
+      const row = await ChatSession.findOneAndUpdate(
+        { projectId: oid(projectId) },
+        { $unset: { projectId: '', projectVisibility: '' } },
+        { projection: { _id: 1 }, session: sessionOf(tx) },
+      ).lean();
+      if (!row) return ids;
+      ids.push(String(row._id));
+    }
   }
 
   async bumpAclVersion(orgId: string, ids: string[], tx?: Tx): Promise<void> {
@@ -1348,16 +1349,29 @@ export class MongoConversationRepository implements ConversationRepository {
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
       aclBump?: Record<string, unknown>;
+      orgId?: string;
+      expectedRev?: number;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
     const updateObject: Record<string, unknown> = { ...patch.aclBump };
     if (patch.isShared !== undefined) updateObject.isShared = patch.isShared;
     updateObject.sharedWith = patch.sharedWith;
     // An undefined value is dropped from an update, so the link is unset explicitly.
     if (patch.clearShareLink) updateObject.$unset = { shareLink: 1 };
+    if (patch.expectedRev !== undefined) updateObject.$inc = { rev: 1 };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...kindFilter(scope) },
+      {
+        _id: id,
+        ...kindFilter(scope),
+        isDeleted: false,
+        ...(patch.orgId !== undefined && { orgId: patch.orgId }),
+        // Only while the chat is at the counter read: a chat stored before the counter has none, which reads as 0.
+        ...(patch.expectedRev !== undefined && {
+          rev: patch.expectedRev === 0 ? { $in: [0, null] } : patch.expectedRev,
+        }),
+      },
       updateObject,
       {
         returnDocument: 'after',
@@ -1382,7 +1396,7 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       : { isArchived: false, archivedBy: null, lastActivityAt: Date.now() };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...kindFilter(scope) },
+      { _id: id, ...kindFilter(scope), isDeleted: false },
       // An archived chat is out of the list; restoring it must not bring back a pin the owner no longer remembers.
       archived && scope.kind === 'chat'
         ? { $set: set, $unset: { isPinned: 1 } }

@@ -1898,6 +1898,8 @@ export class PgConversationRepository
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
       aclBump?: Record<string, unknown>;
+      orgId?: string;
+      expectedRev?: number;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
@@ -1907,11 +1909,15 @@ export class PgConversationRepository
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
+      if (patch.orgId !== undefined) assertOrg(k, patch.orgId);
+      // With the counter read, only while the chat is still at it, and moving it.
       const done = await k.query(
         `/* pipeshub:conversation.set_sharing */ UPDATE conversation.chat_sessions s SET
             is_shared = CASE WHEN $4::boolean THEN $5::boolean ELSE s.is_shared END,
-            share_link = CASE WHEN $6::boolean THEN NULL ELSE s.share_link END, updated_at = $7
-          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3`,
+            share_link = CASE WHEN $6::boolean THEN NULL ELSE s.share_link END, updated_at = $7,
+            rev = CASE WHEN $8::int IS NULL THEN s.rev ELSE s.rev + 1 END
+          WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = $3 AND NOT s.is_deleted
+            AND ($8::int IS NULL OR s.rev = $8)`,
         [
           k.orgId,
           oid,
@@ -1920,6 +1926,7 @@ export class PgConversationRepository
           patch.isShared ?? false,
           !!patch.clearShareLink,
           new Date(),
+          patch.expectedRev ?? null,
         ],
       );
       if (done.rowCount !== 1) return null;

@@ -47,6 +47,8 @@ export interface SessionErrorDto {
 
 /** A session row. `sessionType`, `nextSeq` and `activeRunId` are internal and never read through here except where noted. */
 export interface ChatSessionDto {
+  /** The session's change counter: every row write, rename and share change moves it. */
+  rev?: number;
   _id: string;
   orgId: string;
   userId: string;
@@ -1029,6 +1031,11 @@ export interface ConversationRepository {
    * access-version update (`acl.versionBump()`), merged into the write; a store that keeps no access version refuses a
    * non-empty one, so no cached access decision outlives the change.
    */
+  /**
+   * Writes a live session's share state. With `expectedRev` (the counter the caller read) the write lands only while the
+   * session is still at it and moves it, so two changes made from one read cannot both land; with `orgId` it is bound
+   * to that org. Null when nothing was written.
+   */
   setSharing(
     scope: SessionScope,
     id: string,
@@ -1037,6 +1044,8 @@ export interface ConversationRepository {
       sharedWith: SessionShareDto[];
       clearShareLink?: boolean;
       aclBump?: Record<string, unknown>;
+      orgId?: string;
+      expectedRev?: number;
     },
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;

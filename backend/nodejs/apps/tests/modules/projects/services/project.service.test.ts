@@ -77,6 +77,13 @@ function stubAclBumps(): { project: sinon.SinonStub; chat: sinon.SinonStub } {
     chat: sinon.stub(ChatSession, 'updateMany').callsFake(written as never),
   };
 }
+/** One conditional write per row, as the repository loops: each call takes one of `rows`, then none is left. */
+function stubTakeOneAtATime(model: { findOneAndUpdate: unknown }, rows: Array<{ _id: unknown }>): sinon.SinonStub {
+  const left = [...rows];
+  return sinon
+    .stub(model as never, 'findOneAndUpdate' as never)
+    .callsFake((() => ({ lean: () => Promise.resolve(left.shift() ?? null) })) as never);
+}
 /** The arguments of the repository's access-version update for these ids. */
 const BUMP = (...ids: Array<{ toString(): string }>) => [
   {
@@ -884,14 +891,17 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
+      const unlinks = stubTakeOneAtATime(ChatSession, [{ _id: chatId }]);
       const bumps = stubAclBumps();
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-      const [unlink, chatBump] = bumps.chat.getCalls();
-      expect(unlink?.calledBefore(project.save.firstCall)).to.equal(true);
-      expect(unlink?.args.slice(0, 2)).to.deep.equal([
+      // One conditional write per chat, until none is left on the project.
+      expect(unlinks.callCount).to.equal(2);
+      const unlink = unlinks.firstCall;
+      const [chatBump] = bumps.chat.getCalls();
+      expect(unlink.calledBefore(project.save.firstCall)).to.equal(true);
+      expect(unlink.args.slice(0, 2)).to.deep.equal([
         { projectId: new mongoose.Types.ObjectId(project._id) },
         { $unset: { projectId: '', projectVisibility: '' } },
       ]);
@@ -1312,21 +1322,21 @@ describe('ProjectService', () => {
   describe('removeUserFromAllProjects', () => {
     it('pulls the user from every project member list in the org', async () => {
       const memberOf = new mongoose.Types.ObjectId();
-      const find = sinon.stub(Project, 'find').returns({ lean: () => Promise.resolve([{ _id: memberOf }]) } as never);
+      // One conditional write per project the user is in, so each project pulled is one returned.
+      const pulls = stubTakeOneAtATime(Project, [{ _id: memberOf }]);
       const bumps = stubAclBumps();
       await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
-      const [pull, bump] = bumps.project.getCalls();
-      const [filter, update] = pull!.args as any[];
+      const [filter, update] = pulls.firstCall.args as any[];
       expect(filter.orgId.toString()).to.equal(ORG_ID);
+      expect(filter.members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
       expect(update.$pull.members.principalId.toString()).to.equal(MEMBER_ID);
-      // Only the projects the user was a member of (read before the pull) move their access version, after it.
-      expect((find.firstCall.args[0] as any).members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
+      // Only the projects the user was pulled from move their access version, after the pull.
+      const [bump] = bumps.project.getCalls();
       expect(bump?.args).to.deep.equal(BUMP(memberOf));
     });
 
     it('propagates DB failures so the caller can abort and retry', async () => {
-      sinon.stub(Project, 'find').returns({ lean: () => Promise.resolve([]) } as never);
-      sinon.stub(Project, 'updateMany').rejects(new Error('db down'));
+      sinon.stub(Project, 'findOneAndUpdate').returns({ lean: () => Promise.reject(new Error('db down')) } as never);
       try {
         await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
         expect.fail('Expected rejection');

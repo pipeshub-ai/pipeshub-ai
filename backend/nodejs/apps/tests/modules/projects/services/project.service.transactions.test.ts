@@ -78,11 +78,9 @@ describe('ProjectService.softDelete on a replica set', () => {
     }
   });
 
-  let chatIdsStub: sinon.SinonStub;
-  // The unlink reads the ids of the chats it takes off the project, in the same transaction.
-  beforeEach(() => {
-    chatIdsStub = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as never);
-  });
+  // The unlink takes the project's chats off it one conditional write at a time, in the same transaction.
+  const unlinkAll = (result: () => Promise<unknown> = () => Promise.resolve(null)): sinon.SinonStub =>
+    sinon.stub(ChatSession, 'findOneAndUpdate').callsFake((() => ({ lean: result })) as never);
   afterEach(() => sinon.restore());
 
   it('unlinks sessions and marks the project deleted inside one committed transaction', async () => {
@@ -90,12 +88,11 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    const updateManyStub = sinon.stub(ChatSession, 'updateMany').resolves({} as any);
+    const updateManyStub = unlinkAll();
 
     await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
-    expect(chatIdsStub.firstCall.args[2]).to.deep.equal({ session });
-    expect(updateManyStub.firstCall.args[2]).to.deep.equal({ session });
+    expect((updateManyStub.firstCall.args[2] as { session: unknown }).session).to.equal(session);
     expect(project.save.firstCall.args[0]).to.deep.equal({ session });
     expect(project.isDeleted).to.equal(true);
     expect(project.deletedBy.toString()).to.equal(OWNER_ID);
@@ -116,7 +113,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    sinon.stub(ChatSession, 'updateMany').resolves({} as any);
+    unlinkAll();
 
     let caught: unknown;
     try {
@@ -137,7 +134,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
-    sinon.stub(ChatSession, 'updateMany').rejects(unlinkError);
+    unlinkAll(() => Promise.reject(unlinkError));
 
     let caught: unknown;
     try {

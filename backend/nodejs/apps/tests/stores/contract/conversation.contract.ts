@@ -318,6 +318,27 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findForFeedback(CHAT, s._id, actor(org, fx.newId()))).to.equal(null);
     });
 
+    // Two share changes made from the same read: the first writes and moves the counter, the second finds the chat
+    // changed and writes nothing, so it cannot put back a person the first one removed (an over-share).
+    it('setSharing with the counter it read writes only while the chat is still at it, in the org, and live', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId();
+      const s = await open(org, owner);
+      await repo.setSharing(CHAT, s._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      const read = (await repo.findGranted(CHAT, s._id, org))!;
+      const unshare = await repo.setSharing(CHAT, s._id, { isShared: false, sharedWith: [], clearShareLink: true, orgId: org, expectedRev: read.rev });
+      expect(unshare, 'the first change writes').to.not.equal(null);
+      expect(unshare!.rev).to.equal((read.rev ?? 0) + 1);
+      const stale = await repo.setSharing(CHAT, s._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }], orgId: org, expectedRev: read.rev });
+      expect(stale, 'a change from the same read writes nothing').to.equal(null);
+      expect((await repo.findGranted(CHAT, s._id, org))!.isShared).to.equal(false);
+      const now = (await repo.findGranted(CHAT, s._id, org))!;
+      // Another org's write is refused or writes nothing (PostgreSQL refuses a unit bound to another org).
+      expect(await repo.setSharing(CHAT, s._id, { sharedWith: [], orgId: fx.newId(), expectedRev: now.rev }).catch(() => null), 'another org').to.equal(null);
+      expect((await repo.findGranted(CHAT, s._id, org))!.rev).to.equal(now.rev);
+      await repo.softDelete(s._id, actor(org, owner));
+      expect(await repo.setSharing(CHAT, s._id, { sharedWith: [], orgId: org, expectedRev: now.rev }), 'a deleted chat').to.equal(null);
+    });
+
     it('setSharing carries the access-version update in its write, or refuses it on a store that keeps none', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId();
       const s = await open(org, owner);
