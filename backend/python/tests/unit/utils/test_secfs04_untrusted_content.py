@@ -5,6 +5,7 @@ with nosniff, so no proxy of it shows one as a page."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.responses import Response
 
 from app.utils.untrusted_content import (
     UNTRUSTED_CONTENT_CSP,
@@ -35,6 +36,11 @@ def test_sec_fs_04_passive_types_keep_their_preview_with_nosniff(content_type: s
     assert untrusted_content_headers(content_type) == {"X-Content-Type-Options": "nosniff"}
 
 
+async def _relay(_route: str, _token: str, *, media_type: str, headers: dict | None = None, max_bytes: int | None = None) -> Response:
+    """The storage relay as the router calls it: the headers it is given are the ones the answer carries."""
+    return Response(content=b"<svg onload=x()>", media_type=media_type, headers=dict(headers or {}))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mime", "attachment"),
@@ -49,7 +55,7 @@ async def test_sec_fs_04_artifact_stream_carries_the_headers(mime: str, attachme
     config = AsyncMock()
     config.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://store"}})
     with patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="tok"), \
-         patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"<svg onload=x()>"}):
+         patch(f"{_ROUTER}.relay_stored_file", new=_relay):
         response = await _stream_artifact_from_storage(record, "o1", config)
     assert response.headers["x-content-type-options"] == "nosniff"
     assert (response.headers.get("content-disposition") == "attachment") is attachment

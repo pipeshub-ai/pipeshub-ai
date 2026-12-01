@@ -122,3 +122,13 @@ class Stage(Protocol[IOT_contra]):
     async def fingerprint(self, job: StageJob, io: IOT_contra) -> StageFingerprint: ...
 
     async def run(self, job: StageJob, io: IOT_contra) -> StageResult: ...
+
+
+class ResumesPaused(Protocol[IOT_contra]):
+    """A stage whose PAUSED outcome can carry ``output``: the part of its work that already succeeded before a later step
+    paused. The worker keeps that output with the pause budget and, on a later wake with the same fingerprint, calls
+    ``resume_paused`` instead of ``run``, so the work is not paid for twice (a model call before a store outage)."""
+
+    async def resume_paused(self, job: StageJob, io: IOT_contra, output: str) -> StageResult | None:
+        """Finish the run from ``output``; None when it cannot be used, and the worker runs the stage from the start."""
+        ...

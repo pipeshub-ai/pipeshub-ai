@@ -9,6 +9,9 @@ import type {
   NotifyChannel,
   OverlapPolicy,
   RunTriggerContext,
+  ScheduleChangedFrom,
+  ScheduleOrigin,
+  ScheduleRunnerKind,
   ScheduleStatus,
   ScheduleTrigger,
 } from '../../../../modules/agent-harness/domain/schedules';
@@ -26,7 +29,8 @@ export interface ScheduleDocument {
   trigger: ScheduleTrigger;
   maxCostUsd?: number;
   deadlineS: number;
-  status: ScheduleStatus;
+  /** `deleted` only on a tombstone (ScheduleTombstoneDocument), which no read answers. */
+  status: ScheduleStatus | 'deleted';
   statusReason: string | null;
   nextFireAt: number | null;
   webhookTokenHash: string | null;
@@ -34,8 +38,29 @@ export interface ScheduleDocument {
   webhookSigningKey?: SealedContent | string | null;
   overlap?: OverlapPolicy;
   notify?: NotifyChannel[];
+  origin?: ScheduleOrigin;
+  revision?: number;
+  lastChangedFrom?: ScheduleChangedFrom;
+  skipNextAt?: number;
+  codingEngine?: string;
+  /** A tombstone's (ScheduleTombstoneDocument) only. */
+  deletedAt?: number;
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * A deleted chat-made schedule's tombstone (ADR-SCH-01 D3), in the schedules' own collection or table under the
+ * schedule's id: what keeps a spent approval from inserting it again. Ids, its origin and when it went; no content.
+ */
+export interface ScheduleTombstoneDocument {
+  _id: string;
+  orgId: string;
+  actorId: string;
+  status: 'deleted';
+  origin: ScheduleOrigin;
+  input: null;
+  deletedAt: number;
 }
 
 /**
@@ -79,4 +104,7 @@ export interface ScheduleFiringDocument {
   context?: RunTriggerContext;
   queuedBehind?: string;
   watchEndedAt?: number;
+  runner?: ScheduleRunnerKind;
+  runRef?: string;
+  costCapIgnored?: true;
 }

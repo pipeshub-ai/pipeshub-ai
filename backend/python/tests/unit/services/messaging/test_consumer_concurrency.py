@@ -1239,3 +1239,19 @@ class TestDispatchBudget:
         assert payload["total"] == {"waiters": 5, "ceiling": 64}
         assert payload["tiers"]["heavy"] == {"waiters": 3, "ceiling": 8, "allows": True}
         assert payload["blocked"] is False
+
+
+class TestSlotPoolLimitOnPostgres:
+    def test_postgres_record_consumer_gets_its_own_indexing_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The PostgreSQL consumer has no governor; a planner asking for its slot limit gets the
+        # MAX_CONCURRENT_INDEXING it runs at, not an AttributeError on every claim.
+        from logging import getLogger
+
+        from app.services.messaging.config import RedisStreamsConfig
+        from app.services.messaging.postgres.consumer import PgMessagingConsumer
+
+        monkeypatch.setenv("MAX_CONCURRENT_INDEXING", "5")
+        consumer = PgMessagingConsumer(getLogger(__name__), RedisStreamsConfig(topics=["t"], group_id="g"), indexing=True)
+
+        assert concurrency_module.slot_pool_limit(consumer, "index") == 5
+        assert concurrency_module.slot_pool_limit(consumer, Pool.INDEX_HEAVY.value) == consumer._concurrency()

@@ -38,6 +38,9 @@ export function parseEngineImages(
 export class HttpEngineAvailability implements EngineAvailability {
   private cached: { at: number; value: BrokerAnswer } | null = null;
 
+  /** One question in flight: a view asks for several fields at once, and they share the one broker call. */
+  private asking: Promise<BrokerAnswer> | null = null;
+
   constructor(
     private readonly endpoint: () => Promise<string | null>,
     private readonly credential: () => Promise<string | null>,
@@ -69,15 +72,29 @@ export class HttpEngineAvailability implements EngineAvailability {
     return (await this.answer()).gvisorSyscallFilter;
   }
 
+  forget(): void {
+    this.cached = null;
+    this.asking = null;
+  }
+
   private async answer(): Promise<BrokerAnswer> {
     const now = (this.options.now ?? Date.now)();
     const ttl = this.options.ttlMs ?? AVAILABILITY_TTL_MS;
     if (this.cached !== null && now - this.cached.at < ttl) {
       return this.cached.value;
     }
-    const value = await this.ask();
-    this.cached = { at: now, value };
-    return value;
+    if (this.asking === null) {
+      const asking = this.ask().then((value) => {
+        if (this.asking === asking) this.cached = { at: now, value };
+        return value;
+      });
+      const done = (): void => {
+        if (this.asking === asking) this.asking = null;
+      };
+      asking.then(done, done);
+      this.asking = asking;
+    }
+    return this.asking;
   }
 
   private async ask(): Promise<BrokerAnswer> {
