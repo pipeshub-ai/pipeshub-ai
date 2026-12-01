@@ -127,12 +127,14 @@ def _ticket(status: str | None, source_status: str | None, priority: str | None,
             resolved: int | None = None, due: int | None = None, *, category: str | None = None,
             item_type: str | None = None, labels: list[str] | None = None, milestone: str | None = None,
             releases: list[str] | None = None, components: list[str] | None = None,
-            iterations: list[str] | None = None, points: float | None = None) -> dict[str, Any]:
+            iterations: list[str] | None = None, iteration_ids: list[str] | None = None,
+            points: float | None = None) -> dict[str, Any]:
     """The row's ticket as the graph holds it; the state category as a write stores it."""
     return {"status": status, "sourceStatus": source_status, "priority": priority,
             "resolvedAt": resolved, "dueAt": due, "stateCategory": state_category_of(status, category),
             "type": item_type, "labels": labels or [], "milestone": milestone, "fixVersions": releases or [],
-            "components": components or [], "iterations": iterations or [], "storyPoints": points}
+            "components": components or [], "iterations": iterations or [], "iterationIds": iteration_ids or [],
+            "storyPoints": points}
 
 
 SPECS: dict[str, Spec] = {
@@ -169,7 +171,8 @@ LIVE = [name for name, s in SPECS.items() if not (s.deleted or s.placeholder or 
 WORK_SPECS: dict[str, Spec] = {
     "w1": Spec("ticket", LINEAR, "linear", 3_100, 41_000, ticket=_ticket(
         "DONE", "Won't do", "HIGH", category="cancelled", item_type="FEATURE", labels=["Checkout", "web"],
-        milestone="M1", releases=["2.0", "2.1"], components=["Payments"], iterations=["S2", "S1"], points=5)),
+        milestone="M1", releases=["2.0", "2.1"], components=["Payments"], iterations=["S2", "S1"],
+        iteration_ids=["cycle-s2", "cycle-s1"], points=5)),
     "w2": Spec("ticket", LINEAR, "linear", 3_200, 42_000, ticket=_ticket(
         "IN_PROGRESS", "In Progress", "MEDIUM", item_type="STORY", releases=["2.0"], points=3)),
     "w3": Spec("ticket", LINEAR, "linear", 3_300, 43_000, ticket=_ticket("CLOSED", "Closed", "LOW",
@@ -266,7 +269,7 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
                             priority=t["priority"], resolved_at=t["resolvedAt"], due_date=t["dueAt"],
                             state_category=t["stateCategory"], type=t["type"], labels=t["labels"],
                             milestone=t["milestone"], fix_versions=t["fixVersions"], components=t["components"],
-                            iterations=t["iterations"], story_points=t["storyPoints"])
+                            iterations=t["iterations"], iteration_ids=t["iterationIds"], story_points=t["storyPoints"])
     if spec.kind == "project":
         pj = spec.project or {}
         return ProjectRecord(**base, record_type=RecordType.PROJECT, status=pj["status"], priority=pj["priority"],
@@ -706,7 +709,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
                                       "resolvedAt": None, "dueAt": None, "stateCategory": None, "type": None,
                                       "labels": [], "milestone": None, "fixVersions": [], "components": [],
-                                      "iterations": [], "storyPoints": None}
+                                      "iterations": [], "iterationIds": [], "storyPoints": None}
     assert by_key["t1"]["ticket"]["stateCategory"] == "open" and by_key["t1"]["project"] is None
     assert by_key["t2"]["ticket"]["resolvedAt"] == 70_000
     assert by_key["t1"]["ticket"]["dueAt"] == 90_000
