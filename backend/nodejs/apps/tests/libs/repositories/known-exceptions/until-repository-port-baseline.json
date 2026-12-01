@@ -1,8 +1,0 @@
-{
-  "imports": [
-    "modules/enterprise_search/services/conversation/scoped-session.ts",
-    "modules/user_management/services/user-directory.service.ts"
-  ],
-  "saves": {},
-  "newModels": {}
-}

@@ -45,6 +45,18 @@ const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
 
+/** Who the people picker may offer: never another org's, removed, disabled or service users. */
+const activeMembersOf = (orgId: string) =>
+  ({
+    orgId: oid(orgId),
+    isDeleted: false,
+    isDisabled: { $ne: true },
+    kind: { $in: ['human', null] },
+  }) as const;
+
+const DIRECTORY_FIELDS =
+  'fullName firstName middleName lastName email kind isDisabled';
+
 /**
  * How long a standalone-Mongo admin-role lease lasts, and how long a change waits for
  * a held one before answering busy. Read at call time, so tests can shorten them.
@@ -390,6 +402,74 @@ export class MongoUserRepository implements UserRepository {
       isDeleted: false,
       _id: { $in: ids.map((id) => new mongoose.mongo.ObjectId(id)) },
     })
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
+  async searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]> {
+    if (tokens.length === 0 || q.limit <= 0) return [];
+    const prefix = (t: string): RegExp =>
+      new RegExp(`^${escapeRegExp(t)}`, 'i');
+    const first = prefix(tokens[0] as string);
+    const tier = [
+      { $or: [{ firstName: first }, { fullName: first }] },
+      {
+        $or: [
+          { middleName: first },
+          { lastName: first },
+          {
+            fullName: new RegExp(
+              `\\s${escapeRegExp(tokens[0] as string)}`,
+              'i',
+            ),
+          },
+        ],
+      },
+      {},
+    ][q.tier];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      $and: tokens.map((t) => ({
+        $or: [
+          { firstName: prefix(t) },
+          { middleName: prefix(t) },
+          { lastName: prefix(t) },
+          { email: prefix(t) },
+          { fullName: new RegExp(`(^|\\s)${escapeRegExp(t)}`, 'i') },
+        ],
+      })),
+      ...tier,
+      ...(q.excludeIds.length > 0 && { _id: { $nin: q.excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(q.limit)
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
+  async listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]> {
+    if (limit <= 0) return [];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      // `$gt: ''` matches non-empty strings only, as a range on the org's name index.
+      hasLoggedIn: { $ne: false },
+      fullName: { $gt: '' },
+      ...(excludeIds.length > 0 && { _id: { $nin: excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(limit)
       .lean()
       .exec();
     return rows.map(dto);

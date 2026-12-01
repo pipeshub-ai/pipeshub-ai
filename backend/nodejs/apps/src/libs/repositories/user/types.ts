@@ -212,6 +212,23 @@ export interface UserRepository {
 
   // --- lists
   listLiveByIds(orgId: string, ids: string[]): Promise<UserDto[]>;
+  /**
+   * Active human members (live, not disabled, not service accounts) of whom every token (lowercase) starts the first,
+   * middle or last name, a word of the full name, or the address. `tier` says how the first token must match: 0 the
+   * first name or the start of the full name, 1 the middle or last name or a later full-name word, 2 anyhow. Leaves out
+   * `excludeIds`; by full name, then id; at most `limit`.
+   */
+  searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]>;
+  /** Active human members who have signed in and have a full name, leaving out `excludeIds`; by full name, then id; at most `limit`. */
+  listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]>;
   /** Display names of live accounts among these ids (callers pass well-formed ids). */
   listNamesByIds(orgId: string, ids: string[]): Promise<MemberSummaryDto[]>;
   listAllLive(orgId: string): Promise<UserDto[]>;
