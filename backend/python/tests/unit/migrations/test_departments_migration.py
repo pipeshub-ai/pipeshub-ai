@@ -72,12 +72,13 @@ async def test_a_store_that_never_lacked_departments_skips_the_relink_and_is_don
     config.set_config.assert_awaited_once()
 
 
-async def test_a_failed_org_leaves_the_relink_pending() -> None:
+async def test_a_failed_relink_leaves_it_pending_and_still_reports_and_reruns_for_the_departments_written() -> None:
     graph, config = _graph(departments=[], relinked=RuntimeError("DeadlockDetected")), _config(None)
 
     result = await run_departments_migration(graph, config, _LOG)
 
-    assert result["success"] is False
+    assert result == {"success": False, "error": "1 org(s) failed", "created": len(DepartmentNames), "linked": 0}
+    graph.update_node.assert_awaited_once_with("org-1", CollectionNames.ORGS.value, {"entityIndexState": None})
     config.set_config.assert_not_awaited()
 
 

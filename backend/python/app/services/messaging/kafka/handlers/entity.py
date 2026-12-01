@@ -266,12 +266,13 @@ class EntityEventService(BaseEventService):
                 await self.graph_provider.batch_upsert_nodes(
                     [org_data], CollectionNames.ORGS.value
                 )
-            # Seeded before the early return, so a bootstrap retried after a failure that followed the org's write still gets them.
+            # Before the early return, so a bootstrap retried after a failure that followed the org's write still gets them.
             await seed_departments(self.graph_provider)
+            linked = await link_org_departments(self.graph_provider, payload["orgId"])
             if not created:
                 return True  # it is there: the event, or what made it, did the rest
 
-            if await link_org_departments(self.graph_provider, payload["orgId"]):
+            if linked:
                 self.logger.info(
                     f"Successfully created organization: {payload['orgId']} and relationships with departments"
                 )

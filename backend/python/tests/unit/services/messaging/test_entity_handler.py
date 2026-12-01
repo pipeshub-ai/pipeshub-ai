@@ -191,17 +191,25 @@ class TestOrgCreated:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_the_departments(self) -> None:
-        """A bootstrap retried after a failure that followed the org's write returns early; the departments are seeded first."""
-        graph_provider, calls = self._recording_graph([])
+    @pytest.mark.parametrize("seeded", [False, True], ids=["no-departments-yet", "departments-there"])
+    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_and_links_the_departments(self, seeded: bool) -> None:
+        """A bootstrap retried after a failure that followed the org's write returns early; the departments are seeded and linked first."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        existing = [{"id": f"k{i}", "departmentName": d.value} for i, d in enumerate(DepartmentNames)]
+        graph_provider, calls = self._recording_graph(existing if seeded else [])
         graph_provider.create_node_if_absent = AsyncMock(return_value=False)
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_all_team_for_org = AsyncMock()
 
         assert await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value}, bootstrap=True) is True
 
-        assert ("upsert", CollectionNames.DEPARTMENTS.value) in [c[:2] for c in calls]
-        assert [c for c in calls if c[0] == "edges"] == []
+        assert (("upsert", CollectionNames.DEPARTMENTS.value) in [c[:2] for c in calls]) is not seeded
+        assert [c[:2] for c in calls if c[0] == "read"][-1] == ("read", CollectionNames.DEPARTMENTS.value)
+        if seeded:
+            assert [c for c in calls if c[0] == "edges"] == [
+                ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, [d["id"] for d in existing]),
+            ]
         svc._create_all_team_for_org.assert_not_awaited()
 
     @pytest.mark.asyncio

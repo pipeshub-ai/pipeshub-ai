@@ -128,13 +128,14 @@ async def test_a_new_org_gets_the_departments_and_a_classified_record_links_to_o
         assert await _record_links(pg_provider, org) == [("r1", global_department_key("Engineering/Technology"))]
 
 
-async def test_a_bootstrap_retried_after_the_org_was_written_still_seeds_the_departments(pg_provider, org: str) -> None:
+async def test_a_bootstrap_retried_after_the_org_was_written_still_seeds_and_links_the_departments(pg_provider, org: str) -> None:
     with _in(org):
         await pg_provider.batch_upsert_nodes([{"_key": org, "name": "Acme", "accountType": "enterprise", "isActive": True}], _ORGS)
     await _created(pg_provider, org, bootstrap=True)
 
     with _in(org):
         assert await _departments(pg_provider, org) == _seeded()
+        assert await _org_links(pg_provider, org) == _keys()
 
 
 async def _classified(p: Any, org: str, record: str, rev: str, departments: list[str] | str, *,  # noqa: ANN401

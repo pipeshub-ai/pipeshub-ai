@@ -347,12 +347,13 @@ class TaxonomyMixin(PgBase):
         linked, after, size = 0, "", max(1, int(batch_size))
         while True:
             row = await self._q(lambda tx, after=after: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
-                WITH page AS (SELECT r.id, r.doc FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id COLLATE "C" > $2::text COLLATE "C"
-                              ORDER BY r.id COLLATE "C" LIMIT $3),
+                WITH page AS (SELECT r.id, r.doc->>'orgId' AS org, (r.doc->>'virtualRecordId') || ':' || (r.doc->>'contentRev') || ':classify' AS skey
+                              FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3),      -- the key's order: a range of the primary key
+                -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
+                -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
-                         JOIN graph.nodes s ON s.org_id = $1 AND s.coll = 'stageStates'
-                           AND s.id = (p.doc->>'virtualRecordId') || ':' || (p.doc->>'contentRev') || ':classify' AND s.doc->>'status' = 'COMPLETED'
-                         WHERE p.doc->>'orgId' = $1
+                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey LIMIT 1) s
+                         WHERE p.org = $1 AND s.doc->>'status' = 'COMPLETED'
                            AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records'
                                              AND e.from_id = p.id)),
                 picks AS (SELECT DISTINCT ON (k.id, dn.name) k.id AS rid, d.id AS did FROM kept k
@@ -365,7 +366,7 @@ class TaxonomyMixin(PgBase):
                         SELECT $1, 'belongsToDepartment', 'records', rid, 'departments', did, '', jsonb_build_object('createdAtTimestamp', $4::bigint) FROM picks
                         ON CONFLICT DO NOTHING RETURNING 1)
                 SELECT (SELECT count(*) FROM ins) AS linked, (SELECT count(*) FROM page) AS n,
-                       (SELECT p.id FROM page p ORDER BY p.id COLLATE "C" DESC LIMIT 1) AS last""",
+                       (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last""",
                                                                     current_org_id(), after, size, get_epoch_timestamp_in_ms()), None, write=True)
             linked += int(row["linked"])
             if row["n"] < size:

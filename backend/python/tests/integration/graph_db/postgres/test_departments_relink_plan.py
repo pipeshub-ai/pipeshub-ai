@@ -1,0 +1,114 @@
+"""The relink of classified records reads each record's classify stage state by its key, under the application's role (row-level security on the
+bound org) and whatever the statistics say: a read of the org's stage states per page made a page cost the org's whole step history, so a large org
+passed the statement timeout and the start-up step failed at every start.
+
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_ADMIN_URL (to analyse and to clear statistics), PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import TYPE_CHECKING, Any
+
+import asyncpg
+import pytest
+
+import app.core.db.uow as uow
+from app.services.graph_db.departments import ensure_org_departments
+from tests.support import plan_gate
+
+from .pg_support import new_org
+from .test_grants import in_org
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+RECORDS, PAGE = 20000, 1000      # every record: its completed classify state and three more steps' states; a large org decides the plan
+SITE = "pipeshub:graph.relink_classified_departments "
+PARTITIONS = "SELECT relid FROM pg_partition_tree('graph.nodes'::regclass)"
+
+
+@pytest.fixture
+async def classified(pg_db) -> AsyncIterator[str]:
+    org = new_org()
+    with in_org(org):
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, 'records', 'r' || lpad(i::text, 6, '0'), jsonb_build_object('orgId', $1::text, 'virtualRecordId', 'v' || i, 'contentRev', '1')
+            FROM generate_series(1, $2::int) i""", org, RECORDS), write=True)
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, 'stageStates', 'v' || i || ':1:' || st, jsonb_build_object('orgId', $1::text, 'stage', st, 'status', 'COMPLETED', 'virtualRecordId', 'v' || i,
+                   'rev', '1', 'output', CASE WHEN st = 'classify' THEN '{"departments": ["Sales"]}' END)
+            FROM generate_series(1, $2::int) i, unnest(ARRAY['classify', 'embed', 'entities', 'parse']) st""", org, RECORDS), write=True)
+        yield org
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+
+
+async def _admin(sql: str) -> None:
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute(sql)
+    finally:
+        await admin.close()
+
+
+def _stage_state_reads(plan: Any) -> list[dict]:  # noqa: ANN401
+    """The plan's reads of graph.nodes that select stage states."""
+    return [n for n in plan_gate.scans(plan, "nodes")
+            if "stageStates" in " ".join(str(n.get(k, "")) for k in ("Index Cond", "Filter", "Recheck Cond"))
+            or any("stageStates" in cond or "stage" in name for name, cond in plan_gate.bounds(n))]
+
+
+@pytest.mark.pg_table_lock           # analyses the shared nodes table and clears its statistics
+async def test_the_relink_reads_each_stage_state_by_its_key_with_and_without_statistics(pg_provider, classified, monkeypatch) -> None:
+    org = classified
+    ran: list[tuple] = []
+    real = uow.Tx._run
+
+    async def spy(self, op, sql, *args, internal=False) -> object:
+        if SITE in sql[:120]:
+            ran.append((sql, args))
+        return await real(self, op, sql, *args, internal=internal)
+
+    with in_org(org):
+        await ensure_org_departments(pg_provider, org)
+        monkeypatch.setattr(uow.Tx, "_run", spy)
+        assert await pg_provider.relink_classified_departments(org, batch_size=PAGE) == {"linked": RECORDS}
+        monkeypatch.setattr(uow.Tx, "_run", real)
+    sql, args = ran[0]
+
+    async def explain(tx) -> dict[str, Any]:
+        out = {}
+        await tx._con.execute("PREPARE q(text, text, int, bigint) AS " + sql)
+        for mode in ("force_custom_plan", "force_generic_plan"):
+            await tx._con.execute(f"SET LOCAL plan_cache_mode = {mode}")
+            out[mode] = json.loads(await tx._con.fetchval(
+                f"EXPLAIN (FORMAT JSON) EXECUTE q('{args[0]}', '', {int(args[2])}, {int(args[3])})"))
+        await tx._con.execute("DEALLOCATE q")
+        return out
+
+    async def plans() -> dict[str, Any]:
+        with in_org(org):
+            t = await pg_provider.begin_transaction([], [])
+            try:
+                return await pg_provider._txn(t).run(explain)
+            finally:
+                await pg_provider.rollback_transaction(t)
+
+    await _admin("ANALYZE graph.nodes")
+    seen = {("analysed", mode): plan for mode, plan in (await plans()).items()}
+    try:
+        # as after a restore, before autovacuum analyses: no column statistics (the row counts are there, written by the index builds)
+        await _admin(f"DELETE FROM pg_statistic WHERE starelid IN ({PARTITIONS})")
+        seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
+    finally:
+        await _admin("ANALYZE graph.nodes")
+
+    for case, plan in seen.items():
+        assert not [n["Node Type"] for n in plan_gate.scans(plan, "nodes") if not plan_gate.bounds(n)], (case, "a read of graph.nodes with no index")
+        reads = _stage_state_reads(plan)
+        assert reads, (case, "no read of the stage states in the plan")
+        for scan in reads:
+            assert plan_gate.keyed(scan, r"\bid = ", r"nodes_.*pkey"), (case, scan["Node Type"], plan_gate.bounds(scan))

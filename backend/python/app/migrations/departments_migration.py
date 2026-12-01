@@ -34,16 +34,19 @@ async def run_departments_migration(
 
     async def one_org(org_id: str) -> None:
         created = await ensure_org_departments(graph_provider, org_id)
-        linked = 0
-        if relink:
-            # NotImplementedError: this store always had departments, so nothing was classified without them
-            with contextlib.suppress(NotImplementedError):
-                linked = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
-        if created or linked:
-            # The org's entity-index pass ran without these departments or links: clearing its marker runs it again.
-            await graph_provider.update_node(org_id, CollectionNames.ORGS.value, {"entityIndexState": None})
         totals["created"] += created
-        totals["linked"] += linked
+        linked = 0
+        try:
+            if relink:
+                # NotImplementedError: this store always had departments, so nothing was classified without them
+                with contextlib.suppress(NotImplementedError):
+                    linked = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
+        finally:
+            # Also when the relink failed: the departments written above are there, and a later run may link nothing.
+            totals["linked"] += linked
+            if created or linked:
+                # The org's entity-index pass ran without these departments or links: clearing its marker runs it again.
+                await graph_provider.update_node(org_id, CollectionNames.ORGS.value, {"entityIndexState": None})
 
     try:
         failed = await for_each_org(graph_provider, "departments_migration", one_org, logger, raise_on_error=True)
