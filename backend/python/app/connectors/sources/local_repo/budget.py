@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from harness_core.contracts import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -82,7 +83,7 @@ def store_lock(base: Path, wait_seconds: float = 60.0) -> Iterator[None]:
 
 # ---- the summary: a cache of the repositories' physical bytes
 def _checksum(repos: dict[str, int]) -> str:
-    return hashlib.sha256(json.dumps(sorted(repos.items())).encode()).hexdigest()
+    return canonical_digest(repos)
 
 
 def write_summary(base: Path, repos: dict[str, int]) -> None:

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config import file_types
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import budget, code_rule
 from app.connectors.sources.local_repo.manifest_db import COMMITTED, MISSING, SCHEMA_VERSION, STAGED, ManifestDB
@@ -52,7 +53,13 @@ MAX_PATH_BYTES = 1024
 MAX_BODY_BYTES = 10 * 1024 * 1024  # what Node's JSON parser and this service's body limit both accept for one request (a test reads both)
 ENVELOPE_BYTES = 64 * 1024  # the keys and the repository's own framing around the files of one upload
 ENTRY_BYTES = 130  # an entry of a manifest page besides its path: the keys, a 64-character sha and a size
-UNPARSED_EXTENSIONS = frozenset({"csv", "tsv", "json", "yaml", "yml"})  # read with no size limit of the parser's (docs/indexing-service.md section 4.8)
+# What the structured-data readers take (csv, tsv, json, yaml) and not the code parser: read with no size limit of the parser's (docs/indexing-service.md section 4.8).
+UNPARSED_EXTENSIONS = frozenset(
+    ext
+    for ft in file_types.FILE_TYPES
+    if ft.route in {file_types.Route.CSV, file_types.Route.TSV, file_types.Route.JSON, file_types.Route.YAML}
+    for ext in ft.extensions
+)
 UNLIMITED = 2**62  # no fixed cap: what a push may take is the volume's budget (budget.py), and an operator may still set a limit
 DEFAULT_LIMITS = {
     "maxFiles": UNLIMITED,
