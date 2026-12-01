@@ -347,10 +347,15 @@ async def _knowledge_record(provider: Any, org_id: str, canary: str) -> str:  # 
     return knowledge
 
 
-def _attachment_eraser(provider: Any, blobs: Any) -> AttachmentEraser:  # noqa: ANN401
+def _attachment_eraser(provider: Any, blobs: Any, org_id: str) -> AttachmentEraser:  # noqa: ANN401
     from app.api.routes.chatbot import _records_owned_by
 
-    return AttachmentEraser(provider, blobs, lambda user_id, ids: _records_owned_by(provider, user_id, ids))
+    async def owned(user_id: str, ids: list[str]) -> set[str]:
+        # As the erase-attachments route: the request's org is bound, and the owner is read in it.
+        with for_org(org_id, job="it"):
+            return await _records_owned_by(provider, org_id, user_id, ids)
+
+    return AttachmentEraser(provider, blobs, owned)
 
 
 async def test_qa15f_9_a_conversations_attachments_leave_no_node_edge_or_blob_and_others_are_refused(graph: Any, blobs: FakeBlobStore) -> None:  # noqa: ANN401
@@ -368,7 +373,7 @@ async def test_qa15f_9_a_conversations_attachments_leave_no_node_edge_or_blob_an
     kept_before = await census(graph, blobs, [theirs_canary, *theirs, *other_org, knowledge])
 
     flaky = FailingOnce(blobs)
-    eraser = _attachment_eraser(graph, flaky)
+    eraser = _attachment_eraser(graph, flaky, org_id)
     refs = [AttachmentRef(mine[0], owner), AttachmentRef(theirs[0], owner), AttachmentRef(other_org[0], owner), AttachmentRef(knowledge, owner)]
     with pytest.raises(ConnectionError):
         await eraser.erase(org_id, refs)
@@ -411,7 +416,7 @@ async def test_qa15g_4_a_service_accounts_uploads_go_with_their_persons_conversa
     kept_before = await census(graph, blobs, kept)
 
     refs = [AttachmentRef(record_id, person) for record_id in (mine[0], mine[2], others[0], members[0], older[0], knowledge)]
-    report = await _attachment_eraser(graph, blobs).erase(org_id, refs)
+    report = await _attachment_eraser(graph, blobs, org_id).erase(org_id, refs)
 
     assert (report.attachments, report.refused, report.unrecorded) == (2, 4, 1)
     assert report.removed == (mine[0], mine[2])
@@ -440,7 +445,7 @@ async def test_qa15g_5_a_deactivated_uploader_and_one_gone_from_the_graph(graph:
         assert await handler.process_event("userDeleted", {"email": f"{deactivated}@corp.example", "orgId": org_id})
     await graph.delete_nodes_and_edges([f"ukey-{gone}"], CollectionNames.USERS.value)
     kept_before = await census(graph, blobs, [kept_canary, *gone_older])
-    eraser = _attachment_eraser(graph, blobs)
+    eraser = _attachment_eraser(graph, blobs, org_id)
 
     erased = await eraser.erase(org_id, [AttachmentRef(deactivated_older[0], deactivated), AttachmentRef(gone_recorded[0], gone)])
     # The older upload of a user gone from the graph proves nothing, even named on its owner's own turn.
@@ -473,7 +478,7 @@ async def test_cleanup_g5_a_conversations_unsent_uploads_go_with_it_and_abandone
         graph, blobs, org_id=f"org-{uuid.uuid4().hex[:12]}", canary=kept_canary, **_member(owner),
     )
     kept_before = await census(graph, blobs, [kept_canary, *sent, *other_org])
-    eraser = _attachment_eraser(graph, blobs)
+    eraser = _attachment_eraser(graph, blobs, org_id)
 
     erased = 0
     for _ in range(5):

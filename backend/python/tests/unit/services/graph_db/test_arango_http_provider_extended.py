@@ -405,12 +405,12 @@ class TestGetUserConnectorInstances:
 
 class TestGetFilteredConnectorInstances:
     @pytest.fixture(autouse=True)
-    def _team_keys(self, connected_provider):
+    def _team_keys(self, connected_provider) -> None:
         # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
         connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
-    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider):
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider) -> None:
         connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["mine"])
         connected_provider.execute_query = AsyncMock(side_effect=[[1], [{"_key": "mine"}]])
         await connected_provider.get_filtered_connector_instances(
