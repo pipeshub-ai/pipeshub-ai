@@ -221,7 +221,7 @@ async def outline_impl(
     )
     if isinstance(loaded, dict):
         return loaded
-    _record_id, _record_doc, record, file_path = loaded
+    record_id, _record_doc, record, file_path = loaded
     symbols = []
     for meta in sorted(_named_spans(record), key=lambda m: (m["start_line"], m.get("end_line") or 0)):
         entry: dict[str, Any] = {
@@ -236,7 +236,8 @@ async def outline_impl(
         if meta.get("decorators"):
             entry["decorators"] = meta["decorators"]
         symbols.append(entry)
-    out: dict[str, Any] = {"file_path": file_path, "connector_id": connector_id, "symbols": symbols}
+    out: dict[str, Any] = {"file_path": file_path, "connector_id": connector_id, "symbols": symbols,
+                       "_record_id": record_id}
     error_line = _parse_error_line(record)
     if error_line:
         out["parse_error_line"] = error_line

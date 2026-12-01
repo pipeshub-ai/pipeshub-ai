@@ -273,8 +273,8 @@ def _node_for(nodes: dict[tuple[str, bool, int], dict[str, Any]], groups: dict[s
 
 def _match(node: dict[str, Any]) -> dict[str, Any]:
     if node.get("kind") != "file":
-        return SymbolRef.from_block(node)
-    out = {"file_path": node.get("filePath"), "kind": "file"}
+        return {**SymbolRef.from_block(node), "_record_id": node.get("recordId")}
+    out = {"file_path": node.get("filePath"), "kind": "file", "_record_id": node.get("recordId")}
     if node.get("repo"):
         out["repo"] = node["repo"]
     return {**out, "summary": node["summary"]}

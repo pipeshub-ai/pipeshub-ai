@@ -50,6 +50,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.telemetry.modules import code_graph_metrics
 from app.utils.record_access import knowledge_user_id_of
 
+from .citations import cite_code_results
 from .diff_impact import impact_of_diff_impl
 from .history import DEFAULT_HISTORY_LIMIT, history_impl
 from .neighbours import (
@@ -295,6 +296,10 @@ class CodeGraph:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    async def _cite(self, result: Any) -> None:  # noqa: ANN401
+        """Make the files in *result* citable and strip the record handles (see `citations.py`)."""
+        await cite_code_results(self._state, self._graph_provider, self._org_id, result)
 
     def _to_output(self, result: dict[str, Any]) -> tuple[bool, str]:
         is_error = isinstance(result, dict) and "error" in result
@@ -851,7 +856,8 @@ class CodeGraph:
             ),
             "Failed to read the code",
         )
-        record_id = result.pop("_record_id", None) if isinstance(result, dict) else None
+        record_id = result.get("_record_id") if isinstance(result, dict) else None
+        await self._cite(result)
         if (
             record_id
             and not qualified_name
@@ -1096,6 +1102,7 @@ class CodeGraph:
             ),
             "Failed to search the code",
         )
+        await self._cite(result)
         return self._to_output(result)
 
     @tool(
@@ -1145,6 +1152,7 @@ class CodeGraph:
             ),
             "Failed to search the code",
         )
+        await self._cite(result)
         return self._to_output(result)
 
     @tool(
@@ -1195,6 +1203,7 @@ class CodeGraph:
             ),
             "Failed to list the file's definitions",
         )
+        await self._cite(result)
         return self._to_output(result)
 
     @tool(

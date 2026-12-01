@@ -113,6 +113,12 @@ At 8K with 4K-char results the summariser ran 26 times before and 16 after.
 
 `retrieve_artifact_content(offset, limit)` pages large artifacts. A page is sized so L1 never cuts it, and the footer says which characters are shown.
 
+### Code files and citations
+
+The code-graph tools (`read_code`, `outline`, `search_code`, `search_semantic`) register each file they show as a record-level citation through the same path a knowledge-graph listing uses (`cite_listed_records`), and note it in the run's `code_files_retrieved`. `AnswerFinalizer` then adds `[source](refN)` at the end of the first line that names a retrieved file the answer did not cite (inside the cell, in a table row), before the normalizer runs (`code_graph/citations.py`). Only files retrieved this turn are candidates, and only by their full path or an unambiguous tail of three or more components.
+
+Access contract: a citation reflects the user's access **at read time**. A tool registers a record only after the record-access check admitted it, the same as every other citation path. A record revoked between the read and the answer is still cited, and the citation shows only the path and line span the answer already holds. Opening the cited record checks access again.
+
 ## 6. Observability
 
 | Log | Level | Meaning |

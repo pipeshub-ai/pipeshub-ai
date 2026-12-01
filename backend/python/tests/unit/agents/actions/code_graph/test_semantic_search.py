@@ -3,7 +3,7 @@ import pytest
 
 from app.agents.actions.code_graph.semantic import search_semantic_impl
 
-from .conftest import CONN, ORG, USER, FakeGraphProvider
+from .conftest import CONN, ORG, USER, FakeGraphProvider, public
 
 pytestmark = pytest.mark.asyncio
 
@@ -87,7 +87,7 @@ async def test_class_and_file_hits_are_answered_beside_symbols_by_score() -> Non
     ])
     graph = _graph()
     out = await _search(graph, retrieval, query="what bills customers")
-    assert out["matches"] == [
+    assert public(out["matches"]) == [
         {"file_path": "src/b.py", "qualified_name": "class:Thing", "kind": "class", "repo": "acme/shop",
          "start_line": 1, "end_line": 5, "score": 0.95},
         {"file_path": "src/b.py", "qualified_name": "method:run", "kind": "method", "repo": "acme/shop",
@@ -139,7 +139,7 @@ async def test_a_file_hit_on_a_file_without_named_code_takes_its_repo_from_the_r
                               "index": 0, "qualifiedName": None}
     retrieval = FakeRetrieval([_file_hit("rec-e", 0.8, "Sets things up."), _file_hit("rec-f", 0.7, "Nothing yet.")])
     out = await _search(graph, retrieval, query="setup", repo="acme/shop")
-    assert out["matches"] == [
+    assert public(out["matches"]) == [
         {"file_path": "scripts/setup.py", "kind": "file", "repo": "acme/shop", "summary": "Sets things up.",
          "score": 0.8},
         {"file_path": "scripts/empty.py", "kind": "file", "repo": "acme/shop", "summary": "Nothing yet.",
@@ -206,7 +206,7 @@ async def test_a_failed_search_is_an_error_not_no_matches() -> None:
     out = await _search(_graph(), FakeRetrieval([], status="search_index_unavailable"), query="x")
     assert out == {"error": "why"}
     out = await _search(_graph(), FakeRetrieval([], status="empty_response"), query="x")
-    assert out["matches"] == []
+    assert public(out["matches"]) == []
 
 
 async def test_a_repo_falls_back_to_the_connector_when_groups_are_not_ready() -> None:

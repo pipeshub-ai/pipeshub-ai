@@ -11,7 +11,7 @@ from app.modules.retrieval.lexical_search import (
     LexicalSearchUnavailableError,
 )
 
-from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
+from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider, public
 
 pytestmark = pytest.mark.asyncio
 
@@ -60,7 +60,7 @@ async def _search(graph=None, retrieval=None, **kw) -> dict:
 async def test_text_without_a_path_reads_the_files_the_index_proposes() -> None:
     lexical = FakeLexical(["v-b", "v-a"])
     out = await _search(retrieval=lexical, pattern='helper("payments")', mode="text")
-    assert out["matches"] == [{"file_path": "src/b.py", "line": 2, "text": 'return helper("payments")'}]
+    assert public(out["matches"]) == [{"file_path": "src/b.py", "line": 2, "text": 'return helper("payments")'}]
     assert out["candidates"] == 2 and out["files_searched"] == 2
     assert out["complete"] is True and "note" not in out
     # One lookup, of the rarest word every match holds whole, in this connector only.
@@ -112,7 +112,7 @@ async def test_a_short_top_level_line_is_found_through_its_residue_unit() -> Non
             connector_id=CONN, org_id=ORG, user_id=USER, pattern=pattern, mode=mode)
 
     out = await search(r"\bLEGACY_TAX_RATE\b", "regex")  # a whole word: every match holds it whole
-    assert out["matches"] == [{"file_path": "src/tax.py", "line": 1, "text": "LEGACY_TAX_RATE = 0.07"}]
+    assert public(out["matches"]) == [{"file_path": "src/tax.py", "line": 1, "text": "LEGACY_TAX_RATE = 0.07"}]
     assert out["complete"] is True and "note" not in out
     # As text, the name can be the tail of a longer one (OLD_LEGACY_TAX_RATE), which only that keeps partial.
     out = await search("LEGACY_TAX_RATE = 0.07", "text")
@@ -165,7 +165,7 @@ async def test_until_older_files_have_residue_units_no_hit_is_proof_of_absence(b
     else:
         lexical.config_service.get_config.return_value = backfill
     out = await _search(retrieval=lexical, pattern="LEGACY_TAX_RATE = 0.07", mode="text")
-    assert out["matches"] == [] and out["complete"] is False
+    assert public(out["matches"]) == [] and out["complete"] is False
     assert out["note"].startswith("Short spans outside function bodies (imports, short assignments and "
                                   "comments, class header lines) of files indexed before")
 
@@ -179,7 +179,7 @@ async def test_a_lookup_that_searched_only_part_of_the_index_is_partial(lexical)
 
 async def test_a_query_the_index_keeps_no_term_of_is_partial() -> None:
     out = await _search(retrieval=FakeLexical([], empty=True), pattern='"payments"', mode="text")
-    assert out["matches"] == [] and out["complete"] is False
+    assert public(out["matches"]) == [] and out["complete"] is False
 
 
 async def test_a_denied_file_is_never_returned_even_through_a_readable_copy() -> None:
@@ -209,7 +209,7 @@ async def test_another_connectors_or_orgs_record_is_not_a_candidate() -> None:
 async def test_tests_are_hidden_from_a_path_free_search_unless_asked() -> None:
     graph = QueryGraphProvider(file_roles={"rec-b": "test"})
     out = await _search(graph, FakeLexical(), pattern='"payments"', mode="text")
-    assert out["matches"] == [] and out["hidden_tests"] == 1
+    assert public(out["matches"]) == [] and out["hidden_tests"] == 1
     out = await _search(graph, FakeLexical(), pattern='"payments"', mode="text", include_tests=True)
     assert [m["file_path"] for m in out["matches"]] == ["src/b.py"]
 

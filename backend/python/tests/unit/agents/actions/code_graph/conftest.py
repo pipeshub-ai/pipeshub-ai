@@ -356,3 +356,9 @@ class QueryGraphProvider(FakeGraphProvider):
 @pytest.fixture
 def query_graph() -> QueryGraphProvider:
     return QueryGraphProvider()
+
+
+def public(matches: list[dict]) -> list[dict]:
+    """*matches* as the model sees them: an impl's private `_record_id` handle (which the tool
+    wrapper turns into a Citation ID and strips) left off."""
+    return [{k: v for k, v in m.items() if k != "_record_id"} for m in matches]

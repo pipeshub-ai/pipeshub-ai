@@ -255,6 +255,24 @@ class AnswerFinalizer:
             record_named_span_output(span, result)
             return result
 
+    def _cite_named_code_files(self, text: str, ref_to_url: dict[str, str] | None) -> str:
+        """Cite the code files this turn read that the answer names but does not cite.
+
+        Text matching against the turn's registered records: no model call, and
+        a file the turn never retrieved is never cited."""
+        from app.agents.actions.code_graph.citations import (
+            CODE_FILES_KEY,
+            cite_named_code_records,
+        )
+
+        try:
+            return cite_named_code_records(
+                text, self._context.tool_state.get(CODE_FILES_KEY), ref_to_url, self._collector.tool_records,
+            )
+        except Exception:
+            logger.warning("Could not cite the code files the answer names", exc_info=True)
+            return text
+
     def _normalize_all_parts_citations(
         self,
         parts: list[dict[str, Any]],
@@ -418,6 +436,10 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
+            for part in reversed(parts):
+                if part.get("isFinal") and part.get("type") == "text":
+                    part["content"] = self._cite_named_code_files(part["content"], ref_to_url)
+                    break
             normalized, citations = self._normalize_all_parts_citations(
                 parts,
                 final_results,
@@ -435,7 +457,7 @@ class AnswerFinalizer:
                     break
         else:
             normalized, citations = normalize_citations_and_chunks(
-                clean_output, final_results, self._collector.tool_records,
+                self._cite_named_code_files(clean_output, ref_to_url), final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,

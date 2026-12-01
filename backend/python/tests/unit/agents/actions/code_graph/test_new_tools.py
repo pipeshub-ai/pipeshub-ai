@@ -7,7 +7,7 @@ from app.agents.actions.code_graph.read import outline_impl
 from app.agents.actions.code_graph.results import without_marker
 from app.agents.actions.code_graph.search import search_code_impl
 
-from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
+from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider, public
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,7 +62,7 @@ async def test_identifier_search_finds_definitions_by_name_case_insensitively() 
 async def test_text_search_finds_lines_in_bodies_under_a_path() -> None:
     out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
                                  pattern='"payments"', mode="text", path="src/")
-    assert out["matches"] == [{"file_path": "src/b.py", "line": 2,
+    assert public(out["matches"]) == [{"file_path": "src/b.py", "line": 2,
                                "text": 'return helper("payments")'}]
     assert out["untrusted"]
 

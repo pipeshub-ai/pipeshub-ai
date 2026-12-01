@@ -174,7 +174,7 @@ async def _by_identifier(
     out: dict[str, Any] = {
         "mode": "identifier",
         "connector_id": connector_id,
-        "matches": [SymbolRef.from_block(b) for b in blocks[:limit]],
+        "matches": [{**SymbolRef.from_block(b), "_record_id": b.get("recordId")} for b in blocks[:limit]],
         "total": len(blocks),
         "truncated": len(blocks) > limit or len(rows or []) >= _IDENTIFIER_ROWS,
     }
@@ -245,7 +245,8 @@ async def _by_external(
         "connector_id": connector_id,
         "module": module,
         **({"name": name} if name else {}),
-        "matches": [{**SymbolRef.from_block(b), "external_refs": b["externalRefs"]} for b in blocks[:limit]],
+        "matches": [{**SymbolRef.from_block(b), "external_refs": b["externalRefs"], "_record_id": b.get("recordId")}
+                    for b in blocks[:limit]],
         "total": len(blocks),
         "truncated": len(blocks) > limit or capped,
     }
@@ -444,7 +445,7 @@ class _Grep:
         out: dict[str, Any] = {
             "mode": mode,
             "connector_id": connector_id,
-            "matches": self.matches[:limit],
+            "matches": [{**m, "_record_id": rid} for rid, m in zip(self.record_ids[:limit], self.matches[:limit])],
             "total": len(self.matches),
             "files_searched": self.files_searched,
             "truncated": len(self.matches) > limit or self.files_capped or capped,
