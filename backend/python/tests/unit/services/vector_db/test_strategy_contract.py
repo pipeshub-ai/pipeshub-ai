@@ -45,7 +45,7 @@ from app.services.vector_db.strategy import (
 
 
 class PerOrgStrategy(CollectionStrategy):
-    """A one-collection-per-org shape."""
+    """A strategy that names each collection from the org id."""
 
     def resolve_write_collection(self, ctx: RecordContext) -> str:
         return f"org_{ctx.org_id}_{ctx.collection_type.value}"

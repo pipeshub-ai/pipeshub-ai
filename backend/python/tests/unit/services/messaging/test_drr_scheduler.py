@@ -304,8 +304,8 @@ class TestHierarchicalFairness:
         return DRRScheduler(_config(**defaults))
 
     def test_orgs_split_evenly_despite_uneven_connector_counts(self):
-        """The headline multi-org property. Org A runs five connectors,
-        Org B one; they must still split capacity in half."""
+        """The headline two-level property. Outer key A runs five
+        connectors, key B one; they must still split capacity in half."""
         scheduler = self._two_level()
         for connector in range(5):
             for i in range(100):

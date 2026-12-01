@@ -93,8 +93,8 @@ async def list_rebuild_apps(
     """Return (org_id, connector_id) for every non-DELETING app.
 
     When ``org_id`` is set, only that organisation's apps are returned.
-    Multi-org deployments must always pass ``org_id`` so one org's
-    admin cannot trigger operations on another org's connectors.
+    Request handlers must always pass ``org_id``: it scopes the operation to
+    the caller's org, so an admin never reaches connectors outside it.
     """
     pairs: list[tuple[str, str]] = []
     if org_id:

@@ -95,10 +95,9 @@ class FairSchedulerConfig:
     """
 
     enabled: bool = False
-    # Outermost level first. ``orgId`` separates orgs; ``connectorId``
-    # separates individual users' syncs within one org -- every user in
-    # an org shares its ``orgId``, so grouping by org alone gives a
-    # single-org install exactly one queue and no fairness at all.
+    # Outermost level first. ``connectorId`` separates individual users'
+    # syncs -- every user in an org shares its ``orgId``, so grouping by
+    # ``orgId`` alone gives an install exactly one queue and no fairness.
     key_fields: tuple[str, ...] = ("orgId", "connectorId")
     default_quantum: int = 1
     max_buffered_messages: int = 2000

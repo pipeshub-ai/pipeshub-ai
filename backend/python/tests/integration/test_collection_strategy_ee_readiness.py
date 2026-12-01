@@ -1,4 +1,4 @@
-"""The gate on "an extension can add per-org collections by shipping one class".
+"""The gate on "an extension can change the collection layout by shipping one class".
 
 Every other test in this area exercises the default `single` strategy, where a
 bug that assumes one collection is invisible — the wrong answer and the right
@@ -339,7 +339,7 @@ class TestManifestTracksEveryOrg:
         assert names == {COLL_A, COLL_B}
 
     async def test_rebuild_recreates_every_org_collection(self):
-        """The model-change rebuild must not stop at one org's data."""
+        """The model-change rebuild must recreate every collection the strategy names."""
         vdb = FakeVectorDB()
         registry = await _two_org_registry(vdb)
         vdb.created.clear()
