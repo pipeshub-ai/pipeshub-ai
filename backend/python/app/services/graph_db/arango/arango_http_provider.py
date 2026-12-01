@@ -557,6 +557,16 @@ def _aql_limit_admits(app: str, user: str) -> str:
             f' OR ({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member}))')
 
 
+def _aql_app_of_org(app: str, org: str) -> str:
+    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
+    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
+    listing reads it. An App whose orgId names another org is never this org's."""
+    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
+            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
+            f' LIMIT 1 RETURN 1) > 0')
+    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
+
+
 def _aql_below_seed_vertex(v: str) -> str:
     """The hop below a seed without the inheritance probe: OPEN, or PARENT_AND_GRANT and granted."""
     rule = _aql_access_rule(v)
@@ -20433,7 +20443,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         LET kh_limited_apps = (
             FOR kh_lim IN {CollectionNames.APPS.value}
-                FILTER kh_lim.orgId == {org} AND kh_lim.accessLimit != null
+                FILTER kh_lim.accessLimit != null AND {_aql_app_of_org("kh_lim", org)}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )

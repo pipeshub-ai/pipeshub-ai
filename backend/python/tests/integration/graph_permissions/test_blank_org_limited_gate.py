@@ -1,0 +1,66 @@
+"""A limited connector without an orgId (one the orgId backfill could not stamp) is the org's that links it, and its limit
+decides who passes the gate: CREATOR its creator alone, ORG nobody (it names no org). One only another org links, or whose
+orgId names another org, stays out. Needs the throwaway stores of `docker-compose.yml`."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from .fixture_graph import _node, app, bt, ip, nr, rec, rg
+from .loaders import arango_shape, load_into_arango, load_into_neo4j
+
+pytestmark = pytest.mark.integration
+
+TS = 1700000000000
+
+
+@pytest.fixture(params=["arango", "neo4j"])
+def provider(request: pytest.FixtureRequest) -> object:
+    return request.getfixturevalue(f"{request.param}_provider")
+
+
+async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(
+    provider, neo4j_settings, arango_settings,
+) -> None:
+    suffix = uuid.uuid4().hex[:8]
+    org, other = f"org-q-{suffix}", f"org-r-{suffix}"
+    creator, member = f"c-{suffix}", f"m-{suffix}"
+    ids = {k: f"{k}-{suffix}" for k in ("c", "m", "limMine", "limOrg", "limThere", "limForeign")}
+
+    def _limited(key: str, limit: str, created_by: str, **props) -> dict:
+        return app(ids[key], ids[key], connector="JIRA", app_group="Test", permissionModel="APP_LEVEL", accessLimit=limit,
+                   createdBy=created_by, vectorMembershipBackfilled=True, **props)
+
+    nodes = [
+        _node("User", ids["c"], orgId=org, userId=creator, email=f"c-{suffix}@example.com", fullName="Creator"),
+        _node("User", ids["m"], orgId=org, userId=member, email=f"m-{suffix}@example.com", fullName="Member"),
+        _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
+        _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
+        _limited("limMine", "CREATOR", creator, with_org=False), _limited("limOrg", "ORG", member, with_org=False),
+        _limited("limThere", "CREATOR", creator, with_org=False), _limited("limForeign", "CREATOR", creator, orgId=other),
+    ]
+    edges = [bt(ids["c"], org, entity_type="ORGANIZATION"), bt(ids["m"], org, entity_type="ORGANIZATION")] + [
+        {"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
+        for o, k in ((org, "limMine"), (org, "limOrg"), (other, "limThere"), (org, "limForeign"))]
+    for key in ("limMine", "limOrg", "limThere", "limForeign"):
+        group, record = f"g-{ids[key]}", f"r-{ids[key]}"
+        nodes += [rg(group, group, group_type="PROJECT", connector="JIRA", connectorId=ids[key], orgId=org),
+                  rec(record, record, record_type="TICKET", connector_id=ids[key], orgId=org, virtualRecordId=f"v-{ids[key]}",
+                      indexingStatus="COMPLETED")]
+        edges += [nr(ids[key], group), bt(group, ids[key]), ip(group, ids[key]), nr(group, record), bt(record, group), ip(record, group)]
+    if provider.__class__.__name__.startswith("Arango"):
+        await load_into_arango(arango_settings, *arango_shape(nodes, edges))
+    else:
+        await load_into_neo4j(neo4j_settings, nodes, edges)
+    ours = {ids[k] for k in ("limMine", "limOrg", "limThere", "limForeign")}
+
+    for who, key, reached in ((creator, "c", {ids["limMine"]}), (member, "m", set())):
+        gated = {a.get("_key") or a.get("id") for a in await provider.get_gated_apps(ids[key], org)}
+        assert gated & ours == reached, who
+        found = await provider.get_accessible_virtual_record_ids(who, org, raise_on_error=True)
+        assert set(found) & {f"v-{a}" for a in ours} == {f"v-{a}" for a in reached}, who
+        for app_id in ours:
+            got = await provider.check_record_access_with_details(who, org, f"r-{app_id}")
+            assert (got is not None) == (app_id in reached), (who, app_id)
