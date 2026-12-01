@@ -1073,6 +1073,7 @@
         "backend/python/tests/unit/harness/test_childref.py",
         "backend/python/tests/unit/harness_core/journal/**",
         "backend/python/tests/unit/harness/test_wp62_journal_bounds.py",
+        "backend/python/tests/unit/harness/test_journal_commit_bytes.py",
         "backend/python/tests/unit/harness/test_content_store*.py",
         "backend/python/tests/unit/harness/test_checkpoint_store.py",
         "backend/nodejs/apps/tests/stores/mongo-transactions.itest.ts",
