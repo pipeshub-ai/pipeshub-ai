@@ -896,6 +896,15 @@ class Repo:
         with db.read() as conn:
             return bool(ManifestDB.get_meta(conn, "schema_version"))
 
+    def update_meta(self, **updates: Any) -> bool:  # noqa: ANN401
+        """``save_meta`` for a repository that still exists: False, and nothing written, when it was removed. A sync that ends after its repository was
+        removed must not make it again (``save_meta`` starts a new repository)."""
+        with self._lock:
+            if not self.exists():
+                return False
+            self.save_meta(**updates)
+            return True
+
     def commit(self) -> dict[str, Any]:
         """Publish what is staged as one new generation: the tree the sync walks becomes exactly the files the manifest lists.
 
