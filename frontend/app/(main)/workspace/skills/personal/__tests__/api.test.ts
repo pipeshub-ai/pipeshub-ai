@@ -160,9 +160,19 @@ describe('SkillsApi', () => {
       mockedGet.mockRejectedValueOnce(notFound); // the name was free before the create
       failSent(error);
       mockedGet.mockResolvedValueOnce({ data: { ...sentSkill, body: 'Use the template.\n' } });
+      mockedGet.mockResolvedValueOnce({ data: new Blob(['a']) }); // the stored file, byte for byte the one sent
       const created = await SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }]);
       expect(created).toMatchObject({ name: 'deck' });
-      expect(mockedGet).toHaveBeenLastCalledWith(`${BASE_URL}/deck`);
+      expect(mockedGet).toHaveBeenCalledWith(`${BASE_URL}/deck`);
+    });
+
+    it('fails as it failed when a skill of the same text and paths holds other bytes', async () => {
+      const lost = { message: 'Network Error' };
+      mockedGet.mockRejectedValueOnce(notFound);
+      failSent(lost);
+      mockedGet.mockResolvedValueOnce({ data: sentSkill });
+      mockedGet.mockResolvedValueOnce({ data: new Blob(['another a']) });
+      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }])).rejects.toBe(lost);
     });
 
     it.each([

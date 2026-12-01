@@ -157,8 +157,8 @@ async function nameTaken(name: string | undefined): Promise<boolean | null> {
 }
 
 /** The skill as `payload` and `staged` would have created it, if it exists now; else null. Its description,
- * instructions and file paths must be the ones sent, so a skill of that name made some other way is not taken for
- * this one. Callers also check that the name was free before the create (`nameTaken`): a skill that already held it
+ * instructions, file paths and file bytes must be the ones sent, so a skill of that name made some other way is not
+ * taken for this one. Callers also check that the name was free before the create (`nameTaken`): a skill that already held it
  * with the same text and files would otherwise pass. */
 async function createdAsSent(payload: SkillWritePayload, staged: StagedSkillFile[]): Promise<Skill | null> {
   const name = payload.name?.trim();
@@ -168,10 +168,27 @@ async function createdAsSent(payload: SkillWritePayload, staged: StagedSkillFile
   const stored = Object.values(skill?.resources ?? {}).flat().sort();
   const sent = staged.map((s) => s.path).sort();
   const sameFiles = stored.length === sent.length && stored.every((path, i) => path === sent[i]);
-  return skill && sameFiles && same(skill.description, payload.description) && same(skill.body, payload.body)
-    ? skill
-    : null;
+  if (!skill || !sameFiles || !same(skill.description, payload.description) || !same(skill.body, payload.body)) {
+    return null;
+  }
+  // Another request may have created the name after the check, with the same text and paths: only the bytes tell.
+  for (const s of staged) {
+    const [held, sentBytes] = await Promise.all([
+      SkillsApi.downloadResource(name, s.path).then(bytesOf),
+      bytesOf(stagedPart(s)),
+    ]);
+    if (held.length !== sentBytes.length || held.some((b, i) => b !== sentBytes[i])) return null;
+  }
+  return skill;
 }
+
+const bytesOf = (blob: Blob): Promise<Uint8Array> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+    reader.readAsArrayBuffer(blob);
+  });
 
 export const SkillsApi = {
   // ── Catalog ──
