@@ -38,6 +38,7 @@ from app.services.record_content import (
 )
 from app.utils.error_class import is_stamped, log_failure
 from app.utils.http_client_events import aiohttp_tracing
+from app.utils.record_access import knowledge_user_id_of
 
 logger = logging.getLogger(__name__)
 _audit_logger = logging.getLogger("pipeshub.attachment_audit")

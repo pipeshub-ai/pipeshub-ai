@@ -207,6 +207,9 @@ async def _call_once(
                     call.status = response.status
                     # Check status code FIRST - before reading content
                     if response.status != HttpStatusCode.SUCCESS.value:
+                        if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
+                            # The connectors service refused a capped type before relaying it.
+                            raise ResponseTooLargeError(max_bytes)
                         error_text = await response.text()
                         raise ApiCallError(
                             f"API call to {url} failed with status {response.status}: {error_text}",
@@ -216,6 +219,12 @@ async def _call_once(
                         )
 
                     content_type = response.headers.get("Content-Type", "").lower()
+
+                    if spool_body and "application/json" not in content_type:
+                        data = await _read_spooled(response, max_bytes, size_hint)
+                        if isinstance(data, SpoolHandle):
+                            held.append(data)
+                        return {"is_json": False, "data": data}
 
                     if max_bytes is not None:
                         # Held to a size: the body is read in chunks and refused once it passes it.
@@ -270,7 +279,7 @@ async def relay_stored_file(
     failure, never a complete-looking truncated file. A JSON answer (the legacy ``{"data": [...]}`` shape) is
     still read whole.
     """
-    session = aiohttp.ClientSession()
+    session = aiohttp.ClientSession(**http_client_events.aiohttp_tracing(_UPSTREAM))
     response: aiohttp.ClientResponse | None = None
     try:
         response = await session.get(

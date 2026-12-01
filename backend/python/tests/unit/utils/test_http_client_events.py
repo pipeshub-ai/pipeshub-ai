@@ -204,6 +204,7 @@ class TestSessionsOpenedOutsideTheWrappers:
         elsewhere = {
             "utils/api_call.py",  # make_api_call announces each attempt itself
             "sources/client/graphql/client.py",  # GraphQLClient.execute announces itself
+            "sources/client/http/send_safe_aiohttp.py",  # send_safe_session forwards its caller's options: callers pass aiohttp_tracing
             "services/graph_db/arango/arango_http_client.py",  # a store client: its calls are db.query.completed
             "plugins/telemetry/pusher.py",  # the usage sender's own requests are not usage
             "plugins/telemetry/v3/http.py",

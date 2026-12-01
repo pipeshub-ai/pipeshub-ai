@@ -17,6 +17,8 @@ import type { authorizeConsentSchema } from '../../../../src/modules/oauth_provi
 import type { TokenRequest } from '../../../../src/modules/oauth_provider/types/oauth.types'
 import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
 import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
 type ConsentRequest = Parameters<OAuthProviderController['authorizeConsent']>[0]
 type TokenHttpRequest = Parameters<OAuthProviderController['token']>[0]

@@ -128,6 +128,9 @@ export interface PlatformEvents {
     client: CallerClient;
   };
 
+  /** A rate-limit hit was counted in-process because the shared store failed. */
+  'http.rate_limit.store_fallback': { limiter: string };
+
   // ---- programmatic access ------------------------------------------------
 
   /** A user created a personal access token. */
@@ -252,6 +255,12 @@ export interface PlatformEvents {
   /** A TTL sweep of one target failed. */
   'docstore.ttl.sweep_failed': { target: string };
 
+  /**
+   * Schema indexes found missing from MongoDB at start-up while
+   * `MONGO_AUTO_INDEX` is false.
+   */
+  'docstore.mongo.missing_indexes.counted': { count: number };
+
   // ---- messaging ----------------------------------------------------------
 
   /** A consumer-inbox read or write failed; the message ran as if new. */
@@ -292,6 +301,12 @@ export interface PlatformEvents {
 
   /** A notification event was refused before any write. */
   'notification.event.refused': { reason: string };
+
+  /**
+   * A signed notification event arrived in the older shape, whose top-level
+   * fields the signature does not cover.
+   */
+  'notification.event.legacy_signed': Record<string, never>;
 }
 
 export type PlatformEventName = keyof PlatformEvents;

@@ -6,7 +6,8 @@ import {
   listCompareBranches,
   purgeBranchArtifacts,
 } from '../controller/compare.controller';
-import { NextFunction, Router, Response } from 'express';
+import { NextFunction, RequestHandler, Router, Response } from 'express';
+import type { ClassicTurnPipelines } from '../utils/in-process-turn';
 import { prometheusChatPathMetrics } from '../../agent-harness/adapters/observability/chat-path-metrics';
 import { legacyTurnMetrics } from '../../agent-harness/transport/legacy-turn-metrics';
 import { scanAfterAuthentication } from '../../agent-harness/transport/pasted-secret-guard';

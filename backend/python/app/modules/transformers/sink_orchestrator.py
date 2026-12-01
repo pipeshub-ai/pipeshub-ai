@@ -367,6 +367,7 @@ class SinkOrchestrator(Transformer):
                 self._cancel_identity_reads(reads)
                 raise
             if result is False:
+                self._cancel_identity_reads(reads)
                 platform_events.emit("document.indexed", status="failed", connector=connector, org_id=org, kb_id=kb, mime_type=record.mime_type or "none")
                 raise IndexingError(
                     message=f"Vector store did not index record {record_id}",
@@ -469,7 +470,7 @@ class SinkOrchestrator(Transformer):
             return
         if ctx.settings.get(RUN_SUPERSEDED):
             # This run's stored write lost: the run is not the newest, so it has no values to stamp as such.
-            record_property_projection("superseded_run")
+            platform_events.emit("record.properties.projected", outcome="superseded_run")
             return
         provided = self._values_for(ctx, record_doc)
         try:

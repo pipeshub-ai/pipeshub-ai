@@ -10,7 +10,7 @@ import { isCollecting, setCollectionConsent } from './flag';
 import {
   COLLECTION_NEEDS_CONSENT,
   METRICS_CONSENT_DEFAULT,
-} from '../../../edition';
+} from '../../edition';
 import {
   HEADER_REQUEST_ID,
   newSystemRoot,
@@ -94,6 +94,10 @@ export class TelemetryService implements ITelemetryService {
     snapshot: () => metricsBackend.snapshot(),
     events: eventBuffer,
   });
+  // Each config reload takes a number; only the newest may write consent and push state.
+  private reloadGeneration = 0;
+  // Pushes and shipments under way, aborted when consent is withdrawn.
+  private readonly inFlight = new Set<AbortController>();
 
   constructor(
     @inject('KeyValueStoreService') private kvStore: KeyValueStoreService,
@@ -327,6 +331,8 @@ export class TelemetryService implements ITelemetryService {
   }
 
   private async pushOnceNow(): Promise<void> {
+    // Nothing is sent over either route while consent is off.
+    if (!isCollecting()) return;
     if (this.instanceId === '') {
       logger.debug('Skipping telemetry push - installId not initialized');
       return;
@@ -380,6 +386,8 @@ export class TelemetryService implements ITelemetryService {
 
   /** True when the collector accepted the push. */
   private async pushMetricsToServer(): Promise<boolean> {
+    // Nothing is sent while consent is off, even if a push is still scheduled.
+    if (!isCollecting()) return false;
     if (this.instanceId === '') {
       logger.debug('Skipping metrics push - installId not initialized');
       return false;
@@ -393,7 +401,7 @@ export class TelemetryService implements ITelemetryService {
         logger.debug('Skipping metrics push - no actual metrics data');
         return false;
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
 
       await axios.post(
         this.metricsServerUrl,
@@ -417,7 +425,7 @@ export class TelemetryService implements ITelemetryService {
       logger.debug('Successfully pushed metrics to server');
       return true;
     } catch (error: unknown) {
-      if (axios.isCancel(error)) return;
+      if (axios.isCancel(error)) return false;
       // The registry only grows, so a 413 would otherwise recur until restart.
       if (axios.isAxiosError(error) && error.response?.status === 413) {
         logger.warn(
@@ -429,6 +437,8 @@ export class TelemetryService implements ITelemetryService {
       }
       this.handlePushError(error);
       return false;
+    } finally {
+      this.inFlight.delete(controller);
     }
   }
 
@@ -601,6 +611,20 @@ export class TelemetryService implements ITelemetryService {
     if (TelemetryService.instance === this) {
       TelemetryService.instance = undefined;
     }
+  }
+
+  /**
+   * Drop everything gathered so far, cancel sends under way and stop the push loop. Used on
+   * opt-out: what was gathered before is never sent, and nothing is sent between the request
+   * and the config reload that follows it. A reload that started earlier and may have read
+   * the old consent is made stale, so it cannot switch consent back on.
+   */
+  public discardCollected(): void {
+    this.reloadGeneration++;
+    this.stopMetricsPush();
+    this.abortInFlight();
+    metricsBackend.reset();
+    eventBuffer.drain();
   }
 
   private async refreshInstallInfo(): Promise<void> {

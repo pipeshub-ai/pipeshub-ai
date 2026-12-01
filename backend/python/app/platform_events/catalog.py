@@ -76,6 +76,7 @@ FIELDS: dict[str, str] = {
     "lag": "offsets read but not yet committed past",
     "lag_ms": "milliseconds between the broker's timestamp of the message and its delivery; None when the broker gave none",
     "lane": "lane name",
+    "limit": "the configured limit",
     "layout": "stored-record layout of the write",
     "leg": "which leg of the search",
     "library": "the HTTP library that sent the request: httpx or aiohttp",
@@ -152,6 +153,13 @@ FIELDS: dict[str, str] = {
     "wait_seconds": "time spent waiting, in seconds",
     "waiting": "items waiting",
     "window": "which window of samples",
+    "available_bytes": "memory the store can use, in bytes; None when it is not known",
+    "available_source": "where the available figure came from: a configured limit or the store's own report",
+    "in_use": "slots in use",
+    "index_bytes": "memory the store's index uses, in bytes",
+    "insufficient": "whether the store reports too little memory for its working set",
+    "needed_bytes": "memory the store's working set needs, in bytes",
+    "points": "vectors the store holds",
 }
 
 _event(
@@ -938,6 +946,18 @@ _event(
 )
 
 _event(
+    "record.pushed_properties.refused",
+    "Pushed property sets refused before indexing, by outcome",
+    "outcome",
+)
+
+_event(
+    "record.delete_guard.applied",
+    "Late purges of a record that the delete guard decided on, by outcome",
+    "outcome",
+)
+
+_event(
     "record.reader.relooked_up",
     "Stored-record reads that took one fresh mapping lookup after the document read failed, by outcome",
     "outcome",
@@ -1098,6 +1118,33 @@ _event(
     "Vector searches that hit a transient store error, by provider and retry outcome",
     "provider",
     "outcome",
+)
+
+_event(
+    "vector_traffic.lane.limited",
+    "The concurrency limit of a vector traffic lane, as configured at start-up",
+    "lane",
+    "limit",
+)
+
+_event(
+    "vector_traffic.lane.measured",
+    "Vector calls in use and waiting in a traffic lane, after each change",
+    "lane",
+    "in_use",
+    "waiting",
+)
+
+_event(
+    "vector_db.memory.reported",
+    "A vector store's memory report: what its working set needs, what it can use, and whether that is enough",
+    "store",
+    "needed_bytes",
+    "index_bytes",
+    "points",
+    "insufficient",
+    "available_bytes",
+    "available_source",
 )
 
 _event(

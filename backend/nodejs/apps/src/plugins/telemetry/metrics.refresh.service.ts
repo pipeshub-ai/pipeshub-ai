@@ -2,6 +2,7 @@ import { getOrgMetricsJobRepository } from '../../libs/repositories/org-metrics-
 import { setOrgsTotal, setOrgAuthMethods } from './modules/org-metrics';
 import { setOrgUsers } from './modules/user-metrics';
 import { normalizeOrgId } from './identity';
+import { isCollecting } from './flag';
 import { spawnDetached, system } from '../../libs/context/orgContext';
 import { Logger } from '../../libs/services/logger.service';
 

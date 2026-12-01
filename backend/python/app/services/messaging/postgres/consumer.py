@@ -43,6 +43,12 @@ from app.core.org_context import bind_optional, spawn_detached, spawn_in_request
 from app.core.org_context import pop as pop_org
 from app.core.org_context import push as push_org
 from app.modules.indexing.embed_resume import stamp_delivery_id
+from app.modules.indexing.record_progress import (
+    RecordProgress,
+    begin_progress,
+    end_progress,
+    new_progress,
+)
 from app.services.messaging import broker_events, record_budget
 from app.services.messaging.config import (
     IndexingEvent,

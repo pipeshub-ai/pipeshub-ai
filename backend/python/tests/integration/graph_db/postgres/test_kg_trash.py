@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from app.core.db import uow
 from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import trash as kg_trash

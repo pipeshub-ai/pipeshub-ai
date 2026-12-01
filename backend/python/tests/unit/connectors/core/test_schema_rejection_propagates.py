@@ -160,7 +160,7 @@ async def test_one_bad_record_in_a_slice_of_100_is_quarantined_and_the_other_99_
     items = _records(100)
 
     with event_calls("graph.write.rejected", "collection") as counted:
-        await proc.on_new_records(items)
+        saved = await proc.on_new_records(items)
 
     # The saved records, without the quarantined one: a caller keeps what that one would have replaced.
     assert [r.id for r in saved] == [r.id for r, _ in items if r.id != "rec-37"]

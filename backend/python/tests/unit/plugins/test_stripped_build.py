@@ -149,6 +149,7 @@ ALLOWED_MENTIONS: dict[tuple[str, str], str] = {
     ("app/services/vector_db/qdrant/qdrant.py", 'self._rest_get("/telemetry"'): "Qdrant's own REST endpoint and client model, read for the memory report; a fact about that product",
     ("app/services/vector_db/qdrant/qdrant.py", "telemetry.get(\"app\")"): "Qdrant's own REST endpoint and client model, read for the memory report; a fact about that product",
     ("app/services/vector_db/qdrant/qdrant.py", "Qdrant telemetry unavailable"): "Qdrant's own REST endpoint and client model, read for the memory report; a fact about that product",
+    ("app/services/vector_db/qdrant/qdrant.py", "whose telemetry ram_size is the container's limit"): "Qdrant's own REST endpoint and client model, read for the memory report; a fact about that product",
     ("app/connectors_main.py", "# telemetry (about 12s on a loaded instance)"): "Qdrant's own REST endpoint and client model, read for the memory report; a fact about that product",
     ("app/connectors/sources/snowflake/data_fetcher.py", "event tables hold telemetry"): (
         "what Snowflake keeps in its event tables, said to explain why the connector does not index them"

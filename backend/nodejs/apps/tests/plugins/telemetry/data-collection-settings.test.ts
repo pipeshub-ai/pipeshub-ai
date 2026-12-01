@@ -21,6 +21,7 @@ import * as cmConfig from '../../../src/modules/configuration_manager/config/con
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
 import { buildConfig } from '../../modules/tokens_manager/routes/connectors-http-harness'
+import { DATA_COLLECTION_ROUTER_SPEC, identityControlViolations, routeChains } from '../../helpers/session-only-routes'
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service'
 import telemetryPlugin from '../../../src/plugins/telemetry'
 import {
@@ -196,6 +197,16 @@ describe('Data Collection settings routes', function () {
         expect((await served!.send(method, path, body)).cacheControl, `${method} ${path}`).to.equal('no-store')
       }
     })
+  })
+
+  it('takes an interactive session only on the collector address write, as the identity-control class requires', () => {
+    expect(
+      identityControlViolations(
+        routeChains(createDataCollectionRouter(routerContainer(kv))),
+        DATA_COLLECTION_ROUTER_SPEC,
+        signedIn,
+      ),
+    ).to.deep.equal([])
   })
 
   describe('a build without it', () => {

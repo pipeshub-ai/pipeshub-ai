@@ -5,6 +5,11 @@ their behaviour before anything else loads; ``app.edition_config`` pulls in
 routers, so neither can import that.
 """
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from app.config.providers.postgres_store import PostgresKeyValueStore
+
 # Whether usage data collection is on when the deployment's flag is unset.
 USAGE_DATA_DEFAULT_ENABLED = True
 

@@ -792,9 +792,23 @@ class LLMGateway:
         still use up the allowance (they may fail), this call waits for them instead of putting a request on the wire beside
         them; if they succeed it goes on, if one fails the allowance is spent and the call is refused."""
         meter = wire.current_meter()
-        if meter is not None and meter.remaining() == 0:
-            platform_events.emit("llm.call.finished", call_site=site, outcome="sends_used")
-            raise self._sends_used(provider, pk, cls, sent_any=sent_any, requests=requests, charged=charged)
+        if meter is None or meter.allowance is None:
+            return _no_slot
+        while meter.allowance - meter.failed - meter.inflight <= 0:
+            if meter.inflight == 0:
+                platform_events.emit("llm.call.finished", call_site=site, outcome="sends_used")
+                raise self._sends_used(provider, pk, cls, sent_any=sent_any, requests=requests, charged=charged)
+            await meter.wait_for_release()
+        meter.inflight += 1
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                meter.release_slot()
+
+        return release
 
     @staticmethod
     def _sends_used(provider: str, pk: str, cls: str, *, sent_any: bool, requests: int, charged: int) -> "ProviderUnavailableError":
@@ -909,7 +923,7 @@ class LLMGateway:
                     judged = self._judge(seen, exc, policy_error_from_exception(exc), caller_expired=False)
                     if judged == wire.FAIL:
                         await fleet.settle(pk, cls, wire.FAIL, token=admission.token, was_closed=False)
-                        LLM_CALLS.inc(site, "unavailable")
+                        platform_events.emit("llm.call.finished", call_site=site, outcome="unavailable")
                         raise ProviderUnavailableError(
                             f"{provider} is still failing (the health probe failed); this document was not sent",
                             provider=provider, retry_after=None, sent=sent_any, chargeable=charged > 0, charged=charged,

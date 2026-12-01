@@ -38,6 +38,7 @@ from app.services.vector_db.traffic import (
     lane_of,
     reset_vector_traffic,
 )
+from tests.support.platform_event_capture import event_calls
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -222,19 +223,16 @@ class TestLaneGauges:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
         store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
         store.hold = True
-        with patch.object(traffic, "VECTOR_LANE_IN_USE") as in_use, \
-                patch.object(traffic, "VECTOR_LANE_WAITING") as waiting, \
-                patch.object(traffic, "VECTOR_LANE_LIMIT") as limit:
+        with event_calls("vector_traffic.lane.measured", "lane", "in_use", "waiting") as measured, \
+                event_calls("vector_traffic.lane.limited", "lane", "limit") as limit:
             first = asyncio.create_task(store.upsert_points("records", []))
             queued = asyncio.create_task(store.upsert_points("records", []))
             await _settle()
-            limit.set.assert_called_once_with("indexing", value=1.0)
-            in_use.set.assert_called_with("indexing", value=1.0)
-            waiting.set.assert_called_with("indexing", value=1.0)
+            limit.assert_called_once_with("indexing", 1)
+            measured.assert_called_with("indexing", 1, 1)
             store.release.set()
             assert await asyncio.gather(first, queued) == ["ok", "ok"]
-            in_use.set.assert_called_with("indexing", value=0.0)
-            waiting.set.assert_called_with("indexing", value=0.0)
+            measured.assert_called_with("indexing", 0, 0)
 
 
 class TestHealthSignal:

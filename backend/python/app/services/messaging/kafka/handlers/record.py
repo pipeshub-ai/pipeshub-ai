@@ -1499,7 +1499,7 @@ class RecordEventHandler(BaseEventService):
             row = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
             if row is None or not is_live_record(row):
                 return False
-        record_delete_guard("skipped_live")
+        platform_events.emit("record.delete_guard.applied", outcome="skipped_live")
         self.logger.info("deleteRecord %s is for an earlier life of a record that is live again; its id-keyed data is kept", record_id)
         return True
 

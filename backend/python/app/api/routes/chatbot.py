@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from app import platform_events
+from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
 )

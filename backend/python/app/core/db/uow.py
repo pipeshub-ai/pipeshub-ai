@@ -25,7 +25,7 @@ from typing import Any, Literal, TypeVar, cast
 
 import asyncpg
 
-from app import platform_events
+from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
 from app.core.db import catalog

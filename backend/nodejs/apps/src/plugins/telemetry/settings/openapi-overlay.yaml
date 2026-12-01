@@ -88,7 +88,6 @@ paths:
       operationId: toggleMetricsCollection
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -144,9 +143,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -174,7 +173,6 @@ paths:
       operationId: setMetricsCollectionPushInterval
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -218,9 +216,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -246,7 +244,6 @@ paths:
       operationId: setMetricsCollectionRemoteServer
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -307,9 +304,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:

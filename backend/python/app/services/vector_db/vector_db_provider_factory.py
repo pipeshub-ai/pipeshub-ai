@@ -18,6 +18,7 @@ from logging import Logger
 
 from app.config.configuration_service import ConfigurationService
 from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
 from app.utils.store_timing import announce_store_calls
 
 
@@ -58,19 +59,19 @@ class VectorDBProviderFactory:
         )
 
         if provider_type == "qdrant":
-            return announce_store_calls(await VectorDBProviderFactory._create_qdrant(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_qdrant(logger, config_service)
         elif provider_type == "opensearch":
-            return announce_store_calls(await VectorDBProviderFactory._create_opensearch(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_opensearch(logger, config_service)
         elif provider_type == "redis":
-            return announce_store_calls(await VectorDBProviderFactory._create_redis(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_redis(logger, config_service)
         elif provider_type == "pgvector":
-            return announce_store_calls(await VectorDBProviderFactory._create_pgvector(logger, config_service), "vector")
+            provider = await VectorDBProviderFactory._create_pgvector(logger, config_service)
         else:
             raise ValueError(
                 f"Unsupported VECTOR_DB_TYPE='{provider_type}'. "
                 "Supported values: qdrant, opensearch, redis, pgvector"
             )
-        return govern_vector_traffic(instrument_store(provider, "vector"), lane)
+        return govern_vector_traffic(announce_store_calls(provider, "vector"), lane)
 
     # ------------------------------------------------------------------
     # Provider-specific creators

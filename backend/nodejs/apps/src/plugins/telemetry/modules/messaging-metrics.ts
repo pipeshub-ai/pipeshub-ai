@@ -16,4 +16,9 @@ export const messagingMetrics = {
     help: 'Notification events refused before any write, by reason',
     labelNames: ['reason'],
   }),
+  notificationLegacySigned: metricsBackend.createCounter({
+    name: 'notification_event_legacy_signed_total',
+    help: 'Signed notification events in the older shape, whose top-level fields the signature does not cover',
+    labelNames: [],
+  }),
 };

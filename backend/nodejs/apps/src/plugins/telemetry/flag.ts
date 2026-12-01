@@ -1,4 +1,8 @@
-import { USAGE_DATA_DEFAULT_ENABLED } from '../../edition';
+import {
+  COLLECTION_NEEDS_CONSENT,
+  METRICS_CONSENT_DEFAULT,
+  USAGE_DATA_DEFAULT_ENABLED,
+} from '../../edition';
 
 /**
  * Master switch for telemetry. `TELEMETRY_COLLECTION_FLAG` decides whether any

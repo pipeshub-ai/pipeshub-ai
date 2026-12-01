@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../libs/middlewares/types';
 import { recordHttpRequest } from './modules/http-metrics';
+import { isCollecting } from './flag';
 import { domainFromEmail, normalizeOrgId } from './identity';
 
 type MetricsRequest = AuthenticatedUserRequest & {

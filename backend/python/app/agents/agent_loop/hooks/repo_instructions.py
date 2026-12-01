@@ -55,6 +55,7 @@ from app.services.record_content.models import (
 from app.services.record_content.resolver import RecordContentResolver
 from app.utils import error_class
 from app.utils.http_client_events import aiohttp_tracing
+from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import (

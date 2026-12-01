@@ -17,7 +17,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, TypeVar
 
 from app import platform_events
-from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+from app.exceptions.indexing_exceptions import (
+    EntityLookupStoreUnavailableError,
+    EntityLookupUnavailableError,
+)
+from app.services.vector_db.search_retry import VectorSearchUnavailableError
+from app.utils.error_class import chain_has, retry_later
 from app.utils.retry import retry_async
 
 if TYPE_CHECKING:
@@ -66,7 +71,8 @@ async def run_lookup(
         )
     except Exception as exc:
         platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="deferred")
-        raise EntityLookupUnavailableError(
+        error = EntityLookupStoreUnavailableError if store_unavailable(exc) else EntityLookupUnavailableError
+        raise error(
             f"Entity lookup '{lookup}' could not run; resolution is deferred",
             details={"lookup": lookup, "error": type(exc).__name__},
         ) from exc

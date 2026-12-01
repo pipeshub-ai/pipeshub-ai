@@ -17,7 +17,7 @@ import time
 from typing import TYPE_CHECKING
 
 from app import platform_events
-from app.core.org_context import bind
+from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
 
@@ -194,9 +194,15 @@ async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], flo
         _DIFFERED.pop((org, app), None)
         return 1
     except Exception:
-        due[(org, app)] = time.monotonic() + RETRY_S
+        failed = True
+        n = _FAILED[(org, app)] = _FAILED.get((org, app), 0) + 1
+        wait = error_retry_s(n)
+        due[(org, app)] = time.monotonic() + wait
         platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="error")
-        logger.exception("kg: connector %s could not be taken to enforce; it stays on the walk", app)
+        logger.exception("kg: connector %s could not be taken to enforce (%d time(s) in a row); it stays on the walk and is tried again in %.0f s", app, n, wait)
+    finally:
+        if not failed:
+            _FAILED.pop((org, app), None)
     return 0
 
 

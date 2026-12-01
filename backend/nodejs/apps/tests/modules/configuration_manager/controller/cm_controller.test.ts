@@ -98,10 +98,11 @@ import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
 import { loadPlugins, resetPlugins } from '../../../../src/libs/plugins'
 import { onPlatformEvent } from '../../../../src/libs/platform-events'
 import { inRequestOrg } from '../../../helpers/request-org-context'
-import { TelemetryService } from '../../../../src/libs/services/telemetry/telemetry.service'
-import { metricsBackend } from '../../../../src/libs/services/telemetry/metrics-backend'
-import { eventBuffer, recordEvent } from '../../../../src/libs/services/telemetry/event-buffer'
-import * as telemetryFlag from '../../../../src/libs/services/telemetry/flag'
+import telemetryPlugin from '../../../../src/plugins/telemetry'
+import { TelemetryService } from '../../../../src/plugins/telemetry/telemetry.service'
+import { metricsBackend } from '../../../../src/plugins/telemetry/metrics-backend'
+import { eventBuffer, recordEvent } from '../../../../src/plugins/telemetry/event-buffer'
+import * as telemetryFlag from '../../../../src/plugins/telemetry/flag'
 import { COLLECTION_NEEDS_CONSENT } from '../../../../src/edition'
 import axios from 'axios'
 import { readFileSync } from 'fs'
@@ -1673,6 +1674,9 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('toggleMetricsCollection consent handling', () => {
+    // The switch is announced; the usage telemetry plug-in records it.
+    useTelemetryPlugin()
+
     // The event buffer is process-wide: each case starts with it empty, whatever earlier tests left in it.
     beforeEach(() => {
       eventBuffer.drain()
@@ -1699,7 +1703,7 @@ describe('ConfigurationManager Controller', () => {
       })
       const res = createMockResponse()
 
-      await toggleMetricsCollection(kvs)(
+      await inRequestOrg(toggleMetricsCollection(kvs))(
         createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
 
       expect(post.called, 'opt-out must not send anything').to.be.false
@@ -1723,7 +1727,7 @@ describe('ConfigurationManager Controller', () => {
       })
       const res = createMockResponse()
 
-      await toggleMetricsCollection(kvs)(
+      await inRequestOrg(toggleMetricsCollection(kvs))(
         createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
 
       expect(flush.calledOnce).to.be.true
@@ -1741,7 +1745,7 @@ describe('ConfigurationManager Controller', () => {
         get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
       })
       const toggle = (enableMetricCollection: boolean) =>
-        toggleMetricsCollection(kvs)(
+        inRequestOrg(toggleMetricsCollection(kvs))(
           createMockRequest({ body: { enableMetricCollection } }), createMockResponse(), createMockNext())
 
       await toggle(true)
@@ -1762,7 +1766,7 @@ describe('ConfigurationManager Controller', () => {
           get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
         })
 
-        await toggleMetricsCollection(kvs)(
+        await inRequestOrg(toggleMetricsCollection(kvs))(
           createMockRequest({ body: { enableMetricCollection: true } }),
           createMockResponse(), createMockNext())
 
@@ -1784,6 +1788,9 @@ describe('ConfigurationManager Controller', () => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       process.env.TELEMETRY_COLLECTION_FLAG = flagValue
       try {
+        // The plug-in reads the deployment flag when it registers.
+        resetPlugins()
+        await loadPlugins([telemetryPlugin])
         const kvs = createMockKeyValueStore({
           get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: 'true' })),
         })
@@ -1791,6 +1798,7 @@ describe('ConfigurationManager Controller', () => {
         await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
         return res.json.firstCall.args[0]
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
@@ -1816,12 +1824,15 @@ describe('ConfigurationManager Controller', () => {
           ['false', { enableMetricCollection: 'false', telemetryEnabled: false }],
         ] as const) {
           process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
           const res = createMockResponse()
           await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
             createMockRequest(), res, createMockNext())
           expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(expected)
         }
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
@@ -1833,34 +1844,44 @@ describe('ConfigurationManager Controller', () => {
       sinon.restore()
     })
 
-    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored, whatever the deployment flag', async () => {
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored while the deployment can collect, and the switch off while it cannot', async () => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       const stored = { enableMetricCollection: 'true', pushIntervalMs: '60000' }
       try {
         for (const flagValue of ['true', 'false']) {
           process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
           const res = createMockResponse()
           await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify(stored)) }))(
             createMockRequest(), res, createMockNext())
-          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(stored)
+          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(
+            flagValue === 'true' ? stored : { ...stored, enableMetricCollection: 'false' })
         }
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
     })
 
     ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns {} with nothing stored', async () => {
-      const res = createMockResponse()
-      await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
-        createMockRequest(), res, createMockNext())
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      resetPlugins()
+      await loadPlugins([telemetryPlugin])
+      try {
+        const res = createMockResponse()
+        await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
+          createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0]).to.deep.equal({})
+      } finally {
+        resetPlugins()
+      }
     })
 
     // A build whose recording waits for consent documents `telemetryEnabled` in its own spec files.
-    it('the base spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored', () => {
+    it("the plug-in's spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored", () => {
       const spec = yaml.load(readFileSync(
-        join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8')) as any
+        join(__dirname, '..', '..', '..', '..', 'src', 'plugins', 'telemetry', 'settings', 'openapi-overlay.yaml'), 'utf8')) as any
       const get = spec.paths['/configurationManager/metricsCollection'].get
       expect(get.responses['200'].content['application/json'].schema.$ref)
         .to.equal('#/components/schemas/MetricsCollectionConfig')

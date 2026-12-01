@@ -4,6 +4,7 @@ import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { safeCause } from '../../../libs/errors/backend-error';
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { emitPlatformEvent } from '../../../libs/platform-events';
+import { COLLECTION_NEEDS_CONSENT } from '../../../edition';
 import { getCapability } from '../../../libs/plugins/capabilities';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
@@ -124,12 +125,17 @@ export const getMetricsCollection =
         await getMetricsCollectionConfig(keyValueStoreService);
       // A build or deployment that cannot collect says so, whatever was stored.
       const canCollect = getCapability('data-collection')?.isActive() === true;
+      const shown = canCollect
+        ? metricsCollection
+        : { ...metricsCollection, enableMetricCollection: 'false' };
+      // Where recording waits for consent, the page shows Data Collection only
+      // while telemetry can run, so whatever is collected can be seen and stopped.
       res
         .status(200)
         .json(
-          canCollect
-            ? metricsCollection
-            : { ...metricsCollection, enableMetricCollection: 'false' },
+          COLLECTION_NEEDS_CONSENT
+            ? { ...shown, telemetryEnabled: canCollect }
+            : shown,
         )
         .end();
     } catch (error: unknown) {

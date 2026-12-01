@@ -4,6 +4,7 @@ import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { auditedConfigStore } from '../../../modules/configuration_manager/utils/config-audit';
@@ -58,11 +59,13 @@ export function createDataCollectionRouter(container: Container): Router {
   // An admin route that saves a setting must be given this store: each saved setting is one audit line.
   const adminStore = auditedConfigStore(serviceStore);
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
-  const authenticate = authMiddleware.authenticate.bind(authMiddleware);
+  // Already bound to its instance; used as is so route checks can recognise it.
+  const authenticate = authMiddleware.authenticate;
 
   router.put(
     '/metricsCollection/toggle',
     authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionToggleSchema),
@@ -87,6 +90,7 @@ export function createDataCollectionRouter(container: Container): Router {
   router.patch(
     '/metricsCollection/pushInterval',
     authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionPushIntervalSchema),
@@ -96,6 +100,7 @@ export function createDataCollectionRouter(container: Container): Router {
   router.patch(
     '/metricsCollection/serverUrl',
     authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionRemoteServerSchema),

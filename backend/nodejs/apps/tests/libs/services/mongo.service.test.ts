@@ -6,10 +6,12 @@ import { MongoService } from '../../../src/libs/services/mongo.service';
 import { ConnectionError } from '../../../src/libs/errors/database.errors';
 import { BadRequestError, InternalServerError } from '../../../src/libs/errors/http.errors';
 import { Logger } from '../../../src/libs/services/logger.service';
-import { metricsBackend } from '../../../src/libs/services/telemetry/metrics-backend';
+import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
+import { useTelemetryPlugin } from '../../helpers/telemetry-plugin';
 import { envGuard } from '../../helpers/env-guard';
 
 describe('MongoService', () => {
+  useTelemetryPlugin();
   let service: MongoService;
   const mockConfig = { uri: 'mongodb://localhost:27017', db: 'test-db' };
 

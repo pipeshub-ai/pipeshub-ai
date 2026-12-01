@@ -344,6 +344,7 @@ export abstract class BaseKafkaConsumerConnection
               };
 
               // Carry the producer's trace id and org into consumer-side logs.
+              handling = true;
               await consumeAnnounced(
                 {
                   broker: 'kafka',

@@ -304,7 +304,7 @@ async def test_an_empty_or_unset_pushed_value_set_stores_no_properties(projected
 
 async def test_a_superseded_run_projects_nothing(projected: AsyncMock) -> None:
     """The stored write lost its compare-and-set: this run is not the newest, whatever values it holds."""
-    with patch.object(sink_module, "record_property_projection") as counted:
+    with event_calls("record.properties.projected", "outcome") as counted:
         await _sink().index(TransformContext(
             record=_record(),
             settings={projection_module.PROVIDED_PROPERTIES: _pushed_values(), sink_module.RUN_SUPERSEDED: True},

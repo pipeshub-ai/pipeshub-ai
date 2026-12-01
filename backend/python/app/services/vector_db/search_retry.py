@@ -36,6 +36,8 @@ from app import platform_events
 from app.core.db.errors import TooManyConnections
 from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import SearchFailureKind
+from app.services.vector_db.traffic import VectorLane, lane_of, transient_failure_kind
+from app.utils.error_class import OUR_BUGS, retry_later
 from app.utils.request_deadline import seconds_left
 from app.utils.retry import retry_async
 from app.utils.stage_timer import span
@@ -191,7 +193,7 @@ async def _query_with_retry(
         # An indexing search can wait for the record's next attempt; asking a store that just timed out again only
         # adds to the load that slowed it, and the governor is already narrowing indexing for it.
         if kind is SearchFailureKind.TIMEOUT and lane_of(service) is VectorLane.INDEXING:
-            record_search_retry(_provider_name(service), "skipped_indexing")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_indexing")
             return False
         if deadline - time.monotonic() < MIN_RETRY_SECONDS:
             platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_budget")

@@ -43,7 +43,7 @@ async def _embed(provider: _Provider) -> list[dict]:
     store._multimodal_provider_config = MagicMock()
     store._build_image_points = MagicMock(return_value=[])
     with captured_events("llm.call.completed") as events, patch(
-        "app.modules.transformers.vectorstore.MultimodalEmbeddingFactory.create", return_value=provider,
+        "app.modules.transformers.vectorstore.build_multimodal_embeddings", AsyncMock(return_value=provider),
     ):
         with contextlib.suppress(ConnectionError):
             await store._process_image_embeddings([{}, {}], [IMAGE, IMAGE], "r")

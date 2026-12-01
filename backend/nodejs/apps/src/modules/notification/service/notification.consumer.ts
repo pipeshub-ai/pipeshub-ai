@@ -39,11 +39,8 @@ import {
   deliverToRecipients,
 } from './notification-delivery.port';
 import { resolveNotificationRecipientUserIds } from '../utils/notification-recipient.resolver';
-import {
-  messageFacts,
-  notificationEventRefused,
-  notificationLegacySigned,
-} from './notification.delivery';
+import { messageFacts } from './notification.delivery';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import {
   PlatformAlertHandler,
   isPlatformAudience,
@@ -58,6 +55,102 @@ import {
   toBrokerMessage,
 } from '../utils/notification-payload.resolver';
 import { alertFieldsInPayload } from '../utils/sandbox-capacity-alert';
+
+/** In-process retries stop after this; it outlasts a primary election. */
+const RETRY_WINDOW_MS = 30_000;
+const FIRST_RETRY_DELAY_MS = 1_000;
+/** Times one event may go back on the outbox before it is dropped. */
+const MAX_REDELIVERIES = 8;
+
+const sessionIdOf = (
+  payload: NotificationRow['payload'],
+): string | undefined =>
+  typeof payload?.sessionId === 'string' ? payload.sessionId : undefined;
+
+/** The stored row plus the policy's push-only fields. */
+const pushed = async (
+  saved: NotificationRow,
+  plan: DeliveryPlan,
+): Promise<object> => ({
+  ...saved,
+  ...(await plan.pushExtras?.(saved)),
+});
+
+/** A database or policy failure that may pass; any other error would recur. */
+const isTransient = (error: unknown): boolean =>
+  error instanceof RetryableDeliveryError ||
+  error instanceof mongoose.mongo.MongoError ||
+  // An operation buffered while the connection is down times out as a plain MongooseError.
+  (error instanceof mongoose.Error && error.name === 'MongooseError');
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What a log line says about a message: its facts (`messageFacts`: the type when it is a plain token, and the
+ * size, never the value), and the ids that name the event and which of its fields were invalid.
+ */
+const logFacts = (value: unknown): Record<string, unknown> => {
+  const { type: _rawType, ...ids } = brokerMessageLogMeta(value);
+  return { ...ids, ...messageFacts(parsedValue(value)) };
+};
+
+/** A message value the broker handed over as JSON text, as an object; anything else as it is. */
+const parsedValue = (value: unknown): unknown => {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+};
+
+/** Sends nothing: a consumer built without the email port, as tests build it. */
+const noEmail: INotificationEmailDispatcher = {
+  dispatch: () => Promise.resolve(),
+};
+
+/**
+ * `read` for each message, where a message sent as JSON text (the outbox re-sends one as text) is first opened the way
+ * the broker opens an object. The broker's envelope check lets text through unopened, so without this an unsigned
+ * message sent as text would be read even with signing enforced. Opened here, it is verified, counted and refused, its
+ * org is bound and its event id is held to the inbox, exactly as for the same message sent as an object.
+ */
+function openingText<T>(
+  read: (message: StreamMessage<T>) => Promise<void>,
+): (message: StreamMessage<T>) => Promise<void> {
+  return async (message) => {
+    const text = objectInText(message.value);
+    if (text === undefined) return read(message);
+    await runWithEnvelope(
+      BrokerTopic.NOTIFICATION,
+      text,
+      (value) => read({ ...message, value: value as T }),
+      NOTIFICATION_CONSUMER_GROUP,
+    );
+  };
+}
+
+/**
+ * What the outbox sends again for *event*: a new message with an event id of its own (so the inbox does not take it for
+ * the delivery that failed), shaped and signed as a producer sends a notification (`notificationMessage`, signed in the
+ * org bound around the call), so a consumer that enforces the envelope reads it as any signed notification.
+ */
+function resent(
+  event: NotificationBrokerMessage,
+  redelivery: number,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...event, redelivery };
+  const { eventId: _failed, ...notification } = next;
+  return signMessage(
+    BrokerTopic.NOTIFICATION,
+    notificationMessage(notification),
+  );
+}
+
+/** Tries at taking back rows whose recipient lost access since the plan, before giving up on it. */
+const TAKE_BACK_TRIES = 3;
+const TAKE_BACK_DELAY_MS = 200;
 
 @injectable()
 export class NotificationConsumer {
@@ -141,9 +234,9 @@ export class NotificationConsumer {
               signedLegacy &&
               !(platform && alertFieldsInPayload(message.value))
             ) {
-              notificationLegacySigned.inc();
+              emitPlatformEvent('notification.event.legacy_signed', {});
               if (enforcing()) {
-                notificationEventRefused.inc({ reason: 'legacy_signed' });
+                emitPlatformEvent('notification.event.refused', { reason: 'legacy_signed' });
                 this.logger.warn(
                   'Notification event refused: signed in the older shape',
                   messageFacts(message.value),
@@ -259,7 +352,7 @@ export class NotificationConsumer {
     // read or written (the org binding below would refuse it too, as a mismatch).
     const signedOrg = currentEnvelopeOrg();
     if (signedOrg !== null && event.orgId !== signedOrg) {
-      notificationEventRefused.inc({ reason: 'org_not_signed' });
+      emitPlatformEvent('notification.event.refused', { reason: 'org_not_signed' });
       return Promise.reject(
         new ValidationError('Notification event refused', [
           {
@@ -285,7 +378,7 @@ export class NotificationConsumer {
     );
     // A supplied id names one stored row; copied to several recipients it would reach only the first. Refuse the whole event.
     if (event._id != null && recipientUserIds.length > 1) {
-      notificationEventRefused.inc({
+      emitPlatformEvent('notification.event.refused', {
         reason: 'id_with_many_recipients',
       });
       throw new ValidationError('Notification event refused', [

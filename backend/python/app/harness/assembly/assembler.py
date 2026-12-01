@@ -140,6 +140,7 @@ from app.harness.labels import (
     inherited_label,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer

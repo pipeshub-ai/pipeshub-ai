@@ -43,12 +43,6 @@ export function messageFacts(value: unknown): {
  * Throws DuplicateEnvelope when this delivery's event was already stored for
  * the org (the durable consumer inbox).
  */
-export const notificationLegacySigned = metricsBackend.createCounter({
-  name: 'notification_event_legacy_signed_total',
-  help: 'Signed notification events in the older shape, whose top-level fields the signature does not cover',
-  labelNames: [],
-});
-
 export function deliverToOrg(
   event: NotificationBrokerMessage,
   notificationService: NotificationService,
@@ -58,7 +52,7 @@ export function deliverToOrg(
   // read or written (the org binding below would refuse it too, as a mismatch).
   const signedOrg = currentEnvelopeOrg();
   if (signedOrg !== null && event.orgId !== signedOrg) {
-    notificationEventRefused.inc({ reason: 'org_not_signed' });
+    emitPlatformEvent('notification.event.refused', { reason: 'org_not_signed' });
     return Promise.reject(
       new ValidationError('Notification event refused', [
         {

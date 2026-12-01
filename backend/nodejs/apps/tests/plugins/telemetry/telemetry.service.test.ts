@@ -11,6 +11,8 @@ import { configPaths } from '../../../src/modules/configuration_manager/paths/pa
 import { recordEvent, eventBuffer } from '../../../src/plugins/telemetry/event-buffer';
 import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
 import { StoreType } from '../../../src/libs/keyValueStore/constants/KeyValueStoreType';
+import { setCollectionConsent } from '../../../src/plugins/telemetry/flag';
+import { COLLECTION_NEEDS_CONSENT, METRICS_CONSENT_DEFAULT } from '../../../src/edition';
 
 const VALID_URL = 'http://localhost:3031/collect-metrics';
 

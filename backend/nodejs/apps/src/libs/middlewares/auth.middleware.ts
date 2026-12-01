@@ -39,6 +39,7 @@ import {
   refusalOutcome,
 } from '../utils/auth-attempt.utils';
 import { emitPlatformEvent } from '../platform-events';
+import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
   setContextIdentity,

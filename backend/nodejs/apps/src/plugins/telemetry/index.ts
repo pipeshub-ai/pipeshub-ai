@@ -14,7 +14,13 @@ import { loadConfigurationManagerConfig } from '../../modules/configuration_mana
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
 import { recordEvent } from './event-buffer';
-import { isTelemetryEnabled, TELEMETRY_COLLECTION_FLAG } from './flag';
+import {
+  isCollecting,
+  isTelemetryEnabled,
+  setCollectionConsent,
+  TELEMETRY_COLLECTION_FLAG,
+} from './flag';
+import { COLLECTION_NEEDS_CONSENT } from '../../edition';
 import { clientTags, domainFromEmail, normalizeOrgId } from './identity';
 import { startOrgMetricsRefresh } from './metrics.refresh.service';
 import { recordServiceActivity } from './modules/activity-metrics';
@@ -23,6 +29,8 @@ import { setMetricCollectionEnabled } from './modules/collection-metrics';
 import { dbMetrics } from './modules/db-metrics';
 import { docstoreMetrics } from './modules/docstore-metrics';
 import { messagingMetrics } from './modules/messaging-metrics';
+import { setMongoMissingIndexes } from './modules/mongo-index-metrics';
+import { recordRateLimitStoreFallback } from './modules/rate-limit-store-metrics';
 import { metricsMiddleware } from './telemetry.middleware';
 import { startTelemetry, TelemetryService } from './telemetry.service';
 import { registerDataCollectionApiDocs } from './settings/api-docs';
@@ -83,12 +91,30 @@ function subscribeProductEvents(ctx: PluginContext): void {
     });
   });
   ctx.onEvent('org.data_collection_setting.changed', (e) => {
-    setMetricCollectionEnabled(normalizeOrgId(e.orgId), e.enabled);
-    if (!e.enabled) {
-      // Ships the opt-out itself: once the setting is stored the push loop stops.
-      return TelemetryService.current()?.flush();
+    if (!COLLECTION_NEEDS_CONSENT) {
+      setMetricCollectionEnabled(normalizeOrgId(e.orgId), e.enabled);
+      if (!e.enabled) {
+        // Ships the opt-out itself: once the setting is stored the push loop stops.
+        return TelemetryService.current()?.flush();
+      }
+      return undefined;
+    }
+    // Where recording waits for consent, an opt-out sends nothing: recording
+    // stops and what was gathered is dropped. An opt-in records one install-wide
+    // series, the same one the service writes at start-up.
+    setCollectionConsent(e.enabled);
+    if (e.enabled) {
+      setMetricCollectionEnabled('', true);
+    } else if (!isCollecting()) {
+      TelemetryService.current()?.discardCollected();
     }
     return undefined;
+  });
+  ctx.onEvent('docstore.mongo.missing_indexes.counted', (e) => {
+    setMongoMissingIndexes(e.count);
+  });
+  ctx.onEvent('http.rate_limit.store_fallback', (e) => {
+    recordRateLimitStoreFallback(e.limiter);
   });
   ctx.onEvent('http.request.completed', recordClientRequest);
   ctx.onEvent('personal_access_token.created', (e) => {
@@ -201,6 +227,9 @@ function subscribeStoreEvents(ctx: PluginContext): void {
   });
   ctx.onEvent('notification.event.refused', (e) => {
     messagingMetrics.notificationEventRefused.inc({ reason: e.reason });
+  });
+  ctx.onEvent('notification.event.legacy_signed', () => {
+    messagingMetrics.notificationLegacySigned.inc();
   });
 }
 

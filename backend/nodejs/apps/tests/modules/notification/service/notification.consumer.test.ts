@@ -324,8 +324,7 @@ describe('notification/service/notification.consumer', () => {
         it('refuses an event with an _id and several recipients: logged, counted, nothing written, marked handled', async () => {
           mockConsumer.isConnected.returns(true);
           sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([new mongoose.Types.ObjectId(user), new mongoose.Types.ObjectId(other)]);
-          const insertMany = sinon.stub().resolves([]);
-          setNotificationRepository({ insertMany } as never);
+          const insertMany = sinon.stub(NotificationSchema.Notifications, 'insertMany').resolves([]);
           const refused = sinon.spy();
           const stopListening = onPlatformEvent('notification.event.refused', refused);
           const handler = sinon.stub().resolves();

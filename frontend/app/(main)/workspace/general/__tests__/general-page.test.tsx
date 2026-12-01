@@ -23,11 +23,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
-// The general page's extra cards as this repository binds them, whatever `@/config` a build supplies. The page
-// alone otherwise: the edition's form settings and extras are empty here. What an edition puts in them has its own tests.
+// The general page's extra cards and Edition section as this repository binds them, whatever `@/config` a build
+// supplies. The page alone otherwise: the edition's form settings and extras are empty here. What an edition puts in
+// them has its own tests.
 vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   GeneralSettingsExtras: (await import('../components/general-settings-extras')).GeneralSettingsExtras,
+  WorkspaceEditionSection: (await import('../edition-section')).WorkspaceEditionSection,
   GeneralPageExtras: () => null,
   useGeneralPageSettings: (await import('../general-page-settings')).useNoGeneralPageSettings,
 }));

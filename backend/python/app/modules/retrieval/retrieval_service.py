@@ -896,6 +896,7 @@ class RetrievalService:
         return formatted_results
 
     @_announced("semantic")
+    @search_trace.traced_call
     async def search_with_filters(
         self,
         queries: list[str],
@@ -2574,6 +2575,7 @@ class RetrievalService:
         return sum(counts)
 
     @_announced("lexical")
+    @search_trace.traced_call
     async def search_lexical(
         self,
         queries: list[str],
