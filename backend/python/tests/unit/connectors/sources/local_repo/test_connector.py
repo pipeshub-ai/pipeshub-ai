@@ -685,3 +685,13 @@ def test_the_api_text_says_a_pushed_gitignore_and_folder_names_are_the_clients_b
     yaml_text = (Path(__file__).resolve().parents[7] / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
     section = re.search(r"- name: Local Repositories\n\s+description: \|\n(.*?)\n  - name:", yaml_text, re.S).group(1)
     assert "does not apply a pushed `.gitignore`" in section and "build output" in section
+
+
+def test_a_minified_stylesheet_under_dist_is_left_out_but_other_long_lines_are_kept():
+    from app.connectors.sources.local_repo import code_rule
+
+    minified = b"a{b:c}" * 3000  # over 8 KB, one line, no generator marker
+    assert code_rule.decide("dist/app.css", lambda: minified)[:1] == (False,)
+    assert code_rule.decide("dist/app.js", lambda: minified)[:1] == (False,)
+    assert code_rule.decide("src/app.css", lambda: minified)[:1] == (True,)  # outside build output a long line is source
+    assert code_rule.decide("dist/data.json", lambda: minified)[:1] == (True,)  # not a type that is minified

@@ -1,7 +1,7 @@
 """Cost of a Local Repository push at size: upload batches, the diff, and the commit (request, build, progress).
 
 usage: python tests/perf/local_repo_push_bench.py <syncfs|fdatasync> <files> [batch=100]
-Run it on a scratch store (it makes one under $TMPDIR). The slice's gate cites its numbers: per-batch time flat in the manifest size, the diff cost per
+Run it on a scratch store (it makes one under $TMPDIR). What to look for: per-batch time flat in the manifest size, the diff cost per
 unchanged entry, the commit request returning in milliseconds, and the build's wall and CPU time per file.
 """
 from __future__ import annotations
