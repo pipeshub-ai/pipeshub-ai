@@ -807,30 +807,6 @@ class TestFormatToolsetDataTools:
 
 
 # ---------------------------------------------------------------------------
-# _parse_request_json
-# ---------------------------------------------------------------------------
-
-class TestParseRequestJsonBodies:
-    def test_valid_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        data = json.dumps({"key": "value"}).encode()
-        result = _parse_request_json(MagicMock(), data)
-        assert result["key"] == "value"
-
-    def test_none_body_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException):
-            _parse_request_json(MagicMock(), None)
-
-    def test_invalid_json_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json{")
-        assert exc.value.status_code == 400
-        assert "couldn't read that request" in exc.value.detail
-
-
-# ---------------------------------------------------------------------------
 # _load_toolset_instances
 # ---------------------------------------------------------------------------
 
@@ -2369,38 +2345,6 @@ class TestValidateDictDeep:
 
 
 # ---------------------------------------------------------------------------
-# _parse_request_json — deeper edge cases
-# ---------------------------------------------------------------------------
-
-class TestParseRequestJsonDeep:
-    def test_valid_list_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        data = json.dumps([1, 2, 3]).encode()
-        result = _parse_request_json(MagicMock(), data)
-        assert result == [1, 2, 3]
-
-    def test_nested_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        data = json.dumps({"key": {"nested": True}}).encode()
-        result = _parse_request_json(MagicMock(), data)
-        assert result["key"]["nested"] is True
-
-    def test_whitespace_only_body_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"   ")
-        assert exc.value.status_code == 400
-
-    def test_truncated_json_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b'{"key": ')
-        # the person is told what failed and what to do, not the exception text
-        assert exc.value.detail == "We couldn't read that request. Refresh the page and try again."
-        assert "Invalid JSON" not in exc.value.detail
-
-
-# ---------------------------------------------------------------------------
 # _get_user_context — deeper coverage
 # ---------------------------------------------------------------------------
 
@@ -2971,7 +2915,7 @@ class TestAuthenticateToolsetInstance:
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"auth": {"apiToken": "my-token"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"auth": {"apiToken": "my-token"}}):
 
             result = await authenticate_toolset_instance("i1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3019,7 +2963,7 @@ class TestUpdateToolsetCredentials:
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"auth": {"apiToken": "new-token"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"auth": {"apiToken": "new-token"}}):
 
             result = await update_toolset_credentials("i1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3035,7 +2979,7 @@ class TestUpdateToolsetCredentials:
         config_service.get_config = AsyncMock(return_value=None)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"auth": {"apiToken": "t"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"auth": {"apiToken": "t"}}):
 
             with pytest.raises(HTTPException) as exc:
                 await update_toolset_credentials("i1", request, config_service=config_service)
@@ -3051,7 +2995,7 @@ class TestUpdateToolsetCredentials:
         config_service = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"auth": {}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"auth": {}}):
 
             with pytest.raises(HTTPException) as exc:
                 await update_toolset_credentials("i1", request, config_service=config_service)
@@ -3357,7 +3301,7 @@ class TestUpdateToolsetInstance:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"instanceName": "New Name"}):
+             patch("app.api.routes.toolsets.json_object", return_value={"instanceName": "New Name"}):
 
             with pytest.raises(HTTPException) as exc:
                 await update_toolset_instance("missing", request, config_service=config_service)
@@ -3378,7 +3322,7 @@ class TestUpdateToolsetInstance:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"instanceName": "New Name"}):
+             patch("app.api.routes.toolsets.json_object", return_value={"instanceName": "New Name"}):
 
             result = await update_toolset_instance("i1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3534,7 +3478,7 @@ class TestUpdateToolsetOAuthConfig:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"authConfig": {"clientId": "cid"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"authConfig": {"clientId": "cid"}}):
 
             with pytest.raises(HTTPException) as exc:
                 await update_toolset_oauth_config("jira", "missing", request, config_service=config_service)
@@ -3588,7 +3532,7 @@ class TestUpdateToolsetOAuthConfig:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"authConfig": {"clientId": "cid", "clientSecret": "cs"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"authConfig": {"clientId": "cid", "clientSecret": "cs"}}):
 
             result = await update_toolset_oauth_config("jira", "cfg-1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3614,7 +3558,7 @@ class TestAuthenticateBasicAuth:
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"auth": {"username": "admin", "password": "pass123"}}):
+             patch("app.api.routes.toolsets.json_object", return_value={"auth": {"username": "admin", "password": "pass123"}}):
 
             result = await authenticate_toolset_instance("i1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3632,7 +3576,7 @@ class TestAuthenticateBasicAuth:
         ])
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={}):
+             patch("app.api.routes.toolsets.json_object", return_value={}):
 
             with pytest.raises(HTTPException) as exc:
                 await authenticate_toolset_instance("i1", request, config_service=config_service)
@@ -3669,7 +3613,7 @@ class TestCreateToolsetInstanceFull:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={
+             patch("app.api.routes.toolsets.json_object", return_value={
                  "instanceName": "My Jira", "toolsetType": "jira", "authType": "API_TOKEN",
              }):
 
@@ -3696,7 +3640,7 @@ class TestCreateToolsetInstanceFull:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={
+             patch("app.api.routes.toolsets.json_object", return_value={
                  "instanceName": "My Jira", "toolsetType": "jira", "authType": "API_TOKEN",
              }):
 
@@ -3722,7 +3666,7 @@ class TestCreateToolsetInstanceFull:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={
+             patch("app.api.routes.toolsets.json_object", return_value={
                  "instanceName": "My Jira", "toolsetType": "jira", "authType": "BASIC_AUTH",
              }):
 
@@ -3758,7 +3702,7 @@ class TestCreateToolsetInstanceFull:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={
+             patch("app.api.routes.toolsets.json_object", return_value={
                  "instanceName": "My Jira", "toolsetType": "jira", "authType": "OAUTH",
                  "oauthConfigId": "cfg-1",
              }):
@@ -3808,7 +3752,7 @@ class TestCreateToolsetInstanceFull:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={
+             patch("app.api.routes.toolsets.json_object", return_value={
                  "instanceName": "My Jira", "toolsetType": "jira", "authType": "OAUTH",
                  "authConfig": {"clientId": "cid", "clientSecret": "cs"},
              }):
@@ -3847,7 +3791,7 @@ class TestUpdateToolsetInstanceOAuth:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"oauthConfigId": "cfg-2"}):
+             patch("app.api.routes.toolsets.json_object", return_value={"oauthConfigId": "cfg-2"}):
 
             result = await update_toolset_instance("i1", request, config_service=config_service)
             assert result["status"] == "success"
@@ -3868,7 +3812,7 @@ class TestUpdateToolsetInstanceOAuth:
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
-             patch("app.api.routes.toolsets._parse_request_json", return_value={"instanceName": "Existing Jira"}):
+             patch("app.api.routes.toolsets.json_object", return_value={"instanceName": "Existing Jira"}):
 
             with pytest.raises(HTTPException) as exc:
                 await update_toolset_instance("i1", request, config_service=config_service)
@@ -4093,25 +4037,6 @@ class TestFormatToolsetDataBasic:
         result = _format_toolset_data("jira", metadata, include_tools=True)
         assert len(result["tools"]) == 1
         assert result["tools"][0]["fullName"] == "jira.search"
-
-
-class TestParseRequestJsonErrors:
-    def test_valid(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        result = _parse_request_json(MagicMock(), b'{"key": "val"}')
-        assert result == {"key": "val"}
-
-    def test_empty_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json")
-        assert exc.value.status_code == 400
 
 
 class TestGetUserContextToolsets:
@@ -4802,31 +4727,6 @@ class TestApplyTenantToMicrosoftOauthUrl:
         url = "https://accounts.google.com/o/oauth2/auth"
         result = _apply_tenant_to_microsoft_oauth_url(url, "tenant-1")
         assert result == url
-
-
-class TestParseRequestJson:
-    """Cover _parse_request_json."""
-
-    def test_valid_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        request = MagicMock()
-        body = json.dumps({"key": "val"}).encode()
-        result = _parse_request_json(request, body)
-        assert result["key"] == "val"
-
-    def test_empty_body_raises(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        request = MagicMock()
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(request, b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        request = MagicMock()
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(request, b"not json")
-        assert exc.value.status_code == 400
 
 
 class TestGetUserContext:
@@ -7095,25 +6995,6 @@ class TestFormatToolsetDataFullCoverage:
         result = _format_toolset_data("jira", metadata, include_tools=True)
         assert len(result["tools"]) == 1
         assert result["tools"][0]["fullName"] == "jira.search"
-
-
-class TestParseRequestJsonFullCoverage:
-    def test_valid(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        result = _parse_request_json(MagicMock(), b'{"name": "test"}')
-        assert result == {"name": "test"}
-
-    def test_empty_body(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json(self) -> None:
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json")
-        assert exc.value.status_code == 400
 
 
 class TestGetOAuthConfigsForTypeFullCoverage:
