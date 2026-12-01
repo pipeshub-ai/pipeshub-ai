@@ -70,13 +70,11 @@ describe('sidebar changes while the chat is answering', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('tells the user why a confirmed archive did nothing, and does not call the API', async () => {
+  // Archive acts at once (no confirm step), so the guard runs on the menu choice itself.
+  it('tells the user why Archive did nothing, and does not call the API', async () => {
     renderInTheme(<ChatSectionElement conversation={conversation} isActive={false} onClick={vi.fn()} />);
 
     await chooseFromMenu('Archive');
-    await act(async () => {
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }));
-    });
 
     expect(toastTitles()).toEqual(['Wait for the answer to finish, or press Stop first.']);
     expect(api.archiveConversation).not.toHaveBeenCalled();
