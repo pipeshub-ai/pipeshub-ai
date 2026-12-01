@@ -5,9 +5,8 @@ Two orgs, each with record points and entity points. In a shared collection only
 named for the org is dropped whole. The registry is the real one (manifest in memory); the entity store is the real
 one with a stub embedder (no model download).
 
-Qdrant: QDRANT_HOST, QDRANT_PORT (QDRANT_PREFER_GRPC=false talks REST to that port). pgvector: a migrated database,
-PG_TEST_INDEXING_URL and PG_TEST_JOBS_URL (scripts/prepare_pg_test_db.sh prints them); without them the pgvector
-cases skip. ``CLEANUP_CONTRACT_SCALE=big`` writes ``CLEANUP_CONTRACT_BIG_POINTS`` record points (default 300000) across the two orgs.
+Qdrant: QDRANT_HOST, QDRANT_PORT (QDRANT_PREFER_GRPC=false talks REST to that port). pgvector: the throwaway cluster of
+tests/integration/db (KERNEL_TEST_PG_BINS, KERNEL_TEST_PGBOUNCER), as the other pgvector suites use. ``CLEANUP_CONTRACT_SCALE=big`` writes ``CLEANUP_CONTRACT_BIG_POINTS`` record points (default 300000) across the two orgs.
 """
 from __future__ import annotations
 
@@ -33,6 +32,7 @@ from app.services.vector_db.org_delete import count_org_vectors, delete_org_vect
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import RecordContext
 from tests.cleanup_contract.world import scale_from_env
+from tests.integration.db.conftest import cluster, env, make  # noqa: F401  (fixtures)
 from tests.support.embedding_config import config_service as embedding_config_service
 from tests.support.vector_db import make_config_service
 
@@ -320,14 +320,14 @@ class TestPgVector(_OrgDeleteContract, _OrphanSweepContract):
     store = "pgvector"
 
     @pytest.fixture
-    async def vector_service(self) -> AsyncIterator[IVectorDBService]:
+    async def vector_service(self, env) -> AsyncIterator[IVectorDBService]:  # noqa: F811
         from app.services.vector_db.pgvector.config import PgVectorConfig
         from app.services.vector_db.pgvector.pgvector import PgVectorService
 
-        dsn, jobs = os.environ.get("PG_TEST_INDEXING_URL"), os.environ.get("PG_TEST_JOBS_URL")
-        if not (dsn and jobs):
-            # A parametrized cluster fixture cannot be requested at run time, so there is no throwaway-cluster fallback.
-            pytest.skip("set PG_TEST_INDEXING_URL and PG_TEST_JOBS_URL (scripts/prepare_pg_test_db.sh prints them)")
-        svc = await PgVectorService.create(PgVectorConfig(dsn=dsn, jobs_dsn=jobs, pool_max=4, placement="none"))
+        # The throwaway cluster the other pgvector suites use (KERNEL_TEST_PG_BINS), behind its PgBouncer.
+        port = env.start_bouncer()
+        svc = await PgVectorService.create(
+            PgVectorConfig(dsn=env.dsn("indexing", port), jobs_dsn=env.dsn("jobs", port), pool_max=4, placement="none"),
+        )
         yield svc
         await svc.disconnect()
