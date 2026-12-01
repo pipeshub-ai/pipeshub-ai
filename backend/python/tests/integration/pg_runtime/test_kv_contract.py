@@ -185,10 +185,15 @@ async def test_an_org_delete_removes_its_mcp_toolset_and_api_toolset_keys_and_no
         get_mcp_user_instance_path,
     )
     from app.agents.constants.toolset_constants import get_toolset_user_instance_path
+    from app.agents.openapi.models import (
+        ApiToolsetInstance,
+        AuthScheme,
+        AuthType,
+        CompiledOperation,
+    )
     from app.agents.openapi.store import ApiToolsetStore
     from app.config.configuration_service import ConfigurationService
     from app.services.messaging.kafka.handlers.entity import EntityEventService
-    from app.agents.openapi.models import ApiToolsetInstance, AuthScheme, AuthType, CompiledOperation
 
     def api_instance(instance_id: str, org_id: str) -> ApiToolsetInstance:
         return ApiToolsetInstance(
