@@ -196,8 +196,12 @@ export function SkillEditorPanel() {
   // Moves on each time the editor is closed, opened or pointed at another skill: a save that ends after the editor
   // moved on leaves it as it is (it must not reopen it, or mark the files of another draft).
   const editorSession = useRef(0);
+  // The same session as rendered: a callback a child holds from an earlier render (a file change or a rollback that
+  // ends late) carries the session it was made in, which no later session matches, even one on the same skill.
+  const [renderedSession, setRenderedSession] = useState(0);
   useEffect(() => {
     editorSession.current += 1;
+    setRenderedSession(editorSession.current);
   }, [editorOpen, editingSkillName, editorPrefill]);
 
   const refreshCatalog = useCallback(async () => {
@@ -576,12 +580,11 @@ export function SkillEditorPanel() {
                     // still the text the form loaded: if someone else saved new text meanwhile, the old token
                     // stays, so the next save gets a 409 and the conflict dialog instead of overwriting their text.
                     const requested = editingSkillName!;
-                    const session = editorSession.current;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
-                    // This callback may have been made for an editor that has moved on since (even before the file
-                    // change it follows finished): its answer applies only to the same skill, still open.
+                    // This callback may have been made for an editor that has moved on since, even before the change
+                    // it follows finished: its answer applies only in the session it was made in, still open.
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
-                    if (editorSession.current !== session || !openNow || showing !== requested) return;
+                    if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
                     const freshShare = shareOf(fresh);
                     const freshForm = formSnapshot(fresh, fresh.name, freshShare);
                     // Read after the await: the author may have typed while the skill was fetched.
@@ -622,12 +625,11 @@ export function SkillEditorPanel() {
                   skillName={editingSkillName!}
                   onRolledBack={async () => {
                     const requested = editingSkillName!;
-                    const session = editorSession.current;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
-                    // This callback may have been made for an editor that has moved on since (even before the file
-                    // change it follows finished): its answer applies only to the same skill, still open.
+                    // This callback may have been made for an editor that has moved on since, even before the change
+                    // it follows finished: its answer applies only in the session it was made in, still open.
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
-                    if (editorSession.current !== session || !openNow || showing !== requested) return;
+                    if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
                     setSkill(fresh);
                     setBaseline(formSnapshot(fresh, name, share));
                     await refreshCatalog();

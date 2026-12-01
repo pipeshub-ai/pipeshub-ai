@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { SkillFileUploadProps } from '../skill-file-upload';
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     listSkills: vi.fn(),
     getCommandShareTargets: vi.fn(),
     listVersions: vi.fn(),
+    rollback: vi.fn(),
   },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   // The callback the upload was last given: an upload that ends late calls the one it started with.
@@ -141,6 +142,35 @@ describe('saving after a file change', () => {
     await act(async () => startedForDeck());
     expect(screen.getByDisplayValue('Writes memos')).toBeTruthy();
     expect(screen.queryByDisplayValue('Builds decks, now with a file')).toBeNull();
+  });
+
+  it('drops a rollback refresh that comes back after the editor was reopened on the same skill', async () => {
+    await screen.findByDisplayValue('Builds decks');
+    mocks.api.listVersions.mockResolvedValue([
+      { version: '1.0.1', current: true },
+      { version: '1.0.0', current: false },
+    ]);
+    let rolledBack: () => void = () => undefined;
+    mocks.api.rollback.mockReturnValueOnce(new Promise<void>((resolve) => { rolledBack = resolve; }));
+    act(() => useSkillsStore.getState().setEditorTab('versions'));
+    const [rollbackButton] = await screen.findAllByRole('button', { name: /roll back/i });
+    fireEvent.click(rollbackButton);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /roll back/i }));
+    await waitFor(() => expect(mocks.api.rollback).toHaveBeenCalled());
+
+    // Closed and opened again on the same skill while the rollback runs, and edited.
+    act(() => useSkillsStore.getState().closeEditor());
+    mocks.api.getSkill.mockResolvedValueOnce(LOADED);
+    act(() => {
+      useSkillsStore.setState({ editorOpen: true, editingSkillName: 'deck', editorTab: 'content', editorPrefill: null });
+    });
+    fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Typed after reopening' } });
+
+    mocks.api.getSkill.mockResolvedValueOnce({ ...LOADED, version: '1.0.2', description: 'Rolled back' });
+    await act(async () => rolledBack());
+    expect(screen.getByDisplayValue('Typed after reopening')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Rolled back')).toBeNull();
   });
 
   it('counts a change to the allowed tools or concepts by someone else as a change to the text', async () => {
