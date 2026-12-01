@@ -12,14 +12,13 @@ from app.utils.custom_embeddings import AsymmetricOpenAIEmbeddings
 
 
 def _make_embeddings(**kwargs) -> AsymmetricOpenAIEmbeddings:
-    emb = AsymmetricOpenAIEmbeddings(
+    return AsymmetricOpenAIEmbeddings(
         model="nvidia/nemotron-3.5-embed-8b",
         api_key="test-key",
         base_url="https://integrate.api.nvidia.com/v1",
         check_embedding_ctx_length=False,
         **kwargs,
     )
-    return emb
 
 
 class TestAsymmetricOpenAIEmbeddings:
