@@ -2434,12 +2434,13 @@ async def _knowledge_graph_context(
     if not user_key:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found")
 
-    catalog = await ConnectorCatalog.build(
+    catalog = await await_or_503(ConnectorCatalog.build(
         {},
         graph_provider=graph_provider,
         user_key=user_key,
         org_id=org_id,
-    )
+        raise_on_error=True,
+    ))
     return user_id, org_id, user_key, catalog
 
 
@@ -9864,6 +9865,8 @@ async def get_active_agent_instances(
                 "success": True,
                 **connectors
             }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting active agent instances: {str(e)}")
         raise HTTPException(
