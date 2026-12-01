@@ -128,6 +128,7 @@ def _ask(world: World, route: ConditionalRoute, case: Case) -> tuple[Reply, dict
         world.token(case.caller),
         params=params,
         body=body,
+        files=route.files,
     )
     return reply, used
 

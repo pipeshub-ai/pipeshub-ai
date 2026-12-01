@@ -13,7 +13,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { Container } from 'inversify';
-import { createMulter, requestDiskStorage } from '../../../libs/utils/multer.utils';
+import {
+  createMulter,
+  requestDiskStorage,
+} from '../../../libs/utils/multer.utils';
 
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
@@ -213,21 +216,21 @@ export function createSkillsRouter(container: Container): Router {
   );
   router.post(
     '/import/npm/save',
-    authMiddleware.authenticate,
+    authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     importLimiter,
     saveNpmSkillImport(appConfig),
   );
   router.post(
     '/import/url/save',
-    authMiddleware.authenticate,
+    authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     importLimiter,
     saveUrlSkillImport(appConfig),
   );
   router.post(
     '/import/upload/save',
-    authMiddleware.authenticate,
+    authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     importLimiter,
     skillUpload.single('file'),
@@ -327,7 +330,7 @@ export function createSkillsRouter(container: Container): Router {
   router.put('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), writeSkillResource(appConfig));
   router.put(
     '/:name/resource/file',
-    authMiddleware.authenticate,
+    authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     fileUploadLimiter,
     skillFileUpload.single('file'),

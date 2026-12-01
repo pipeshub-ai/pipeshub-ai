@@ -565,9 +565,28 @@ export function SkillEditorPanel() {
                   resources={skill.resources}
                   readOnly={isReadOnly}
                   onRefresh={async () => {
-                    // A file change saves a version: take its files and save token, keep the form's unsaved edits.
-                    const fresh = await SkillsApi.getSkill(editingSkillName!);
-                    setSkill((s) => ({ ...s, resources: fresh.resources, updatedAt: fresh.updatedAt, version: fresh.version }));
+                    // A file change saves a version, which moves the save token on. With no unsaved edits the
+                    // form reloads. With some, it takes the new token only while the skill's text on the server is
+                    // still the text the form loaded: if someone else saved new text meanwhile, the old token
+                    // stays, so the next save gets a 409 and the conflict dialog instead of overwriting their text.
+                    const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
+                    const freshShare = shareOf(fresh);
+                    const freshForm = formSnapshot(fresh, fresh.name, freshShare);
+                    if (!dirty) {
+                      setSkill(fresh);
+                      setSavedCommand(commandSnapshot(fresh));
+                      setShare(freshShare);
+                      setSavedShare(freshShare);
+                      setBaseline(freshForm);
+                      return;
+                    }
+                    const unchangedElsewhere = freshForm === baseline;
+                    setSkill((s) => ({
+                      ...s,
+                      resources: fresh.resources,
+                      version: fresh.version,
+                      ...(unchangedElsewhere ? { updatedAt: fresh.updatedAt } : {}),
+                    }));
                   }}
                   nestedHost={nestedHost}
                 />

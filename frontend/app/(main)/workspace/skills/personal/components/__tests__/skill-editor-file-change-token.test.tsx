@@ -1,0 +1,102 @@
+/**
+ * A file change saves a new version of the skill. The editor then saves its text with the new version's token only
+ * while nobody else changed the text: a newer text from someone else gets a conflict, never an overwrite.
+ */
+import React from 'react';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import '@/lib/__tests__/test-i18n';
+import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
+import type { SkillFileUploadProps } from '../skill-file-upload';
+
+const mocks = vi.hoisted(() => ({
+  api: {
+    getSkill: vi.fn(),
+    updateSkill: vi.fn(),
+    listSkills: vi.fn(),
+    getCommandShareTargets: vi.fn(),
+    listVersions: vi.fn(),
+  },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
+
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/lib/store/toast-store', () => ({ toast: mocks.toast }));
+vi.mock('@/chat/commands', () => ({ useCommandCatalog: { getState: () => ({ invalidate: vi.fn() }) } }));
+vi.mock('../markdown-editor', () => ({ MarkdownEditor: () => null }));
+vi.mock('../skill-command-tab', () => ({ SkillCommandTab: () => null, commandProblem: () => null }));
+vi.mock('../../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api')>();
+  return { ...actual, SkillsApi: mocks.api };
+});
+// Stands in for an upload that finished: the panel reloads the skill as it does after a real one.
+vi.mock('@/config', () => ({
+  SkillFileUpload: (props: SkillFileUploadProps) => (
+    <button onClick={() => void props.onUploaded()}>File uploaded</button>
+  ),
+}));
+
+import { SkillEditorPanel } from '../skill-editor-panel';
+import { useSkillsStore } from '../../store';
+
+const LOADED = {
+  name: 'deck', description: 'Builds decks', body: 'Use the template.', version: '1.0.0', updatedAt: 100, resources: {},
+};
+const AFTER_UPLOAD = { ...LOADED, version: '1.0.1', updatedAt: 200, resources: { assets: ['assets/t.pptx'] } };
+
+beforeEach(() => {
+  installBrowserShims();
+  for (const fn of Object.values(mocks.api)) fn.mockReset();
+  mocks.api.listSkills.mockResolvedValue([]);
+  mocks.api.getCommandShareTargets.mockResolvedValue(null);
+  mocks.api.listVersions.mockResolvedValue([]);
+  mocks.api.updateSkill.mockResolvedValue(LOADED);
+  mocks.api.getSkill.mockResolvedValueOnce(LOADED);
+  renderInTheme(<SkillEditorPanel />);
+  act(() => {
+    useSkillsStore.setState({ editorOpen: true, editingSkillName: 'deck', editorTab: 'content', editorPrefill: null });
+  });
+});
+afterEach(() => {
+  cleanup();
+  act(() => {
+    useSkillsStore.getState().closeEditor();
+    useSkillsStore.setState({ skills: [] });
+  });
+});
+
+async function uploadAFile(skillAfter: typeof AFTER_UPLOAD) {
+  mocks.api.getSkill.mockResolvedValueOnce(skillAfter);
+  act(() => useSkillsStore.getState().setEditorTab('resources'));
+  fireEvent.click(await screen.findByRole('button', { name: 'File uploaded' }));
+  await waitFor(() => expect(mocks.api.getSkill).toHaveBeenCalledTimes(2));
+  act(() => useSkillsStore.getState().setEditorTab('content'));
+}
+
+async function editAndSave() {
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(mocks.api.updateSkill).toHaveBeenCalled());
+  return mocks.api.updateSkill.mock.calls[0][2];
+}
+
+describe('saving after a file change', () => {
+  it('saves unsaved edits with the new token when nobody else changed the text', async () => {
+    fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Builds better decks' } });
+    await uploadAFile(AFTER_UPLOAD);
+    expect(await editAndSave()).toBe(200);
+  });
+
+  it('keeps the token it loaded when someone else saved new text meanwhile, so the save gets a conflict', async () => {
+    fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Builds better decks' } });
+    await uploadAFile({ ...AFTER_UPLOAD, body: 'Their newer instructions.' });
+    expect(await editAndSave()).toBe(100);
+  });
+
+  it('with no unsaved edits, shows the skill as it now is and saves with its token', async () => {
+    await screen.findByDisplayValue('Builds decks');
+    await uploadAFile({ ...AFTER_UPLOAD, description: 'Their newer description' });
+    expect(await screen.findByDisplayValue('Their newer description')).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('Their newer description'), { target: { value: 'Builds decks' } });
+    expect(await editAndSave()).toBe(200);
+  });
+});

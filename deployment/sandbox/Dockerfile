@@ -8,7 +8,8 @@ FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0a
 LABEL maintainer="pipeshub" \
       description="Unified sandbox for Python, TypeScript, SQLite, and PostgreSQL code execution"
 
-# System deps: Cairo/Pango for SVG/PDF rendering, SQLite, PostgreSQL client, curl.
+# System deps: Cairo/Pango for SVG/PDF rendering (WeasyPrint also loads pangoft2 and harfbuzz-subset),
+# SQLite, PostgreSQL client, curl.
 # iptables: containers on the egress bridge install their egress firewall at start
 # (app/agent_loop_lib/sandbox/coding/egress_firewall.py), then drop to `sandbox`
 # with no capabilities via setpriv (util-linux). Without iptables, networked runs
@@ -18,6 +19,8 @@ RUN apt-get update && \
         libcairo2 \
         libpango-1.0-0 \
         libpangocairo-1.0-0 \
+        libpangoft2-1.0-0 \
+        libharfbuzz-subset0 \
         fonts-dejavu-core \
         sqlite3 \
         postgresql-client \

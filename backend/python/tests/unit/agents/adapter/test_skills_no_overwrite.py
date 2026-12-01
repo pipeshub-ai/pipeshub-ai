@@ -634,7 +634,7 @@ class TestEveryWriteIsBoundToTheDocItRead:
         graph._col("agentSkills")[_KEY].update(updatedAtTimestamp=read["updatedAtTimestamp"] + 7, version="1.0.9")
 
         with pytest.raises(SkillConflictError) as exc:
-            await owner._commit_files(_NAME, read, {}, {}, "Added file x.md")
+            await owner._commit_files(_NAME, read, {}, {}, "Added file x.md", owner._next_file_version(read))
         assert exc.value.current_updated_at == read["updatedAtTimestamp"] + 7
         assert exc.value.current_version == "1.0.9"
 

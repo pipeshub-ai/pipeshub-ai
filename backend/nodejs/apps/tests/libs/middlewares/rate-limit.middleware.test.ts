@@ -397,10 +397,10 @@ describe('Rate Limit Middleware', () => {
       const request = (path: string) => createMockRequest({ ip: '10.0.5.8', user, path })
 
       // The import allowance is used up; uploads still have theirs, until it is used up too.
-      imports(request('/skills/import/npm/save'), createMockResponse(), createMockNext())
+      void imports(request('/skills/import/npm/save'), createMockResponse(), createMockNext())
       const allowed = [createMockNext(), createMockNext()]
-      uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[0])
-      uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[1])
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[0])
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[1])
       const refused = createMockResponse()
       refused.json.callsFake(() => {
         expect(allowed.every((next) => next.calledOnce)).to.be.true
@@ -409,7 +409,9 @@ describe('Rate Limit Middleware', () => {
         done()
         return refused
       })
-      setTimeout(() => uploads(request('/skills/a/resource/file'), refused, createMockNext()), 20)
+      setTimeout(() => {
+        void uploads(request('/skills/a/resource/file'), refused, createMockNext())
+      }, 20)
     })
 
     it('keeps skill creates with files in a bucket of their own, apart from file uploads', (done) => {
@@ -419,10 +421,10 @@ describe('Rate Limit Middleware', () => {
       const request = (path: string) => createMockRequest({ ip: '10.0.5.9', user, path })
 
       // The upload allowance is used up; creates still have theirs, until it is used up too.
-      uploads(request('/skills/a/resource/file'), createMockResponse(), createMockNext())
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), createMockNext())
       const allowed = [createMockNext(), createMockNext()]
-      creates(request('/skills/with-files'), createMockResponse(), allowed[0])
-      creates(request('/skills/with-files'), createMockResponse(), allowed[1])
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[0])
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[1])
       const refused = createMockResponse()
       refused.json.callsFake(() => {
         expect(allowed.every((next) => next.calledOnce)).to.be.true
@@ -431,7 +433,9 @@ describe('Rate Limit Middleware', () => {
         done()
         return refused
       })
-      setTimeout(() => creates(request('/skills/with-files'), refused, createMockNext()), 20)
+      setTimeout(() => {
+        void creates(request('/skills/with-files'), refused, createMockNext())
+      }, 20)
     })
 
     it('admits 10 skill creates with files a minute per user by default', (done) => {
@@ -439,7 +443,7 @@ describe('Rate Limit Middleware', () => {
       const user = { userId: 'skills-create-files-default-limit-user' }
       const allowed = Array.from({ length: 10 }, () => createMockNext())
       for (const next of allowed) {
-        creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), createMockResponse(), next)
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), createMockResponse(), next)
       }
       const refused = createMockResponse()
       refused.json.callsFake(() => {
@@ -448,7 +452,9 @@ describe('Rate Limit Middleware', () => {
         done()
         return refused
       })
-      setTimeout(() => creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), refused, createMockNext()), 20)
+      setTimeout(() => {
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), refused, createMockNext())
+      }, 20)
     })
 
     it('should return 429 when authenticated user exceeds the default 10/min skills import limit', (done) => {

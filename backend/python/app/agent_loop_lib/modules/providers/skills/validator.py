@@ -162,11 +162,12 @@ class SkillValidator:
         normalized = posixpath.normpath(path)
         if ".." in path.split("/"):
             raise SkillFormatError(f"Resource path {path!r} must not contain '..' traversal segments")
-        if normalized != path:
+        if normalized != path or normalized == ".":
             raise SkillFormatError(
                 f"Resource path {path!r} must be a plain file path: no '.' segments, empty segments or trailing '/'"
             )
-        if normalized.casefold() == SKILL_ENTRYPOINT.casefold():
+        # SKILL.md is a file beside every resource, so nothing may sit under that name either.
+        if normalized.split("/", 1)[0].casefold() == SKILL_ENTRYPOINT.casefold():
             raise SkillFormatError(
                 "Resource path must not be 'SKILL.md' — that name is reserved for the "
                 "skill's own instructions file"
@@ -209,6 +210,10 @@ class SkillValidator:
                 folder = seen.get("/".join(parts[:depth]))
                 if folder is not None:
                     raise SkillFormatError(f"Resource {folder!r} is a file, so {path!r} can't be inside it")
+        if skill_md_bytes > MAX_RESOURCE_FILE_BYTES:
+            raise SkillFormatError(
+                f"SKILL.md is {skill_md_bytes} bytes, exceeding the {MAX_RESOURCE_FILE_BYTES}-byte per-file limit"
+            )
         total = skill_md_bytes
         for path, size in sizes.items():
             if size > MAX_RESOURCE_FILE_BYTES:

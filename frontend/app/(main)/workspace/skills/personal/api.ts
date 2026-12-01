@@ -144,14 +144,33 @@ function answerMayBeLost(error: unknown): boolean {
   return !status || status >= 500;
 }
 
-/** The skill as `payload` would have created it, if it exists now; else null. Its description and instructions must be
- * the ones sent, so a skill of that name made some other way is not taken for this one. */
-async function createdAsSent(payload: SkillWritePayload): Promise<Skill | null> {
+/** Whether a skill named `name` exists now: true or false, or null when the server's answer doesn't tell. */
+async function nameTaken(name: string | undefined): Promise<boolean | null> {
+  const trimmed = name?.trim();
+  if (!trimmed) return null;
+  try {
+    await apiClient.get(`${BASE_URL}/${encodeURIComponent(trimmed)}`, { suppressErrorToast: true });
+    return true;
+  } catch (error) {
+    return skillRequestFailure(error).status === 404 ? false : null;
+  }
+}
+
+/** The skill as `payload` and `staged` would have created it, if it exists now; else null. Its description,
+ * instructions and file paths must be the ones sent, so a skill of that name made some other way is not taken for
+ * this one. Callers also check that the name was free before the create (`nameTaken`): a skill that already held it
+ * with the same text and files would otherwise pass. */
+async function createdAsSent(payload: SkillWritePayload, staged: StagedSkillFile[]): Promise<Skill | null> {
   const name = payload.name?.trim();
   if (!name) return null;
   const skill = await SkillsApi.getSkill(name);
   const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim() === (b ?? '').trim();
-  return skill && same(skill.description, payload.description) && same(skill.body, payload.body) ? skill : null;
+  const stored = Object.values(skill?.resources ?? {}).flat().sort();
+  const sent = staged.map((s) => s.path).sort();
+  const sameFiles = stored.length === sent.length && stored.every((path, i) => path === sent[i]);
+  return skill && sameFiles && same(skill.description, payload.description) && same(skill.body, payload.body)
+    ? skill
+    : null;
 }
 
 export const SkillsApi = {
@@ -202,6 +221,8 @@ export const SkillsApi = {
     onProgress?: (fraction: number) => void,
   ): Promise<SkillMetadata> {
     let sentWhole = false;
+    // Only a name that was free before can be recovered as this create's after a lost answer.
+    const takenBefore = await nameTaken(payload.name);
     try {
       const { data } = await apiClient.post(`${BASE_URL}/with-files`, createForm(payload, staged), {
         ...MULTIPART,
@@ -216,8 +237,8 @@ export const SkillsApi = {
       });
       return data;
     } catch (error) {
-      if (sentWhole && answerMayBeLost(error)) {
-        const created = await createdAsSent(payload).catch(() => null);
+      if (sentWhole && takenBefore === false && answerMayBeLost(error)) {
+        const created = await createdAsSent(payload, staged).catch(() => null);
         if (created) return created;
       }
       throw error;

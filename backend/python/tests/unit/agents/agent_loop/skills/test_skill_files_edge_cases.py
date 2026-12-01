@@ -483,7 +483,7 @@ class TestWritesAroundBothShapes:
         archived = [v for v in graph._col(_VERSIONS).values() if v["version"] == "1.0.1"]
         assert archived and archived[0]["resourceContents"] == ["m"]  # kept inline, as it was
 
-    async def test_of_two_edits_from_one_read_one_wins_and_the_loser_only_leaves_a_file_unreferenced(
+    async def test_of_two_edits_from_one_read_one_wins_and_the_losers_file_is_purged(
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         graph = FakeGraphProvider()
@@ -507,7 +507,7 @@ class TestWritesAroundBothShapes:
                 expected_updated_at=token,
             )
         assert await store.get_resources(_NAME) == {"a.md": "a"}
-        assert len(set(skill_blobs.documents) - _named(graph)) == 1  # the loser's file, nothing names it
+        assert set(skill_blobs.documents) - _named(graph) == set()  # the loser's file went with its write
 
 
 class TestMigrationRaces:

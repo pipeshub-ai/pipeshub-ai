@@ -199,7 +199,7 @@ def test_the_store_binds_every_write_to_the_doc_it_read(source: str) -> None:
             id="detach-by-key",
         ),
         pytest.param(
-            "            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note)\n",
+            "            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note, version)\n",
             "            await self._graph.update_node(self._key(skill_name), _SKILLS, {})\n",
             id="update-node-by-key",
         ),

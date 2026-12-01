@@ -233,7 +233,8 @@ export const publishCommand = forwardJson(
 
 // ---- Bundled resources ------------------------------------------------------
 
-const isTextType = (contentType: string): boolean => /^(text\/|application\/json)/i.test(contentType);
+const isTextType = (contentType: string): boolean =>
+  /^(text\/|application\/json)/i.test(contentType);
 
 /**
  * GET /skills/:name/resource?path=… — a skill file as the skills service sends it: text, or the bytes of a
@@ -257,12 +258,17 @@ export const getSkillResource =
         responseType: 'arraybuffer',
         validateStatus: () => true,
       });
-      const contentType = String(response.headers['content-type'] || 'application/octet-stream');
+      const contentType = String(
+        response.headers['content-type'] || 'application/octet-stream',
+      );
       passThroughStatus(res, response.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (response.status < 300 && !isTextType(contentType)) {
-        res.setHeader('Content-Disposition', String(response.headers['content-disposition'] || 'attachment'));
+        res.setHeader(
+          'Content-Disposition',
+          String(response.headers['content-disposition'] || 'attachment'),
+        );
       }
       res.send(Buffer.from(response.data));
     } catch (error) {
@@ -319,15 +325,27 @@ function forwardUpload(
       next: NextFunction,
     ): Promise<void> => {
       try {
-        const file = (req as AuthenticatedUserRequest & { file?: Express.Multer.File }).file;
+        const file = (
+          req as AuthenticatedUserRequest & { file?: Express.Multer.File }
+        ).file;
         if (!file) {
-          res.status(400).json({ detail: "A file upload is required (field 'file')" });
+          res
+            .status(400)
+            .json({ detail: "A file upload is required (field 'file')" });
           return;
         }
 
         const form = new FormData();
         appendUploadedFile(form, 'file', file, fallbackName);
-        await sendForm(appConfig, req, res, method, pathBuilder(req), form, timeout);
+        await sendForm(
+          appConfig,
+          req,
+          res,
+          method,
+          pathBuilder(req),
+          form,
+          timeout,
+        );
       } catch (error) {
         next(mapAxiosError(error, action));
       }
@@ -335,7 +353,12 @@ function forwardUpload(
 }
 
 /** One file multer took, as a part of `form`: streamed from disk when multer wrote it there, never read whole. */
-function appendUploadedFile(form: FormData, field: string, file: Express.Multer.File, fallbackName: string): void {
+function appendUploadedFile(
+  form: FormData,
+  field: string,
+  file: Express.Multer.File,
+  fallbackName: string,
+): void {
   form.append(field, file.path ? createReadStream(file.path) : file.buffer, {
     filename: file.originalname || fallbackName,
     contentType: file.mimetype || 'application/octet-stream',
@@ -366,7 +389,10 @@ async function sendForm(
     maxContentLength: Infinity,
     validateStatus: () => true,
   };
-  const response = method === 'PUT' ? await axios.put(url, form, config) : await axios.post(url, form, config);
+  const response =
+    method === 'PUT'
+      ? await axios.put(url, form, config)
+      : await axios.post(url, form, config);
 
   passThroughStatus(res, response.status).json(response.data);
 }
@@ -386,21 +412,36 @@ export const createSkillWithFiles =
     try {
       const { payload, paths } = (req.body ?? {}) as Record<string, unknown>;
       if (typeof payload !== 'string' || payload === '') {
-        res.status(400).json({ detail: "The skill is required (field 'payload')" });
+        res
+          .status(400)
+          .json({ detail: "The skill is required (field 'payload')" });
         return;
       }
       if (paths !== undefined && typeof paths !== 'string') {
-        res.status(400).json({ detail: "'paths' must be a JSON array of file paths." });
+        res
+          .status(400)
+          .json({ detail: "'paths' must be a JSON array of file paths." });
         return;
       }
-      const uploaded = (req as AuthenticatedUserRequest & { files?: unknown }).files;
-      const files = Array.isArray(uploaded) ? (uploaded as Express.Multer.File[]) : [];
+      const uploaded = (req as AuthenticatedUserRequest & { files?: unknown })
+        .files;
+      const files: Express.Multer.File[] = Array.isArray(uploaded)
+        ? uploaded
+        : [];
 
       const form = new FormData();
       form.append('payload', payload);
       form.append('paths', paths ?? '[]');
       for (const file of files) appendUploadedFile(form, 'files', file, 'file');
-      await sendForm(appConfig, req, res, 'POST', `${SKILLS_BASE}/with-files`, form, SKILL_SAVE_TIMEOUT_MS);
+      await sendForm(
+        appConfig,
+        req,
+        res,
+        'POST',
+        `${SKILLS_BASE}/with-files`,
+        form,
+        SKILL_SAVE_TIMEOUT_MS,
+      );
     } catch (error) {
       next(mapAxiosError(error, 'Create Skill With Files'));
     }
@@ -408,17 +449,27 @@ export const createSkillWithFiles =
 
 /** POST /skills/import/upload/preview */
 export const previewUploadSkillImport = forwardUpload(
-  'POST', () => `${SKILLS_BASE}/import/upload/preview`, 'Preview Upload Skill Import', 'skill.zip',
+  'POST',
+  () => `${SKILLS_BASE}/import/upload/preview`,
+  'Preview Upload Skill Import',
+  'skill.zip',
 );
 
 /** POST /skills/import/upload/save — the same upload again, saved if it still matches the preview's `digest`. */
 export const saveUploadSkillImport = forwardUpload(
-  'POST', () => `${SKILLS_BASE}/import/upload/save`, 'Save Upload Skill Import', 'skill.zip', SKILL_SAVE_TIMEOUT_MS,
+  'POST',
+  () => `${SKILLS_BASE}/import/upload/save`,
+  'Save Upload Skill Import',
+  'skill.zip',
+  SKILL_SAVE_TIMEOUT_MS,
 );
 
 /** PUT /skills/:name/resource/file?path=… — adds or replaces one file of a skill from an upload. */
 export const uploadSkillResourceFile = forwardUpload(
-  'PUT', (req) => `${SKILLS_BASE}/${encName(req)}/resource/file`, 'Upload Skill Resource File', 'file',
+  'PUT',
+  (req) => `${SKILLS_BASE}/${encName(req)}/resource/file`,
+  'Upload Skill Resource File',
+  'file',
   SKILL_SAVE_TIMEOUT_MS,
 );
 

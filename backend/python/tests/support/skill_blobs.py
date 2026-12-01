@@ -20,6 +20,10 @@ class InMemorySkillResourceBlobs:
         return document_id
 
     async def get(self, org_id: str, document_id: str) -> bytes:
+        from app.agents.agent_loop.skills.resource_blobs import SkillResourcesDamaged
+
+        if document_id not in self.documents:
+            raise SkillResourcesDamaged("a skill file is gone from storage")  # as the storage service's not-found
         if self.owners.get(document_id) != org_id:
             raise KeyError(document_id)
         return self.documents[document_id]

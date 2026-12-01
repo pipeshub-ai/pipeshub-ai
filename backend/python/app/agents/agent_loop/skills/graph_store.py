@@ -494,6 +494,15 @@ async def _read_resources(org_id: str, doc: Mapping[str, Any], only: str | None 
     return {p: _decoded(p, data[p], refs[p]) for p in refs}
 
 
+def _blob_fields_as_stored(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """A blob-shaped document's file columns for its snapshot; columns that can't be paired up are kept as they are
+    (the version stays damaged, as the document was) rather than blocking the write that replaces them."""
+    try:
+        return _resource_fields(_refs_of(doc))
+    except _MalformedFiles:
+        return {k: doc[k] for k in _RESOURCE_ARRAYS if k in doc}
+
+
 def _document_ids(docs: Iterable[Mapping[str, Any]]) -> set[str]:
     """Every blob document the docs name, whatever their shape: an erase purges what a partly overwritten document
     still names too."""
@@ -1261,11 +1270,13 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def _store_files(
         self, name: str, resources: Mapping[str, str | bytes], reuse: Mapping[str, _ResourceRef] | None = None,
+        *, verify: bool = True,
     ) -> dict[str, _ResourceRef]:
-        """Puts each file in blob storage, unless ``reuse`` (refs this skill already holds) has the same content.
-        shortcut: a file stored for a write whose graph update then fails stays in storage unreferenced (a create
-        purges its own, `_discard_unsaved_files`); a sweep
-        over the `skills/` storage path can reclaim it if that ever matters."""
+        """Puts each file in blob storage, unless ``reuse`` (refs this skill already holds) has the same content and
+        its blob still holds it (``verify``): uploading a file again is how a missing or damaged one is repaired.
+        A write whose commit then fails reclaims what nothing names (`_reclaim`; a create, `_discard_unsaved_files`).
+        shortcut: when the graph can't be asked which files are named, they stay unreferenced; a sweep over the
+        `skills/` storage path can reclaim them if that ever matters."""
         known = {(r.sha256, r.content_type): r for r in (reuse or {}).values()}
         refs: dict[str, _ResourceRef] = {}
         stored: set[str] = set()
@@ -1275,6 +1286,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 ctype = content_type_for(path, content)
                 sha = hashlib.sha256(data).hexdigest()
                 ref = known.get((sha, ctype))
+                if ref is not None and verify and ref.document_id not in stored and not await self._still_holds(ref):
+                    ref = None
                 if ref is None:
                     document_id = await skill_resource_blobs().put(self._org_id, self._key(name), path, data, ctype)
                     stored.add(document_id)
@@ -1285,6 +1298,33 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             await self._purge_unreferenced(stored)
             raise
         return refs
+
+    async def _still_holds(self, ref: _ResourceRef) -> bool:
+        """Whether ``ref``'s blob is there with the bytes it records. Storage being down is an error, not a no."""
+        try:
+            data = await skill_resource_blobs().get(self._org_id, ref.document_id)
+        except SkillResourcesDamaged:
+            return False
+        return hashlib.sha256(data).hexdigest() == ref.sha256
+
+    async def _reclaim(self, name: str, document_ids: set[str]) -> None:
+        """Files a write stored before its commit failed. A failure can come after the commit landed (a lost reply),
+        so the graph decides, not the error: only those no document of the skill names are purged, and none when the
+        graph can't be asked (left unreferenced at worst, never purged under a version that names them)."""
+        if not document_ids:
+            return
+        try:
+            current = await self._graph.get_document(self._key(name), _SKILLS)
+            versions = await self._graph.get_nodes_by_filters(
+                _VERSIONS, {"orgId": self._org_id, "name": name}, raise_on_error=True,
+            )
+        except Exception:
+            logger.warning(
+                "skill %s: %d stored file(s) kept: could not check which the skill names",
+                self._key(name), len(document_ids), exc_info=True,
+            )
+            return
+        await self._purge_unreferenced(document_ids - _document_ids([d for d in (current, *versions) if d]))
 
     async def _current_refs(self, doc: Mapping[str, Any], *, without: str | None = None) -> dict[str, _ResourceRef]:
         """The refs of ``doc``'s files, bar ``without``: a document from before blob storage has its inline files
@@ -1346,7 +1386,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                     refs = _refs_of(doc)  # only a leftover legacy map to clear
                 else:
                     known = {r.document_id for r in reuse.values()}
-                    refs = await self._store_files(name, _inline_resources(doc), reuse)
+                    refs = await self._store_files(name, _inline_resources(doc), reuse, verify=False)
                     fresh |= {r.document_id for r in refs.values()} - known
             except _MalformedFiles:
                 logger.warning(
@@ -1359,7 +1399,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             if collection == _SKILLS:
                 fields["updatedAtTimestamp"] = _next_updated_at(doc.get("updatedAtTimestamp"))
             if await self._graph.update_node_fields_if_match(
-                key, collection, fields, {token: doc.get(token)}, unset=("resources",) if "resources" in doc else (),
+                # The generation too: a skill deleted and created again under the key could carry the same token.
+                key, collection, fields, {token: doc.get(token), "generation": doc.get("generation")},
+                unset=("resources",) if "resources" in doc else (),
             ):
                 return "moved"
             doc = await self._graph.get_document(key, collection)
@@ -1529,9 +1571,29 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             snapshot_refs: dict[str, _ResourceRef] | None = refs
         else:
             self._validate_resources(resources, skill_md)
-            current = _refs_of(existing_doc) if _is_blob_shaped(existing_doc) else None
+            try:
+                current = _refs_of(existing_doc) if _is_blob_shaped(existing_doc) else None
+            except _MalformedFiles:
+                current = None  # its files can't be read: the ones sent now replace them
             refs = await self._store_files(name, resources, current)
             snapshot_refs = None
+        fresh = {r.document_id for r in refs.values()} - _document_ids([existing_doc])
+        try:
+            now = await self._commit_update(
+                name, skill, refs, snapshot_refs, existing_doc, expected_updated_at, status, change_note, sessions,
+            )
+        except BaseException:
+            await self._reclaim(name, fresh)
+            raise
+        await self._sync_relation_edges(name, skill.metadata, now)
+        return skill.metadata
+
+    async def _commit_update(
+        self, name: str, skill: Skill, refs: dict[str, _ResourceRef], snapshot_refs: dict[str, _ResourceRef] | None,
+        existing_doc: dict, expected_updated_at: int | None, status: SkillStatus | None, change_note: str | None,
+        sessions: list[str],
+    ) -> int:
+        """`update_skill`'s archive and conditional commit; returns the time it wrote."""
         now = _next_updated_at(existing_doc.get("updatedAtTimestamp"))
         bound = await self._with_generation(existing_doc)
         doc = self._skill_to_doc(
@@ -1557,8 +1619,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         # commit that does not land is the live version's, which no reader serves (`_version_docs`).
         await self._snapshot_revision(bound, now, refs=snapshot_refs)
         await self._commit_skill_update(name, doc, expected_updated_at, read=existing_doc)
-        await self._sync_relation_edges(name, skill.metadata, now)
-        return skill.metadata
+        return now
 
     async def patch_skill(
         self,
@@ -1655,20 +1716,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_writable_doc(skill_name)
         if doc is None:
             return False
-        stamped = self._stamped_columns(doc)
+        version = self._next_file_version(doc)
         self._validator.validate_resource_sizes(
             {**_resource_sizes(doc), path: len(resource_bytes(content))},
-            skill_md_bytes=len(str(stamped.get("content", doc.get("content") or "")).encode("utf-8")),
+            skill_md_bytes=len(render_skill_md(version[0]).encode("utf-8")),
         )
         held = await self._current_refs(doc)
-        stored = await self._store_files(skill_name, {path: content}, held)
-        fresh = {stored[path].document_id} - {r.document_id for r in held.values()}
+        stored: dict[str, _ResourceRef] = {}
         try:
+            stored = await self._store_files(skill_name, {path: content}, held)
             note = f"{'Updated' if path in held else 'Added'} file {path}"
-            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note)
+            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note, version)
         except BaseException:
-            # Nothing names the file this write stored (a concurrent write won, or the write failed).
-            await self._purge_unreferenced(fresh)
+            # A document from before blob storage had all its files stored just now (`_current_refs`).
+            mine = {r.document_id for r in (*held.values(), *stored.values())}
+            await self._reclaim(skill_name, mine - _document_ids([doc]))
             raise
         return True
 
@@ -1678,23 +1740,38 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return False
         if path not in _resource_paths(doc):
             return False
+        version = self._next_file_version(doc)
+        self._validator.validate_resource_sizes(
+            {p: n for p, n in _resource_sizes(doc).items() if p != path},
+            skill_md_bytes=len(render_skill_md(version[0]).encode("utf-8")),
+        )
         # The file's document stays: the version saved now names it.
         held = await self._current_refs(doc)
-        await self._commit_files(
-            skill_name, doc, held, {p: r for p, r in held.items() if p != path}, f"Removed file {path}",
-        )
+        try:
+            await self._commit_files(
+                skill_name, doc, held, {p: r for p, r in held.items() if p != path}, f"Removed file {path}", version,
+            )
+        except BaseException:
+            await self._reclaim(skill_name, {r.document_id for r in held.values()} - _document_ids([doc]))
+            raise
         return True
+
+    def _next_file_version(self, doc: dict) -> tuple[Skill, list[str]]:
+        """The skill a change to ``doc``'s files saves: its text, stamped, at the next patch version."""
+        skill, sessions = self._stamped(self._doc_to_skill(doc), doc, self._write_provenance())
+        return skill.model_copy(update={"metadata": skill.metadata.model_copy(
+            update={"version": _bump_patch(doc.get("version"))},
+        )}), sessions
 
     async def _commit_files(
         self, name: str, doc: dict, held: dict[str, _ResourceRef], refs: dict[str, _ResourceRef], note: str,
+        version: tuple[Skill, list[str]],
     ) -> None:
         """A change to a skill's files is a new version, as a body edit is: the version saved now keeps naming the
         files it had (``held``), so a rollback brings them back. Bound to the doc that was read: a write that
-        happened meanwhile is a `SkillConflictError`, never a lost file."""
-        skill, sessions = self._stamped(self._doc_to_skill(doc), doc, self._write_provenance())
-        skill = skill.model_copy(update={"metadata": skill.metadata.model_copy(
-            update={"version": _bump_patch(doc.get("version"))},
-        )})
+        happened meanwhile is a `SkillConflictError`, never a lost file. ``version``: `_next_file_version`, whose
+        size the caller checked."""
+        skill, sessions = version
         now = _next_updated_at(doc.get("updatedAtTimestamp"))
         bound = await self._with_generation(doc)
         new_doc = self._skill_to_doc(
@@ -1807,11 +1884,25 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return self._doc_to_metadata(current_doc)
 
         if _is_blob_shaped(archived):
+            # A version whose files are gone must not replace a current one that works.
+            await self.document_file_bytes(archived)
             restored_refs = _refs_of(archived)
         else:
             # The archived files the current skill already holds are not stored again.
             held = _refs_of(current_doc) if _is_blob_shaped(current_doc) else None
             restored_refs = await self._store_files(name, _inline_resources(archived), held)
+        fresh = {r.document_id for r in restored_refs.values()} - _document_ids([current_doc, archived])
+        try:
+            return await self._commit_rollback(name, version, restored, sessions, restored_refs, current_doc)
+        except BaseException:
+            await self._reclaim(name, fresh)
+            raise
+
+    async def _commit_rollback(
+        self, name: str, version: str, restored: Skill, sessions: list[str],
+        restored_refs: dict[str, _ResourceRef], current_doc: dict,
+    ) -> SkillMetadata:
+        """`rollback`'s archive and conditional commit."""
         now = _next_updated_at(current_doc.get("updatedAtTimestamp"))
         bound = await self._with_generation(current_doc)
         # Rollback creates a NEW revision on top of the current one (never
@@ -2007,7 +2098,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             "content": current_doc.get("content", ""),
             **(
                 _resource_fields(refs) if refs is not None
-                else _resource_fields(_refs_of(current_doc)) if _is_blob_shaped(current_doc)
+                else _blob_fields_as_stored(current_doc) if _is_blob_shaped(current_doc)
                 else _snapshot_inline_fields(current_doc)
             ),
             # The note its author gave this version as it was saved (UI-B4).

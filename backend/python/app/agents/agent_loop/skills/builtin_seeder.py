@@ -78,6 +78,11 @@ class BuiltinSkillSeeder:
                 "the builtin SKILL.md files are missing from this deployment "
                 "(packaging/COPY problem?)"
             )
+        names = [skill.metadata.name for skill in self._packs]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            # Files are keyed by pack name: two packs of one name would be seeded with each other's files.
+            raise RuntimeError(f"BuiltinSkillSeeder: more than one pack named {', '.join(repeated)} under {roots!r}")
         for skill in self._packs:
             # Fails process startup loudly on a broken in-repo pack rather
             # than silently skipping it forever — this is our own content,

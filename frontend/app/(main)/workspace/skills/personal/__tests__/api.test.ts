@@ -139,6 +139,13 @@ describe('SkillsApi', () => {
     });
 
     const payload: SkillWritePayload = { name: 'deck', description: 'Builds decks', body: 'Use the template.' };
+    const notFound = { response: { status: 404, data: {} } };
+    const sentSkill = {
+      name: 'deck',
+      description: 'Builds decks',
+      body: 'Use the template.',
+      resources: { assets: ['assets/a.md'] },
+    };
     const failSent = (error: unknown) =>
       mockedPost.mockImplementationOnce(async (_url, _form, config) => {
         (config as { onUploadProgress: (e: { loaded: number; total?: number }) => void }).onUploadProgress({ loaded: 10, total: 10 });
@@ -150,21 +157,36 @@ describe('SkillsApi', () => {
       ['a dropped connection', { message: 'Network Error' }],
       ['a gateway failure', { response: { status: 504, data: {} } }],
     ])('after %s once the files were sent, returns the skill the server created as it was sent', async (_what, error) => {
+      mockedGet.mockRejectedValueOnce(notFound); // the name was free before the create
       failSent(error);
-      mockedGet.mockResolvedValueOnce({ data: { name: 'deck', description: 'Builds decks', body: 'Use the template.\n' } });
-      const created = await SkillsApi.createSkillWithFiles(payload, [{ path: 'a.md', text: 'a' }]);
+      mockedGet.mockResolvedValueOnce({ data: { ...sentSkill, body: 'Use the template.\n' } });
+      const created = await SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }]);
       expect(created).toMatchObject({ name: 'deck' });
-      expect(mockedGet).toHaveBeenCalledWith(`${BASE_URL}/deck`);
+      expect(mockedGet).toHaveBeenLastCalledWith(`${BASE_URL}/deck`);
     });
 
-    it('fails as it failed when the skill is not there, or is not the one sent', async () => {
+    it.each([
+      ['is not there', () => mockedGet.mockRejectedValueOnce(notFound)],
+      ['has other instructions', () => mockedGet.mockResolvedValueOnce({ data: { ...sentSkill, description: 'Other' } })],
+      ['has other files', () => mockedGet.mockResolvedValueOnce({ data: { ...sentSkill, resources: { a: ['a/b.md'] } } })],
+      ['has fewer files', () => mockedGet.mockResolvedValueOnce({ data: { ...sentSkill, resources: {} } })],
+    ])('fails as it failed when the skill %s', async (_what, lookup) => {
       const lost = { message: 'Network Error' };
+      mockedGet.mockRejectedValueOnce(notFound);
       failSent(lost);
-      mockedGet.mockRejectedValueOnce({ response: { status: 404, data: {} } });
-      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'a.md', text: 'a' }])).rejects.toBe(lost);
+      lookup();
+      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }])).rejects.toBe(lost);
+    });
+
+    it('never takes a skill that held the name before the create for the one sent, nor looks when that is unknown', async () => {
+      const lost = { message: 'Network Error' };
+      mockedGet.mockResolvedValueOnce({ data: sentSkill }); // the same skill was already there
       failSent(lost);
-      mockedGet.mockResolvedValueOnce({ data: { name: 'deck', description: 'Another skill', body: 'x' } });
-      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'a.md', text: 'a' }])).rejects.toBe(lost);
+      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }])).rejects.toBe(lost);
+      mockedGet.mockRejectedValueOnce({ message: 'Network Error' }); // can't tell whether it was there
+      failSent(lost);
+      await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'assets/a.md', text: 'a' }])).rejects.toBe(lost);
+      expect(mockedGet).toHaveBeenCalledTimes(2); // the check before each create; no lookup after
     });
 
     it('does not look for the skill after a refusal, or when the files were not all sent', async () => {
@@ -177,7 +199,9 @@ describe('SkillsApi', () => {
       const midway = { message: 'Network Error' };
       mockedPost.mockRejectedValueOnce(midway);
       await expect(SkillsApi.createSkillWithFiles(payload, [{ path: 'a.md', text: 'a' }])).rejects.toBe(midway);
-      expect(mockedGet).not.toHaveBeenCalled();
+      // Only the check before each create, never a lookup after it.
+      expect(mockedGet).toHaveBeenCalledTimes(3);
+      for (const [, config] of mockedGet.mock.calls) expect(config).toEqual({ suppressErrorToast: true });
     });
   });
 

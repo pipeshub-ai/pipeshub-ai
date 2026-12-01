@@ -136,11 +136,11 @@ class TestStore:
         upsert = graph.batch_upsert_nodes
         insert = getattr(graph, "create_node_if_absent", None)
 
-        async def upsert_lands_then_fails(nodes: list[dict[str, Any]], collection: str, *a: Any, **kw: Any) -> bool:
+        async def upsert_lands_then_fails(nodes: list[dict[str, Any]], collection: str, *a: object, **kw: object) -> bool:
             await upsert(nodes, collection, *a, **kw)
             raise TimeoutError("no answer")
 
-        async def insert_lands_then_fails(key: str, collection: str, node: dict[str, Any], *a: Any, **kw: Any) -> bool:
+        async def insert_lands_then_fails(key: str, collection: str, node: dict[str, Any], *a: object, **kw: object) -> bool:
             assert insert is not None
             await insert(key, collection, node, *a, **kw)
             raise TimeoutError("no answer")
