@@ -21,10 +21,15 @@ from app.connectors.core.base.token_service.oauth_service import (
     RefreshTokenInvalidError,
 )
 from app.connectors.core.base.token_service.token_refresh_service import (
+    CredentialRemovedError,
     CredentialSaveError,
 )
 from app.core.org_context import spawn_detached
-from app.utils.cluster_refresh_lock import cluster_refresh_lock
+from app.utils.cluster_refresh_lock import (
+    HeldLock,
+    cluster_refresh_lock,
+    refresh_lock_key,
+)
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
     Attempt,
@@ -65,19 +70,20 @@ MAX_REFRESH_TOKEN_INVALID_FAILURES = 3
 
 
 def toolset_refresh_lock_key(config_path: str) -> str:
-    """The shared lock on refreshing the credential at ``config_path`` (``/services/toolsets/{instanceId}/{ownerId}``). Not
-    under ``/services/toolsets/``, whose keys the refresher reads as credentials."""
-    return "/services/oauths/toolsets/refresh-locks/" + config_path.strip("/").removeprefix("services/toolsets/")
+    """The shared lock on refreshing the credential at ``config_path`` (``/services/toolsets/{instanceId}/{ownerId}``)."""
+    return refresh_lock_key(config_path) or "/services/oauths/toolsets/refresh-locks/" + config_path.strip("/")
 
 
-def _already_rotated(config: dict, refresh_token: str) -> Optional[OAuthToken]:
-    """The stored token when another refresh already replaced ``refresh_token`` and its access token is still good."""
+def _already_rotated(config: dict, refresh_token: str) -> tuple[Optional[OAuthToken], str]:
+    """``(token, refresh token to use)``: the stored token when another refresh already replaced ``refresh_token`` and its
+    access token is still good; else the stored refresh token, which is the live one even when it is not the caller's."""
     stored = config.get("credentials") or {}
-    if stored.get("refresh_token") not in (None, refresh_token) and stored.get("access_token"):
+    stored_rt = stored.get("refresh_token") or refresh_token
+    if stored_rt != refresh_token and stored.get("access_token"):
         live = OAuthToken.from_dict(stored)
         if not live.is_expired:
-            return live
-    return None
+            return live, stored_rt
+    return None, stored_rt
 
 
 def _once_key(config_path: str) -> str:
@@ -777,8 +783,8 @@ class ToolsetTokenRefreshService:
         with self._scope(config_path, toolset_type):
             async with refresh_attempt(self.logger, once_key=_once_key(config_path)) as refresh, cluster_refresh_lock(
                 self.configuration_service, toolset_refresh_lock_key(config_path)
-            ):
-                return await self._perform_token_refresh_attempt(config_path, toolset_type, refresh_token, refresh)
+            ) as lock:
+                return await self._perform_token_refresh_attempt(config_path, toolset_type, refresh_token, refresh, lock)
 
     async def _perform_token_refresh_attempt(
         self,
@@ -786,6 +792,7 @@ class ToolsetTokenRefreshService:
         toolset_type: str,
         refresh_token: str,
         refresh: Attempt,
+        lock: HeldLock,
     ) -> OAuthToken:
         """
         Core token refresh logic - performs the actual OAuth token refresh for toolsets.
@@ -806,9 +813,10 @@ class ToolsetTokenRefreshService:
 
         if not config:
             raise RefreshConfigError(f"No config found for toolset {config_path}")
-        adopted = _already_rotated(config, refresh_token)
+        adopted, refresh_token = _already_rotated(config, refresh_token)
         if adopted is not None:
             refresh.reason = "adopted"
+            self._invalid_refresh_failures.pop(config_path, None)
             return adopted
         # Unlinked is normal for a personal instance; for another it is a sign-in to re-link.
         refresh.fields["oauth_app"] = "linked" if config.get("oauthConfigId") else "unlinked"
@@ -870,6 +878,7 @@ class ToolsetTokenRefreshService:
         try:
             # 5. Perform the token refresh
             new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
+            await lock.ensure_held()
 
             # 6. Store it, retrying a failed write. Each try re-reads the record: it may have been removed or signed in
             # again while the provider answered, and neither may be overwritten with this refresh's copy.
@@ -883,12 +892,13 @@ class ToolsetTokenRefreshService:
                     await asyncio.sleep(0.1)
 
                 try:
-                    current = await self.configuration_service.get_config(config_path, default=None, use_cache=False)
+                    current = await self.configuration_service.get_config(config_path, default=None, use_cache=False, raise_on_error=True)
                     if not isinstance(current, dict):
-                        raise RefreshConfigError(f"The toolset credential at {config_path} was removed while it was being refreshed")
+                        raise CredentialRemovedError(f"The toolset credential at {config_path} was removed while it was being refreshed")
                     stored = current.get("credentials") or {}
                     if stored.get("refresh_token") not in (None, refresh_token, new_token.refresh_token) and stored.get("access_token"):
                         refresh.reason = "superseded"
+                        self._invalid_refresh_failures.pop(config_path, None)
                         return OAuthToken.from_dict(stored)
                     updated = {**current, "credentials": new_token.to_dict(), "updatedAt": get_epoch_timestamp_in_ms()}
                     success = await self.configuration_service.set_config(config_path, updated)
@@ -908,7 +918,7 @@ class ToolsetTokenRefreshService:
                         await asyncio.sleep(retry_delay)
                         retry_delay *= 2  # Exponential backoff
 
-                except RefreshConfigError:
+                except CredentialRemovedError:
                     raise
                 except Exception as e:
                     last_error = str(e)

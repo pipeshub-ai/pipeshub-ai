@@ -938,16 +938,16 @@ async def test_a_token_saved_while_the_check_waits_for_the_refresh_lock_is_used_
         drive.http.accept_token(token, ME)
     saved_token(drive.config, "first-seen-token", age=timedelta(0), lifetime_s=first_seen_lifetime_s)
 
-    real_lock = datasource_refresh.connector_refresh_guard
+    real_lock = datasource_refresh.connector_refresh_lock
     raced: list[str] = []
 
-    def lock_after_the_token_refresher_saved(connector_id: str, config_service: object) -> object:
+    def lock_after_the_token_refresher_saved(connector_id: str) -> object:
         if not raced:
             raced.append(connector_id)
             saved_token(drive.config, "winning-token", age=timedelta(0), lifetime_s=7200)
-        return real_lock(connector_id, config_service)
+        return real_lock(connector_id)
 
-    monkeypatch.setattr(datasource_refresh, "connector_refresh_guard", lock_after_the_token_refresher_saved)
+    monkeypatch.setattr(datasource_refresh, "connector_refresh_lock", lock_after_the_token_refresher_saved)
     requests_before = len(drive.http.requests)
     my_file(drive.world, "f2", "two.txt")
     await drive.sync()

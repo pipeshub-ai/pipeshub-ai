@@ -8,32 +8,39 @@ import hashlib
 import logging
 import time
 import weakref
-from collections.abc import AsyncIterator
-from contextlib import AbstractContextManager, asynccontextmanager
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Optional
 
-from app.core.org_context import spawn_detached, spawn_in_request
-from app.core.org_jobs import for_each_org
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthToken,
+    RefreshConfigError,
+    RefreshTokenInvalidError,
+)
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorRequestKeys,
     ConnectorStateKeys,
     OAuthConfigKeys,
 )
-from app.connectors.core.base.token_service.oauth_service import (
-    OAuthToken,
-    RefreshConfigError,
-    RefreshTokenInvalidError,
-)
 from app.connectors.services.kafka_service import KafkaService
+from app.core.org_context import spawn_detached, spawn_in_request
+from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.notification.notification_service import NotificationService
-from app.services.notification.types import NotificationOrigin, NotificationSeverity, NotificationType
-from app.utils.cluster_refresh_lock import cluster_refresh_lock
+from app.services.notification.types import (
+    NotificationOrigin,
+    NotificationSeverity,
+    NotificationType,
+)
+from app.utils.cluster_refresh_lock import (
+    HeldLock,
+    cluster_refresh_lock,
+    refresh_lock_key,
+)
 from app.utils.credential_refresh_log import (
     EVENT_APP_DISABLED_EVENT_FAILED,
     EVENT_DEAUTHENTICATE_FAILED,
@@ -74,6 +81,12 @@ CREDENTIAL_SAVE_ATTEMPTS = 3
 CREDENTIAL_SAVE_RETRY_DELAY_SECONDS = 0.5
 
 
+class CredentialRemovedError(Exception):
+    """The credential was removed while it was being refreshed: the new token is not written back."""
+
+    refresh_reason = "credential_removed"
+
+
 class CredentialSaveError(Exception):
     """A refreshed token could not be stored. With rotating refresh tokens the old
     one is already spent, so the refresh must not be reported as a success."""
@@ -105,15 +118,10 @@ def connector_refresh_lock(connector_id: str) -> asyncio.Lock:
 
 def connector_refresh_lock_key(connector_id: str) -> str:
     """The lock every process takes on refreshing the connector's stored token (see :func:`cluster_refresh_lock`)."""
-    return f"/services/connectors/{connector_id}/refresh-lock"
+    key = refresh_lock_key(f"/services/connectors/{connector_id}/config")
+    assert key is not None
+    return key
 
-
-@asynccontextmanager
-async def connector_refresh_guard(connector_id: str, config_service: ConfigurationService) -> AsyncIterator[None]:
-    """This process's lock, then the one shared by every process: hold it from reading the stored token to storing the
-    new one."""
-    async with connector_refresh_lock(connector_id), cluster_refresh_lock(config_service, connector_refresh_lock_key(connector_id)):
-        yield
 
 
 def _once_key(connector_id: str) -> str:
@@ -925,9 +933,9 @@ class TokenRefreshService:
         with self._scope(connector_id, connector_type):
             async with connector_refresh_lock(connector_id), refresh_attempt(
                 self.logger, once_key=_once_key(connector_id)
-            ) as attempt, cluster_refresh_lock(self.configuration_service, connector_refresh_lock_key(connector_id)):
+            ) as attempt, cluster_refresh_lock(self.configuration_service, connector_refresh_lock_key(connector_id)) as lock:
                 return await self._perform_token_refresh_locked(
-                    connector_id, connector_type, refresh_token, attempt
+                    connector_id, connector_type, refresh_token, attempt, lock
                 )
 
     async def _perform_token_refresh_locked(
@@ -936,6 +944,7 @@ class TokenRefreshService:
         connector_type: str,
         refresh_token: str,
         attempt: Attempt,
+        lock: HeldLock,
     ) -> OAuthToken:
         """Refresh body, serialised per connector by ``_perform_token_refresh``."""
         config_key = f"/services/connectors/{connector_id}/config"
@@ -969,7 +978,8 @@ class TokenRefreshService:
         try:
             new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
 
-            stored = await self._persist_refreshed_credentials(connector_id, config_key, config, new_token, refresh_token)
+            await lock.ensure_held()
+            stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, refresh_token)
             if stored is not new_token:
                 attempt.reason = "superseded"
 
@@ -982,17 +992,28 @@ class TokenRefreshService:
         self,
         connector_id: str,
         config_key: str,
-        fallback_config: dict,
         new_token: OAuthToken,
         spent_refresh_token: str,
     ) -> OAuthToken:
         """Save the new access and refresh token together, retrying a failed write, and return the token now in force.
 
         Writes only while the stored refresh token is still the one this refresh spent: a sign-in that stored newer
-        credentials meanwhile wins, and its token is returned. Raises ``CredentialSaveError`` when nothing was stored.
+        credentials meanwhile wins, and its token is returned. A connector removed meanwhile is not written back
+        (``CredentialRemovedError``). Raises ``CredentialSaveError`` when nothing was stored.
         """
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
-            latest = await self.configuration_service.get_config(config_key) or fallback_config
+            try:
+                latest = await self.configuration_service.get_config(config_key, use_cache=False, raise_on_error=True)
+            except Exception as e:
+                # Not read is not removed: try again, and fail as a save that never landed.
+                self.logger.warning("Reading the connector before saving its refreshed credentials failed",
+                                    extra={"attempt": attempt, "error_type": type(e).__name__})
+                latest = None
+                if attempt < CREDENTIAL_SAVE_ATTEMPTS:
+                    await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
+                continue
+            if not isinstance(latest, dict):
+                raise CredentialRemovedError(f"Connector {connector_id} was removed while its token was being refreshed")
             stored = latest.get('credentials')
             if self._credentials_match(stored, new_token):
                 self.logger.debug("Refreshed credentials already stored")

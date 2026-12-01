@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from google.oauth2.credentials import Credentials
 
+from app.config.constants.arangodb import AppGroups, Connectors
 from app.connectors.sources.google.common.apps import (
     GmailIndividualApp,
     GmailTeamApp,
@@ -40,8 +41,6 @@ from app.connectors.sources.google.common.scopes import (
     GOOGLE_PARSER_SCOPES,
     GOOGLE_SERVICE_SCOPES,
 )
-from app.config.constants.arangodb import AppGroups, Connectors
-
 
 # ---------------------------------------------------------------------------
 # Apps

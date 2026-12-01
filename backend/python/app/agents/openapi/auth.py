@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
@@ -20,6 +21,7 @@ from app.agents.mcp.oauth_client import (
 )
 from app.agents.openapi.executor import ApiCallError
 from app.agents.openapi.models import ApiToolsetCredentials, AuthScheme, AuthType
+from app.utils.cluster_refresh_lock import RefreshLockTimeoutError
 from app.utils.oauth_errors import is_transient_status
 
 if TYPE_CHECKING:
@@ -28,8 +30,11 @@ if TYPE_CHECKING:
     import httpx
 
     from app.agents.mcp.models import OAuthTokens
+    from app.utils.cluster_refresh_lock import HeldLock
 
-    SharedLock = Callable[[], AbstractAsyncContextManager[None]]
+    SharedLock = Callable[[], AbstractAsyncContextManager[HeldLock]]
+
+logger = logging.getLogger(__name__)
 
 # A token this close to expiry is replaced before use, so it can't expire in flight.
 EXPIRY_MARGIN_SECONDS = 30
@@ -138,11 +143,14 @@ class OAuthTokenSource:
             if tokens is not None and not force_refresh and not _expires_soon(tokens):
                 return tokens.access_token
             if self._shared_lock is None or self._scheme.type is AuthType.OAUTH2_CLIENT_CREDENTIALS:
-                return await self._renew(tokens, force_refresh=force_refresh)
-            async with self._shared_lock():
-                return await self._renew(tokens, force_refresh=force_refresh)
+                return await self._renew(tokens, force_refresh=force_refresh, lock=None)
+            try:
+                async with self._shared_lock() as lock:
+                    return await self._renew(tokens, force_refresh=force_refresh, lock=lock)
+            except RefreshLockTimeoutError as e:
+                raise ApiCallError("Another request is renewing this API action's sign-in. Try again in a moment.") from e
 
-    async def _renew(self, tokens: Optional[OAuthTokens], *, force_refresh: bool) -> str:
+    async def _renew(self, tokens: Optional[OAuthTokens], *, force_refresh: bool, lock: Optional[HeldLock]) -> str:
         """A token from the store if another request or process renewed it meanwhile, else a new one from the server."""
         newer = await self._newer_stored_tokens(tokens)
         if newer is not None:
@@ -167,13 +175,18 @@ class OAuthTokenSource:
                 "OAuth settings, or sign in again."
             ) from e
         spent = tokens.refresh_token if tokens is not None else None
+        if lock is not None and not await lock.held():
+            # Another process may be renewing this sign-in now; storing over it could keep a spent refresh token.
+            logger.warning("API toolset token renewed after its refresh lock expired; not stored")
+            raise ApiCallError("The API's sign-in could not be renewed safely. Try again in a moment.")
         if self._load is not None:
             # The sign-in may have been removed or replaced while the server answered: neither is overwritten.
             stored = await self._load()
             if stored is None:
                 raise ApiToolsetAuthError("The sign-in for this API action was removed. Sign in again.")
             held = stored.oauth
-            if held is not None and held.refresh_token not in (None, spent, fresh.refresh_token):
+            # Changed since it was read for this renewal: a new sign-in (with or without a refresh token) wins.
+            if held is not None and tokens is not None and (held.access_token, held.refresh_token) != (tokens.access_token, spent):
                 self._credentials = self._credentials.model_copy(update={"oauth": held})
                 return held.access_token
         self._credentials = self._credentials.model_copy(update={"oauth": fresh})

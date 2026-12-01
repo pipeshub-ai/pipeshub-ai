@@ -366,11 +366,11 @@ class TestRefreshAllTokens:
             mock_internal.assert_awaited_once()
 
 
-from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
-    MAX_REFRESH_TOKEN_INVALID_FAILURES,
-)
 from app.connectors.core.base.token_service.oauth_service import (  # noqa: E402
     RefreshTokenInvalidError,
+)
+from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
+    MAX_REFRESH_TOKEN_INVALID_FAILURES,
 )
 
 

@@ -19,7 +19,8 @@ from google.oauth2.credentials import Credentials
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.token_refresh_service import (
-    connector_refresh_guard,
+    connector_refresh_lock,
+    connector_refresh_lock_key,
 )
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleAuthError,
@@ -27,8 +28,11 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
+from app.utils.cluster_refresh_lock import RefreshLockTimeoutError, cluster_refresh_lock
 
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+# How long a save waits for another process's refresh of the same connector before leaving it to the next call.
+SAVE_LOCK_WAIT_SECONDS = 5.0
 _MAX_RECONCILE_ROUNDS = 3
 
 # Set on each in-memory credentials object: the refresh token settings last agreed
@@ -254,10 +258,10 @@ async def refresh_google_datasource_credentials(
         _remember_agreement(in_memory, saved.refresh_token)
         return
 
-    # Decide from settings read under TokenRefreshService's locks (this process's and the shared one), so a token it saves
+    # Decide from settings read under TokenRefreshService's lock, so a token it saves
     # after the read above is seen here, and nothing it writes lands between our read
     # and our write.
-    async with connector_refresh_guard(connector_id, config_service):
+    async with connector_refresh_lock(connector_id):
         latest = await _read_connector_settings(config_service, config_path, service_name)
         for _ in range(_MAX_RECONCILE_ROUNDS):
             saved = _saved_state(latest.get("credentials") or {})
@@ -274,9 +278,24 @@ async def refresh_google_datasource_credentials(
             if action is _Action.ADOPT_SAVED:
                 logger.info("Using the Google %s token saved in connector settings", service_name)
             elif action is _Action.SAVE_IN_MEMORY:
-                await _save_refreshed_token(
-                    config_service, config_path, current, credentials, memory, logger, service_name
-                )
+                # Only the write takes the lock every process shares, not the transport wait above: a refresh in
+                # another process must not land between this read and this write.
+                try:
+                    async with cluster_refresh_lock(
+                        config_service, connector_refresh_lock_key(connector_id), wait_seconds=SAVE_LOCK_WAIT_SECONDS,
+                    ):
+                        current = await _read_connector_settings(config_service, config_path, service_name)
+                        if _saved_state(current.get("credentials") or {}) != saved:
+                            latest = current
+                            continue
+                        await _save_refreshed_token(
+                            config_service, config_path, current, credentials, memory, logger, service_name
+                        )
+                except RefreshLockTimeoutError:
+                    logger.warning(
+                        "Another process is refreshing the Google %s token; saving this one is retried on the next call",
+                        service_name,
+                    )
             return
         logger.warning(
             "Google %s connector settings kept changing during the token check; "

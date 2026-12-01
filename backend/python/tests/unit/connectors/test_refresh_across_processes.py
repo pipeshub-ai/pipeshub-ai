@@ -56,6 +56,9 @@ class _SharedConfig:
         self._data.pop(key, None)
         return True
 
+    async def list_keys_in_directory(self, prefix: str) -> list[str]:
+        return [key for key in list(self._data.keys()) if key.startswith(prefix)]
+
 
 class _World:
     def __init__(self, manager: Any, data: dict[str, Any]) -> None:  # noqa: ANN401
@@ -94,11 +97,17 @@ def _race(world: _World, refresh: Callable[[_World, int], Any]) -> None:
         asyncio.run(main())
 
     procs = [_FORK.Process(target=child, args=(i,)) for i in range(2)]
-    for p in procs:
-        p.start()
-    for p in procs:
-        p.join(30)
-    assert [p.exitcode for p in procs] == [0, 0]
+    try:
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(30)
+        assert [p.exitcode for p in procs] == [0, 0]
+    finally:
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+                p.join(5)
 
 
 @pytest.fixture
@@ -112,7 +121,7 @@ class _Provider:
 
     world: _World
 
-    def __init__(self, **_: Any) -> None:  # noqa: ANN401
+    def __init__(self, *_: Any, **__: Any) -> None:  # noqa: ANN401
         pass
 
     async def refresh_access_token(self, refresh_token: str, *, persist: bool = True) -> Any:  # noqa: ANN401
@@ -226,3 +235,119 @@ class TestApiToolsetToken:
         assert dict(world.results) == {0: "at-1", 1: "at-1"}
         assert list(world.writes).count(path) == 1
         assert world.data[path]["oauth"]["refreshToken"] == "rt-2"
+
+
+async def _refresh_notion(world: _World, _index: int) -> str:
+    from app.connectors.core.base.user_access import UserConnection
+    from app.connectors.sources.notion import per_user
+
+    _Provider.world = world
+    connection = UserConnection(user_id="u1", email="u@example.com", token="at-0", source_user_id="n1",
+                                source_email="u@example.com", connected_at=5, refresh_token="rt-1", method="oauth")
+    with patch.object(per_user, "user_oauth_config", AsyncMock(return_value=MagicMock())), \
+         patch.object(per_user, "OAuthProvider", _Provider):
+        refreshed = await per_user.refresh_connection(
+            connection, connector_id="c1", config_service=world.config(), org_id="o1", logger=MagicMock())
+    return connection.token if refreshed else f"not refreshed: {refreshed}"
+
+
+class TestNotionConnection:
+    def test_one_provider_call_and_the_other_process_takes_the_new_token(self, manager: Any) -> None:  # noqa: ANN401
+        from app.connectors.core.base.user_access import UserConnection, connection_path
+
+        path = connection_path("c1", "u1")
+        stored = UserConnection(user_id="u1", email="u@example.com", token="at-0", source_user_id="n1",
+                                source_email="u@example.com", connected_at=5, refresh_token="rt-1", method="oauth")
+        world = _World(manager, {path: stored.to_dict()})
+        _race(world, _refresh_notion)
+
+        assert list(world.calls) == ["rt-1"]
+        assert dict(world.results) == {0: "at-1", 1: "at-1"}
+        assert world.data[path]["refreshToken"] == "rt-2"
+
+
+class _StallingTokenEndpoint:
+    """A token endpoint on this host: the first request hangs for STALL_SECONDS, the rest answer at once."""
+
+    STALL_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        import http.server
+        import json
+        import threading
+        import time
+
+        arrivals: list[float] = []
+        self.arrivals = arrivals
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # the http.server hook name
+                arrivals.append(time.monotonic())
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if len(arrivals) == 1:
+                    time.sleep(_StallingTokenEndpoint.STALL_SECONDS)
+                body = json.dumps({"access_token": f"at-{len(arrivals)}", "refresh_token": f"rt-{len(arrivals) + 1}",
+                                   "expires_in": 3600, "token_type": "Bearer"}).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # the client gave up first
+
+            def log_message(self, *_: Any) -> None:  # noqa: ANN401
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/token"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class TestStalledTokenRequest:
+    """The first process's token request hangs. It must fail at the request timeout, inside the lock's TTL, and only then
+    may the second process send its request: the two never overlap."""
+
+    @pytest.mark.timeout(60)
+    def test_a_stalled_request_fails_cleanly_and_the_next_one_starts_after_it(
+        self, manager: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        from app.connectors.core.base.token_service import oauth_service
+
+        endpoint = _StallingTokenEndpoint()
+        monkeypatch.setattr(oauth_service, "TOKEN_REQUEST_TIMEOUT_SECONDS", 0.5)
+        monkeypatch.setattr(oauth_service, "guarded_session_kwargs", lambda **_: {})  # this host, for the test only
+        config = oauth_service.OAuthConfig(client_id="c", client_secret="s", redirect_uri="https://app.example/cb",
+                                           authorize_url="https://idp.example/a", token_url=endpoint.url)
+
+        async def refresh(world: _World, _index: int) -> str:
+            from app.connectors.core.base.token_service import token_refresh_service
+            from app.connectors.core.base.token_service.token_refresh_service import (
+                TokenRefreshService,
+            )
+
+            service = TokenRefreshService(world.config(), MagicMock())
+            with patch.object(TokenRefreshService, "_build_complete_oauth_config", AsyncMock(return_value={})), \
+                 patch.object(token_refresh_service, "carry_oauth_url_settings"), \
+                 patch.object(token_refresh_service, "pin_oauth_urls"), \
+                 patch.object(token_refresh_service, "get_oauth_config", return_value=config):
+                token = await service.refresh_now("c1", "GITLAB", "rt-1")
+            return token.access_token
+
+        try:
+            world = _World(manager, {CONNECTOR_PATH: {"auth": {}, "credentials": _expired_credentials()}})
+            _race(world, refresh)
+        finally:
+            endpoint.close()
+
+        first, second = endpoint.arrivals[:2]
+        assert second - first >= 0.45, endpoint.arrivals
+        assert sorted(str(r)[:6] for r in world.results.values()) == ["at-2", "error:"]
+        assert world.data[CONNECTOR_PATH]["credentials"]["refresh_token"] == "rt-3"
+

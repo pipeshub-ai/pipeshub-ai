@@ -14,12 +14,12 @@ import contextlib
 import functools
 import json
 import logging
+import os
 import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
-from app.services.permissions.structure_generation import note_structure_change
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
     IncompleteSyncError,
@@ -45,10 +45,15 @@ from app.connectors.core.sync.run_context import (
     reset_timeout_budget,
     set_run_sync_id,
 )
-from app.connectors.core.sync.sync_coordinator import SyncCoordinator, SyncLease, _now_ms
-from app.core.org_context import for_org, spawn_detached
+from app.connectors.core.sync.sync_coordinator import (
+    SyncCoordinator,
+    SyncLease,
+    _now_ms,
+)
+from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.permissions.structure_generation import note_structure_change
 from app.services.rate_budget import RatePriority, budget_scope
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils import error_class
@@ -67,6 +72,75 @@ _cleanup_tasks: set[asyncio.Task] = set()
 
 # The stopReason of a run whose graph write timed out, or kept colliding with other writers, past its retries.
 _GRAPH_BUSY = "graph_busy"
+
+# A running sync touches its app document's updatedAtTimestamp this often, so another process can tell a sync that is still
+# making progress from one whose process died (see `sync_progress_is_stale`).
+SYNC_HEARTBEAT_SECONDS = 60
+_STALE_AFTER_DEFAULT_SEC = 1800
+_RUNNING_STATUSES = (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
+
+
+def stale_sync_after_ms(logger: logging.Logger | None = None) -> int:
+    """How long a SYNCING status may go without a heartbeat before another process may repair it
+    (``CONNECTOR_SYNC_STALE_AFTER_SEC``, default 30 minutes, never under five heartbeats). Read per call."""
+    raw = os.getenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "")
+    try:
+        seconds = int(raw) if raw.strip() else _STALE_AFTER_DEFAULT_SEC
+    except ValueError:
+        if logger is not None:
+            logger.error("CONNECTOR_SYNC_STALE_AFTER_SEC=%r is not a whole number of seconds; using %d", raw, _STALE_AFTER_DEFAULT_SEC)
+        seconds = _STALE_AFTER_DEFAULT_SEC
+    return max(seconds, 5 * SYNC_HEARTBEAT_SECONDS) * 1000
+
+
+def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None) -> bool:
+    """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_sync_after_ms``."""
+    return doc.get("status") in _RUNNING_STATUSES and int(doc.get("updatedAtTimestamp") or 0) < now_ms - stale_sync_after_ms(logger)
+
+
+async def repair_stale_sync(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:
+    """Mark the run ``doc`` shows as running failed and the connector IDLE, only while the stored document still shows that
+    run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written."""
+    updates: dict[str, Any] = {
+        "status": AppStatus.IDLE.value,
+        "isLocked": False,
+        "updatedAtTimestamp": now_ms,
+        ConnectorStateKeys.LAST_SYNC_FINISHED_AT: now_ms,
+        ConnectorStateKeys.LAST_SYNC_OUTCOME: SyncRunOutcome.FAILED.value,
+        ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
+    }
+    if doc.get("status") == AppStatus.FULL_SYNCING.value:
+        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed.
+        updates |= {ConnectorStateKeys.PENDING_FULL_SYNC: True, ConnectorStateKeys.PENDING_RESYNC: True}
+    expected = {
+        "status": doc.get("status"),
+        "updatedAtTimestamp": doc.get("updatedAtTimestamp"),
+        ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT),
+    }
+    return bool(await graph_provider.update_node_fields_if_match(connector_id, CollectionNames.APPS.value, updates, expected))
+
+
+async def _touch_while_running(
+    graph_provider: IGraphDBProvider, connector_id: str, started_at: int, done: asyncio.Event, logger: logging.Logger,
+) -> None:
+    """Every SYNC_HEARTBEAT_SECONDS until ``done``: move updatedAtTimestamp, only while the document still shows this run."""
+    while True:
+        try:
+            await asyncio.wait_for(done.wait(), timeout=SYNC_HEARTBEAT_SECONDS)
+            return
+        except TimeoutError:
+            pass
+        try:
+            touched = await graph_provider.update_node_fields_if_match(
+                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()},
+                {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at},
+            )
+        except Exception as e:
+            # The next beat tries again; only a run that misses beats for the whole stale window can be repaired under it.
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="heartbeat")
+            continue
+        if not touched:
+            return  # another run started since: its own heartbeat speaks for the connector now
 
 
 def _failed_run_summary(connector: "BaseConnector", error: BaseException) -> dict[str, object] | None:
@@ -125,6 +199,7 @@ async def write_app_status(
     full_sync_started: bool = False,
     run_started: bool = False,
     raise_on_error: bool = False,
+    at_ms: int | None = None,
 ) -> bool:
     """Status write; a failure is logged and returned as False, or raised with ``raise_on_error``.
 
@@ -137,12 +212,13 @@ async def write_app_status(
     ``full_sync_started`` clears it in the same write: the full sync it asked
     for is now running. A separate write to the app doc at the same moment
     fails one of the two in ArangoDB (write-write conflict, or a lock timeout).
-    ``run_started`` stamps lastSyncStartedAtTimestamp, for the write that starts a run.
+    ``run_started`` stamps lastSyncStartedAtTimestamp, for the write that starts a run. ``at_ms`` is the time written
+    (default: now).
     """
     payload: dict[str, Any] = {
         "id": connector_id,
         "status": status,
-        "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
+        "updatedAtTimestamp": at_ms if at_ms is not None else get_epoch_timestamp_in_ms(),
     }
     if is_locked is not None:
         payload["isLocked"] = is_locked
@@ -848,6 +924,8 @@ async def run_sync_task(
     processor, seen = None, None
     scope_generation: int | None = None
     start_failed = False
+    heartbeat_done = asyncio.Event()
+    heartbeat: asyncio.Task | None = None
     # One id per run, stamped on every record-event this sync publishes so
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
@@ -873,11 +951,12 @@ async def run_sync_task(
         # Until this lands the connector is still served from its stamps (`app_is_served`), and the grants this run writes are hidden from it.
         # Required: the start time is how a reindex in any process sees this run (`unless_synced_since`); a run it cannot see could have its
         # newer access overwritten by that reindex, so a run whose start is not recorded does not read the source.
+        run_started_at = get_epoch_timestamp_in_ms()
         for attempt in range(_START_STATUS_TRIES):
             try:
                 await write_app_status(
                     graph_provider, logger, connector_id, start_status,
-                    full_sync_started=full_sync, run_started=True, raise_on_error=True,
+                    full_sync_started=full_sync, run_started=True, raise_on_error=True, at_ms=run_started_at,
                 )
                 break
             except Exception as e:
@@ -898,6 +977,9 @@ async def run_sync_task(
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
+        heartbeat = spawn_in_request(
+            _touch_while_running(graph_provider, connector_id, run_started_at, heartbeat_done, logger), name="sync_heartbeat",
+        )
         # A resync asked for before this run began is served by it. Left set, the
         # flag handed the finalizer a request that was already satisfied, and
         # the connector synced twice back to back. Except a full sync owed to an
@@ -959,6 +1041,9 @@ async def run_sync_task(
         error = exc
         raise
     finally:
+        heartbeat_done.set()
+        if heartbeat is not None:
+            await asyncio.gather(heartbeat, return_exceptions=True)
         if seen is not None:
             try:
                 processor.end_full_sync_run(connector_id, seen)

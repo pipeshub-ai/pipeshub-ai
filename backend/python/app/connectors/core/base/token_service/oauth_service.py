@@ -10,11 +10,16 @@ from enum import Enum
 from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, quote_plus, urlencode
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
+from app.utils.cluster_refresh_lock import (
+    TOKEN_REQUEST_TIMEOUT_SECONDS,
+    cluster_refresh_lock,
+    refresh_lock_key,
+)
 from app.utils.encryption.encryption_service import DecryptionError
 from app.utils.logging_fields import log_event, log_once
 from app.utils.oauth_errors import (
@@ -377,7 +382,10 @@ class OAuthProvider:
             # aiohttp refuses any header over 8190 bytes by default.
             # An administrator's token URL gets the deployment's rule for such hosts (this server,
             # link-local and cloud metadata never); a person's own connector, public https only.
+            # A total timeout well inside the refresh lock's TTL: a token request still running when the lock expired
+            # would let another process spend the same refresh token.
             self._session = ClientSession(
+                timeout=ClientTimeout(total=TOKEN_REQUEST_TIMEOUT_SECONDS),
                 max_field_size=32 * 1024,
                 **guarded_session_kwargs(
                     allow_private=not private_addresses_blocked(), public_https_only=self.config.public_only
@@ -644,6 +652,15 @@ class OAuthProvider:
         return self._get_authorization_url(state=state, **extra)
 
     async def handle_callback(self, code: str, state: str) -> OAuthToken:
+        """Exchange the code and store the new credentials, under the credential's refresh lock where it has one: a
+        refresh that read the old refresh token would otherwise write over the new sign-in."""
+        key = refresh_lock_key(self.credentials_path)
+        if key is None:
+            return await self._handle_callback(code, state)
+        async with cluster_refresh_lock(self.configuration_service, key):
+            return await self._handle_callback(code, state)
+
+    async def _handle_callback(self, code: str, state: str) -> OAuthToken:
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
 
         oauth_data = config.get('oauth', {}) or {}

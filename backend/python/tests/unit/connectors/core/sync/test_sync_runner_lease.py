@@ -550,3 +550,60 @@ class TestExternalCancelReachesTheSync:
                 await task
             await asyncio.sleep(0.05)
         return dispatcher
+
+
+class TestHeartbeat:
+    """A running sync moves its app document's updatedAtTimestamp every heartbeat, fenced on its own start stamp, so a
+    process that cannot see it can tell it from one whose worker died."""
+
+    @pytest.mark.asyncio
+    async def test_a_running_sync_touches_its_document_fenced_on_its_start_and_stops_when_it_ends(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.connectors.core.sync import sync_runner
+
+        monkeypatch.setattr(sync_runner, "SYNC_HEARTBEAT_SECONDS", 0.01)
+        gp = _graph_provider()
+        touched = asyncio.Event()
+
+        async def _touch(*_args, **_kwargs) -> bool:
+            touched.set()
+            return True
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=_touch)
+
+        async def run_sync() -> None:
+            await touched.wait()
+
+        await run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t"))
+
+        start = gp.batch_upsert_nodes.await_args_list[0].args[0][0]
+        beat = gp.update_node_fields_if_match.await_args_list[0]
+        assert beat.args[0] == "c1"
+        assert set(beat.args[2]) == {"updatedAtTimestamp"}
+        assert beat.args[3] == {"lastSyncStartedAtTimestamp": start["lastSyncStartedAtTimestamp"]}
+        beats = gp.update_node_fields_if_match.await_count
+        await asyncio.sleep(0.05)
+        assert gp.update_node_fields_if_match.await_count == beats
+
+    @pytest.mark.asyncio
+    async def test_the_heartbeat_stops_once_another_run_owns_the_document(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.connectors.core.sync import sync_runner
+
+        monkeypatch.setattr(sync_runner, "SYNC_HEARTBEAT_SECONDS", 0.01)
+        gp = _graph_provider()
+        refused = asyncio.Event()
+
+        async def _refuse(*_args, **_kwargs) -> bool:
+            refused.set()
+            return False
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=_refuse)
+
+        async def run_sync() -> None:
+            await refused.wait()
+            await asyncio.sleep(0.05)
+
+        await run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t"))
+        assert gp.update_node_fields_if_match.await_count == 1
+

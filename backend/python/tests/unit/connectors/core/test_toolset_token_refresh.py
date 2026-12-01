@@ -7,9 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.agents.registry.toolset_registry import ToolsetRegistry
-from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
+from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.toolset_token_refresh_service import (
     INITIAL_RETRY_DELAY,
     LOCK_TIMEOUT,
@@ -22,8 +21,8 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     TOKEN_REFRESH_MAX_RETRIES,
     ToolsetTokenRefreshService,
 )
+from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
 from app.utils.oauth_config import get_oauth_config
-
 
 # ---------------------------------------------------------------------------
 # Helpers
