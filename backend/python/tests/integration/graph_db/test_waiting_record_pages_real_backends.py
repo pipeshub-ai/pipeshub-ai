@@ -468,6 +468,8 @@ async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_c
 
     first, deep = await hits(""), await hits(keys[2850])
     assert deep <= first * 1.5 + 50, f"a page 2,850 rows into the tie read {deep} db hits, the first page {first}"
+    # Also an absolute bound: a read that costs the whole tie on every page would pass the comparison (the first page would cost as much).
+    assert max(first, deep) <= 12 * 100 + 100, f"a due page read {first} / {deep} db hits for 100 rows"
 
     # The same for the deferral seek: three thousand rate-limit waits that end at one time.
     ends = bound - 2_000
@@ -484,6 +486,7 @@ async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_c
 
     first_d, deep_d = await deferral_hits(""), await deferral_hits(sorted(wait_keys)[2850])
     assert deep_d <= first_d * 1.5 + 50, f"a deferral page 2,850 rows into the tie read {deep_d} db hits, the first page {first_d}"
+    assert max(first_d, deep_d) <= 12 * 100 + 100, f"a deferral page read {first_d} / {deep_d} db hits for 100 rows"
 
 
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
