@@ -26,6 +26,8 @@ NOW = 1_800_000_000_000
         ({"updatedAtTimestamp": NOW + 10**9}, NOW),              # never in the future
         ({"queuedAtTimestamp": "inf", "updatedAtTimestamp": 3}, 3),
         ({"queuedAtTimestamp": True, "updatedAtTimestamp": 4}, 4),
+        ({"queuedAtTimestamp": -1, "updatedAtTimestamp": NOW - 1000}, 0),          # a negative clock is clamped to 0, not replaced by a recent update time
+        ({"queuedAtTimestamp": -10**12, "createdAtTimestamp": 7}, 0),
     ],
 )
 def test_the_clock_of_a_repaired_row(record: dict, want: float) -> None:
@@ -122,3 +124,18 @@ async def test_the_marker_never_writes_a_negative_clock() -> None:
     graph.records["a"].pop("queuedAtTimestamp", None)
     await graph.mark_waiting_records("org-1", [("a", -5.0)])
     assert graph.records["a"]["queuedAtTimestamp"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_negative_clock_stays_due_at_the_age_cutoff_whatever_the_record_was_updated() -> None:
+    """A record whose queue time is negative and which was updated a minute ago: its clock is 0, so the first due page at the sweep's age cutoff holds it."""
+    cutoff = NOW - 3_600_000
+    graph = FakeRecordGraph()
+    graph.add_queued("neg", "c1", NOW, updatedAtTimestamp=NOW - 60_000)
+    graph.records["neg"]["queuedAtTimestamp"] = -1
+    state = BackfillState()
+    while not state.cycle_done(["c1"]):
+        await backfill_waiting_markers(graph, MagicMock(), "org-1", ["c1"], state, page_size=3, max_pages=2, now_ms=NOW)
+    assert graph.records["neg"]["queuedAtTimestamp"] == 0
+    page = await graph.get_waiting_split_page("org-1", "due", "QUEUED", "c1", float(cutoff), None, 10)
+    assert [r.get("_key") or r.get("id") for r in page] == ["neg"]

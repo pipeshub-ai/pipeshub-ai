@@ -465,6 +465,22 @@ async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_c
     first, deep = await hits(""), await hits(keys[2850])
     assert deep <= first * 1.5 + 50, f"a page 2,850 rows into the tie read {deep} db hits, the first page {first}"
 
+    # The same for the deferral seek: three thousand rate-limit waits that end at one time.
+    ends = bound - 2_000
+    wait_keys = [world.key(f"w{i:05d}") for i in range(3000)]
+    await world.seed([record_doc(k, world.org, c, QUEUED, queuedAtTimestamp=clock, retryNotBefore=ends, deferralPending=True) for k in wait_keys])
+    assert sorted(await _walk_split(world, "deferral", QUEUED, None, float(bound), 100)) == sorted(wait_keys)
+
+    async def deferral_hits(after: str) -> int:
+        n, _ops = await neo4j_profile(
+            world, waiting_split_query("deferral", hinted=True, branch="at_clock"),
+            status=QUEUED, bound=float(bound), clock=float(ends), after=after, org_id=world.org, limit=100,
+        )
+        return n
+
+    first_d, deep_d = await deferral_hits(""), await deferral_hits(sorted(wait_keys)[2850])
+    assert deep_d <= first_d * 1.5 + 50, f"a deferral page 2,850 rows into the tie read {deep_d} db hits, the first page {first_d}"
+
 
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are

@@ -47,7 +47,10 @@ def backfill_clock(record: dict[str, Any], now_ms: int) -> float:
 
     A record with a rate-limit wait pending (``retryNotBefore`` a number) keeps its wait due: the rule reads a queue time at or after ``retryNotBefore`` as "something
     acted on the record since", so the clock is held below it."""
-    clock = _synthesized_clock(record, now_ms)
+    # A negative number is a clock that exists but precedes the epoch: it is clamped to 0 (due at once, as it always was), not replaced by another
+    # timestamp, which would make a long-waiting record look recently queued.
+    own = _number(record.get("queuedAtTimestamp"))
+    clock = 0.0 if own is not None and own < 0 else _synthesized_clock(record, now_ms)
     not_before = _number(record.get("retryNotBefore"))
     if not_before is not None and clock >= not_before:
         clock = not_before - 1

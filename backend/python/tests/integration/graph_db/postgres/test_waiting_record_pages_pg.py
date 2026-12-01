@@ -136,3 +136,30 @@ async def test_the_report_of_a_failed_bound_names_the_server_the_partitions_and_
     report = await shared.postgres_plan_report(world, world.connector("c1"), world.key("w00010"))
     assert "report failed" not in report, report
     assert report.startswith("server ") and "partitions of graph.nodes" in report and "Buffers:" in report and "Scan" in report, report
+
+
+async def test_a_connector_id_and_a_cursor_of_more_than_200_characters_are_read_by_the_plain_statement(world) -> None:
+    """The vetted function refuses such an input; the split reader's plain statement reads the same rows in the same order, for the due and upload kinds,
+    with the long id as the connector and, in a second walk, as the cursor (a page of one row at a time)."""
+    import time
+
+    long_connector = "c" * 201
+    now = int(time.time() * 1000)
+    keys = [world.key(f"{'k' * 190}{i:02d}") for i in range(4)]            # ids past 200 characters, so a cursor on one is refused too
+    docs = [record_doc(k, world.org, long_connector, "QUEUED", queuedAtTimestamp=now - 7_200_000 + i) for i, k in enumerate(keys)]
+    docs += [record_doc(world.key(f"u{i}"), world.org, long_connector, "NOT_STARTED", queuedAtTimestamp=now, strandRepublish=True, origin="UPLOAD") for i in range(3)]
+    await world.seed(docs)
+
+    async def walk(kind: str, status: str, limit: int) -> list[str]:
+        got: list[str] = []
+        cursor = None
+        while True:
+            page = await world.provider.get_waiting_split_page(world.org, kind, status, long_connector, float(now - 3_600_000), cursor, limit)
+            got += [d["_key"] for d in page]
+            if len(page) < limit:
+                return got
+            cursor = (page.last_clock or 0, page.last_key) if kind != "upload" else (0, page.last_key)
+
+    for limit in (1, 2, 10):
+        assert await walk("due", "QUEUED", limit) == sorted(keys), limit
+        assert await walk("upload", "NOT_STARTED", limit) == sorted(world.key(f"u{i}") for i in range(3)), limit
