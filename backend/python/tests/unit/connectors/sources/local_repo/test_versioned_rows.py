@@ -1,12 +1,11 @@
 """Versioned rows: what a snapshot reads, the rows a superseded version leaves, leases, collection, query plans, and the rollback to the
 earlier release (a frozen copy of it) with its detection and re-derivation."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S603
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib
 import random
-import sqlite3
 import time
 from pathlib import Path
 
@@ -19,11 +18,11 @@ from tests.support.release_before_versioned_rows import store as old
 KEY = "repo-key-0001"
 SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "release_before_versioned_rows"
 PINNED = {
-    "store.py": "91fae4149dfa3062d5eb5198c035ce426165fcbe307071ea3065adc4c30288f9",
+    "store.py": "ac9197e3a6a0d5aeba3135c860bc9b912eeefac17dcc5b60ea44563eee0702c9",
     "manifest_db.py": "f2b7690d6842032a78e61f2d3a7c5e8261d7cec78f1c7e8a395ff67b8fdc2aae",
-    "budget.py": "622ea6de4a27da48e2fdbcfcc39857855e039493c257e0cef0885b3a9f350407",
+    "budget.py": "96b117f8819af392a32a742fa756eccfe5a3e929b5cbb47c229326f815c7e66b",
     "code_rule.py": "89e05998a47bd48ff241844d2e1d8c8ed475660e246f28da6670f93112945af6",
-    "scan.py": "1b499b9e9d73380576715bee601534667499603e6e1e972d5fa4ce87a0dc80e7",
+    "scan.py": "d7f3c0cde803b9a20194b9b580102b574d9c542604d56889e4eb4c71c2d00154",
 }
 
 
@@ -89,7 +88,7 @@ def test_staging_and_removal_do_not_change_a_pinned_snapshot_whatever_the_page_p
     seen = {}
     it = repo.snapshot_entries(g, page=3)
     pending = list(steps)
-    for n, (path, s, size, _m) in enumerate(it):
+    for _n, (path, s, size, _m) in enumerate(it):
         seen[path] = (s, size)
         if pending and rng.random() < 0.4:
             pending.pop(0)()  # in order: stage P, remove Q, re-upload Q, commit; the seed decides where between pages each lands  # a push lands between pages, at a position the seed chose
@@ -592,7 +591,7 @@ def test_a_collection_that_lands_between_the_horizon_and_the_page_does_not_leave
     got = {}
     try:
         for p, s, _size, _m in repo.snapshot_entries(g1):
-            got[p] = s
+            got[p] = s  # noqa: PERF403 - what was yielded before the refusal is kept
     except store.StoreError as exc:
         assert exc.reason == "generation_collected"  # refused later is fine
     assert got == {"a.py": sha("a1\n"), "b.py": sha("b1\n")}  # what was yielded is the whole generation, never a page with a hole

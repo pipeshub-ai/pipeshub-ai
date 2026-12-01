@@ -1,11 +1,10 @@
 """Real SIGKILLs (a child process kills itself) in the middle of the versioned rows' own transactions: the commit, the re-derivation after a
 rollback, and the collection of objects. The checks run in a new process afterwards."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S603
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
-import os
 import signal
 import subprocess
 import sys
