@@ -201,6 +201,27 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       expect(await s.getKey(`${p}w`)).to.deep.equal({ n: 3 })
     })
 
+    it('in the caller\'s unit, an entry that expires during the unit reads as absent and a set-if-absent replaces it', async () => {
+      const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
+      await ensurePgRuntime().withUow({ preOrg: true, write: true }, async (tx) => {
+        // a short-lived entry, as the Python store writes one with a ttl
+        await tx.query(
+          `/* pipeshub:test.kv.ttl */ INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+           VALUES ($1, $2, clock_timestamp() + interval '200 milliseconds', now())`,
+          [`${p}ttl`, SER(1)])
+        expect(await s.getKey(`${p}ttl`)).to.equal(1)
+        await sleep(400)
+        expect(await s.getKey(`${p}ttl`)).to.equal(null)
+        expect(await s.listKeysInDirectory(p)).to.deep.equal([])
+        let err: unknown
+        try { await s.updateValue(`${p}ttl`, 2) } catch (e) { err = e }
+        expect(err).to.be.instanceOf(KeyNotFoundError)
+        expect(await s.compareAndSet(`${p}ttl`, 1, 2)).to.equal(false)
+        expect(await s.compareAndSet(`${p}ttl`, null, 3)).to.equal(true)
+      })
+      expect(await s.getKey(`${p}ttl`)).to.equal(3)
+    })
+
     it('saves a Labs flag as a control-plane write: the settings and their audit entry commit together', async () => {
       // hold the background audit link, as the other audit-chain tests do: the assertions read the staged entry
       auditLinkDefer.ms = 600_000
