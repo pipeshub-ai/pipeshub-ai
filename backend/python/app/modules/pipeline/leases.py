@@ -10,6 +10,7 @@ import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from uuid import uuid4
 
+from app.core.org_context import spawn_in_request
 from app.services.distributed.interface import IDistributedLeaseManager
 from app.services.messaging.config import messaging_env
 
@@ -202,7 +203,8 @@ class RecordLeases:
         if error is not None:
             await held.release_all()
             raise error
-        renewer = asyncio.create_task(held.keep_renewed()) if taken else None
+        # The caller's own work: its context (its org) is the renewer's.
+        renewer = spawn_in_request(held.keep_renewed()) if taken else None
         try:
             yield held
         finally:
