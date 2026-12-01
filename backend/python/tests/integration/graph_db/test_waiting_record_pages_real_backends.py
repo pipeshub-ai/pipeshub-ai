@@ -20,6 +20,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
     RECORDS,
     World,
+    analyze_as_owner,
     record_doc,
     world,
 )
@@ -243,8 +244,7 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
         # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
         await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
-        with for_org(world.org, job="test"):
-            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
 
         async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
             await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
@@ -329,8 +329,7 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
             for _ in range(20):
                 await world.page(world.org, c, QUEUED, world.key("w01000"), 100)
             return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
-        with for_org(world.org, job="test"):
-            await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
+        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
         return float(await postgres_buffers(world, c, world.key("w01000")))      # warm, the least of three calls of one session: a cold read cannot widen the bound
 
     async def main_cost() -> float:
