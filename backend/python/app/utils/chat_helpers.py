@@ -1980,11 +1980,7 @@ async def accessible_node_names(
     from app.edition_config import user_lookup_scope
 
     try:
-        # The person's record in this org: the connector access limit is judged on it (a person in two orgs has one in
-        # each). An edition's scope may add to the lookup.
-        user = await get_caller_user(
-            graph_provider, user_id, raise_on_error=True, **{"org_id": org_id, **user_lookup_scope(org_id)},
-        )
+        user = await get_caller_user(graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     user_key = (user or {}).get("id") or (user or {}).get("_key")

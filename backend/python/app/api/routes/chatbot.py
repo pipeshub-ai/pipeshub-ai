@@ -1430,7 +1430,7 @@ async def readable_for_reader(
     try:
         user = await get_caller_user(graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
     except Exception as exc:
-        raise PermissionVerificationUnavailableError(str(exc)) from exc
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
     if user and not _is_live_account(user):
         raise InactiveReaderError(user_id)
     user_key = (user or {}).get("id") or (user or {}).get("_key")
@@ -1442,7 +1442,7 @@ async def readable_for_reader(
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
-        raise PermissionVerificationUnavailableError(str(exc)) from exc
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
     ids = sorted(node_ids)
     gate = asyncio.Semaphore(_RECORD_ACCESS_PARALLEL)
 
