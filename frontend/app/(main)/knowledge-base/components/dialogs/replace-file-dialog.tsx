@@ -88,6 +88,8 @@ export function ReplaceFileDialog({
     }
   }, [open]);
 
+  useEffect(() => setRejection(null), [maxFileSizeBytes]);
+
   const pickFile = useCallback(
     (file: File) => {
       if (!isAcceptedFile(file)) {

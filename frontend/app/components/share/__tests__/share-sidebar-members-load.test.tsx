@@ -1,7 +1,7 @@
 import React from 'react';
 import { Theme } from '@radix-ui/themes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import testI18n from '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 
@@ -85,5 +85,26 @@ describe('share sidebar members load', () => {
     reopen(true);
     expect(await screen.findByText('Walter Writer')).toBeTruthy();
     expect(failed()).toBeNull();
+  });
+});
+
+describe('share sidebar members, out of order answers', () => {
+  it('keeps the newer list when an earlier read answers last', async () => {
+    let answerFirst: (v: SharedMember[]) => void = () => {};
+    const OTHER: SharedMember[] = [{ ...MEMBERS[0]!, id: 'u2', name: 'Newer Reader' }];
+    const getSharedMembers = vi.fn()
+      .mockReturnValueOnce(new Promise<SharedMember[]>((resolve) => { answerFirst = resolve; }))
+      .mockResolvedValue(OTHER);
+    const a = adapter({ getSharedMembers });
+    const view = renderInTheme(sidebar(a));
+    const reopen = (open: boolean) => view.rerender(<Theme>{sidebar(a, open)}</Theme>);
+
+    reopen(false);
+    reopen(true);
+    expect(await screen.findByText('Newer Reader')).toBeTruthy();
+
+    await act(async () => answerFirst(MEMBERS));
+    expect(screen.getByText('Newer Reader')).toBeTruthy();
+    expect(screen.queryByText('Walter Writer')).toBeNull();
   });
 });

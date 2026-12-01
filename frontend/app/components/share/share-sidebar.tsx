@@ -92,6 +92,8 @@ export function ShareSidebar({
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
   const [membersLoadFailed, setMembersLoadFailed] = useState(false);
   const membersScrollRef = useRef<HTMLDivElement>(null);
+  // Each members read gets a number; an older answer must not replace a newer list.
+  const membersRead = useRef(0);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
   // closed or the adapter doesn't support pagination.
@@ -178,6 +180,8 @@ export function ShareSidebar({
   useEffect(() => {
     if (!open) return;
     let stale = false;
+    const read = ++membersRead.current;
+    const latest = () => !stale && read === membersRead.current;
 
     const fetchData = async () => {
       setIsLoading(true);
@@ -188,11 +192,11 @@ export function ShareSidebar({
         // Stored as soon as they arrive, so a failed users or teams read does not hide them.
         const members = adapter.getSharedMembers().then(
           (list) => {
-            if (!stale) setExistingMembers(list);
+            if (latest()) setExistingMembers(list);
             return list;
           },
           (error) => {
-            if (!stale) setMembersLoadFailed(true);
+            if (latest()) setMembersLoadFailed(true);
             throw error;
           },
         );
@@ -205,7 +209,7 @@ export function ShareSidebar({
         }
 
         const results = await Promise.all(promises);
-        setExistingMembers(results[0] as SharedMember[]);
+        if (stale) return;
         let idx = 1;
         if (!isPaginatedMode) {
           setNonPaginatedUsers(results[idx] as ShareUser[]);
@@ -217,7 +221,7 @@ export function ShareSidebar({
       } catch {
         // Users and teams errors are toasted by the global interceptor
       } finally {
-        setIsLoading(false);
+        if (!stale) setIsLoading(false);
       }
     };
 
@@ -327,6 +331,7 @@ export function ShareSidebar({
       await adapter.share(submission);
 
       // Refresh members
+      membersRead.current += 1;
       const updatedMembers = await adapter.getSharedMembers();
       setExistingMembers(updatedMembers);
       setMembersLoadFailed(false);

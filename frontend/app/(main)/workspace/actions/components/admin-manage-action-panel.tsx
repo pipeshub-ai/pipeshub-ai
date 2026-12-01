@@ -1009,7 +1009,7 @@ export function AdminManageActionPanel({
           type="button"
           color="jade"
           loading={saving}
-          disabled={!hasChanges || (oauth && setupFieldsMissing) || savedSettingsMissing || (!oauth && instanceAuthLoading)}
+          disabled={!hasChanges || (oauth && (setupFieldsMissing || schemaLoading)) || savedSettingsMissing || (!oauth && instanceAuthLoading)}
           onClick={() => void handleSave()}
         >
           {t('action.save')}

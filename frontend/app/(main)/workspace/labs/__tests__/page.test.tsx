@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { LABS_SETTINGS_CHANGED } from '../../components/durable-default-notice';
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
@@ -314,5 +315,23 @@ describe('LabsPage load failures', () => {
         expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
       }),
     );
+  });
+});
+
+describe('LabsPage reload after a failed load', () => {
+  it('keeps the error until a reload succeeds', async () => {
+    vi.mocked(LabsApi.getSettings).mockRejectedValueOnce({ message: 'boom' });
+    renderPage();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(LabsApi.getSettings).mockReturnValueOnce(new Promise((resolve) => { answer = resolve as (v: unknown) => void; }) as never);
+    act(() => { window.dispatchEvent(new Event(LABS_SETTINGS_CHANGED)); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('save-bar')).toBeNull();
+
+    await act(async () => answer({ fileUploadMaxSizeBytes: 30 * 1024 * 1024, featureFlags: {} }));
+    expect(await screen.findByRole('spinbutton')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

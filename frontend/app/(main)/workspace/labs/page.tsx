@@ -345,7 +345,6 @@ export default function LabsPage() {
       return;
     }
     let cancelled = false;
-    setLoadFailed(false);
     const fetchConfig = async () => {
       try {
         const [settingsResult, flagsResult] = await Promise.allSettled([
@@ -357,6 +356,7 @@ export default function LabsPage() {
         if (flagsResult.status === 'rejected') throw flagsResult.reason;
         const settings = settingsResult.value;
         const flags = flagsResult.value;
+        setLoadFailed(false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.

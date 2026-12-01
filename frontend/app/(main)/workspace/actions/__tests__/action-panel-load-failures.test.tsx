@@ -203,3 +203,16 @@ describe('admin manage action panel', () => {
     expect(savedError()).toBeNull();
   });
 });
+
+describe('admin manage action panel, OAuth', () => {
+  it('does not save while the setup fields are still loading', async () => {
+    api.getToolsetRegistrySchema.mockReturnValue(new Promise(() => {}));
+    manage(instance({ authType: 'OAUTH' }));
+
+    await waitFor(() => expect(api.getToolsetRegistrySchema).toHaveBeenCalled());
+    rename();
+    expect(button('Save').disabled).toBe(true);
+    fireEvent.click(button('Save'));
+    expect(api.updateToolsetInstance).not.toHaveBeenCalled();
+  });
+});

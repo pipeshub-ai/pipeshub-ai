@@ -88,3 +88,16 @@ describe.each([
     expect(save().disabled).toBe(false);
   });
 });
+
+describe('replace file dialog when the limit arrives late', () => {
+  it('drops a size rejection made against the earlier limit', () => {
+    setLimit(30);
+    const view = render(dialog());
+    pick(file('big.pdf', 'application/pdf', 50 * MB));
+    expect(screen.queryByRole('alert')).toBeTruthy();
+
+    setLimit(100);
+    view.rerender(dialog());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
