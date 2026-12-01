@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import hashlib
 import random
-import time
 
 import pytest
 
 from app.connectors.sources.local_repo import budget, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.read_while_held import returns_while_held
 
 KEY = "repo-key-0001"
 
@@ -151,7 +151,7 @@ def disk_bytes(repo):
 
 def test_an_older_writers_figure_is_replaced_by_the_recount_after_a_rollback(repo, tmp_path):
     """The older release counts per row: two staged paths to one new content make its figure differ from the recount (they share one object)."""
-    from tests.support.old_release_e1 import store as old
+    from tests.support.release_before_versioned_rows import store as old
 
     repo.store([e("a.py", "a\n"), e("b.py", "a\n")])
     repo.commit()
@@ -225,9 +225,7 @@ def test_a_busy_database_is_not_waited_for_by_the_open_and_the_first_write_count
     manifest_db._PREPARED.clear()  # as in a process that has not opened this database yet
     holder = sqlite3.connect(r.dir / "manifest.db", isolation_level=None, timeout=30, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")
-    t = time.monotonic()
-    store.Repo("org1", "user1", KEY, base=tmp_path)._db()  # does not wait for the holder
-    assert time.monotonic() - t < 1.0
+    returns_while_held(store.Repo("org1", "user1", KEY, base=tmp_path)._db, lambda: holder.execute("COMMIT"))  # the open does not wait for the holder
     threading.Timer(0.6, lambda: (holder.execute("COMMIT"), holder.close())).start()
     store.Repo("org1", "user1", KEY, base=tmp_path).store([e("b.py", "y\n")])  # the first write waits for the holder, then counts what was there first
     assert held(store.Repo("org1", "user1", KEY, base=tmp_path)) == 2 * 4096

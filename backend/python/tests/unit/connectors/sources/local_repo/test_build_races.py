@@ -1,4 +1,4 @@
-"""The background build against pushes, deletions, janitors and locks that arrive while it runs (promoted from QA's round 2 probes)."""
+"""The background build against pushes, deletions, janitors and locks that arrive while it runs."""
 
 # ruff: noqa: ANN201, ANN202, ANN001, S603
 from __future__ import annotations

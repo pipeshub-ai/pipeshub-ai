@@ -12,6 +12,7 @@ import pytest
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
+from tests.support.read_while_held import returns_while_held
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import KEY, connector, push, sha
 
@@ -209,9 +210,8 @@ def test_the_object_reader_checks_what_it_opens(world):
         world.open_object(sha("abc\n"), 4)
 
 
-# ---- fixes from QA round 1 -----------------------------------------------------------------------------------------------------------------
+# ---- repairs after the first review -----------------------------------------------------------------------------------------------------------------
 import os
-import time
 
 from app.connectors.sources.local_repo import snapshot_walk
 
@@ -323,10 +323,8 @@ def test_an_object_that_is_a_fifo_does_not_block_the_open(world):
     obj = world._object(sha("abc\n"))
     obj.unlink()
     os.mkfifo(obj)
-    started = time.monotonic()
-    with pytest.raises(store.StoreError):
-        world.open_object(sha("abc\n"), 4)
-    assert time.monotonic() - started < 5
+    with pytest.raises(store.StoreError):  # the open returns (refused) without waiting for a writer to open the other end
+        returns_while_held(lambda: world.open_object(sha("abc\n"), 4), lambda: os.close(os.open(obj, os.O_WRONLY)))
 
 
 async def test_a_lost_lease_records_its_gap_so_the_next_lease_is_longer(world, monkeypatch):

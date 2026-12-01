@@ -1,4 +1,4 @@
-"""Versioned rows (E1): what a snapshot reads, the rows a superseded version leaves, leases, collection, query plans, and the rollback to the
+"""Versioned rows: what a snapshot reads, the rows a superseded version leaves, leases, collection, query plans, and the rollback to the
 earlier release (a frozen copy of it) with its detection and re-derivation."""
 
 # ruff: noqa: ANN201, ANN202, ANN001, S603
@@ -15,12 +15,12 @@ import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
-from tests.support.old_release_e1 import store as old
+from tests.support.release_before_versioned_rows import store as old
 
 KEY = "repo-key-0001"
-SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "old_release_e1"
+SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "release_before_versioned_rows"
 PINNED = {
-    "store.py": "5ad26c6aeea755410027bd8ca0edd79c738d7a829766a6960d620f0181b51dec",
+    "store.py": "91fae4149dfa3062d5eb5198c035ce426165fcbe307071ea3065adc4c30288f9",
     "manifest_db.py": "f2b7690d6842032a78e61f2d3a7c5e8261d7cec78f1c7e8a395ff67b8fdc2aae",
     "budget.py": "622ea6de4a27da48e2fdbcfcc39857855e039493c257e0cef0885b3a9f350407",
     "code_rule.py": "89e05998a47bd48ff241844d2e1d8c8ed475660e246f28da6670f93112945af6",
@@ -373,7 +373,7 @@ def test_a_database_of_a_newer_release_is_not_touched(base):
     assert exc.value.reason == "state_unreadable"
 
 
-# ---- fixes from QA round 1 -----------------------------------------------------------------------------------------------------------------
+# ---- repairs after the first review -----------------------------------------------------------------------------------------------------------------
 def tree_of(repo):
     t = repo.current_tree()
     return {str(f.relative_to(t)): hashlib.sha256(f.read_bytes()).hexdigest() for f in t.rglob("*") if f.is_file()}

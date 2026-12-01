@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from app.config import file_types
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
     has_bundle_header,
@@ -29,6 +30,12 @@ HEAD_BYTES = 64 * 1024
 # Bump when ``decide`` or the record rules in the connector change what a file becomes: the sync then re-decides every file of an existing
 # repository once, since it keeps a file whose mtime and size match without asking the rule again.
 SELECTION_VERSION = 3
+
+
+def _minifiable(name: str) -> bool:
+    """Whether the name is of a type that is shipped minified into one long line (a script or a stylesheet), by the central file-type registry."""
+    found = file_types.by_extension(name.rpartition(".")[2])
+    return found is not None and found.key in ("js", "css")
 
 
 def read_head(path: Path) -> bytes | None:
@@ -64,7 +71,7 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
     if ok:
         # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
         # Under dist/, build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source.
-        if _generated(head, header_only=not (in_tracked_output_dir(rel) and detect_language(name) == "javascript"), unreadable=False):
+        if _generated(head, header_only=not (in_tracked_output_dir(rel) and _minifiable(name)), unreadable=False):
             return False, role, "generated"
         return True, role, None
     if is_sensitive_path(rel):

@@ -7,17 +7,17 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
-import time
 
 import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.read_while_held import returns_while_held
 from tests.support.release_before_counts import store as before_counts
+from tests.support.settle import SETTLE_S
 
 KEY = "repo-key-0001"
 OTHER = "repo-key-0002"
-PROMPT = 1.0  # seconds: a read that waits for a writer takes the writer's whole hold
 
 
 def forget():
@@ -58,11 +58,9 @@ class Writer:
         self.conn.close()
 
 
-def prompt(fn):
-    t = time.monotonic()
-    value = fn()
-    assert time.monotonic() - t < PROMPT, "the read waited"
-    return value
+def prompt(fn, holder):
+    """``fn()``'s result, asserting it returned while ``holder`` (a ``Writer`` or an ``Event`` to set) was still holding what it must not wait for."""
+    return returns_while_held(fn, holder.release if isinstance(holder, Writer) else holder.set)
 
 
 # ---- ManifestDB ---------------------------------------------------------------------------------------------------------------------------
@@ -73,9 +71,12 @@ def test_a_read_returns_while_another_connection_holds_the_write_lock(tmp_path):
     forget()
     writer = Writer(tmp_path / "manifest.db")
     try:
-        for _ in range(2):
+        def read():
             with db.read() as c:
-                assert prompt(lambda: ManifestDB.get_meta(c, "x")) == "1"
+                return ManifestDB.get_meta(c, "x")
+
+        for _ in range(2):
+            assert prompt(read, writer) == "1"
     finally:
         writer.release()
 
@@ -152,7 +153,7 @@ def test_prepare_nowait_counts_when_the_write_lock_is_free_and_gives_up_at_once_
     db = ManifestDB(path)
     writer = Writer(path)
     try:
-        assert prompt(db.prepare_nowait) is False
+        assert prompt(db.prepare_nowait, writer) is False
     finally:
         writer.release()
     with db.read() as c:
@@ -170,9 +171,9 @@ def test_repo_reads_of_a_database_made_before_the_counts_do_not_wait_for_a_write
     repo = store.Repo("org1", "user1", KEY, base=tmp_path)
     writer = Writer(path)
     try:
-        assert prompt(repo.file_count) == 10
-        assert prompt(lambda: repo.snapshot_row(repo.generation(), "f1.py")) is not None
-        assert prompt(repo.commit_status) is not None
+        assert prompt(repo.file_count, writer) == 10
+        assert prompt(lambda: repo.snapshot_row(repo.generation(), "f1.py"), writer) is not None
+        assert prompt(repo.commit_status, writer) is not None
     finally:
         writer.release()
     store.Repo("org1", "user1", KEY, base=tmp_path)._db()  # the lock is free: the open counts
@@ -187,9 +188,8 @@ def test_one_busy_repository_does_not_stall_the_first_open_of_another(tmp_path):
     try:
         first = threading.Thread(target=lambda: store.Repo("org1", "user1", KEY, base=tmp_path).file_count())
         first.start()
-        time.sleep(0.2)
-        assert prompt(store.Repo("org1", "user1", OTHER, base=tmp_path).file_count) == 10
-        first.join(PROMPT)
+        assert prompt(store.Repo("org1", "user1", OTHER, base=tmp_path).file_count, writer) == 10
+        first.join(SETTLE_S)  # the busy repository's own read returned too, with its writer still open
         assert not first.is_alive()
     finally:
         writer.release()
@@ -215,9 +215,9 @@ def test_repo_reads_do_not_wait_for_an_upload_batch_that_holds_the_repository_lo
     try:
         assert inside.wait(10)
         reader = store.Repo("org1", "user1", KEY, base=tmp_path)
-        assert prompt(reader.file_count) >= 1
-        assert prompt(reader.commit_status) is not None
-        assert prompt(lambda: reader.snapshot_row(reader.generation(), "a.py")) is not None
+        assert prompt(reader.file_count, go) >= 1
+        assert prompt(reader.commit_status, go) is not None
+        assert prompt(lambda: reader.snapshot_row(reader.generation(), "a.py"), go) is not None
     finally:
         go.set()
         uploader.join(30)
