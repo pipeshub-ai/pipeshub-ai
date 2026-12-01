@@ -22173,7 +22173,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                {self._kh_v3_frontier("node", "kh_rfa", state=state, grant_once=grant_once, held=True)} AS held
         """
         # ``kh_cross``: the other connectors' granted nodes, as the page reads them (`_kh_grants_cross`).
-        bind = {k: params[k] for k in ("app_id", "org_id", "declaredScope", "seedIds", "grantedIds", "kh_conn", "kh_grantees", "kh_cross") if k in params}
+        bind = {k: params[k] for k in ("app_id", "org_id", "declaredScope", "seedIds", "seedScope", "grantedIds", "kh_conn", "kh_grantees", "kh_cross") if k in params}
         if probe:
             # Every grant is read from the node, as the page reads it.
             query = self._kh_grants_by_probe(query)
@@ -22193,7 +22193,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         below it counts too, read from that stub's reach. ``app`` must be in scope. ``held``: instead, the placeholder groups on that walk that
         hold a record the viewer is granted (`_cypher_kh_held`), whose browse may list it as a chain-top."""
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
-        rule = self._kh_v3_child_rule("kh_fs", "fp", from_app="kh_fa", opens=_CYPHER_APP_OPENS, state=state, grant_once=grant_once)
+        rule = self._kh_v3_child_rule("kh_fs", "kh_fp", from_app="kh_fa", opens=_CYPHER_APP_OPENS, state=state, grant_once=grant_once)
         walked = self._kh_v3_row_from_app(
             "kh_jv", hop=self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, grant_once=grant_once, opens=_CYPHER_APP_OPENS), hierarchy=hierarchy)
         # One walk, from ``v`` with its reach and from each stub child of ``v`` its own walk from the App reaches, with that reach.
@@ -22201,7 +22201,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                   f" AND {self._kh_placeholder('kh_jv', state=state)} AND NOT {self._kh_hides(v, state=state)} AND {_cypher_read_by_app('kh_jv')}"
                   f" AND {walked} | [kh_jv, true]]")
         return (f"COLLECT {{ WITH * UNWIND {starts} AS kh_fz WITH app, kh_fz[0] AS kh_fv, kh_fz[1] AS kh_fa"
-                f" MATCH (kh_fv) ((fp)-[kh_fr:NODE_RELATION]->(kh_fs) WHERE kh_fr.relationshipType {hierarchy}"
+                f" MATCH (kh_fv) ((kh_fp)-[kh_fr:NODE_RELATION]->(kh_fs) WHERE kh_fr.relationshipType {hierarchy}"
                 f" AND {self._kh_placeholder('kh_fs', state=state)} AND {rule}){{0,50}} (kh_fy)"
                 + (f" WITH DISTINCT kh_fy WHERE {self._kh_held_stub('kh_fy', state=state)} RETURN kh_fy.id }}" if held else
                    f" WITH DISTINCT kh_fy UNWIND {self._kh_v3_undecided('kh_fy')} AS kh_fk RETURN DISTINCT kh_fk }}"))
@@ -22514,7 +22514,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return f"EXISTS {{ MATCH {Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)} WHERE kh_ot = app }}"
 
     def _kh_v3_child_rule(
-        self, c: str, p: str, *, from_app: str, opens: str, state: bool, grant_once: bool = False,
+        self, c: str, p: str, *, from_app: str, opens: str, state: bool, grant_once: bool = False, parent_reached: str = "false",
     ) -> str:
         """Whether child ``c`` is listed under ``p`` when browsing: the hop where the
         walk from the App (or an open App) reaches ``p``, the seed hop below a seed,
@@ -22553,7 +22553,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OR (NOT {from_app} AND NOT {member_of_open_app}
                   AND NOT {hides(p, state=state)}
                   AND {self._kh_v3_seed_hop(c, p, state=state)} AND {walk_seeded} AND {below_member_seeded}
-                  AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once)}))
+                  AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once, reached=parent_reached)}))
                 OR (NOT {deleted(c, state=state)}
                   AND NOT {hides(p, state=state)}
                   AND ({c}.id IN $declaredScope
@@ -22562,23 +22562,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                        }}))))
                 AND {visible}))"""
 
-    def _kh_v3_below_a_seed(self, p: str, *, state: bool, inline: bool = False) -> str:
+    def _kh_v3_below_a_seed(self, p: str, *, state: bool, inline: bool = False, reached: str = "false") -> str:
         """Whether ``p`` is an eligible seed or hangs below one over at most 49 hops that each pass the seed hop, so that a child of ``p`` is at most 50
         hops below it: the one way a node the walk from the App does not reach lists a child by the seed hop, as the check reads it (`below_seed`). An
-        eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``$declaredScope``) does not admit and the walk from the App does not reach: the check leaves
+        eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``$seedScope``) does not admit and the walk from the App does not reach: the check leaves
         out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the children that are seeds
         themselves. ``app`` must be in scope. The node itself is tried first: the walk up runs only where it is no eligible seed."""
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
         # the check's hop, with the App's own flag for ``opens`` (a browse has no `appOpensEverything` in scope here)
-        check_hop = (f"fh.relationshipType {hierarchy} AND NOT (fp:RecordGroup AND coalesce(fp.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
-                     f" AND coalesce(fp.connectorId, '') = app.id)"
-                     f" AND {self._kh_v3_granted_hop('f', 'fp', navigation=False, opens=_CYPHER_APP_OPENS)}")
-        hop = f"sh.relationshipType {hierarchy} AND {self._kh_v3_seed_hop('s', 'sp', state=state)}"
-
-        # the check's hop, with the App's own flag for ``opens`` (a browse has no `appOpensEverything` in scope here)
-        check_hop = (f"fh.relationshipType {hierarchy} AND NOT (fp:RecordGroup AND coalesce(fp.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
-                     f" AND coalesce(fp.connectorId, '') = app.id)"
-                     f" AND {self._kh_v3_granted_hop('f', 'fp', navigation=False, opens=_CYPHER_APP_OPENS)}")
+        check_hop = (f"kh_zh.relationshipType {hierarchy} AND NOT (kh_zp:RecordGroup AND coalesce(kh_zp.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
+                     f" AND coalesce(kh_zp.connectorId, '') = app.id)"
+                     f" AND {self._kh_v3_granted_hop('kh_zc', 'kh_zp', navigation=False, opens=_CYPHER_APP_OPENS)}")
+        hop = f"kh_yh.relationshipType {hierarchy} AND {self._kh_v3_seed_hop('kh_yc', 'kh_yp', state=state)}"
 
         def eligible(v: str) -> str:
             if not inline:
@@ -22586,11 +22581,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Where the grants are tested from the node (the viewer holds too many to list), the same test written out; the dearer parts sit in the
             # branch of a CASE the cheap ones lead to.
             return (f"CASE WHEN (({v}:Record OR {v}:RecordGroup) AND {v}.connectorId = app.id AND NOT {self._kh_deleted(v, state=state)}"
-                    f" AND coalesce({v}.accessRule, 'OPEN') = 'OPEN' AND {v}.id IN $grantedIds AND NOT {v}.id IN $declaredScope"
-                    f" AND NOT app IN {self._kh_v3_reached(v, check_hop, 'bf', child='f', parent='fp', rel='fh')})"
-                    f" THEN NOT ({v}:Record AND any(g IN [({v})-[:BELONGS_TO]->(kh_sg:RecordGroup) | kh_sg.id] WHERE g IN $declaredScope)) ELSE false END")
+                    f" AND coalesce({v}.accessRule, 'OPEN') = 'OPEN' AND {v}.id IN $grantedIds AND NOT {v}.id IN $seedScope"
+                    f" AND NOT app IN {self._kh_v3_reached(v, check_hop, 'bf', child='kh_zc', parent='kh_zp', rel='kh_zh')})"
+                    f" THEN NOT ({v}:Record AND any(kh_zg IN [({v})-[:BELONGS_TO]->(kh_sg:RecordGroup) | kh_sg.id] WHERE kh_zg IN $seedScope)) ELSE false END")
 
-        return (f"({eligible(p)} OR any(b IN {self._kh_v3_reached(p, hop, 'bs', child='s', parent='sp', rel='sh', hops=49)}"
+        gate = "" if reached == "false" else f"{reached} OR "
+        if not inline:
+            return f"({gate}{p}.id IN $seedIds OR any(b IN {self._kh_v3_reached(p, hop, 'bs', child='kh_yc', parent='kh_yp', rel='kh_yh', hops=49)} WHERE b.id IN $seedIds))"
+        # the node itself first (the walk up runs only where it is no eligible seed), then what it hangs below
+        return (f"({gate}{eligible(p)} OR any(b IN {self._kh_v3_reached(p, hop, 'bs', child='kh_yc', parent='kh_yp', rel='kh_yh', hops=49)}"
                 f" WHERE {eligible('b')}))")
 
     def _kh_v3_hidden_elsewhere(self, c: str, p: str, *, state: bool = False) -> str:
@@ -22855,6 +22854,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def _kh_v3_app_seeds(
         self, app_id: str, granted_ids: list[str], declared_scope: list[str], *, state: bool, transaction: str | None,
+        cross: list[str] | None = None,
     ) -> list[str]:
         """The seeds below which a browse reads a child by the seed hop, read once per request: the granted OPEN nodes of the App that no other arm of the
         check admits, as `below_seed` of the check leaves out a seed the walk from the App reaches and one the declared scope holds
@@ -22867,17 +22867,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         MATCH (app:App {{id: $app_id}})
         CALL (app) {{
             UNWIND $grantedIds AS kh_gid
-            MATCH (s:Record|RecordGroup {{id: kh_gid}})
+            {_cypher_by_id("s", "Record|RecordGroup", "kh_gid")}
+            WITH app, s
             WHERE s.connectorId = app.id AND NOT {self._kh_deleted("s", state=state)} AND coalesce(s.accessRule, 'OPEN') = 'OPEN'
-              AND NOT s.id IN $declaredScope
-              AND NOT (s:Record AND EXISTS {{ (s)-[:BELONGS_TO]->(kh_sg:RecordGroup) WHERE kh_sg.id IN $declaredScope }})
+              AND NOT s.id IN $seedScope
+              AND NOT (s:Record AND EXISTS {{ (s)-[:BELONGS_TO]->(kh_sg:RecordGroup) WHERE kh_sg.id IN $seedScope }})
               AND NOT {self._kh_v3_row_from_app("s", hop=hop, hierarchy=hierarchy)}
             RETURN collect(DISTINCT s.id) AS ids
         }}
         RETURN ids
             """
         rows = await self._kh_query(
-            query, parameters={"app_id": app_id, "grantedIds": granted_ids, "declaredScope": declared_scope}, txn_id=transaction)
+            query, parameters={"app_id": app_id, "grantedIds": granted_ids, "seedScope": declared_scope, "kh_cross": cross}, txn_id=transaction)
         return list(rows[0].get("ids") or []) if rows else []
 
     async def _kh_v3_app_declared_scope(
@@ -23698,13 +23699,20 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         app_opens = _CYPHER_APP_OPENS
         grant_once = probe is not None and listing_by_probe
 
-        def has_children(row_from_app: str, *, row: bool = False) -> str:
+        def has_children(row_from_app: str, *, row: bool = False, parent_reached: str = "false") -> str:
             if split:
                 return "false"
             if row and not flatten:
                 row_from_app = "kh_row_from_app"
+            # A flat page's rows have no common reach (`$kh_fa` is the first row's): the node's own decides whether it lists below it as a seed does.
+            if flatten and parent_reached == "false":
+                # a flat page's nodes have no common reach: the node's own decides whether it lists below it as a seed does
+                parent_reached = walked_from_app("node")
+            if flatten and parent_reached != "false":
+                row_from_app = parent_reached
             rule = self._kh_v3_child_rule(
-                "kh_ch", "node", from_app=row_from_app, opens=app_opens, state=state, grant_once=grant_once)
+                "kh_ch", "node", from_app=row_from_app, opens=app_opens, state=state, grant_once=grant_once,
+                parent_reached=parent_reached)
             container = (
                 "(node:RecordGroup OR node:KhFolder)" if state else
                 "(node:RecordGroup OR node.mimeType IN $folder_mime_types "
@@ -23792,7 +23800,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             declared_scope = list(dict.fromkeys([*declared_scope, *await self._kh_v3_app_declared_scope(
                 app_id, granted_ids, state=state, transaction=transaction, probe=probe, cross=cross)]))
         # The seeds a child below is read through (`_kh_v3_below_a_seed`), read once here for the browse and the flatten alike.
-        seed_ids = [] if probe else await self._kh_v3_app_seeds(app_id, granted_ids, declared_scope, state=state, transaction=transaction)
+        # The declared scope of the whole App, as the check reads it (the start's alone, in a flatten, is narrower).
+        seed_scope = declared_scope if not flatten else list(dict.fromkeys([*declared_scope, *await self._kh_v3_app_declared_scope(
+            app_id, granted_ids, state=state, transaction=transaction, probe=probe, cross=cross)]))
+        seed_ids = [] if probe else await self._kh_v3_app_seeds(app_id, granted_ids, seed_scope, state=state, transaction=transaction, cross=cross)
         placed_ids: list[str] = []
         if wants_chain_tops:
             def chain_tops() -> "Awaitable[dict[str, list[dict[str, Any]]]]":
@@ -24452,6 +24463,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "admittedAncestors": admitted_ancestors,
             "declaredScope": declared_scope,
             "seedIds": seed_ids,
+            "seedScope": seed_scope,
             "kh_placed": placed_ids,
             "kh_candidates": name_matches or [],
             "kh_asked": [],
@@ -24472,7 +24484,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         MATCH (app:App {{id: $app_id}})
         UNWIND $kh_ids AS kh_id
         MATCH (node:Record|RecordGroup {{id: kh_id}})
-        RETURN node.id AS id, {has_children("$kh_fa", row=True)} AS has
+        WITH app, node, {walked_from_app("node")} AS kh_row_from_app
+        RETURN node.id AS id, {has_children("$kh_fa", row=True, parent_reached="kh_row_from_app")} AS has
             """
         if probe and listing_by_probe:
             del params["grantedIds"]

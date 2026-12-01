@@ -78,6 +78,7 @@ from .kh_worlds import (
     STUBQ,
     STUBSEED,
     STUBTOP,
+    TWODECL,
     TWOWAY,
     UNPLACED,
     WIDE,
@@ -955,6 +956,22 @@ async def test_a_granted_group_that_only_belongs_to_a_declaration_is_a_seed_for_
             assert not bad, f"{layer.name}\n{_describe(bad)}"
         finally:
             await layer.release([GROUPBELONGS])
+
+
+async def test_a_seed_that_another_declaration_admits_is_no_seed_in_a_flatten_from_a_record_either(graph_layers) -> None:
+    """TWODECL: s belongs to the declaration e, which the viewer holds, so the check admits it by the declared arm and c below it is denied. A flatten that
+    starts at p (whose own declared scope is d's) reads the scope of the whole App, so it lists nothing below s that the check denies."""
+    oracle = OracleLayer()
+    assert not oracle.explain(TWODECL, "u", ["c"])["c"].admitted
+    for layer in graph_layers:
+        await layer.preload([TWODECL])
+        try:
+            assert "c" not in (await children_of(layer, TWODECL, "u", "p", "record", flattened=True) or {}), layer.name
+            assert await children_of(layer, TWODECL, "u", "s", "record") == {}, layer.name
+            bad = _bad(await check_world(layer, TWODECL, "twodecl"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([TWODECL])
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

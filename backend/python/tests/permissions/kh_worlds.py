@@ -1026,8 +1026,23 @@ grants: [[u, d], [u, g]]
 gates: [[u, A]]
 """))
 
+# TWODECL: the viewer holds two declarations d and e. The record s, granted and OPEN, belongs to e, so the check admits it by the declared arm and it is no seed;
+# c below s (which inherits from it) is denied. A flatten from p, whose declared scope is d's alone, must still leave s out as a seed.
+TWODECL = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE}
+  - {id: d, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: e, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: p, kind: record, connector: A, rule: OPEN, parents: [d], inherits: [d], belongs: [d]}
+  - {id: s, kind: record, connector: A, rule: OPEN, parents: [p], inherits: [p], belongs: [e]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [s], inherits: [s]}
+grants: [[u, d], [u, e], [u, s]]
+gates: [[u, A]]
+"""))
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,
-             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH, FROMAPPSEED2, FROMAPPSEED2B, GROUPBELONGS]
+             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH, FROMAPPSEED2, FROMAPPSEED2B, GROUPBELONGS, TWODECL]

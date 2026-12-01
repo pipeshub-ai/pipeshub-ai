@@ -692,15 +692,15 @@ def _aql_check_from_app(v: str, tag: str) -> str:
 def _aql_below_a_seed(p: str, tag: str) -> str:
     """Whether ``p`` is an eligible seed or hangs below one over at most 49 hops that each pass the hop below a seed (``_aql_open_hop``), so that a child
     of ``p`` is at most 50 hops below it: the one way a node the walk from the App does not reach lists a child by the hop below a seed, as the check
-    reads it (`below_seed`). An eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``@kh_scope``) does not
+    reads it (`below_seed`). An eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``@kh_seed_scope``) does not
     admit and the walk from the App does not reach: the check leaves out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the
-    children that are seeds themselves. ``kh_app``, ``kh_opens``, ``@granted``, ``@kh_scope`` and ``@app_id`` must be in scope."""
+    children that are seeds themselves. ``kh_app``, ``kh_opens``, ``@granted``, ``@kh_seed_scope`` and ``@app_id`` must be in scope."""
     v, e, t = f"kh_sv{tag}", f"kh_se{tag}", f"kh_st{tag}"
     i, c, q, g = f"kh_si{tag}", f"kh_sc{tag}", f"kh_sq{tag}", f"kh_sg{tag}"
 
     def eligible(x: str) -> str:
-        in_scope = (f'(HAS(@kh_scope, {x}._key) OR (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", {x}) AND LENGTH('
-                    f"FOR {g} IN 1..1 OUTBOUND {x} {CollectionNames.BELONGS_TO.value} FILTER HAS(@kh_scope, {g}._key) LIMIT 1 RETURN 1) > 0))")
+        in_scope = (f'(HAS(@kh_seed_scope, {x}._key) OR (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", {x}) AND LENGTH('
+                    f"FOR {g} IN 1..1 OUTBOUND {x} {CollectionNames.BELONGS_TO.value} FILTER HAS(@kh_seed_scope, {g}._key) LIMIT 1 RETURN 1) > 0))")
         return (f'(({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
                 f" AND HAS(@granted, {x}._key) AND NOT {in_scope}) ? NOT {_aql_check_from_app(x, tag + 'f')} : false)")
 
@@ -981,7 +981,9 @@ def _aql_frontier(v: str, from_app: str, *, hiding: bool = True) -> str:
             f" RETURN {_aql_undecided('kh_fy', hiding=hiding)}[* RETURN PARSE_IDENTIFIER(CURRENT).key]))")
 
 
-def _aql_kh_has_children(v: str, *, exact: bool = False, every_hop: bool = False, hiding: bool = True, record: bool = False) -> str:
+def _aql_kh_has_children(
+    v: str, *, exact: bool = False, every_hop: bool = False, hiding: bool = True, record: bool = False, own_reach: bool = False,
+) -> str:
     """Whether expanding ``v`` would list a child: a hierarchy child that passes the browse's own rule
     (``_aql_browse_child``), or, where the App opens everything, a record filed in it. A group or folder
     always answers yes: finding out means reading every hidden child, which cost far more than the page
@@ -995,7 +997,9 @@ def _aql_kh_has_children(v: str, *, exact: bool = False, every_hop: bool = False
     # A browse row decides its own children's way in from the row itself (below two parents it may be reached from the App by one and not the
     # other), not from the folder it is listed under: `kh_row_from_app`, set in the page's `enrich_exact` query (`_aql_row_from_app`).
     seeded = f"@kh_from_app AND {v}._id NOT IN @kh_seeded"
-    reach = "kh_row_from_app" if exact else seeded
+    # A flat page's rows do not share the reach of the start (``own_reach``): a node with a child reads its own, as a browse of it would start
+    # (`_aql_row_from_app`), and no folder's flag or seeds are read.
+    reach = "kh_row_from_app" if exact else ("kh_nr" if own_reach else seeded)
     rule = _aql_browse_child("kh_ch", v, "hc", reach, "kh_pm", "kh_pr", hiding=hiding)
     # A stub child is read as opening it reads it, from its own reach; the walk waits on the way-below loop (`kh_gp`), so only a stub child walks.
     stub_reach = _aql_row_from_app("kh_ch", gate="kh_gp != null") if exact else "false"
@@ -1021,7 +1025,9 @@ def _aql_kh_has_children(v: str, *, exact: bool = False, every_hop: bool = False
         return (
             # whether ``v`` lies below a seed depends on ``v`` alone, so it is read once, and not for a node the walk from the App reaches
             # or one with no child (a leaf row of a page pays nothing)
-            f"LET kh_pr = ({reach} OR NOT {_aql_has_child(v)}) ? false : {_aql_below_a_seed(v, 'hr')} "
+            (f"LET kh_nr = {_aql_has_child(v)} ? {_aql_row_from_app(v)} : false " if own_reach and not exact else "")
+            # a node the check's walk from the App reaches lists its children by the hop (a flat page's sidebar does not know the reach)
+            + f"LET kh_pr = ({reach} OR NOT {_aql_has_child(v)}) ? false : ({_aql_check_from_app(v, 'hf')} ? true : {_aql_below_a_seed(v, 'hr')}) "
             f"FOR kh_ch, kh_ce IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
             f" FILTER kh_ce.relationshipType IN {_HIERARCHY_AQL}"
             f" LET kh_pm = {_aql_is_member(v, 'kh_ce')}"
@@ -21511,6 +21517,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         app_scope = dict.fromkeys(await self._kh_v3_app_declared_scope(
             app_id, list(bind["granted"]), transaction=transaction), True) if not flatten else {}
         row_ctx["kh_scope"] = app_scope
+        # The declared scope of the whole App, as the check reads it, for what is no seed (`_aql_below_a_seed`): a flatten reads none of it otherwise.
+        row_ctx["kh_seed_scope"] = app_scope if not flatten else dict.fromkeys(await self._kh_v3_app_declared_scope(
+            app_id, list(bind["granted"]), transaction=transaction), True)
         if not start_is_app:
             admitted, admitted_ancestors, declared_scope = await self._kh_v3_scoped_start_access(
                 start_id, app_id, org_id, grantee_ids, gated_app_ids,
@@ -21527,6 +21536,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # this viewer: the members of one are listed wherever the browse meets them, and the arrows say so.
             row_ctx.update(kh_scope={**app_scope, **dict.fromkeys(declared_scope, True)},
                            kh_from_app=bool(starts[0]["fromApp"]))
+            row_ctx["kh_seed_scope"] = {**row_ctx["kh_seed_scope"], **row_ctx["kh_scope"]}
             start_handle = starts[0]["handle"]
             step_bind = {"kh_opens": bind["kh_opens"], "app_id": app_id, **{k: v for k, v in row_ctx.items() if k != "kh_seeded"}}
             if flatten:
@@ -21863,11 +21873,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     # The stub pass reads these; the rest only when a flatten's sidebar filter reads hasChildren (a browse's reads it apart,
                     # `sidebar_rows`; an unused bind fails the statement).
                     **({"kh_placeholders": lists_placeholders, "granted": row_ctx["granted"],
-                        "kh_scope": row_ctx["kh_scope"]} if lists_placeholders or (sidebar and not exact_arrows) else {}),
+                        "kh_scope": row_ctx["kh_scope"], "kh_seed_scope": row_ctx["kh_seed_scope"]} if lists_placeholders or (sidebar and not exact_arrows) else {}),
                     **({"kh_start": start_handle, "kh_open_stubs": await self._kh_v3_open_stubs(
                         [start_handle], app_id, org_id, row_ctx, access, transaction, hiding=hiding) if start_has_stubs else []}
                        if lists_placeholders else {}),
-                    **(row_ctx if sidebar and not exact_arrows else {}),
+                    # a flat sidebar reads each node's own reach (`_aql_kh_has_children`), so the folder's flag and the seeds are not bound
+                    **({k: v for k, v in row_ctx.items() if k not in ("kh_from_app", "kh_seeded")} if sidebar and not exact_arrows else {}),
                     **({"kh_only": visible.only} if restricted else {}),
                 },
                 txn_id=transaction,
@@ -21880,6 +21891,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if side:
             lit = {h: (has, probe) for h, has, probe in await self._kh_v3_run("sidebar_rows", {
                 "kh_page": side, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"],
+                "kh_seed_scope": row_ctx["kh_seed_scope"],
                 "kh_placeholders": lists_placeholders}, transaction, hiding=hiding)}
             slim = [[*r[:3], lit[r[0]][1]] if len(r) > 4 and r[4] else r for r in slim if not (len(r) > 4 and r[4]) or any(lit.get(r[0], ()))]
         # A row its rules list nothing under is listed (a stub) or kept by the sidebar (a record) where the check admits a child of its frontier
@@ -21911,9 +21923,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "enrich_exact" if exact_arrows else "enrich",
                 {"kh_page": [r[1] for r in window], "app_id": app_id, "org_id": org_id,
                  "kh_placeholders": lists_placeholders,
-                 # an exact arrow reads the row's own reach (`_aql_row_from_app`), so the folder's flag and the seeds are not bound (an unused bind
+                 # an arrow reads the row's own reach (`_aql_row_from_app`), so the folder's flag and the seeds are not bound (an unused bind
                  # is refused)
-                 **{k: v for k, v in row_ctx.items() if not (exact_arrows and k in ("kh_from_app", "kh_seeded"))}}, transaction, hiding=hiding,
+                 **{k: v for k, v in row_ctx.items() if k not in ("kh_from_app", "kh_seeded")}}, transaction, hiding=hiding,
             )
             by_index = {b["i"]: b["row"] for b in built}
             if exact_arrows:
@@ -21981,6 +21993,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         def read(of: list[str], opened: list[str]) -> Awaitable[list[dict[str, Any]]]:
             return self._kh_v3_run("frontier", {
                 "kh_page": of, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"],
+                "kh_seed_scope": row_ctx["kh_seed_scope"],
                 "kh_open": dict.fromkeys((k.split("/", 1)[1] for k in opened), True)}, transaction, hiding=hiding)
 
         found = {f["h"]: f for f in await read(handles, [])}
@@ -22207,7 +22220,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 pre, has_children, probe = sidebar_record, "kh_side", ', false, kh_side AND node.nodeType == "record"'
             elif sidebar and collection == records:
                 # A flatten's sidebar keeps a record by the flatten's own arrow: the stricter rule, which no check settles.
-                pre, has_children = "", _aql_kh_has_children("kh_n", hiding=hiding)
+                pre, has_children = "", _aql_kh_has_children("kh_n", hiding=hiding, own_reach=True)
             else:
                 pre, has_children = "", "true" if sidebar else "false"
             return f"""(
@@ -22783,7 +22796,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "sizeInBytes": (f"(node.sizeInBytes != null ? node.sizeInBytes"
                                 f" : FIRST(FOR kh_f IN 1..1 OUTBOUND node {CollectionNames.IS_OF_TYPE.value}"
                                 f" RETURN kh_f.sizeInBytes))"),
-                "hasChildren": _aql_kh_has_children("node", exact=exact, hiding=hiding),
+                "hasChildren": _aql_kh_has_children("node", exact=exact, hiding=hiding, own_reach=not exact),
             },
             include_comparator=False,
         )

@@ -37,6 +37,8 @@ COUNT_MARGIN = 1.25
 DB_HITS_MARGIN = 1.5
 
 # (statements, check ids, db hits) measured on main; a budget is these times the margins above.
+# The flatten entries' statement counts are the branch's (main: 10, 12 for both modes): a flatten reads the App's declared scope and the seeds the
+# open check counts (`_kh_v3_app_seeds`) once each, two statements the check's rule needs; the db hits are main's.
 BUDGETS: dict[str, tuple[int, int, int]] = {
     "split page 1 u0": (25, 70, 134669),
     "split page 1 u2": (26, 1411, 167180),
@@ -46,8 +48,8 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "split page 50 u2": (54, 1411, 446784),
     "split sidebar u0": (27, 70, 153653),
     "split sidebar u2": (29, 1411, 184867),
-    "split flatten u0": (10, 10, 64109),
-    "split flatten u2": (12, 9, 88161),
+    "split flatten u0": (13, 10, 64109),
+    "split flatten u2": (15, 9, 88161),
     "legacy page 1 u0": (18, 70, 240186),
     "legacy page 1 u2": (21, 140, 313948),
     "legacy cursor u0": (13, 69, 125794),
@@ -56,8 +58,8 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "legacy page 50 u2": (608, 140, 7942250),
     "legacy sidebar u0": (19, 70, 569787),
     "legacy sidebar u2": (21, 140, 601516),
-    "legacy flatten u0": (10, 10, 64109),
-    "legacy flatten u2": (12, 9, 88161),
+    "legacy flatten u0": (14, 10, 64109),
+    "legacy flatten u2": (15, 9, 88161),
     "check diamonds u0": (1, 2, 9097),
     "check diamonds u2": (1, 2, 9223),
     "check diamonds u1": (2, 2, 96066),
@@ -125,7 +127,7 @@ def _within(name: str, got: tuple[int, int, int], heaviest: str) -> None:
     limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(BRANCH_MEASURED[name] * BRANCH_MARGIN if name in BRANCH_MEASURED else budget[2] * DB_HITS_MARGIN))
     over = [f"{what} {g} > {limit} (main {b})" for what, g, limit, b in zip(("statements", "check ids", "db hits"), got, limits, budget,
                                                                             strict=True) if g > limit]
-    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, set BUDGETS[{name!r}] = {got}.\nHeaviest:\n{heaviest}"
+    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, set {'BRANCH_MEASURED' if name in BRANCH_MEASURED else 'BUDGETS'}[{name!r}] = {got[2] if name in BRANCH_MEASURED else got}.\nHeaviest:\n{heaviest}"
 
 
 @pytest.fixture(scope="module", autouse=True)
