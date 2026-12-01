@@ -2628,7 +2628,7 @@ class TestPersonalRefreshEndToEnd:
         ):
             result = await svc._perform_token_refresh(PERSONAL_PATH, "gmail", "rt")
 
-        refresh.assert_awaited_once_with("rt")
+        refresh.assert_awaited_once_with("rt", persist=False)
         assert result.access_token == "new_at"
         saved = store[PERSONAL_PATH]
         assert saved["credentials"]["access_token"] == "new_at"

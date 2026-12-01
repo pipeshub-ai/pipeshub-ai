@@ -75,6 +75,8 @@ class TestSignInAndCallback:
 
 async def test_refresh_goes_to_the_subdomain() -> None:
     config_service = MagicMock()
+    config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+    config_service.delete_config = AsyncMock(return_value=True)
     config_service.get_config = AsyncMock(return_value={"auth": _auth(), "credentials": {"refresh_token": "rt"}})
     service = TokenRefreshService(config_service, MagicMock(), None)
     service._persist_refreshed_credentials = AsyncMock()

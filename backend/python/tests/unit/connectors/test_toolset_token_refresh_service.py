@@ -110,6 +110,8 @@ def _service_over(
     config_service = MagicMock()
     config_service.get_config = AsyncMock(side_effect=get_config)
     config_service.set_config = AsyncMock(side_effect=set_config)
+    config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+    config_service.delete_config = AsyncMock(return_value=True)
     service = ToolsetTokenRefreshService(config_service)
     monkeypatch.setattr(service, "_build_complete_oauth_config", AsyncMock(return_value=oauth_config))
     if stub_scheduling:
@@ -414,7 +416,7 @@ class _InstantProvider:
     def __call__(self, **_: object) -> "_InstantProvider":
         return self
 
-    async def refresh_access_token(self, refresh_token: str) -> OAuthToken:
+    async def refresh_access_token(self, refresh_token: str, **_: object) -> OAuthToken:
         self.refreshed_at.append(self.clock.elapsed)
         return OAuthToken(
             access_token=f"at-{len(self.refreshed_at)}",

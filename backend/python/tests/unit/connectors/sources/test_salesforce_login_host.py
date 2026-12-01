@@ -198,6 +198,8 @@ class TestSignInRoute:
 class TestRefreshGoesToTheHostThatIssuedTheToken:
     async def _refresh_token_url(self, auth: dict[str, Any], shared: dict[str, Any] | None) -> str:
         config_service = MagicMock()
+        config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+        config_service.delete_config = AsyncMock(return_value=True)
         config_service.get_config = AsyncMock(
             return_value={"auth": auth, "credentials": {"refresh_token": "rt"}}
         )

@@ -10,6 +10,7 @@ Whoever waited for the lock must re-read the stored credential before calling th
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -57,9 +58,11 @@ async def cluster_refresh_lock(
     try:
         yield
     finally:
-        # Only our own lock: after an expiry another holder may own the key now.
-        # shortcut: read then delete, so a holder that outlived the TTL by the width of this gap can drop a successor's
-        # lock; the store has no compare-and-delete in Python. Add one to KeyValueStore if refreshes ever near the TTL.
-        current = await config_service.get_config(key, default=None, use_cache=False)
-        if isinstance(current, dict) and current.get("owner") == token:
-            await config_service.delete_config(key)
+        # Best effort, so a store outage here does not replace the block's own outcome: the TTL frees the key anyway.
+        with contextlib.suppress(Exception):
+            # Only our own lock: after an expiry another holder may own the key now.
+            # shortcut: read then delete, so a holder that outlived the TTL by the width of this gap can drop a successor's
+            # lock; the store has no compare-and-delete in Python. Add one to KeyValueStore if refreshes ever near the TTL.
+            current = await config_service.get_config(key, default=None, use_cache=False)
+            if isinstance(current, dict) and current.get("owner") == token:
+                await config_service.delete_config(key)

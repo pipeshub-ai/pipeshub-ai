@@ -384,6 +384,8 @@ class TestConcurrentRefreshRace:
     def _rotating_config_service(store):
         """Config service whose stored credentials rotate on every set_config."""
         cs = MagicMock()
+        cs.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+        cs.delete_config = AsyncMock(return_value=True)
 
         async def _get(key, **_kwargs):
             return {
@@ -416,7 +418,7 @@ class TestConcurrentRefreshRace:
 
         calls = []
 
-        async def _refresh(used_token):
+        async def _refresh(used_token, **_kwargs):
             calls.append(used_token)
             if used_token != store["credentials"]["refresh_token"]:
                 raise RefreshTokenInvalidError("refresh token is invalid")

@@ -727,3 +727,9 @@ class FakeConfigService:
     async def delete_config(self, path: str) -> bool:
         """False for a key that was not set, as the store answers."""
         return self.others.pop(path, None) is not None
+
+    async def create_config_if_absent(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401 - any etcd value
+        if path == self.path or path in self.others:
+            return False
+        self.others[path] = copy.deepcopy(value)
+        return True

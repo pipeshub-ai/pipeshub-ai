@@ -12,6 +12,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     RefreshTokenInvalidError,
 )
 from app.connectors.core.base.token_service.token_refresh_service import (
+    CREDENTIAL_SAVE_ATTEMPTS,
     MAX_REFRESH_TOKEN_INVALID_FAILURES,
     TokenRefreshService,
 )
@@ -27,6 +28,8 @@ def mock_config_service() -> MagicMock:
     svc = MagicMock()
     svc.get_config = AsyncMock(return_value={})
     svc.set_config = AsyncMock()
+    svc.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+    svc.delete_config = AsyncMock(return_value=True)
     return svc
 
 
@@ -250,7 +253,7 @@ class TestRotatingRefreshTokenSafety:
         mock_config_service.get_config = AsyncMock(side_effect=get_config)
         mock_config_service.set_config = AsyncMock(side_effect=set_config)
 
-        async def fake_refresh(refresh_token: str):
+        async def fake_refresh(refresh_token: str, **_: object):
             sent.append(refresh_token)
             if refresh_token != "rt-old":
                 raise RefreshTokenInvalidError("refresh_token is invalid")
@@ -383,6 +386,7 @@ class TestRotatingRefreshTokenSafety:
             await service.refresh_now(CONNECTOR_ID, "slack", "rt-old")
 
         assert len(slack.requests) == 1
-        assert mock_config_service.set_config.await_count == 4
+        # Only the service writes the token (the provider is asked not to), once per attempt.
+        assert mock_config_service.set_config.await_count == CREDENTIAL_SAVE_ATTEMPTS
         assert cached["credentials"] == {"access_token": "old-access", "refresh_token": "rt-old"}
         assert service._invalid_refresh_failures[CONNECTOR_ID] == 1

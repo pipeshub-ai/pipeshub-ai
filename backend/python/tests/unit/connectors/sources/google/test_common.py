@@ -579,6 +579,12 @@ class _Settings:
         self.config = copy.deepcopy(value)
         return True
 
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        return True  # the refresh lock; one process here
+
+    async def delete_config(self, path: str) -> bool:
+        return True
+
 
 def _oauth_client(credentials: Credentials) -> tuple[MagicMock, MagicMock]:
     google_client = MagicMock()
