@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from app.config.constants.arangodb import (
@@ -8,6 +9,8 @@ from app.config.constants.arangodb import (
     Connectors,
     ProgressStatus,
 )
+from app.connectors.sources.localKB.push.contract import parse_revision_id
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -20,6 +23,7 @@ from app.models.record_metadata import RecordMetadata
 from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
+from app.modules.indexing import keep_old_copy
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.parse_now_marker import (
     ParseNowStatus,
@@ -27,11 +31,14 @@ from app.modules.indexing.parse_now_marker import (
     marker_fields,
 )
 from app.modules.indexing.replay_set import note_record_completed
+from app.modules.pipeline import parser_identity
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
+    DOWNLOADED_REV,
     NOT_PROVIDED,
     PROJECTION_TIMEOUT_SECONDS,
     PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
     default_union_cache,
     project_properties,
     projection_enabled,
@@ -56,6 +63,7 @@ from app.modules.transformers.stored_write import (
     is_none_run,
     mint_stored_write,
 )
+from app.modules.transformers.swap_commit import SwapCommitter
 from app.modules.transformers.transformer import (
     ENRICHMENT_DEFERRED,
     ENRICHMENT_FOLLOWS,
@@ -67,7 +75,7 @@ from app.modules.transformers.transformer import (
     TransformContext,
     Transformer,
 )
-from app.modules.transformers.vectorstore import VectorStore
+from app.modules.transformers.vectorstore import WRITTEN_UNDER, VectorStore
 from app.services.base_client import ServiceUnavailableError
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.featureflag.platform_settings import (
@@ -80,6 +88,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.messaging.precision_flip import PrecisionFlip
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.telemetry.modules.record_storage_metrics import (
     record_artifact_write,
@@ -134,6 +143,14 @@ def sink_only_end_fields(record_id: str, virtual_record_id: str | None) -> dict[
         "firstQueuedAt": None,
     }
 
+@dataclass(frozen=True)
+class _IdentityReads:
+    """Graph reads started before the vectors are written, for the identity points written after them."""
+
+    group: "asyncio.Future[Any] | None"
+    people: "asyncio.Future[Any]"
+
+
 class SinkOrchestrator(Transformer):
     def __init__(
         self,
@@ -151,6 +168,7 @@ class SinkOrchestrator(Transformer):
         self.logger = logging.getLogger(__name__)
         self.blob_storage = blob_storage
         self.vector_store = vector_store
+        self.swap = SwapCommitter(self)
         self.graph_provider = graph_provider
         self.entity_vector_store = entity_vector_store
         # Canonicalises taxonomy names between classification and the graph
@@ -289,9 +307,10 @@ class SinkOrchestrator(Transformer):
             raise RecordDeletedError(record_id)
 
         if not skip_blob:
-            ctx.settings[STORED_REV] = record_doc.get("contentRev") or None
+            ctx.settings[STORED_REV] = self._content_rev(ctx, record_doc)
             # One read of the settings picks the layout and mints the run; nothing below reads it again.
-            ctx.settings[STORED_WRITE] = mint_stored_write(await artifact_settings(self.config_service))
+            with stage("kv.artifact_settings"):
+                ctx.settings[STORED_WRITE] = mint_stored_write(await artifact_settings(self.config_service))
             attempt = current_attempt()
             # The loaded blocks were described before the interrupted run stored them.
             if attempt is None or not attempt.resume:
@@ -306,7 +325,8 @@ class SinkOrchestrator(Transformer):
                 written = await self._write_artifacts(ctx, record_doc)
             if written is not None:
                 # Right after the set, before vectors and COMPLETED: the pointer must not wait on them.
-                await self._flip_revision_pointer(ctx.record, written, ctx.settings[STORED_WRITE].run)
+                with stage("graph.pointer"):
+                    await self._flip_revision_pointer(ctx.record, written, ctx.settings[STORED_WRITE].run)
 
         if not skip_blob and ctx.settings.get(PARSE_NOW):
             await self._mark_parse_now_stored(ctx, record_doc, required=store_only)
@@ -315,13 +335,17 @@ class SinkOrchestrator(Transformer):
             return
 
         if skip_vector_store:
-            await self._project_properties(ctx, record_doc)
-            success = await self.graph_provider.batch_update_nodes(
-                [
-                    sink_only_end_fields(record_id, record.virtual_record_id)
-                ],
-                CollectionNames.RECORDS.value,
-            )
+            with stage("graph.project"):
+                await self._project_properties(ctx, record_doc)
+            end_fields = sink_only_end_fields(record_id, record.virtual_record_id)
+            swap_run = keep_old_copy.current_swap(record_id, record.virtual_record_id)
+            if swap_run is not None:
+                # No vectors are written, but the stored content is the new copy's: the record moves to it through the commit.
+                success = await self.swap.commit(ctx, swap_run, {k: v for k, v in end_fields.items() if k != "id"})
+                if success:
+                    await self.swap.finish(ctx, swap_run)
+            else:
+                success = await self.graph_provider.batch_update_nodes([end_fields], CollectionNames.RECORDS.value)
             if not success:
                 self.logger.warning(
                     "Failed to update record %s status - record may not exist in database",
@@ -339,8 +363,15 @@ class SinkOrchestrator(Transformer):
             connector, org, kb = self._activity_labels(record)
             if skip_blob:
                 await self._rewrite_recorded_points(ctx)
-            result = await self.vector_store.apply(ctx)
+            # The reads the identity points need do not depend on the vectors: they overlap the embedding.
+            reads = self._start_identity_reads(record)
+            try:
+                result = await self.vector_store.apply(ctx)
+            except BaseException:
+                self._cancel_identity_reads(reads)
+                raise
             if result is False:
+                self._cancel_identity_reads(reads)
                 record_service_activity("indexing_service", "document_indexed", connector=connector, status="failed", org=org, kb=kb, mimetype=record.mime_type or "none")
                 raise IndexingError(
                     message=f"Vector store did not index record {record_id}",
@@ -350,24 +381,88 @@ class SinkOrchestrator(Transformer):
             self.logger.debug(f"Vector store indexing succeeded for record {record_id}")
             # Per-record indexing success counter (powers the Ingestion dashboard).
             record_service_activity("indexing_service", "document_indexed", connector=connector, status="ok", org=org, kb=kb, mimetype=record.mime_type or "none")
+            # The record's own entity points are written before it is marked indexed: a write that is handed
+            # back because the index holds another weight precision (``PrecisionFlip``) must leave the record
+            # unfinished, so that the event is run again, and not "already indexed" and acknowledged without them.
+            with stage("entities.identity"):
+                try:
+                    await self._sync_record_identity_entities(ctx, reads)
+                finally:
+                    # A read the sync did not reach (a PrecisionFlip, or an error before it) is cancelled or observed, never left running.
+                    self._cancel_identity_reads(reads)
             self.logger.debug(f"Saving reconciliation metadata for record {record_id}")
             with stage("graph.status"):
+                # A cleanup that moved the epoch after the last batch was confirmed drops these points: not marked indexed then.
+                written_under = ctx.settings.get(WRITTEN_UNDER) if isinstance(ctx.settings, dict) else None
+                if written_under:
+                    await self.vector_store.require_epochs_current(written_under)
                 if not await self._update_indexing_status(ctx):
                     # Deleted while its vectors were written: nothing more is saved for it
                     # (a reconciliation save would bring back a mapping the delete removed),
                     # and the event ends as an expected outcome, without enrichment.
+                    await self._remove_identity_entities(ctx)
                     raise RecordDeletedError(record_id)
+            swap_run = keep_old_copy.current_swap(record_id, record.virtual_record_id)
+            if swap_run is not None:
+                with stage("swap.finish"):
+                    await self.swap.finish(ctx, swap_run)
             with stage("blob.metadata"):
                 await self._save_reconciliation_metadata(ctx)
-            with stage("entities.identity"):
-                await self._sync_record_identity_entities(ctx)
             # Every write of the run is done, so the delivery may be remembered, with the lastIndexTimestamp
             # its COMPLETED write stored: a run that failed after that write leaves no entry, and its
             # redelivery runs again. A call of its own; a failure only weakens the replay guard.
             if ctx.indexed_at_ms is not None:
-                await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
+                with stage("graph.replay_note"):
+                    await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
-        await self._project_properties(ctx, record_doc)
+        with stage("graph.project"):
+            await self._project_properties(ctx, record_doc)
+
+    async def _remove_identity_entities(self, ctx: TransformContext) -> None:
+        """The record's own entity point, taken out again when the record turned out to be deleted while it was indexed."""
+        if not self.entity_vector_store or not ctx.record.org_id:
+            return
+        from app.models.entities import EntityType
+
+        try:
+            await self.entity_vector_store.delete_entity(ctx.record.org_id, EntityType.RECORD.value, ctx.record.id)
+        except Exception as exc:
+            self.logger.warning("Entity point of deleted record %s not removed (the sweep removes it): %s", ctx.record.id, type(exc).__name__)
+
+    @staticmethod
+    def _content_rev(ctx: TransformContext, record_doc: dict[str, Any]) -> str | None:
+        """The revision the run's content is of: the one it downloaded when it has one, else what the record names.
+
+        The record can move to a newer revision between the run's download and this read. Labelling the older
+        blocks (or the values that came with them) with the newer revision would pass them off as current, so
+        a run bound to its downloaded revision stores under it.
+        """
+        bound = ctx.settings.get(DOWNLOADED_REV)
+        return bound if isinstance(bound, str) and bound else (record_doc.get("contentRev") or None)
+
+    def _values_for(self, ctx: TransformContext, record_doc: dict[str, Any]) -> object:
+        """The handed values, only while the record still names the push they came from.
+
+        A push names its revision in ``externalRevisionId`` and leaves ``contentRev`` as the run wrote it, so a
+        later push is seen only there (the same check as the processor's ``_pushed_properties``). This read is
+        early in the run; the projection's write checks the same id again (``_values_revision_id``).
+        """
+        bound = ctx.settings.get(DOWNLOADED_REV)
+        if isinstance(bound, str) and bound:
+            named_id = record_doc.get("externalRevisionId")
+            named = parse_revision_id(named_id)
+            accepted = ctx.settings.get(PUSHED_REVISION_ID)
+            if named is None or named[2] != bound or (accepted is not None and named_id != accepted):
+                return NOT_PROVIDED  # projection counts the refusal (``values_unavailable``)
+        return ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
+
+    @staticmethod
+    def _values_revision_id(ctx: TransformContext, provided: object) -> str | None:
+        """The ``externalRevisionId`` the projection's write must still find, when it writes handed values of a bound run."""
+        if provided is NOT_PROVIDED or not ctx.settings.get(DOWNLOADED_REV):
+            return None
+        accepted = ctx.settings.get(PUSHED_REVISION_ID)
+        return accepted if isinstance(accepted, str) and accepted else None
 
     async def _project_properties(self, ctx: TransformContext, record_doc: dict[str, Any]) -> None:
         """Write the record's filterable property values onto the record (``RECORD_PROPERTY_PROJECTION``).
@@ -377,6 +472,11 @@ class SinkOrchestrator(Transformer):
         """
         if not projection_enabled():
             return
+        if ctx.settings.get(RUN_SUPERSEDED):
+            # This run's stored write lost: the run is not the newest, so it has no values to stamp as such.
+            record_property_projection("superseded_run")
+            return
+        provided = self._values_for(ctx, record_doc)
         try:
             async with asyncio.timeout(PROJECTION_TIMEOUT_SECONDS):
                 await project_properties(
@@ -385,7 +485,8 @@ class SinkOrchestrator(Transformer):
                     cache=default_union_cache(),
                     record=ctx.record,
                     record_doc=record_doc,
-                    provided=ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED),
+                    provided=provided,
+                    revision_id=self._values_revision_id(ctx, provided),
                     logger=self.logger,
                 )
         except Exception as exc:
@@ -427,11 +528,34 @@ class SinkOrchestrator(Transformer):
         if run := current_run():
             run.stored = True
 
-    async def _sync_record_identity_entities(self, ctx: TransformContext) -> None:
+    def _start_identity_reads(self, record: Record) -> "_IdentityReads | None":
+        """Start the graph reads of ``_sync_record_identity_entities`` (the record's group, the people it names) as tasks, to be
+        awaited once the vectors are written. Reads only: cancelling them has no effect on any store."""
+        if not self.entity_vector_store:
+            return None
+        group = (
+            spawn_in_request(self.graph_provider.get_record_group_by_id(record.record_group_id))
+            if record.record_group_id else None
+        )
+        people = spawn_in_request(self.graph_provider.get_record_people(record.id, record.org_id))
+        return _IdentityReads(group=group, people=people)
+
+    @staticmethod
+    def _cancel_identity_reads(reads: "_IdentityReads | None") -> None:
+        if reads is None:
+            return
+        for task in (reads.group, reads.people):
+            if task is not None and not task.done():
+                task.cancel()
+            elif task is not None and not task.cancelled():
+                task.exception()  # read, so an unused failed read does not log "never retrieved"
+
+    async def _sync_record_identity_entities(self, ctx: TransformContext, reads: "_IdentityReads | None" = None) -> None:
         """Write the record's own entity points, its title and its record group
         (a Jira project, a Drive folder), in one batch.
 
-        Runs after the record is searchable, for every connector, since
+        Runs once the record's vectors are written and before it is marked indexed (a handed-back write
+        must leave it retryable), for every connector, since
         ``record_group_id`` is generic. Membership is replaced, not merged:
         a record has exactly one connector and one group (a union kept a
         moved record matching its old group's users), and a group point lists
@@ -450,7 +574,11 @@ class SinkOrchestrator(Transformer):
             ))
         if record.record_group_id:
             try:
-                group_doc = await self.graph_provider.get_record_group_by_id(record.record_group_id)
+                with stage("entities.group_read"):
+                    group_doc = await (
+                        reads.group if reads is not None and reads.group is not None
+                        else self.graph_provider.get_record_group_by_id(record.record_group_id)
+                    )
             except Exception as exc:
                 group_doc = None
                 self.logger.warning(
@@ -463,20 +591,25 @@ class SinkOrchestrator(Transformer):
                 ))
         if entities:
             try:
-                outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=False)
+                with stage("entities.upsert"):
+                    outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=False)
                 if outcome.failed:
                     self.logger.warning(
                         "Entity points for record %s not written (%d of %d)", record.id, outcome.failed, len(entities),
                     )
+            except PrecisionFlip:
+                raise
             except Exception as exc:
                 self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, exc)
         await self._sync_record_linked_entities(
             record.id, record.org_id, record.connector_id, record.record_group_id, record.record_type,
+            people=reads.people if reads is not None else None,
         )
 
     async def _sync_record_linked_entities(
         self, record_id: str, org_id: str, connector_id: str | None, record_group_id: str | None,
         record_type: str | None,
+        people: "asyncio.Future[Any] | None" = None,
     ) -> int:
         """A point for each member the record names and for the CRM account it
         belongs to (KG-13), merged so each keeps every connector and group it
@@ -497,7 +630,8 @@ class SinkOrchestrator(Transformer):
         failed = 0
         for entity_type, lookup in lookups:
             try:
-                nodes = await lookup(record_id, org_id)
+                with stage("entities.linked_read"):
+                    nodes = await (people if people is not None and entity_type is EntityType.PERSON else lookup(record_id, org_id))
             except Exception as exc:
                 self.logger.warning("%s lookup failed for record %s (non-fatal): %s", entity_type.value, record_id, exc)
                 failed += 1
@@ -527,6 +661,8 @@ class SinkOrchestrator(Transformer):
                 continue
             try:
                 outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=True)
+            except PrecisionFlip:
+                raise
             except Exception as exc:
                 self.logger.warning("%s entity sync failed for record %s (non-fatal): %s", entity_type.value, record_id, exc)
                 failed += len(entities)
@@ -681,6 +817,9 @@ class SinkOrchestrator(Transformer):
                     record_key, failed,
                 )
             return not failed
+        except PrecisionFlip:
+            # Not a sync that failed: the index holds the other precision. The caller hands the event back.
+            raise
         except Exception as exc:
             self.logger.warning(
                 "Entity vector sync failed for deduplicated record %s (non-fatal): %s",
@@ -765,13 +904,13 @@ class SinkOrchestrator(Transformer):
             return None
         if not await is_artifact_write_enabled(self.config_service):
             return None
-        rev = record_doc.get("contentRev")
+        rev = self._content_rev(ctx, record_doc)
         if not rev or not record.virtual_record_id:
             return None
         reconciliation = (
             ctx.reconciliation_context.new_metadata if ctx.reconciliation_context else None
         )
-        properties = await self._provided_properties(record, record_doc)
+        properties = await self._provided_properties(ctx, record, record_doc)
         try:
             written = await self.artifact_writer.write_revision(
                 record,
@@ -804,15 +943,19 @@ class SinkOrchestrator(Transformer):
         return node is not None and node.get("storedRun") == run
 
     async def _provided_properties(
-        self, record: Record, record_doc: dict[str, Any]
+        self, ctx: TransformContext, record: Record, record_doc: dict[str, Any]
     ) -> RecordMetadata | None:
-        """The values a ticket's source provided, for ``properties.json``.
+        """The values the record's source provided, for ``properties.json``.
 
-        Indexing builds a plain ``Record`` from the record document; a ticket's
+        Values the run was handed (a push's, in ``ctx.settings``) win. Otherwise
+        indexing builds a plain ``Record`` from the record document; a ticket's
         fields are in its tickets document, read here only for a record whose
         type is stored there. Never fails the write: without them the set is
         stored without ``properties.json``.
         """
+        handed = ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
+        if isinstance(handed, RecordMetadata):
+            return handed
         if isinstance(record, TicketRecord):
             return ticket_metadata(record)
         tickets = CollectionNames.TICKETS.value
@@ -900,6 +1043,10 @@ class SinkOrchestrator(Transformer):
             "processingStartedAt": None,
             "isDirty": False,
         }
+        # With the copy: a commit that moves the record to a replacement copy receives these fields in the same write.
+        status.update(parser_identity.indexed_parser_fields(
+            getattr(ctx, "parser_identity", None), getattr(ctx, "parser_identity_source", None), at=timestamp, vrid=record.virtual_record_id,
+        ))
         if current_attempt() is not None:
             status.update(cleared_fields())
         if ctx.settings.get(ENRICHMENT_FOLLOWS):
@@ -914,10 +1061,16 @@ class SinkOrchestrator(Transformer):
             status["isVLMOcrProcessed"] = True
         # Update, never upsert: a record deleted mid-indexing would come back as
         # a bare node that keeps its vectors from the orphan sweep.
-        updated = await self.graph_provider.batch_update_nodes(
-            [status],
-            CollectionNames.RECORDS.value,
-        )
+        swap = keep_old_copy.current_swap(record.id, record.virtual_record_id)
+        if swap is not None:
+            # A replacement copy: the record moves to it in this write, only while it still names the old one.
+            fields = {k: v for k, v in status.items() if k != "id"}
+            updated = await self.swap.commit(ctx, swap, fields)
+        else:
+            updated = await self.graph_provider.batch_update_nodes(
+                [status],
+                CollectionNames.RECORDS.value,
+            )
         if not updated:
             self.logger.warning(
                 "Record %s no longer exists; indexingStatus=COMPLETED not recorded",
@@ -1052,6 +1205,8 @@ class SinkOrchestrator(Transformer):
             try:
                 with stage("entities.upsert", detail=f"{len(touched_entities)} entities"):
                     await self.entity_vector_store.upsert_entities_batch(touched_entities)
+            except PrecisionFlip:
+                raise
             except Exception as exc:
                 # Entity sync is best-effort; do not fail the record pipeline
                 self.logger.warning(

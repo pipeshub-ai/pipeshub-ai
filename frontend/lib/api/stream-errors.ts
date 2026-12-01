@@ -1,6 +1,6 @@
 'use client';
 
-import { extractApiErrorMessage } from './api-error';
+import { extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
 
 /**
  * What a person reads when a streamed request (chat, agent chat) fails. The
@@ -28,11 +28,50 @@ type StreamErrorMessages = typeof STREAM_ERROR_MESSAGES | typeof CHAT_STREAM_ERR
 /** An error whose message was written for the user, so it can be shown as-is. */
 export class StreamError extends Error {
   readonly status?: number;
+  /** The server's machine code for a refused request (`error.code`), when it sent one. */
+  readonly code?: string;
+  /** Which rule refused it, when the code covers several (`error.reasonCode`, e.g. `active_runs_user`). */
+  readonly reasonCode?: string;
+  readonly details?: Record<string, unknown>;
+  /** The message is the server's own words, not one of the lines above. */
+  readonly serverText: boolean;
 
-  constructor(message: string, status?: number) {
+  constructor(
+    message: string,
+    status?: number,
+    code?: string,
+    extra: { reasonCode?: string; details?: Record<string, unknown>; serverText?: boolean } = {},
+  ) {
     super(message);
     this.name = 'StreamError';
     this.status = status;
+    if (code !== undefined) this.code = code;
+    if (extra.reasonCode !== undefined) this.reasonCode = extra.reasonCode;
+    this.details = extra.details;
+    this.serverText = extra.serverText ?? false;
+  }
+}
+
+function reasonCodeOf(body: unknown): string | undefined {
+  const reason = (body as { error?: { reasonCode?: unknown } } | null)?.error?.reasonCode;
+  return typeof reason === 'string' && reason.length > 0 ? reason : undefined;
+}
+
+/** The server stopped sending bytes, heartbeats included, for longer than the caller allows. */
+export class StreamIdleError extends StreamError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StreamIdleError';
+  }
+}
+
+/**
+ * The connection ended before the answer did. Nothing says the answer failed: the server goes on with a run whose
+ * reader is gone. `started` is false when not even the response came, so the request may never have arrived.
+ */
+export class StreamDroppedError extends StreamError {
+  constructor(message: string, readonly started: boolean) {
+    super(message);
   }
 }
 
@@ -72,16 +111,19 @@ export async function streamHttpError(
     // Not JSON (a proxy's HTML page, an empty body): fall back on the status.
   }
   const { status } = response;
-  if (status === 401) return new StreamError(messages.sessionExpired, status);
+  const code = extractApiErrorCode(body);
+  const details = extractApiErrorDetails(body);
+  const fail = (message: string, reasonCode?: string) => new StreamError(message, status, code, { details, reasonCode });
+  if (status === 401) return fail(messages.sessionExpired);
   if (status === 429 || status === 503 || status === 504) {
-    return new StreamError(busyStreamMessage(retryAfterSeconds(response)), status);
+    return fail(busyStreamMessage(retryAfterSeconds(response)), reasonCodeOf(body));
   }
   if (status >= 400 && status < 500) {
     const serverMessage = readableServerMessage(body);
-    if (serverMessage) return new StreamError(serverMessage, status);
-    if (status === 403) return new StreamError(messages.forbidden, status);
+    if (serverMessage) return new StreamError(serverMessage, status, code, { details, serverText: true });
+    if (status === 403) return fail(messages.forbidden);
   }
-  return new StreamError(messages.unavailable, status);
+  return fail(messages.unavailable);
 }
 
 /**
@@ -95,5 +137,5 @@ export function streamFailure(
   messages: StreamErrorMessages = STREAM_ERROR_MESSAGES,
 ): StreamError {
   if (error instanceof StreamError) return error;
-  return new StreamError(responseStarted ? messages.interrupted : messages.offline);
+  return new StreamDroppedError(responseStarted ? messages.interrupted : messages.offline, responseStarted);
 }

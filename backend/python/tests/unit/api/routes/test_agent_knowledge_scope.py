@@ -16,11 +16,18 @@ import pytest
 
 import app.modules.retrieval.selection_scope as selection_scope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.agent_versions import versions_beside
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
 ORG = "o1"
+
+
+@pytest.fixture(autouse=True)
+def _agent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes' agent versions (OWD-14) beside this file's mocked graph."""
+    versions_beside(monkeypatch, "app.api.routes.agent")
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +52,7 @@ def _services(
     graph.get_selection_nodes = AsyncMock(return_value=selection_nodes or {"groups": [], "records": []})
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
 
-    async def _get_document(key: str, collection: str) -> dict | None:
+    async def _get_document(key: str, collection: str, *_a: object, **_k: object) -> dict | None:
         if collection == "users":
             return {"_key": "creator-key", "userId": "creator", "orgId": ORG, "email": "c@x.com"}
         return None
@@ -128,6 +135,7 @@ def _agent(*, service_account: bool) -> dict:
         "toolsets": [],
         "models": [],
         "createdBy": "creator-key",
+        "orgId": ORG,
         "isServiceAccount": service_account,
         **({"serviceAccountUserId": "svc"} if service_account else {}),
     }
@@ -244,7 +252,7 @@ class TestSourceLimitedToSomeNodes:
         assert filters["strictScope"] is True and filters["selectionApps"] == ["jira-1"]
         # The source stays enabled for the tools that work per app.
         assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
-        # Resolved as the identity the search runs as.
+        # Resolved as the identity knowledge is read as: a service agent's bound account, else the person.
         searcher = "svc-key" if service_account else "caller-key"
         assert graphs[0].check_access.await_args.args[0] == searcher
 
@@ -380,4 +388,6 @@ class TestSavingALimit:
         graph.get_selection_nodes = AsyncMock(side_effect=RuntimeError("graph down"))
         sources = {"jira-1": {"connectorId": "jira-1", "filters": {"records": ["f1"]}}}
         await _refuse_limit_over_the_cap(sources, graph, ORG, logging.getLogger("t"))
-        assert "Could not size" in caplog.text
+        (record,) = [r for r in caplog.records if r.getMessage() == "agent.route.failed"]
+        assert record.op == "size_knowledge_limit"
+        assert "graph down" not in caplog.text

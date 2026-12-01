@@ -123,6 +123,19 @@ async def test_groups_departments_people_and_organizations_link_records_each_the
     assert ids(one[("person", "p1")]) == ["a"]
 
 
+async def test_an_organisation_id_probed_as_every_other_type_is_found_through_its_own_edges_only(w: World) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity type in one call."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    await w.nodes("organizations", {"_key": "ext", "isExternal": True, "parentOrgId": w.org}, {"_key": "ext2", "isExternal": True, "parentOrgId": "other-org"})
+    await w.nodes("records", rec("a", **done()), rec("b", **done()))
+    await w.edge("entityRelations", ("records", "a"), ("organizations", "ext"), edgeType="ACCOUNT")
+    await w.edge("entityRelations", ("records", "b"), ("organizations", "ext2"), edgeType="ACCOUNT")
+    for key, expected in (("ext", {("organization", "ext"): ["a"]}), ("ext2", {}), ("nobody", {})):
+        got = await w.p.get_permitted_entity_records([ref(t, key) for t in _OTHER_TYPES], w.org, "u", app_level_connector_ids=[APP])
+        assert {k: ids(v) for k, v in got.items() if v} == expected
+
+
 # ---- the records a user holds a role on ------------------------------------------------------------------------------------------------
 
 def permitted_ids(rows: dict, key: tuple[str, str] = ("named_entity", "E")) -> list[str]:
@@ -452,6 +465,20 @@ async def test_the_record_groups_a_user_reaches_by_each_grant_and_what_inherits_
     ex = await w.p.get_entity_access_context("uid-c1", w.org, exclude_app_ids=frozenset({"conn"}))
     assert ex["record_group_ids"] == ["srcgrp"]                                                                   # its record groups drop out with the app
     assert (await w.p.get_entity_access_context("uid-other", w.org)) is None
+
+
+async def test_the_inheritance_walk_stays_inside_the_seeds_connector(w: World) -> None:
+    """No writer records a group inheriting across connectors; the walk still does not follow one, nor go past it."""
+    await context_world(w)
+    await w.nodes("apps", {"_key": "conn2", "type": "CONFLUENCE", "name": "Confluence", "permissionModel": "RECORD_LEVEL"})
+    await w.edge("userAppRelation", ("users", "c1"), ("apps", "conn2"))
+    await w.nodes("recordGroups", {"_key": "seed", "connectorId": "conn"}, {"_key": "same", "connectorId": "conn"}, {"_key": "other", "connectorId": "conn2"},
+                  {"_key": "beyond", "connectorId": "conn"})
+    await w.edge("permission", ("users", "c1"), ("recordGroups", "seed"), type="USER", role="READER")
+    for parent, child_ in (("seed", "same"), ("seed", "other"), ("other", "beyond")):
+        await w.edge("inheritPermissions", ("recordGroups", child_), ("recordGroups", parent))
+    got = await w.p.get_entity_access_context("uid-c1", w.org)
+    assert "conn2" in {a["id"] for a in got["apps"]} and got["record_group_ids"] == ["same", "seed"]
 
 
 @pytest.mark.parametrize(("seed", "hard"), [(77, False), (78, True)])

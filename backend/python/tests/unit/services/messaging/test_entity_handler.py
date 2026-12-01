@@ -14,7 +14,10 @@ from app.config.constants.arangodb import (
     CollectionNames,
     ConnectorScopes,
 )
-from app.connectors.core.base.connector.connector_service import connector_sync_lock
+from app.connectors.core.base.connector.connector_service import (
+    connector_sync_lock,
+    syncs_started,
+)
 from app.connectors.core.sync.sync_runner import _run_sync_alone
 from app.core.org_context import for_org
 from app.exceptions.non_retryable import NonRetryableError
@@ -35,7 +38,13 @@ def _make_entity_service(graph_provider=None, app_container=None, logger=None):
 
     logger = logger or MagicMock()
     graph_provider = graph_provider or AsyncMock()
-    app_container = app_container or MagicMock()
+    if app_container is None:
+        app_container = MagicMock()
+        # An empty store: a user's deletion removes their OAuth apps, and that step raises on failure.
+        store = app_container.config_service.return_value
+        store.list_keys_in_directory = AsyncMock(return_value=[])
+        # EE reads each org's keys through an org-scoped wrapper of the raw service.
+        store.get_raw_service.return_value = store
     app_container.messaging_producer = AsyncMock()
     app_container.messaging_producer.send_message = AsyncMock()
 
@@ -450,6 +459,24 @@ class TestUserUpdated:
         graph_provider.update_node_fields_if_match.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("disabled", [True, False])
+    async def test_a_persons_deactivation_and_reactivation_reach_the_node(self, disabled: bool) -> None:
+        """User management sends `isDisabled` when it deactivates or reactivates a person, and the agent checks
+        read it from the node, so it is written for a person as it is for a service account."""
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": True, "kind": "human"},
+        )
+        graph_provider.batch_upsert_nodes = AsyncMock()
+        svc = _make_entity_service(graph_provider=graph_provider)
+
+        payload = {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com", "isDisabled": disabled}
+        assert await svc.process_event("userUpdated", payload) is True
+
+        (user_data,) = graph_provider.batch_upsert_nodes.call_args[0][0]
+        assert user_data["isDisabled"] is disabled
+
+    @pytest.mark.asyncio
     async def test_a_deleted_user_is_not_put_back(self) -> None:
         """Soft delete is `isActive: False`, and these upserts merge. An update
         event still in flight, or one from a request that raced the delete,
@@ -644,6 +671,17 @@ class TestUserDeleted:
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is True
         written = graph_provider.batch_upsert_nodes.call_args[0][0][0]
         assert (written["id"], written["email"], written["isActive"]) == ("key-old", "old@test.com", False)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_skill_erasure_fails_the_event_so_it_is_redelivered(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@test.com"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        with patch(
+            "app.services.messaging.kafka.handlers.entity.erase_skill_author",
+            AsyncMock(side_effect=RuntimeError("store unavailable")),
+        ), pytest.raises(RuntimeError):
+            await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@test.com"})
 
     @pytest.mark.asyncio
     async def test_a_delete_never_deactivates_a_user_of_another_user_id_found_by_address(self) -> None:
@@ -1045,7 +1083,9 @@ class _KbGraph:
         self.lookup_fails = lookup_fails
         self.user_lookup_fails = user_lookup_fails
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> dict | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict | None:
         if self.user_lookup_fails:  # As both providers do: raise only when asked, else answer "nobody".
             if raise_on_error:
                 raise RuntimeError("LockAcquisitionTimeout")
@@ -1920,6 +1960,111 @@ class TestUserAddedConnectorLink:
         async with connector_sync_lock("c1"):
             assert await svc._link_connector("c1") is False
         c.link_new_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_pass_moves_the_sync_start_time_and_rewrites_its_mark_until_it_ends(self, no_debounce: None) -> None:
+        """A reindex sees a sync by its start time, and a pass writes access too: it moves a pseudo-group's grants onto its user.
+        A reindex in another process sees the pass by its mark, which it rewrites while it runs and never clears: an
+        overlapping pass in a third process may share it."""
+        events: list[str] = []
+
+        async def link() -> None:
+            await asyncio.sleep(0.05)
+
+        c = _connector(link=link)
+        svc = _link_service({"c1": c})
+        written: list[dict] = []
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(
+            side_effect=lambda nodes, collection: (events.append(collection), written.append(dict(nodes[0]))),
+        )
+        before = syncs_started("c1")
+        with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40):
+            assert await svc._link_connector("c1") is True
+        start, *refreshes = written
+        assert start["userLinkStartedAtTimestamp"] == start["lastSyncStartedAtTimestamp"]
+        assert refreshes and all(set(r) == {"id", "userLinkStartedAtTimestamp"} for r in refreshes)
+        assert all(r["userLinkStartedAtTimestamp"] >= start["userLinkStartedAtTimestamp"] for r in refreshes)
+        assert set(events) == {CollectionNames.APPS.value}
+        assert syncs_started("c1") == before + 1      # a reindex in this process sees it even when the store refuses both writes
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [RuntimeError("rejected"), False, None])
+    async def test_a_pass_whose_start_is_not_recorded_does_not_run(self, no_debounce: None, answer: object) -> None:
+        """A store may refuse by raising or by answering False (the interface allows both)."""
+        c = _connector()
+        svc = _link_service({"c1": c})
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(
+            side_effect=answer if isinstance(answer, Exception) else None, return_value=answer,
+        )
+        assert await svc._link_connector("c1") is True
+        c.link_new_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [RuntimeError("rejected"), False])
+    async def test_a_pass_whose_mark_cannot_be_rewritten_stops(self, no_debounce: None, answer: object) -> None:
+        """Past its TTL a reindex in another process no longer sees the mark, so the pass must not run on unseen."""
+        stopped = asyncio.Event()
+
+        async def link() -> None:
+            try:
+                await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+
+        c = _connector(link=link)
+        svc = _link_service({"c1": c})
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=[True, answer])
+        with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40):
+            assert await svc._link_connector("c1") is True
+        # Not a time: a pass that was not stopped would have let ``link`` finish, and it is ``link`` being cancelled that sets this.
+        assert stopped.is_set() and svc.graph_provider.batch_upsert_nodes.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_pass_whose_mark_rewrite_stalls_stops_before_the_mark_expires(self, no_debounce: None) -> None:
+        """A rewrite that hangs (a stalled store) would leave the last mark to expire while the pass runs on unseen: each
+        write has a quarter of the TTL, so the pass stops before the mark it holds is older than the TTL."""
+        stopped = asyncio.Event()
+
+        async def link() -> None:
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+
+        async def write(nodes: list, collection: str) -> bool:
+            if written:
+                await asyncio.sleep(5)      # the rewrite never answers in time
+            written.append(nodes[0])
+            return True
+
+        written: list[dict] = []
+        c = _connector(link=link)
+        svc = _link_service({"c1": c})
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=write)
+        deadlines: list[float] = []
+        real_wait_for = asyncio.wait_for
+
+        async def spy(awaitable: object, timeout: float | None = None) -> object:
+            deadlines.append(timeout)  # the write's own deadline, read from the call: no clock decides this
+            return await real_wait_for(awaitable, timeout)  # type: ignore[arg-type]
+
+        with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40), patch.object(asyncio, "wait_for", spy):
+            assert await svc._link_connector("c1") is True
+        # Cancelled at the rewrite's deadline, so the stalled rewrite never landed: without the deadline the pass waits the 5 s out and the
+        # rewrite lands (a second write), whatever the speed of the host.
+        assert stopped.is_set() and len(written) == 1
+        # And the deadline is a quarter of the mark's TTL (40 ms), so the stop comes before the mark held expires: a deadline as long as
+        # the TTL would also cancel this 5 s rewrite, after the mark it replaces had already gone.
+        assert deadlines and all(0 < d <= 0.040 / 4 for d in deadlines), deadlines
+
+    @pytest.mark.asyncio
+    async def test_a_pass_that_fails_partway_writes_nothing_after_it(self, no_debounce: None) -> None:
+        c = _connector(link=AsyncMock(side_effect=RuntimeError("source down")))
+        svc = _link_service({"c1": c})
+        assert await svc._link_connector("c1") is True
+        assert svc.graph_provider.batch_upsert_nodes.await_count == 1      # its mark goes stale
 
     @pytest.mark.asyncio
     async def test_a_sync_admitted_during_a_pass_runs_after_it(self, no_debounce: None) -> None:

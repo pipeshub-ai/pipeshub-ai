@@ -10,6 +10,8 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { canSearch } from '../types/web-search.types';
+import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
+import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -136,13 +138,27 @@ export const storageValidationSchema = z.object({
 });
 
 export const smtpConfigSchema = z.object({
-  body: z.object({
-    host: z.string().min(1, { message: 'SMTP host is required' }),
-    port: z.number().min(1, { message: 'SMTP port is required' }),
-    username: z.string().optional(),
-    password: z.string().optional(),
-    fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
-  }),
+  body: z
+    .object({
+      host: z.string().trim().min(1, { message: 'SMTP host is required' }),
+      port: z.number().min(1, { message: 'SMTP port is required' }),
+      username: z.string().optional(),
+      password: z.string().optional(),
+      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+    })
+    .transform((body, ctx) => {
+      // The settings form sends the placeholder back for an unchanged host;
+      // the handler restores the stored one.
+      if (body.host === CONFIG_SECRET_PLACEHOLDER) {
+        return body;
+      }
+      const result = normalizeSmtpHost(body.host, body.port);
+      if ('error' in result) {
+        ctx.addIssue({ code: 'custom', path: ['host'], message: result.error });
+        return z.NEVER;
+      }
+      return { ...body, host: result.host };
+    }),
 });
 
 export const smtpEnabledSchema = z.object({
@@ -244,11 +260,53 @@ export const platformSettingsSchema = z.object({
       .check(integerCheck())
       .positive()
       .max(1024 * 1024 * 1024, { message: 'Max 1GB per file' }) // safety upper bound
-      .describe('Max per-file upload size in bytes'),
+      .optional()
+      .describe(
+        'Max per-file upload size in bytes; when omitted the stored value is kept',
+      ),
     featureFlags: z
       .record(z.string(), z.boolean())
       .default({})
-      .describe('Feature flags map, e.g., { ENABLE_WORKFLOW_BUILDER: true }'),
+      .describe(
+        'Flags the admin changed, e.g. { ENABLE_MCP: true }: a flag set to its release default follows that default; flags not sent keep their stored choice',
+      ),
+    notices: z
+      .object({
+        durableAgentDefault: z
+          .enum(['adopted', 'kept', 'dismissed'])
+          .optional(),
+      })
+      .strict()
+      .optional()
+      .describe("The admin's answer to a one-time notice (UX1)"),
+    expected: z
+      .object({
+        featureFlags: z.record(z.string(), z.boolean()).optional(),
+        fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional()
+      .describe(
+        'What the admin saw for each setting it sends (UX2): a setting someone else changed since is refused 409 labs_changed instead of overwritten',
+      ),
+    agentHarness: z
+      .object({
+        modelFamilies: z
+          .array(
+            z
+              .string()
+              .trim()
+              .toLowerCase()
+              .regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/),
+          )
+          .max(64)
+          .nullable(),
+      })
+      .strict()
+      .optional()
+      .describe(
+        'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
   }),
 });
 
@@ -489,6 +547,8 @@ export const providerType = z.string().min(1, 'Provider is required');
 // downstream errors like "Vertex AI requires a service account JSON" even when
 // the user uploaded one.
 //
+// Blank is allowed; the value is placed in a hostname, so nothing that could change the host.
+const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
   model: z.string().optional().describe("Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')"),
   modelFriendlyName: z.string().optional().describe("Friendly name for the model (only allowed when model contains a single model name, not comma-separated)"),
@@ -499,7 +559,9 @@ export const configurationSchema = z.object({
   provider: z.string().optional().describe("Provider name"),
   awsAccessKeyId: z.string().optional().describe("AWS access key ID"),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
-  region: z.string().optional().describe("AWS region"),
+  region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
+    // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
+  location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
   encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
   cache_folder: z.string().optional().describe("Cache folder for models"),

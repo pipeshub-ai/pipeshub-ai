@@ -5,6 +5,7 @@ import contextlib
 import inspect
 import ipaddress
 import logging
+import re
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from app.api.middlewares.request_context import RequestContextMiddleware
+from app.core.db.errors import CommitOutcomeUnknown
 from app.core.org_context import spawn_in_request
 from app.utils import error_class
 from app.utils.logger import create_logger
@@ -30,6 +32,8 @@ _FIELDS_KEY = "pipeshub.request_log_fields"
 # Never routine: a service token naming another org is our bug or a stolen token.
 _REASON_LEVEL = {"org_mismatch": logging.WARNING}
 _CRASH_BODY = {"detail": "Internal server error"}
+# Node's isShownId (logger.service.ts), which its bindPathLogFields applies too: one rule for an id on a line.
+_SHOWN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 # When the line saw the client leave: before the answer started, or after it started and before its last body message.
 # A disconnect seen after the last body was handed over is the server's "response complete" and not recorded.
 _BEFORE_ANSWER = "before_answer"
@@ -80,10 +84,12 @@ def bind_request_log_fields(request: Request, **ids: object) -> None:
 
 
 def path_log_fields(**field_by_param: str) -> Callable[[Request], Awaitable[None]]:
-    """A router dependency binding path parameters as log ids: ``path_log_fields(instance_id="toolset_id")``."""
+    """A router dependency binding path parameters as log ids: ``path_log_fields(instance_id="toolset_id")``. It runs
+    before the route checks anything, so a value is bound only when it is shaped like an id."""
     async def bind(request: Request) -> None:  # async: a sync dependency runs in a thread, which loses the binding
-        bind_request_log_fields(request, **{field: request.path_params.get(param)
-                                            for param, field in field_by_param.items()})
+        values = {field: request.path_params.get(param) for param, field in field_by_param.items()}
+        bind_request_log_fields(request, **{field: v for field, v in values.items()
+                                            if v is not None and _SHOWN_ID.fullmatch(str(v))})
 
     return bind
 
@@ -308,7 +314,7 @@ class _AlreadyLogged(logging.Filter):
     """On ``uvicorn.error``: drops "Exception in ASGI application" for an exception ``http.request.end`` logged."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        exc = record.exc_info[1] if record.exc_info else None
+        exc = error_class.record_exception(record)
         return exc is None or error_class.logged_level(exc) is None
 
 
@@ -317,13 +323,27 @@ _ALREADY_LOGGED = _AlreadyLogged()  # one instance: addFilter is then idempotent
 
 def install_request_logging(app: FastAPI) -> None:
     """RequestLogMiddleware inside RequestContextMiddleware, the HTTPException hand-over and the uvicorn filter.
-    Call it where the service used to add RequestContextMiddleware."""
+    Call it where the service used to add RequestContextMiddleware. The hand-over answers a raised 500 whose cause is
+    retry-later (``error_class.retry_later``: a store or service that could not answer) as 503 + ``Retry-After``, with
+    the route's own detail; a bug stays a 500, and so does a commit whose outcome is unknown (it may have landed) and a
+    500 the route raised with ``retry_safe = False`` (a write it knows partly landed)."""
     app.add_middleware(RequestLogMiddleware)
     app.add_middleware(RequestContextMiddleware)
     previous = app.exception_handlers.get(StarletteHTTPException, http_exception_handler)
 
     async def hand_over(request: Request, exc: StarletteHTTPException) -> Response:
         request.scope[_FAILURE_KEY] = _failure_for(request.scope, exc)  # keeps the hints of a route's own mark
+        if (exc.status_code == 500 and getattr(exc, "retry_safe", True) and error_class.retry_later(exc)
+                and not error_class.chain_or_members_have(exc, CommitOutcomeUnknown)):
+            # The class answered: a group of outages reads internal to classify_error. A driver's text can quote what was sent.
+            cls = "timeout" if error_class.classify_error(exc) == "timeout" else "unavailable"
+            error_class.mark_error(exc, cls, hide_text=True)
+            own = dict(exc.headers or {})
+            if not any(name.lower() == "retry-after" for name in own):  # a route's own delay wins, whatever its case
+                own["Retry-After"] = "5"
+            answered = StarletteHTTPException(503, exc.detail, headers=own)
+            answered.__cause__ = exc  # a handler installed before this one (an edition's) still reads the chain
+            exc = answered
         response = previous(request, exc)
         return await response if inspect.isawaitable(response) else response
 

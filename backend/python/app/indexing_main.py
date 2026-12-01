@@ -47,10 +47,11 @@ from app.core.org_context import (
 )
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
-from app.edition_services import configure_app
+from app.edition_services import configure_app, indexing_fairness
 from app.events.dedup import will_promote_queued_copies
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
+from app.modules.indexing import keep_old_copy, refresh_intent
 from app.modules.indexing.class_units_backfill import run_class_units_backfill
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
@@ -118,6 +119,7 @@ from app.services.llm_gateway.fleet_redis import (
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
+from app.services.messaging import consumer_concurrency
 from app.services.messaging.backpressure import (
     get_default_backpressure_coordinator,
 )
@@ -137,6 +139,8 @@ from app.services.messaging.lanes.assignment import lane_assignments_in_use
 from app.services.messaging.lanes.backlog import LaneBacklog
 from app.services.messaging.membership import expect_groups
 from app.services.messaging.messaging_factory import MessagingFactory
+from app.services.messaging.precision_runtime import start_precision_check
+from app.services.messaging.storage_protocol import tagged
 from app.services.messaging.utils import MessagingUtils
 from app.services.messaging.worker_loop import WorkerLoop
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
@@ -144,6 +148,7 @@ from app.services.redis.connection_provider_factory import uses_pg_state
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
+from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
@@ -156,6 +161,7 @@ from app.utils.loop_lag_monitor import LoopLagMonitor
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
+from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
@@ -254,7 +260,8 @@ async def recover_in_progress_records(
     # Track results for final summary
     results = {"requeued": 0, "skipped": 0, "exhausted": 0, "error": 0}
     total_records = 0
-    recovery_owner = f"recovery:{uuid4().hex}"
+    # Carries the storage-protocol tag, so the owner of the lease that runs the orphan sweep is visibly a pod of this protocol
+    recovery_owner = tagged(f"recovery:{uuid4().hex}")
     recovery_renewal_task: asyncio.Task[None] | None = None
     recovery_lock_held = False
     # Shared by both the single coordination lock ("recovery") and each
@@ -440,6 +447,10 @@ async def recover_in_progress_records(
                                     "reason": CONNECTOR_REMOVED,
                                 },
                             )
+                            # The refresh cannot run for a connector that is gone or off: its request ends here (only when it holds one).
+                            await refresh_intent.clear_intent(
+                                graph_provider, record_id, (refresh_intent.stored_intent(record) or (None,))[0]
+                            )
                             results["skipped"] += 1
                             return True
                         if not connector_instance.get("isActive", False):
@@ -458,17 +469,23 @@ async def recover_in_progress_records(
                                     "reason": CONNECTOR_OFF,
                                 },
                             )
+                            # The refresh cannot run for a connector that is gone or off: its request ends here (only when it holds one).
+                            await refresh_intent.clear_intent(
+                                graph_provider, record_id, (refresh_intent.stored_intent(record) or (None,))[0]
+                            )
                             results["skipped"] += 1
                             return True
 
-                    tracking_id = recovery_tracking_id(record_id, record.get("version", 0))
+                    recovered_intent = refresh_intent.live_intent(record, get_epoch_timestamp_in_ms())
+                    tracking_id = recovery_tracking_id(record_id, record.get("version", 0), recovered_intent)
                     # Without a sink to end it (and move its queued copies on),
                     # the record is recovered with no budget, as before.
                     if exhausted_sink is not None and await recovery_exhausted(
                         retry_tracker, tracking_id, logger
                     ):
                         await exhausted_sink.on_recovery_exhausted(
-                            record_id, resume_enrichment=resume_enrichment
+                            record_id, resume_enrichment=resume_enrichment,
+                            **({"intent_id": recovered_intent} if recovered_intent else {}),
                         )
                         logger.warning(
                             "Gave up recovering record %s (%s): it kept failing or "
@@ -501,6 +518,8 @@ async def recover_in_progress_records(
                         # A recovered record continues the run that was interrupted, so an
                         # embedding it left half done is resumed rather than started over.
                         payload[RESUME_DELIVERY_ID_KEY] = record[EMBED_DELIVERY_ID]
+                    # A Force reindex the record still holds is recovered as that refresh (which also never resumes).
+                    refresh_intent.with_intent(payload, record, get_epoch_timestamp_in_ms())
 
                     # Determine event type - default to NEW_RECORD for recovery
                     # Only treat as REINDEX if version > 0 AND virtualRecordId exists
@@ -770,6 +789,23 @@ async def recover_in_progress_records(
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
+
+        # The Force reindex requests whose event was lost, whatever status their record is in: the status cannot say.
+        for org_id in org_ids:
+            try:
+                with for_org(org_id, job="refresh_intent_republish"):
+                    total_records += await _republish_refresh_intents(
+                        graph_provider=graph_provider,
+                        logger=logger,
+                        producer=retry_producer,
+                        run_coordination=run_coordination,
+                        concurrency_manager=concurrency_manager,
+                        page_size=page_size,
+                        org_id=org_id,
+                        read_backlog=read_backlog,
+                    )
+            except Exception as exc:
+                _org_pass_failed(logger, "refresh_intent_republish", org_id, exc)
 
         await _upkeep_lanes(
             graph_provider=graph_provider,
@@ -1257,6 +1293,12 @@ async def _sweep_orphaned_virtual_record_mappings(
             for mapping in page
             if isinstance(vrid := mapping.get("_key") or mapping.get("id"), str) and vrid
         }
+        # A copy a record just left (its replacement committed) is kept for the grace: a reader's cached map may still name it.
+        retired_at = {
+            vrid: mapping.get(keep_old_copy.RETIRED_AT_FIELD)
+            for mapping in page
+            if isinstance(vrid := mapping.get("_key") or mapping.get("id"), str) and vrid
+        }
         try:
             # One read per page, not one per mapping: the answer is the same,
             # and on Neo4j each read is a millisecond of the indexing loop.
@@ -1287,6 +1329,15 @@ async def _sweep_orphaned_virtual_record_mappings(
             if not org_of.get(vrid):
                 continue      # a row that names no organisation is the unscoped pass's (_clean_mappings_without_org)
             if (org_of[vrid], vrid) in _orphan_kept_until:
+                continue
+            # A copy may have been retired (or retired again) after this page was read, whatever mark the page shows: the mark is read
+            # again right before the delete, and a read that fails leaves the copy for the next pass.
+            try:
+                row = await graph_provider.get_document(vrid, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True)
+            except Exception:
+                continue
+            retired = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD, retired_at.get(vrid))
+            if isinstance(retired, (int, float)) and time.time() * 1000 - retired < keep_old_copy.grace_seconds() * 1000:
                 continue
             try:
                 with for_org(org_of[vrid], job="orphan-sweep"):
@@ -1573,6 +1624,295 @@ def _republish_wait_ms(after_seconds: float, republishes: int) -> float:
     cap = max(after_seconds, STRANDED_REPUBLISH_BACKOFF_CAP_SECONDS)
     # The exponent is clamped only so a corrupt counter cannot overflow.
     return min(after_seconds * 2 ** min(republishes, 32), cap) * 1000
+
+
+def _intent_resend_wait_ms(record: dict[str, Any], after_seconds: float) -> float:
+    """How long after its last touch a record's Force reindex request waits before it is sent again.
+
+    The first send comes ``after_seconds`` after the request (or its hand-over); each re-send doubles the wait, up to
+    the stranded sweep's cap. Counted from the intent's own writes, which reset ``republishCount``, so a record that
+    waited long before the request does not inherit that wait.
+    """
+    at = record.get(refresh_intent.AT_FIELD)
+    last = record.get("lastRepublishedAt")
+    sent_since = _is_clock(last) and _is_clock(at) and float(last) >= float(at)
+    n = 0
+    if sent_since:
+        try:
+            n = max(1, int(record.get("republishCount") or 0))
+        except (TypeError, ValueError):
+            n = 1
+    return _republish_wait_ms(after_seconds, n)
+
+
+async def _republish_refresh_intents(
+    *,
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    producer: "IMessagingProducer",
+    run_coordination: CoordinationRunner,
+    concurrency_manager: DistributedConcurrencyManager | None,
+    page_size: int,
+    org_id: str,
+    read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
+) -> int:
+    """Send again the Force reindex requests whose event was lost, whatever status their record is in.
+
+    A request is stored on the record when it is made (``modules/indexing/refresh_intent.py``). The event that
+    carries it can be lost (dropped, a hand-back that never came back, a publish that failed), and a plain event or
+    a twin's completion can write the record's final status before it is served; the status says nothing, so this
+    selects on the field. A record is left alone while its lease is held, while a rate-limit wait is on, and while
+    the queue still holds work older than it. The wait before the first send and between sends is the stranded
+    sweep's, counted from the request. An intent older than its life is cleared, counted and, on a row that is not
+    COMPLETED, explained in the record's reason.
+    """
+    after_seconds = messaging_env.stranded_record_republish_after_seconds
+    if after_seconds <= 0:
+        return 0
+    pass_started_ms = get_epoch_timestamp_in_ms()
+    backlog: LaneBacklog | None = None
+    backlog_read = False
+    sent = 0
+    after_key: str | None = None
+
+    async def _lanes() -> LaneBacklog | None:
+        nonlocal backlog, backlog_read
+        if not backlog_read:
+            backlog_read = True
+            if read_backlog is not None:
+                try:
+                    backlog = await read_backlog()
+                except Exception as e:
+                    logger.warning("Could not read the indexing queue's backlog for the refresh sweep: %s: %s", type(e).__name__, e)
+        return backlog
+
+    @contextlib.asynccontextmanager
+    async def _record_lease(key: str) -> AsyncGenerator[bool, None]:
+        """The per-record lease every change this sweep makes to a request is made under; False when someone holds it."""
+        owner = f"refresh-intent:{uuid4().hex}"
+        pool = f"record:{key}"
+        held = False
+        try:
+            if concurrency_manager is None:
+                yield True
+                return
+            held = await concurrency_manager.try_acquire(pool, owner, 1, messaging_env.concurrency_lease_seconds)
+            yield held
+        finally:
+            if held and concurrency_manager is not None:
+                try:
+                    await concurrency_manager.release(pool, owner)
+                except Exception as release_exc:
+                    logger.warning("Failed to release the refresh-sweep lease for %s: %s", key, release_exc)
+
+    def _due(row: dict[str, Any], now_ms: int) -> bool:
+        """Whether the request on ``row`` has waited long enough for its next send (the sweep's wait, from the request's own writes)."""
+        touched = max(_clock_or(row.get(refresh_intent.AT_FIELD), 0), _clock_or(row.get("lastRepublishedAt"), 0))
+        return now_ms - touched >= _intent_resend_wait_ms(row, after_seconds)
+
+    async def _fresh(key: str) -> dict[str, Any] | None:
+        return await graph_provider.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
+
+    async def _expire(record: dict[str, Any], key: str) -> None:
+        held = refresh_intent.stored_intent(record)
+        if held is None:
+            return
+        try:
+            async with _record_lease(key) as leased:
+                if not leased:
+                    return
+                # Decided on the row as it is now, under the lease: a hand-over or a new request since the scan has moved the time
+                # or the id, and a run that holds the record (or still enriches it) does not age out under it.
+                fresh = await _fresh(key)
+                now_ms = get_epoch_timestamp_in_ms()
+                if (
+                    fresh is None or refresh_intent.stored_intent(fresh) is None or refresh_intent.stored_intent(fresh)[0] != held[0]  # type: ignore[index]
+                    or not refresh_intent.expired_intent(fresh, now_ms)
+                    or ProgressStatus.IN_PROGRESS.value in (fresh.get("indexingStatus"), fresh.get("extractionStatus"))
+                ):
+                    return
+                if refresh_intent.served(fresh):
+                    # Already served (a clear that did not land): it is not an expiry, so no count, no log of a refresh that never ran,
+                    # and no reason written.
+                    await refresh_intent.clear_intent(
+                        graph_provider, key, held[0], expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
+                    )
+                    return
+                updates: dict[str, Any] = {}
+                if fresh.get("indexingStatus") != ProgressStatus.COMPLETED.value and fresh.get("reason") != CONNECTOR_OFF:
+                    # Not over CONNECTOR_OFF: the stranded scan finds a row parked while its connector was off by that reason.
+                    updates["reason"] = refresh_intent.REFRESH_EXPIRED_REASON
+                if await refresh_intent.clear_intent(
+                    graph_provider, key, held[0], updates, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
+                ):
+                    refresh_intent.REFRESH_INTENT_EVENTS.inc("expired")
+                    logger.warning(
+                        "The Force reindex requested for record %s was not served within its life and is dropped (record status %s)",
+                        key, fresh.get("indexingStatus"),
+                    )
+        except Exception as exc:
+            logger.error("Failed to expire the Force reindex of record %s: %s", key, exc)
+
+    connector_state: dict[str, bool | None] = {}
+
+    async def _read_connector(connector_id: str) -> bool | None:
+        try:
+            app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        except Exception as exc:
+            logger.warning("Could not read connector %s for the refresh sweep; leaving its requests for the next pass: %s", connector_id, exc)
+            return None
+        return bool(app and app.get("isActive", False) and app.get("status") != APP_STATUS_DELETING)
+
+    async def _connector_can_run(record: dict[str, Any]) -> bool | None:
+        """True when the record's connector is on, False when it is off, removed or being deleted, None when it could not be
+        read (the record is left for the next pass). A cached answer for this pass: advisory only, a clear reads it again."""
+        connector_id = record.get("connectorId")
+        if not connector_id or record.get("origin") != OriginTypes.CONNECTOR.value:
+            return True
+        cid = str(connector_id)
+        if cid not in connector_state:
+            connector_state[cid] = await _read_connector(cid)
+        return connector_state[cid]
+
+    async def _end_for_connector(record: dict[str, Any], key: str, intent_id: str) -> None:
+        """Ends a request whose connector looked off: confirmed under the lease, on the row and the connector as they are now."""
+        try:
+            async with _record_lease(key) as leased:
+                if not leased:
+                    return
+                fresh = await _fresh(key)
+                if fresh is None or refresh_intent.live_intent(fresh, get_epoch_timestamp_in_ms()) != intent_id:
+                    return
+                connector_id = str(fresh.get("connectorId") or "")       # the row's connector now, not the scanned row's
+                if not connector_id or await _read_connector(connector_id) is not False:
+                    connector_state.pop(connector_id, None)                   # it came back, or could not be read: keep the request
+                    return
+                if await refresh_intent.clear_intent(
+                    graph_provider, key, intent_id, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
+                ):
+                    refresh_intent.REFRESH_INTENT_EVENTS.inc("connector_off")
+                    logger.info("The Force reindex of record %s ended: its connector is off or removed", key)
+        except Exception as exc:
+            logger.error("Failed to end the Force reindex of record %s for its connector: %s", key, exc)
+
+    async def _end_served(record: dict[str, Any], key: str, intent_id: str) -> None:
+        try:
+            async with _record_lease(key) as leased:
+                if not leased:
+                    return
+                fresh = await _fresh(key)
+                if fresh is not None and refresh_intent.live_intent(fresh, get_epoch_timestamp_in_ms()) == intent_id and refresh_intent.served(fresh):
+                    await refresh_intent.clear_intent(
+                        graph_provider, key, intent_id, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
+                    )
+        except Exception as exc:
+            logger.error("Failed to end the served Force reindex of record %s: %s", key, exc)
+
+    async def _send(record: dict[str, Any], key: str, intent_id: str) -> bool:
+        try:
+            async with _record_lease(key) as leased:
+                if not leased:
+                    return False
+                # The snapshot may be old: read the record again under the lease, and send only the request it still holds, and
+                # only if it is due on the row as it is now (a hand-over or another sender since the scan has moved its clocks).
+                fresh = await _fresh(key)
+                now_ms = get_epoch_timestamp_in_ms()
+                if (
+                    fresh is None or not is_live_record(fresh) or is_deferred_until_later(fresh, now_ms)
+                    or refresh_intent.live_intent(fresh, now_ms) != intent_id or not _due(fresh, now_ms)
+                ):
+                    return False
+                # The connector of the row as it is now, read here and not taken from the pass's cache: a connector turned off since
+                # must not get a claim and an enqueue that the delivery guard cannot take back. Unreadable counts as not eligible.
+                if (
+                    fresh.get("origin") == OriginTypes.CONNECTOR.value and fresh.get("connectorId")
+                    and await _read_connector(str(fresh["connectorId"])) is not True
+                ):
+                    return False
+                republishes = int(fresh.get("republishCount") or 0) if _is_clock(fresh.get("lastRepublishedAt")) else 0
+                # Claimed before the send, and only if nobody changed the request or claimed since the read (a compare-and-set on the
+                # id, the request's time and the last send).
+                claim_expected = {
+                    refresh_intent.ID_FIELD: intent_id, refresh_intent.AT_FIELD: fresh.get(refresh_intent.AT_FIELD),
+                    "lastRepublishedAt": fresh.get("lastRepublishedAt"),
+                }
+                claim = {"lastRepublishedAt": now_ms, "republishCount": republishes + 1}
+                if not await graph_provider.update_node_fields_if_match(key, CollectionNames.RECORDS.value, claim, claim_expected):
+                    return False
+                event_type, payload = record_event(
+                    fresh, record_key=key, connector_id=str(fresh.get("connectorId") or ""), restored_upload=False,
+                )
+                try:
+                    await run_coordination(
+                        producer.send_event(topic=Topic.RECORD_EVENTS.value, event_type=event_type, payload=payload, key=str(key))
+                    )
+                except BaseException:
+                    # Any end of the send that is not an acceptance (a failure, or a shutdown that cancels the sweep): the claim is put
+                    # back, conditionally, so the next pass does not wait out a backoff for a send that did not happen; a cancellation is
+                    # re-raised. The request keeps its id on any later send, so a delivery whose acceptance was uncertain is deduplicated.
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(graph_provider.update_node_fields_if_match(
+                            key, CollectionNames.RECORDS.value,
+                            {"lastRepublishedAt": fresh.get("lastRepublishedAt"), "republishCount": fresh.get("republishCount")},
+                            {refresh_intent.ID_FIELD: intent_id, "lastRepublishedAt": now_ms},
+                        ))
+                    raise
+                refresh_intent.REFRESH_INTENT_EVENTS.inc("resent")
+                return True
+        except Exception as exc:
+            logger.error("Failed to re-send the Force reindex of record %s: %s", key, exc)
+            return False
+
+    while True:
+        page = await graph_provider.get_records_with_refresh_intent(org_id, after_key=after_key, limit=page_size)
+        if not page:
+            break
+        after_key = str(page[-1].get("_key") or page[-1].get("id") or "") or None
+        for record in page:
+            key = record.get("_key") or record.get("id")
+            if not key:
+                continue
+            if refresh_intent.expired_intent(record, pass_started_ms):
+                if record.get("indexingStatus") != ProgressStatus.IN_PROGRESS.value:
+                    await _expire(record, str(key))          # a record a run holds does not age out under it: its end serves it
+                continue
+            intent_id = refresh_intent.live_intent(record, pass_started_ms)
+            if intent_id is None or is_deferred_until_later(record, pass_started_ms):
+                continue
+            if refresh_intent.served(record):
+                # A refresh of a request at least this new has run on the record (a leftover of a clear that did not land): it is not
+                # sent again; it is cleared under the lease.
+                await _end_served(record, str(key), intent_id)
+                continue
+            if not _due(record, pass_started_ms):
+                continue
+            can_run = await _connector_can_run(record)
+            if can_run is None:
+                continue
+            if can_run is False:
+                # A Force reindex of a record whose connector is off, removed or being deleted cannot run: the request ends
+                # here, as it does when stale recovery parks the record, and the record's own state says why it did not. The
+                # state is confirmed again where the request is cleared.
+                await _end_for_connector(record, str(key), intent_id)
+                continue
+            lanes = await _lanes()
+            if lanes is not None:
+                _, preview = record_event(record, record_key=str(key), connector_id=str(record.get("connectorId") or ""))
+                oldest = lanes.oldest_waiting_for(preview)
+                touched = max(_clock_or(record.get(refresh_intent.AT_FIELD), 0), _clock_or(record.get("lastRepublishedAt"), 0))
+                if oldest is not None and oldest <= touched + STRANDED_QUEUE_CLOCK_ALLOWANCE_MS:
+                    continue
+            if await _send(record, str(key), intent_id):
+                sent += 1
+        if after_key is None or len(page) < page_size:
+            break
+    if sent:
+        logger.info("Re-sent the Force reindex of %d record(s) whose event was lost", sent)
+    return sent
+
+
+def _clock_or(value: object, default: float) -> float:
+    return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
 async def _republish_stranded_records(
@@ -2081,6 +2421,41 @@ async def _republish_stranded_records(
     return republished + rate_limited_resent
 
 
+async def run_pdf_page_limit_audit_once(app_container: IndexingAppContainer, graph_provider: IGraphDBProvider) -> None:
+    """The start-up audit of indexed PDFs over the page limit, on the replica that wins the leader lock."""
+    from app.modules.indexing.pdf_page_limit_audit import (
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_pdf_page_limit_audit,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    logger = app_container.logger()
+    lock = None
+    try:
+        blob_storage = app_container.blob_storage()
+        if inspect.isawaitable(blob_storage):
+            blob_storage = await blob_storage
+        lock = VectorMembershipBackfillLeaderLock(
+            logger, await MessagingUtils._get_redis_config(app_container), f"pdf_page_limit_audit:{uuid4().hex}",
+            ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+        )
+
+        async def read_prefix(vrid: str, org_id: str, max_bytes: int) -> tuple[bytes, int | None] | None:
+            return await blob_storage.read_stored_prefix(vrid, org_id, max_bytes)
+
+        await run_pdf_page_limit_audit(
+            app_container.config_service(), graph_provider, read_prefix, logger, lock=lock,
+        )
+    except Exception:
+        logger.error("PDF page-limit audit failed", exc_info=True)
+    finally:
+        if lock is not None:
+            await lock.close()
+
+
 async def run_stale_recovery_loop(
     app_container: IndexingAppContainer,
     graph_provider: IGraphDBProvider,
@@ -2182,12 +2557,28 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             streams[group] = sorted(found)
         return await membership_module.redis_untagged(redis, streams)
 
+    async def check_any(groups: dict[str, list[str]]) -> list[str]:
+        # Idle consumers count as live: an idle older pod can hold a sweep lease. Kafka's check has no idle notion.
+        if broker_type == MessageBrokerType.KAFKA:
+            return await check(groups)
+        redis_config = await MessagingUtils._get_redis_config(app_container)
+        redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
+        streams: dict[str, list[str]] = {}
+        for group, topics in groups.items():
+            found = set(topics)
+            for topic in topics:
+                async for key in redis.scan_iter(match=f"{topic}.*"):
+                    found.add(key.decode() if isinstance(key, bytes) else str(key))
+            streams[group] = sorted(found)
+        return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
+
     publisher = membership_module.MembershipPublisher(
         logger,
         check,
         lambda key, entry, ttl: membership_module.publish_entry(config_service, key, entry, ttl),
         holder=owner,
         is_leader=is_leader,
+        check_any=check_any,
     )
     await publisher.run()
 
@@ -2250,25 +2641,11 @@ _TOPIC_RETRY_MAX_S = 300.0
 
 
 async def _check_redis_eviction_policy(app_container: Any, logger: logging.Logger) -> None:  # noqa: ANN401
-    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets).
+    """Tell the admin when Redis may evict the keys indexing keeps there (replay set, pause counters, budgets), and
+    stop the start on an ``allkeys-*`` policy. The result is also what ``/health`` reports."""
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
-    Reads the Redis the replay set is written to (the configuration service's Redis config, which is also what the
-    record handler uses under the PostgreSQL broker). Best effort: a Redis that cannot be read leaves the warning
-    unset and indexing starts anyway.
-    """
-    from app.modules.indexing.replay_set import check_eviction_policy
-    from app.services.vector_db.rebuild_state import redis_from_config_service
-
-    redis = None
-    try:
-        redis = await redis_from_config_service(app_container.config_service())
-        await check_eviction_policy(redis, logger)
-    except Exception as exc:
-        logger.warning("Redis eviction policy not checked: %s", type(exc).__name__)
-    finally:
-        if redis is not None:
-            with contextlib.suppress(Exception):
-                await redis.aclose()
+    await check_main_redis_eviction_policy(app_container.config_service(), logger, "indexing")
 
 
 def warn_if_deferral_fields_write(logger: logging.Logger) -> None:
@@ -2557,6 +2934,10 @@ async def start_kafka_consumers(
             app_container, producer=retry_producer
         )
         connector_off_filter = await app_container.connector_off_filter()
+        # Hands back, as they are read, the events that would write vectors of another precision than the
+        # indexes hold; its verdict is recomputed in the background.
+        precision_filter, precision_task = await start_precision_check(app_container, logger)
+        app_container.precision_task = precision_task
         # Kept on the container so shutdown can release its Redis client.
         app_container.record_event_handler = record_event_handler
 
@@ -2564,8 +2945,9 @@ async def start_kafka_consumers(
         # EmbeddingServerEmbeddings instances used by this consumer's
         # pipeline default to (see app.services.messaging.backpressure) —
         # passing it explicitly here is what lets the consumer's read loop
-        # actually see their 429 signals and pause new reads.
+        # actually see their 429 signals and hold the work that calls them.
         record_kafka_consumer = MessagingFactory.create_consumer(
+            fairness=indexing_fairness(lambda pool: consumer_concurrency.slot_pool_limit(record_kafka_consumer, pool)),
             broker_type=broker_type,
             logger=logger,
             config=record_consumer_config,
@@ -2577,6 +2959,7 @@ async def start_kafka_consumers(
             backpressure_coordinator=get_default_backpressure_coordinator(),
             disposition_sink=record_event_handler,
             connector_off_filter=connector_off_filter,
+            precision_filter=precision_filter,
             worker=worker,
         )
         consumers.append(("record", record_kafka_consumer, retry_producer))
@@ -2615,6 +2998,7 @@ async def start_kafka_consumers(
                 backpressure_coordinator=get_default_backpressure_coordinator(),
                 disposition_sink=record_event_handler,
                 connector_off_filter=connector_off_filter,
+                precision_filter=precision_filter,
                 priority_lane=PriorityLane(
                     heavy_limit=messaging_env.priority_lane_heavy_limit,
                     light_limit=messaging_env.priority_lane_light_limit,
@@ -2794,6 +3178,12 @@ async def _bind_fleet_state(app_container: Any, logger: logging.Logger) -> Fleet
     # Trial leases are renewed from this (main) loop, so a stall of the worker loop cannot lapse one.
     get_trial_renewer().start()
     logger.info("Fleet breaker and pause budget bound to Redis (namespace %r)", fleet.namespace)
+    if uses_pg_state():
+        # The state Redis is in-process here (PostgreSQL as KV store and broker): the send budget is this process's own.
+        logger.warning(
+            "The per-document send cap is kept in this process (REDIS_MODE=postgres): with several indexing replicas "
+            "each allows its own 3 sends, and a restart starts every document's budget again"
+        )
     return fleet
 
 
@@ -2809,6 +3199,21 @@ def _on_worker_loop(worker: WorkerLoop, work: Callable[[], Awaitable[object]]) -
     return run
 
 
+async def _send_hold_notice(producer: Any, document: dict[str, Any]) -> bool:  # noqa: ANN401
+    """Publish a provider hold notice in its own org, so it can be signed (and is not dropped where the envelope is
+    enforced), in the shape a signature covers whole."""
+    from app.core.org_context import for_org
+    from app.services.notification.notification_service import notification_message
+
+    org = document.get("orgId")
+    if not org:
+        # A hold re-indexed without its org cannot be told to anyone (no consumer delivers it): handled, not retried.
+        return True
+    key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
+    with for_org(org, job="provider_hold_notice"):
+        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=notification_message(document, org), key=key))
+
+
 async def _run_provider_hold_leader(
     fleet: FleetRedis,
     concurrency_manager: IDistributedLeaseManager | None,
@@ -2822,8 +3227,7 @@ async def _run_provider_hold_leader(
     owner = f"provider_hold:{uuid4().hex}"
 
     async def send(document: dict[str, Any]) -> bool:
-        key = f"{document.get('type')}-{get_epoch_timestamp_in_ms()}"
-        return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=document, key=key))
+        return await _send_hold_notice(producer, document)
 
     keeper = HoldKeeper(fleet, FleetBreaker(fleet), sender=send, logger=logger)
 
@@ -2861,6 +3265,10 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     if close_worker_loop:
         await _close_worker_loop(container)
 
+    precision_task = getattr(container, "precision_task", None)
+    if precision_task is not None:
+        precision_task.cancel()
+
     handler = getattr(container, "record_event_handler", None)
     aclose = getattr(handler, "aclose", None)
     if inspect.iscoroutinefunction(aclose):
@@ -2872,6 +3280,54 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     # Clear the consumers list
     if hasattr(container, 'kafka_consumers'):
         container.kafka_consumers = []
+
+def _reports_vector_memory(app: FastAPI) -> bool:
+    """One worker process reports the vector store's memory: the only one, or the holder of cell 0."""
+    if _indexing_worker_count() <= 1:
+        return True
+    claim = getattr(app.state, "cell_claim", None)
+    return claim is not None and claim.index == 0
+
+
+def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppContainer, logger: logging.Logger) -> None:
+    """Report the vector store's search working set against its memory at start and every interval.
+
+    Indexing is where the index grows, so its log is where the warning belongs. The
+    reports use their own client on this loop: the consumers' may live on the worker loop.
+    """
+    from app.services.vector_db.layout_autotune.autotuner import LayoutAutotuner
+    from app.services.vector_db.layout_autotune.rebuild_gate import SharedRebuildGate
+    from app.services.vector_db.memory_guardrail import (
+        check_interval_s,
+        run_memory_guardrail,
+    )
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
+
+    app.state.vector_memory_task = None
+    interval_s = check_interval_s()
+    if interval_s is None:
+        return
+    config_service = app_container.config_service()
+
+    async def make_provider() -> Any:  # noqa: ANN401 - IVectorDBService, imported lazily
+        return await VectorDBProviderFactory.create_provider(logger=logger, config_service=config_service)
+
+    app.state.vector_memory_task = spawn_detached(
+        run_memory_guardrail(
+            make_provider,
+            logger=logger,
+            store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
+            interval_s=interval_s,
+            should_run=lambda: _reports_vector_memory(app),
+            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # The rebuild claim is shared, since every indexing pod runs this.
+            observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
+        ),
+        name="vector-db-memory",
+    )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -2919,6 +3375,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         reserve_embedding_cpus=await is_local_cpu_embedding_configured(
             app_container.config_service(), logger
         ),
+        # Indexing admits work first in this container, so it alone slows
+        # down for code sandbox runs waiting for memory; parsing and Docling
+        # would brake the same parse a second time.
+        yield_signal=YieldSignal.open_default(role="indexing governor"),
         remote_parse_slots=remote_parse_concurrency(),
     )
     app.state.governor = governor
@@ -2957,6 +3417,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.permissions.wiring import register_viewer_scope_version
 
     await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
     from app.services.permissions.wiring import register_scope_generation
 
     await register_scope_generation(app_container.config_service(), logger)
@@ -3028,6 +3491,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
         )
 
+    app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
+    _start_vector_memory_guardrail(app, app_container, logger)
+
     # On every store, not only Neo4j: on the loop records are indexed on, beside the
     # consumers whose slot use (process-wide, see LLMGateway) it yields to. The class-units
     # backfill too: it embeds through their VectorStore, whose clients belong to that loop.
@@ -3063,6 +3529,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             raise
         except Exception as e:
             logger.warning(f"❌ Error stopping telemetry pusher: {e}")
+
+    vector_memory_task = getattr(app.state, "vector_memory_task", None)
+    if vector_memory_task:
+        vector_memory_task.cancel()
+        try:
+            await vector_memory_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
 
     # Cancel background recovery if it's still running.
     recovery_task = getattr(app.state, "recovery_task", None)
@@ -3345,6 +3821,8 @@ async def health_check(request: Request) -> JSONResponse:
                 container.logger().warning("Resource governor stats failed: %s", stats_error)
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
+
+        content["spool"] = spool_status()
 
         if parse_wiring.classes_enabled():
             # Per cost class: how many wait, how many run, how long the oldest waiter has waited.

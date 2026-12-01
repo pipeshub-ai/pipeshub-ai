@@ -2,35 +2,58 @@ name: postgres-image
 
 # The opt-in PostgreSQL + PgBouncer image of the Compose `postgres` profile, built for 17 and 18 and exercised through docker-compose.yml:
 # the entrypoint's volume-layout guard, the data volume across down/up, the role layout with PgBouncer authentication, and the
-# repository's own migration and security-surface check (backend/db) against a fresh database made by the image.
+# repository's own migration and security-surface check (backend/db) against a fresh database made by the image, and the backup and
+# point-in-time restore drill of docker-compose.postgres-backup.yml.
 # Everything runs in containers (the bases are Debian bookworm images pinned by digest), so the runner needs only Docker and Compose:
 # ubuntu-latest (26.04) is enough. Unlike docstore-migrate.yml this job installs no MongoDB or PGDG packages from the host.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:db label (CONTRIBUTING.md).
     branches:
       - 'main'
     paths:
       - 'deployment/docker-compose/postgres/**'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/docker-compose.postgres-docstore.yml'
+      - 'deployment/docker-compose/docker-compose.postgres-backup.yml'
+      - 'deployment/docker-compose/pgbackrest.env.example'
+      - 'deployment/docker-compose/scripts/pg-restore.sh'
+      - 'deployment/docker-compose/scripts/pg-restore-reach.pl'
+      - 'deployment/docker-compose/tests/pg_backup_schedule_test.sh'
+      - 'deployment/docker-compose/tests/pg_backup_metrics_test.sh'
+      - 'deployment/docker-compose/tests/pg_image_rev_test.sh'
+      - 'deployment/docker-compose/tests/fixtures/pgbackrest-info.json'
+      - 'deployment/docker-compose/docker-compose.postgres-only.yml'
       - 'backend/db/**'
       - 'deployment/docker-compose/tests/pg_entrypoint_layout_test.sh'
+      - 'deployment/docker-compose/tests/pg_restore_reach_test.sh'
       - 'deployment/docker-compose/tests/postgres_*_test.sh'
       - 'deployment/docker-compose/tests/pg_roles_script_test.sh'
+      - 'deployment/docker-compose/docker-compose.monitoring.yml'
+      - 'deployment/docker-compose/docker-compose.monitoring-postgres.yml'
+      - 'deployment/monitoring/prometheus/**'
       - '.github/workflows/postgres-image.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '10 14 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: postgres-image-${{ github.ref }}
+  group: postgres-image-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   postgres-image:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,8 +63,23 @@ jobs:
       - name: Role script refuses an empty or failed verifier
         run: bash deployment/docker-compose/tests/pg_roles_script_test.sh
 
+      - name: Backup schedule picks full and incremental backups from the repository
+        run: bash deployment/docker-compose/tests/pg_backup_schedule_test.sh
+
+      - name: Backup metrics report the newest backup of each type and serve them
+        run: bash deployment/docker-compose/tests/pg_backup_metrics_test.sh
+
+      - name: The image's tag revision moves with its build context
+        run: bash deployment/docker-compose/tests/pg_image_rev_test.sh
+
       - name: Entrypoint volume-layout guard
         run: bash deployment/docker-compose/tests/pg_entrypoint_layout_test.sh
+
+      - name: Restore refuses a target the archived WAL cannot reach
+        run: bash deployment/docker-compose/tests/pg_restore_reach_test.sh
+
+      - name: PostgreSQL alert rules parse, fire on synthetic series and load in Prometheus
+        run: bash deployment/docker-compose/tests/postgres_alert_rules_test.sh
 
       - name: Default stack is unchanged without the profile
         working-directory: deployment/docker-compose
@@ -70,6 +108,9 @@ jobs:
       - name: Migration job and the document-store override
         run: bash deployment/docker-compose/tests/postgres_migrate_test.sh
 
+      - name: The PostgreSQL-only override starts no other store
+        run: bash deployment/docker-compose/tests/postgres_only_test.sh
+
       - name: Server and pooler under the Helm chart's pod restrictions
         run: bash deployment/docker-compose/tests/postgres_nonroot_test.sh
 
@@ -78,3 +119,6 @@ jobs:
 
       - name: A failed role setup is retried and recovers once the cause clears
         run: bash deployment/docker-compose/tests/postgres_role_recovery_test.sh
+
+      - name: Backup and point-in-time restore drill
+        run: bash deployment/docker-compose/tests/postgres_backup_restore_test.sh

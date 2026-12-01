@@ -80,6 +80,15 @@ describe('getUserFacingErrorMessage', () => {
     );
   });
 
+  it("shows search's out-of-credit sentence from a 503, not a retry hint", () => {
+    // The Node gateway's error body. Retrying never refills a provider balance.
+    const sentence =
+      "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.";
+    const error = httpError(503, { error: { code: 'SERVICE_UNAVAILABLE', message: sentence } });
+    expect(processError(error).message).toBe(sentence);
+    expect(getUserFacingErrorMessage(error, FALLBACK)).toBe(sentence);
+  });
+
   it.each([
     ['a null message', { type: ErrorType.SERVER_ERROR, message: null }],
     ['a number message', { message: 42 }],
@@ -97,5 +106,26 @@ describe('getUserFacingErrorMessage', () => {
     expect(getUserFacingErrorMessage(processed, FALLBACK)).toBe(
       'Server error. Please try again later.',
     );
+  });
+});
+
+describe('an upload over its limit (413)', () => {
+  it("reads as a refused request with the server's words, not as an unknown failure", () => {
+    const processed = processError(
+      httpError(413, { error: { message: 'One of the files is larger than the 30 MB limit.' } }),
+    );
+    expect(processed.type).toBe(ErrorType.VALIDATION_ERROR);
+    expect(processed.statusCode).toBe(413);
+    expect(processed.message).toBe('One of the files is larger than the 30 MB limit.');
+  });
+
+  it("names the size when a proxy's 413 carries no words", () => {
+    const processed = processError(httpError(413, '<html><body>413 Request Entity Too Large</body></html>'));
+    expect(processed.type).toBe(ErrorType.VALIDATION_ERROR);
+    expect(processed.message).toBe('The upload is too large. Try a smaller file or fewer files.');
+  });
+
+  it('keeps the generic sentence for a 400 with no words', () => {
+    expect(processError(httpError(400, '')).message).toBe('Invalid request. Please check your input.');
   });
 });

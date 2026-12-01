@@ -5,7 +5,8 @@ import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
-  bump: vi.fn(),
+  insert: vi.fn(),
+  bumpProjects: vi.fn(),
   forkConversation: vi.fn(),
   forkAgentConversation: vi.fn(),
   updateSlot: vi.fn(),
@@ -23,7 +24,10 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('@/lib/hooks/use-chat-speech-synthesis', () => ({
   useChatSpeechSynthesis: () => ({ isSupported: false, isSpeaking: false, speak: vi.fn(), stop: vi.fn() }),
 }));
-vi.mock('@/lib/store/command-store', () => ({ useCommandStore: { getState: () => ({ dispatch: vi.fn() }) } }));
+// The last answer also registers the /copy and /feedback commands (our side).
+vi.mock('@/lib/store/command-store', () => ({
+  useCommandStore: { getState: () => ({ dispatch: vi.fn(), register: vi.fn(), unregister: vi.fn() }) },
+}));
 vi.mock('@/lib/store/toast-store', () => ({ toast: { success: h.toastSuccess, error: h.toastError } }));
 vi.mock('@/app/(main)/agents/api', () => ({ AgentsApi: { forkAgentConversation: h.forkAgentConversation } }));
 vi.mock('../../../api', () => ({
@@ -34,7 +38,12 @@ vi.mock('../../../store', () => {
     activeSlotId: 's1',
     slots: { s1: h.slot },
     bumpConversationsVersion: h.bump,
+    // The harness's model badge reads the configured models (our side).
+    settings: { availableModels: [] },
     updateSlot: h.updateSlot,
+    agentConversationsAgentId: 'agent-7',
+    insertConversationRow: h.insert,
+    bumpProjectsVersion: h.bumpProjects,
   });
   const useChatStore = Object.assign((selector: (s: ReturnType<typeof state>) => unknown) => selector(state()), {
     getState: state,
@@ -100,7 +109,8 @@ describe('fork button on a message', () => {
 
     await waitFor(() => expect(h.push).toHaveBeenCalledWith('/chat/?conversationId=fork-9'));
     expect(h.forkConversation).toHaveBeenCalledWith('conv-1', 'msg-2');
-    expect(h.bump).toHaveBeenCalled();
+    // The new chat is listed in Your chats at once, with no reload of the rail.
+    expect(h.insert).toHaveBeenCalledWith(expect.objectContaining({ id: 'fork-9', title: 'Fork of A', isOwner: true }), 'conversations');
     expect(h.toastSuccess).toHaveBeenCalledWith('chat.toasts.forkSuccess');
   });
 
@@ -173,6 +183,8 @@ describe('fork button on a message', () => {
     await waitFor(() => expect(h.push).toHaveBeenCalledWith('/chat/?agentId=agent-7&conversationId=fork-3'));
     expect(h.forkAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', 'msg-4');
     expect(h.forkConversation).not.toHaveBeenCalled();
+    // Listed with that agent's chats, not in Your chats.
+    expect(h.insert).toHaveBeenCalledWith(expect.objectContaining({ id: 'fork-3' }), 'agentConversations');
   });
 
   it('opens the fork inside the project the server kept it in', async () => {
@@ -183,6 +195,8 @@ describe('fork button on a message', () => {
     fireEvent.click(screen.getByLabelText('chat.forkFromHere'));
 
     await waitFor(() => expect(h.push).toHaveBeenCalledWith('/chat/?projectId=proj-1&conversationId=fork-5'));
+    // Its project's own rail lists it.
+    expect(h.bumpProjects).toHaveBeenCalled();
   });
 
   it('does not bring back a project the server dropped from the fork', async () => {
@@ -204,6 +218,6 @@ describe('fork button on a message', () => {
 
     await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError'));
     expect(h.push).not.toHaveBeenCalled();
-    expect(h.bump).not.toHaveBeenCalled();
+    expect(h.insert).not.toHaveBeenCalled();
   });
 });

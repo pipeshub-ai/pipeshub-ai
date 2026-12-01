@@ -11,15 +11,19 @@ name: E2E Smoke
 # the runner is self-hosted.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:e2e label (CONTRIBUTING.md).
     branches:
       - 'main'
   workflow_dispatch:
+  schedule:
+    - cron: '10 5 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: e2e-smoke-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -29,6 +33,11 @@ jobs:
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,6 +61,10 @@ jobs:
     # Self-hosted runner: never run a fork's code on it (same guard as published-hub-smoke.yml).
     # Skipped when the pull request changes only docs, which the stack never reads.
     if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
       needs.changes.outputs.e2e_smoke == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
@@ -84,7 +97,7 @@ jobs:
       - name: Install frontend deps and Playwright browsers
         working-directory: frontend
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npx playwright install chromium --with-deps
 
       # From GHCR so CI neither spends nor inflates Docker Hub pulls; the compose
@@ -104,11 +117,14 @@ jobs:
 
       - name: Build stack images
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml build
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
 
+      # A fresh install runs the hardened header set; browser-security-headers.spec.ts checks the UI works under it.
       - name: Start services
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml up -d
+        env:
+          STRICT_MODE: 'true'
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml up -d
 
       # Core services first (API, Mongo, Redis, the graph), then the Python
       # services; the second health endpoint answers 200 even while some of
@@ -213,6 +229,8 @@ jobs:
           TEST_USER_EMAIL: ${{ env.PIPESHUB_TEST_USER_EMAIL }}
           TEST_USER_PASSWORD: ${{ env.PIPESHUB_TEST_USER_PASSWORD }}
           # The stack's Mailpit catches invite emails; the invite test reads them back.
+          # A stack made for this run: specs tagged @disposable run on it (WP-71).
+          E2E_DISPOSABLE_STACK: '1'
           SMTP_HOST: mailpit
           SMTP_PORT: '1025'
         run: npm run test:e2e:smoke 2>&1
@@ -226,7 +244,7 @@ jobs:
       - name: Dump docker logs
         if: failure()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
 
       - name: Upload smoke report
         if: failure()
@@ -244,4 +262,4 @@ jobs:
       - name: Tear down services
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml down -v
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml down -v

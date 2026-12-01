@@ -72,6 +72,7 @@ class Connectors(Enum):
     SALESFORCE = "SALESFORCE"
     S3 = "S3"
     MINIO = "MINIO"
+    CLOUDFLARE_R2 = "CLOUDFLARE R2"
     GCS = "GCS"
     AZURE_BLOB = "AZURE BLOB"
     AZURE_FILES = "AZURE FILES"
@@ -122,6 +123,20 @@ class PermissionModel(Enum):
     RECORD_GROUP_LEVEL = "RECORD_GROUP_LEVEL"
 
 
+class AccessLimit(Enum):
+    """Who reaches a connector while it is limited, whatever links exist: the
+    App's ``accessLimit``. Absent means no limit. While it is set the App's
+    ``permissionModel`` is written ``APP_LEVEL``, so whoever reaches the
+    connector reads every record of it.
+
+    ``CREATOR``: only the user in the App's ``createdBy``.
+    ``ORG``: every user of the App's org.
+    """
+
+    CREATOR = "CREATOR"
+    ORG = "ORG"
+
+
 class AccessRule(Enum):
     """How a node's own permissions combine with its ancestors'.
 
@@ -166,6 +181,7 @@ class AppGroups(Enum):
     GITHUB = "Github"
     S3 = "S3"
     MINIO = "MinIO"
+    CLOUDFLARE_R2 = "Cloudflare R2"
     GOOGLE_CLOUD = "Google Cloud"
     AZURE = "Azure"
     LINEAR = "Linear"
@@ -306,6 +322,8 @@ class CollectionNames(Enum):
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"
+    # Immutable published versions of an agent (OWD-14); the agent document is the draft.
+    AGENT_VERSIONS = "agentVersions"
 
     # Agent Builder Graph collections
     AGENT_KNOWLEDGE = "agentKnowledge"
@@ -330,6 +348,10 @@ class CollectionNames(Enum):
 
     # Agent -> Skill assignment edge (Agent Builder), mirrors AGENT_HAS_TOOLSET
     AGENT_HAS_SKILL = "agentHasSkill"
+
+    # Knowledge publications (D21): container -publishedVia-> publication
+    KNOWLEDGE_PUBLICATIONS = "knowledgePublications"
+    PUBLISHED_VIA = "publishedVia"
 
 
 class QdrantCollectionNames(Enum):
@@ -410,6 +432,7 @@ class ExtensionTypes(Enum):
     DOCM = "docm"
     DOTX = "dotx"
     POTX = "potx"
+    PPTM = "pptm"
 
 # Common file types PipesHub cannot index. Sync filters offer them so a user can
 # exclude them (Not in); they are kept out of ExtensionTypes because that enum
@@ -485,6 +508,7 @@ class MimeTypes(Enum):
     DOCM = "application/vnd.ms-word.document.macroEnabled.12"
     DOTX = "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
     POTX = "application/vnd.openxmlformats-officedocument.presentationml.template"
+    PPTM = "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
     LOG = "text/x-log"
     CFG = "text/x-cfg"
 
@@ -682,6 +706,8 @@ class EntityRelations(Enum):
     FOR_ACCOUNT = "FOR_ACCOUNT"
     # Record -> an organisation its content names (KG-13 slice 3b, EXTRACTED).
     MENTIONS = "MENTIONS"
+    # Record -> a person the source says it is shared with (not the owner).
+    SHARED_WITH = "SHARED_WITH"
 
 
 class EntityOrigin(str, Enum):
@@ -711,6 +737,7 @@ class EventTypes(Enum):
     DELETE_STORED_DOCUMENTS = "deleteStoredDocuments"
     # The delayed second purge of a deleted record's stored model outputs.
     PURGE_PAID_RESULTS = "purgePaidResults"
+    PURGE_PAID_RESULTS_BATCH = "purgePaidResultsBatch"
     BUILD_CODE_EDGES = "buildCodeEdges"
 
 

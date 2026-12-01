@@ -12,6 +12,9 @@ import {
   AgentMcpScopes,
   McpToolScopes,
   mcpDiscoveryScopes,
+  RETIRED_SCOPE_MESSAGE,
+  RetiredTokenScopes,
+  withoutRetiredScopes,
 } from '../config/scopes.config';
 import { AppConfig } from '../../tokens_manager/config/config'
 import {
@@ -27,6 +30,8 @@ import {
   isClientIdMetadataUrl,
 } from './client_metadata_document';
 import { dynamicClientOwnerOrg } from './dynamic-client-org';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { docStore } from '../../../libs/repositories/store-select';
 
 /** Who consented to an authorization request. */
 export interface Consenter {
@@ -191,8 +196,16 @@ export class OAuthDcrService {
       );
     }
     // A metadata document rarely names a scope, and its client cannot register one, so it gets what the /mcp tools use (with offline_access, for a refresh token).
-    const allowedScopes = doc.scope
-      ? this.resolveScopes(doc.scope)
+    // A published document cannot be corrected by its client on the spot, so a retired scope in it is dropped, not refused.
+    const docScope = doc.scope
+      ? withoutRetiredScopes(doc.scope.split(/\s+/).filter(Boolean)).join(' ')
+      : '';
+    // A document that names only retired scopes asked for nothing it can have; it does not get the default either.
+    if (doc.scope?.trim() && !docScope) {
+      throw new InvalidScopeError(RETIRED_SCOPE_MESSAGE);
+    }
+    const allowedScopes = docScope
+      ? this.resolveScopes(docScope)
       : this.mcpToolScopes();
     const fresh = {
       name: (doc.client_name || new URL(clientId).host).slice(0, 100),
@@ -211,13 +224,11 @@ export class OAuthDcrService {
         !sameMembers(stored.allowedScopes, allowedScopes) ||
         !sameMembers(stored.allowedGrantTypes, allowedGrantTypes)
       ) {
-        await getOAuthAppRepository().setDynamicGrant(
-          stored.orgId,
-          stored._id,
-          {
+        await this.inClientOrg(stored.orgId, () =>
+          getOAuthAppRepository().setDynamicGrant(stored.orgId, stored._id, {
             allowedScopes,
             allowedGrantTypes,
-          },
+          }),
         );
       }
       const app = { ...stored, ...fresh };
@@ -262,15 +273,17 @@ export class OAuthDcrService {
       throw new BadRequestError('Instance is not initialized');
     }
     try {
-      await this.oauthAppService.createDynamicClient({
-        ...fresh,
-        clientId,
-        orgId,
-        createdBy: consenter.userId,
-        isConfidential: false,
-      });
+      await this.inClientOrg(orgId, () =>
+        this.oauthAppService.createDynamicClient({
+          ...fresh,
+          clientId,
+          orgId,
+          createdBy: consenter.userId,
+          isConfidential: false,
+        }),
+      );
       this.logger.info('Stored client from its metadata document', {
-        clientId,
+        client_id: clientId,
       });
     } catch (error) {
       // Two first consents at once: the other one stored it. Anything else is a real failure.
@@ -279,6 +292,16 @@ export class OAuthDcrService {
       }
     }
     return this.oauthAppService.getAppByClientId(clientId);
+  }
+
+  /**
+   * Writes a stored client's row as the organisation that stores it (`clientOrg`, or the row's own), which may not be the
+   * consenting person's: PostgreSQL binds one organisation per unit of work. The server names it, never the request.
+   */
+  private inClientOrg<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+    return docStore() === 'postgres'
+      ? forEnumeratedOrg(orgId, 'oauth.dynamic_client', fn)
+      : fn();
   }
 
   private mcpToolScopes(): string[] {
@@ -344,6 +367,9 @@ export class OAuthDcrService {
 
     const granted: string[] = []
     for (const s of requested) {
+      if (RetiredTokenScopes.has(s)) {
+        throw new InvalidScopeError(RETIRED_SCOPE_MESSAGE);
+      }
       if (!memberAllowed.has(s)) {
         throw new InvalidScopeError(`scope is not allowed: ${s}`)
       }

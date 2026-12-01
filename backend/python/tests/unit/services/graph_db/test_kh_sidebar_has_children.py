@@ -20,6 +20,12 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 NEO4J_CONTAINER_FILTER = "(node.hasChildren = true"
 
 
+@pytest.fixture(autouse=True)
+def _legacy_browse(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The Neo4j browse statements pinned here are the legacy browse's; split is the default (docs/knowledge-hub-browse.md).
+    monkeypatch.setenv("KH_BROWSE_MODE", "legacy")
+
+
 def _neo4j() -> Neo4jProvider:
     provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
     provider.client = AsyncMock()
@@ -126,7 +132,7 @@ async def test_arango_keeps_a_sidebar_record_where_its_arrow_read_apart_is_on() 
         _Visible(nodes=["records/a", "records/b", "records/c", "records/d", "records/f"]), "app1", "org1", limit=10, sort_field="name",
         sort_dir="asc", after=None, direction="next", filters={"only_containers": True}, lists_placeholders=True, exact_arrows=True,
         row_ctx={"granted": {}, "kh_scope": {}, "kh_from_app": True, "kh_seeded": []}, transaction=None, access={"grantee_ids": []})
-    sidebar = provider._kh_v3_run.await_args_list[0].args
+    sidebar = next(c.args for c in provider._kh_v3_run.await_args_list if c.args[0] == "sidebar_rows")
     assert sidebar[0] == "sidebar_rows" and sidebar[1]["kh_page"] == ["records/a", "records/b", "records/c", "records/d"]
     assert provider._kh_v3_frontiers.await_args.args[0] == ["records/b"]
     assert page["total"] == 3 and provider._kh_v3_run.await_args.args[1]["kh_page"] == ["records/a", "records/b", "records/f"]
