@@ -199,3 +199,28 @@ def test_a_migration_cut_off_after_its_rows_left_the_older_staging_is_cleaned_at
     new_repo(base).manifest()
     assert not repo.staging.exists()
     new_repo(base).manifest()  # and again: nothing to do
+
+
+# Named, not read from ``_REQUIRED``: a table dropped from that set must make this fail, not shrink the cases.
+@pytest.mark.parametrize(
+    "missing",
+    ["files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "files_sha", "files_born", "files_sha_all", "history_died", "history_sha"],
+)
+def test_a_database_missing_any_required_table_is_not_current(base, missing):
+    """``_current`` is read without a lock to skip the migration: a database that lacks a table the code writes (an older release's file, for
+    ``resend`` and ``damaged`` too) must not be taken for current, or the first write finds no table."""
+    import sqlite3
+
+    repo = new_repo(base)
+    put(repo, **{"a.py": "x = 1\n"})
+    db = manifest_db.ManifestDB(repo.dir / "manifest.db")
+    assert db.path.is_file() and db._current()
+    conn = sqlite3.connect(db.path)
+    try:
+        kind = conn.execute("SELECT type FROM sqlite_master WHERE name = ?", (missing,)).fetchone()
+        assert kind is not None, f"{missing} is not an object of the schema"
+        conn.execute(f"DROP {kind[0].upper()} {missing}")
+        conn.commit()
+    finally:
+        conn.close()
+    assert not db._current(), f"a database without {missing} was taken for current"
