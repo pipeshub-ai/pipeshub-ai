@@ -59,3 +59,17 @@ async def test_other_failures_still_answer_minus_one(monkeypatch: pytest.MonkeyP
     provider, batch = _provider(owed=True, monkeypatch=monkeypatch)
     batch.side_effect = RuntimeError("boom")
     assert await provider.update_queued_duplicates_status("ref", "COMPLETED", "v") == -1
+
+
+async def test_a_schema_read_that_throws_raises_and_is_not_remembered_as_narrow() -> None:
+    provider = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    provider._owed_schema_accepted = False
+    provider._owed_schema_recheck_at = 0.0
+    provider.http_client = MagicMock()
+    provider.http_client.get_collection_schema = AsyncMock(side_effect=[RuntimeError("down"), {"rule": {"properties": {}}}, {}])
+    with pytest.raises(RuntimeError):
+        await provider.accepts_owed_copy_fields()
+    assert provider._owed_schema_recheck_at == 0.0 and provider._owed_schema_accepted is False   # nothing was cached as "narrow"
+    assert await provider.accepts_owed_copy_fields() is False                                    # a schema that was read and lacks the fields: no
+    provider._owed_schema_recheck_at = 0.0
+    assert await provider.accepts_owed_copy_fields() is True                                     # no validation rule refuses nothing
