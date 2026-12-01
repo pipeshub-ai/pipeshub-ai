@@ -7599,6 +7599,25 @@
       "questionNoneIn": "Hledal jsem v {{places}} a o „{{subject}}“ jsem nic nenašel. Jak mám pokračovat?"
     }
   },
+  "apiError": {
+    "cancelled": "Požadavek byl zrušen.",
+    "timedOut": "Vypršel časový limit požadavku. Zkuste to prosím znovu.",
+    "network": "Chyba sítě. Zkontrolujte prosím připojení.",
+    "sessionExpired": "Relace vypršela. Přihlaste se prosím znovu.",
+    "forbidden": "K této akci nemáte oprávnění.",
+    "notFound": "Požadovaný prostředek nebyl nalezen.",
+    "invalidRequest": "Neplatný požadavek. Zkontrolujte prosím zadané údaje.",
+    "uploadTooLarge": "Nahrávaný obsah je příliš velký. Zkuste menší soubor nebo méně souborů.",
+    "conflict": "Došlo ke konfliktu. Zkuste to prosím znovu.",
+    "busy": "PipesHub je teď vytížený. Zkuste to prosím znovu za několik sekund.",
+    "busyIn_one": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundu.",
+    "busyIn_few": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_many": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_other": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekund.",
+    "serverError": "Chyba serveru. Zkuste to prosím znovu později.",
+    "unexpected": "Došlo k neočekávané chybě.",
+    "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce."
+  },
   "errorToast": {
     "reconnecting": "Znovu se připojuje…",
     "reconnectingDescription": "Právě nemůžeme zkontrolovat vaše přihlášení. Zůstáváte přihlášeni. Několik minut to budeme zkoušet znovu, potom až se vrátíte nebo znovu připojíte.",
@@ -7621,7 +7640,8 @@
     "serverErrorDescription": "Server to nedokázal dokončit. Zkuste to za chvíli znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
     "timedOutDescription": "Server odpovídal příliš dlouho. Zkuste to znovu.",
     "somethingWentWrongDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
-    "serverBusyDescription": "Chvíli počkejte a zkuste to znovu."
+    "serverBusyDescription": "Chvíli počkejte a zkuste to znovu.",
+    "withReference": "{{message}} Reference: {{requestId}}"
   },
   "loading": {
     "default": "Načítání…",

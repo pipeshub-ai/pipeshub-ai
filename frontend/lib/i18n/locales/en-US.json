@@ -7401,6 +7401,23 @@
       "questionNoneIn": "I looked in {{places}} and couldn't find anything about “{{subject}}”. How should I go on?"
     }
   },
+  "apiError": {
+    "cancelled": "Request was cancelled.",
+    "timedOut": "Request timed out. Please try again.",
+    "network": "Network error. Please check your connection.",
+    "sessionExpired": "Session expired. Please sign in again.",
+    "forbidden": "You do not have permission to perform this action.",
+    "notFound": "The requested resource was not found.",
+    "invalidRequest": "Invalid request. Please check your input.",
+    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
+    "conflict": "A conflict occurred. Please try again.",
+    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
+    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
+    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
+    "serverError": "Server error. Please try again later.",
+    "unexpected": "An unexpected error occurred.",
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+  },
   "errorToast": {
     "reconnecting": "Reconnecting…",
     "reconnectingDescription": "We can’t check your session right now. You stay signed in. We’ll retry for a few minutes, then again when you come back or reconnect.",
@@ -7423,7 +7440,8 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
-    "serverBusyDescription": "Wait a moment, then try again."
+    "serverBusyDescription": "Wait a moment, then try again.",
+    "withReference": "{{message}} Reference: {{requestId}}"
   },
   "loading": {
     "default": "Loading…",

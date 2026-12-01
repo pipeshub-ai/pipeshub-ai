@@ -7691,6 +7691,24 @@
     "appLimited_many": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver.",
     "appLimited_other": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver."
   },
+  "apiError": {
+    "cancelled": "Se canceló la solicitud.",
+    "timedOut": "La solicitud ha caducado. Inténtalo de nuevo.",
+    "network": "Se produjo un error de red. Comprueba tu conexión.",
+    "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión.",
+    "forbidden": "No tienes permiso para realizar esta acción.",
+    "notFound": "No se encontró el recurso solicitado.",
+    "invalidRequest": "Solicitud no válida. Revisa los datos introducidos.",
+    "uploadTooLarge": "La subida es demasiado grande. Prueba con un archivo más pequeño o con menos archivos.",
+    "conflict": "Se produjo un conflicto. Inténtalo de nuevo.",
+    "busy": "PipesHub está ocupado en este momento. Inténtalo de nuevo en unos segundos.",
+    "busyIn_one": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundo.",
+    "busyIn_many": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} de segundos.",
+    "busyIn_other": "PipesHub está ocupado en este momento. Inténtalo de nuevo en {{count}} segundos.",
+    "serverError": "Se produjo un error en el servidor. Inténtalo de nuevo más tarde.",
+    "unexpected": "Se produjo un error inesperado.",
+    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
+  },
   "errorToast": {
     "reconnecting": "Reconectando…",
     "reconnectingDescription": "Ahora mismo no podemos comprobar tu sesión. Sigues con la sesión iniciada. Lo reintentaremos durante unos minutos y después cuando vuelvas o te reconectes.",
@@ -7713,7 +7731,8 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
-    "serverBusyDescription": "Espera un momento y vuelve a intentarlo."
+    "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
+    "withReference": "{{message}} Referencia: {{requestId}}"
   },
   "loading": {
     "default": "Cargando…",

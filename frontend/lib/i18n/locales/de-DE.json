@@ -7591,6 +7591,23 @@
     "thisItemOnly": "Nur dieses Element",
     "withChildren": "Dieses Element und alle untergeordneten Elemente"
   },
+  "apiError": {
+    "cancelled": "Die Anfrage wurde abgebrochen.",
+    "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
+    "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",
+    "sessionExpired": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
+    "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
+    "notFound": "Die angeforderte Ressource wurde nicht gefunden.",
+    "invalidRequest": "Ungültige Anfrage. Bitte prüfen Sie Ihre Eingabe.",
+    "uploadTooLarge": "Der Upload ist zu groß. Versuchen Sie es mit einer kleineren Datei oder mit weniger Dateien.",
+    "conflict": "Es ist ein Konflikt aufgetreten. Bitte versuchen Sie es erneut.",
+    "busy": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in ein paar Sekunden erneut.",
+    "busyIn_one": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunde erneut.",
+    "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
+    "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
+    "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
+    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator."
+  },
   "errorToast": {
     "reconnecting": "Verbindung wird wiederhergestellt …",
     "reconnectingDescription": "Wir können Ihre Sitzung gerade nicht prüfen. Sie bleiben angemeldet. Wir versuchen es einige Minuten lang erneut und dann wieder, wenn Sie zurückkehren oder wieder verbunden sind.",
@@ -7613,7 +7630,8 @@
     "serverErrorDescription": "Der Server konnte dies nicht abschließen. Versuchen Sie es gleich noch einmal. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
     "timedOutDescription": "Der Server hat zu lange nicht geantwortet. Versuchen Sie es erneut.",
     "somethingWentWrongDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
-    "serverBusyDescription": "Warten Sie einen Moment und versuchen Sie es dann erneut."
+    "serverBusyDescription": "Warten Sie einen Moment und versuchen Sie es dann erneut.",
+    "withReference": "{{message}} Referenz: {{requestId}}"
   },
   "loading": {
     "default": "Wird geladen…",

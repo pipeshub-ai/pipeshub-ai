@@ -7540,6 +7540,22 @@
     },
     "appLimited_other": "{{appName}} 只能查看其创建者选择的 {{count}} 个项目，且仅限您可见的部分。"
   },
+  "apiError": {
+    "cancelled": "请求已取消。",
+    "timedOut": "请求超时。请重试。",
+    "network": "网络错误。请检查网络连接。",
+    "sessionExpired": "会话已过期。请重新登录。",
+    "forbidden": "你没有执行此操作的权限。",
+    "notFound": "未找到请求的资源。",
+    "invalidRequest": "无效请求。请检查你的输入。",
+    "uploadTooLarge": "上传内容过大。请尝试更小的文件或减少文件数量。",
+    "conflict": "发生冲突。请重试。",
+    "busy": "PipesHub 当前繁忙。请几秒后重试。",
+    "busyIn_other": "PipesHub 当前繁忙。请在 {{count}} 秒后重试。",
+    "serverError": "服务器错误。请稍后重试。",
+    "unexpected": "发生意外错误。",
+    "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。"
+  },
   "errorToast": {
     "reconnecting": "正在重新连接…",
     "reconnectingDescription": "暂时无法检查您的会话。您仍保持登录状态。我们会在几分钟内重试，之后会在您返回或重新连接时再次尝试。",
@@ -7562,7 +7578,8 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
-    "serverBusyDescription": "请稍等片刻，然后重试。"
+    "serverBusyDescription": "请稍等片刻，然后重试。",
+    "withReference": "{{message}} 参考编号：{{requestId}}"
   },
   "loading": {
     "default": "加载中…",
