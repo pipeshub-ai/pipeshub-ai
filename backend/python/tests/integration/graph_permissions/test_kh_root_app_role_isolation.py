@@ -159,11 +159,11 @@ async def test_a_user_of_another_org_lists_nothing_of_org_a(backend) -> None:
         assert not {r["id"] for r in await _listed(backend, OTHER_ORG_USER, ORG)} & set(ids.values())
 
 
-async def test_a_person_in_a_team_of_another_org_sees_that_orgs_app_only_when_asked_with_that_org(backend) -> None:
-    """The predicates read the team's and the app's org, never the user's: the same user node, asked with org B, lists org B's app
-    through the org B team; asked with org A, that app and everything of org B stay out."""
+async def test_a_person_in_a_team_of_another_org_sees_nothing_of_that_org_whatever_org_is_asked(backend) -> None:
+    """The user is of org A: asked with org B, the org B team they were forged into gives them nothing (the gate needs a user of the
+    organisation it gates for); asked with org A, that app and everything of org B stay out."""
     as_b = {r["id"]: r["userRole"] for r in await _listed(backend, USER, ORG_B)}
-    assert as_b == {MULTI_APP: "READER"}
+    assert as_b == {}
     as_a = {r["id"] for r in await _listed(backend, USER, ORG)}
     assert MULTI_APP not in as_a
 

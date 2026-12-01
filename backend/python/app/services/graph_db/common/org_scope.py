@@ -89,6 +89,11 @@ def aql_app_in_org(app: str, org: str) -> str:
     return f"({aql_has_org(org)} AND {aql_app_org(app)} == {org})"
 
 
+def aql_user_in_org(user: str, org: str) -> str:
+    """The user document ``user`` (a bound variable) is of ``org``; false when ``org`` is null or empty."""
+    return f"({aql_has_org(org)} AND {user}.orgId == {org})"
+
+
 def aql_team_of_org(doc: str, org: str) -> str:
     return f"({aql_has_org(org)} AND {doc}.orgId == {org})"
 

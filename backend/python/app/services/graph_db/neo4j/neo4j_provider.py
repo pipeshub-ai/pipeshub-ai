@@ -21240,6 +21240,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         A connector the user authenticated as another source account
         (AUTHENTICATED_AS) is gated too: the link is its grant.
 
+        A user who is not of ``org`` has no grantee and passes the gate for no App, whatever principals they were linked to.
+
         Yields ``granteeIds`` and ``gatedApps``; ``u`` and ``carry`` stay bound.
         The one definition of the gate: every "which Apps can this user reach"
         question goes through it.
@@ -21247,13 +21249,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         keep = f"u, {carry}" if carry else "u"
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
-        WHERE {cypher_principal_of_org('principal', org)}
+        WHERE {cypher_user_in_org('u', org)} AND {cypher_principal_of_org('principal', org)}
         WITH {keep}, collect(DISTINCT principal.id) AS viaMembership
         OPTIONAL MATCH (u)-[:BELONGS_TO]->(userOrg:Organization)
+        WHERE {cypher_user_in_org('u', org)}
         WITH {keep}, viaMembership, collect(DISTINCT userOrg.id) AS viaOrg
-        WITH {keep}, [u.id] + viaMembership + viaOrg AS granteeIds
-        UNWIND granteeIds AS granteeId
-        MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
+        WITH {keep}, (CASE WHEN {cypher_user_in_org('u', org)} THEN [u.id] ELSE [] END) + viaMembership + viaOrg AS granteeIds
+        UNWIND CASE WHEN size(granteeIds) = 0 THEN [null] ELSE granteeIds END AS granteeId
+        OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
         WHERE gatedApp.orgId = {org}
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
@@ -21261,7 +21264,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
-        WHERE kh_linkedApp.orgId = {org}
+        WHERE kh_linkedApp.orgId = {org} AND {cypher_user_in_org('u', org)}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         """
@@ -26990,7 +26993,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Only the label the parent_type names is probed: the same id on another kind of node is another node.
             probe_label = {"record": "Record", "recordGroup": "RecordGroup", "app": "App"}.get(graph_type) if parent_id else None
             in_org = probe_label is not None and bool(await self.client.execute_query(
-                f"MATCH (n:{probe_label} {{id: $id}}) WHERE n.orgId = $org_id RETURN 1 AS found LIMIT 1",
+                f"MATCH (n:{probe_label} {{id: $id}}) WHERE {cypher_app_in_org('n', '$org_id') if graph_type == 'app' else 'n.orgId = $org_id'} RETURN 1 AS found LIMIT 1",
                 parameters={"id": parent_id, "org_id": org_id}, txn_id=transaction))
             return {
                 "role": "READER" if in_org else None,
@@ -27470,7 +27473,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH ({user_var})-[linked:AUTHENTICATED_AS]->(source_account:User)
             WHERE linked.connectorId = {node_var}.connectorId
             WITH {node_var}, {user_var}, role_priority, permission_targets,
-                 [{user_var}] + collect(DISTINCT source_account) AS principals
+                 CASE WHEN {cypher_user_in_org(user_var, node_var + ".orgId")} THEN [{user_var}] + collect(DISTINCT source_account) ELSE [] END AS principals
 
             // A node whose rule needs its own grant (RESTRICTED, PARENT_AND_GRANT) takes its role from its own grants alone: a grant on what it
             // inherits from is not access to it, and never raises the role its own grants give.
@@ -27608,7 +27611,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH ({user_var})-[linked:AUTHENTICATED_AS]->(source_account:User)
             WHERE linked.connectorId = {node_var}.connectorId
             WITH {node_var}, {user_var}, role_priority, permission_targets,
-                 [{user_var}] + collect(DISTINCT source_account) AS principals
+                 CASE WHEN {cypher_user_in_org(user_var, node_var + ".orgId")} THEN [{user_var}] + collect(DISTINCT source_account) ELSE [] END AS principals
 
             // A node whose rule needs its own grant (RESTRICTED, PARENT_AND_GRANT) takes its role from its own grants alone: a grant on what it
             // inherits from is not access to it, and never raises the role its own grants give.

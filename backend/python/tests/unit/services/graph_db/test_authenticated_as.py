@@ -162,7 +162,9 @@ class TestRoleBuildersCountTheLinkedAccount:
             assert query.count("EXISTS { (principal)-[:PERMISSION {type: 'USER'}]->(") == 2, name
             assert "UNWIND principals AS principal" in query, name
             assert query.count("OPTIONAL MATCH (u)-") == 1, name
-            assert "[u] + collect(DISTINCT source_account) AS principals" in query
+            # a user who is not of the node's organisation reaches nothing through any grant: no principal at all
+            assert "THEN [u] + collect(DISTINCT source_account) ELSE [] END AS principals" in query
+            assert "u.orgId = " in query, name
 
     def test_a_linked_connector_counts_as_the_users_own_app(self) -> None:
         """Without this the creator lists the connector but cannot open its app node."""

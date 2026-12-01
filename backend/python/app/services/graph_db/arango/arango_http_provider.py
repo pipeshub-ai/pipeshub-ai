@@ -216,6 +216,7 @@ from app.services.graph_db.common.org_scope import (
     aql_has_org,
     aql_principal_of_org,
     aql_team_of_org,
+    aql_user_in_org,
     request_org,
 )
 from app.services.graph_db.common.record_visibility import (
@@ -20926,7 +20927,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         Grantees are the user, every group, role or team they hold a USER
         permission on, and their organization. The gate is the Apps of ``org``
-        that any grantee holds a permission or a user-app relation to.
+        that any grantee holds a permission or a user-app relation to. A user who
+        is not of ``org`` has no grantee and passes the gate for no App.
         orgAppRelation is left out on purpose: the organization holds one to every
         App of the tenant, so honouring it gates everyone into everything. A
         connector the user authenticated as another source account
@@ -20935,7 +20937,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Yields ``kh_grantees`` (handles) and ``kh_gated_apps`` (keys).
         """
         return f"""
-        LET kh_via_membership = (
+        LET kh_user_ok = {aql_has_org(org)} AND u.orgId == {org}
+        LET kh_via_membership = !kh_user_ok ? [] : (
             FOR p IN {CollectionNames.PERMISSION.value}
                 FILTER p._from == u._id AND p.type == "USER"
                 FILTER STARTS_WITH(p._to, "{CollectionNames.GROUPS.value}/")
@@ -20946,14 +20949,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER {aql_principal_of_org("kh_principal", org)}
                 RETURN DISTINCT p._to
         )
-        LET kh_via_org = (
+        LET kh_via_org = !kh_user_ok ? [] : (
             FOR b IN {CollectionNames.BELONGS_TO.value}
                 FILTER b._from == u._id AND STARTS_WITH(b._to, "{CollectionNames.ORGS.value}/")
                 FILTER DOCUMENT(b._to) != null
                 RETURN DISTINCT b._to
         )
-        LET kh_grantees = UNION_DISTINCT([u._id], kh_via_membership, kh_via_org)
-        LET kh_linked_apps = (
+        LET kh_grantees = !kh_user_ok ? [] : UNION_DISTINCT([u._id], kh_via_membership, kh_via_org)
+        LET kh_linked_apps = !kh_user_ok ? [] : (
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
@@ -24760,7 +24763,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "app": CollectionNames.APPS.value,
             }.get(graph_type) if parent_id else None
             in_org = probe_collection is not None and bool(node_key) and bool(await self.http_client.execute_aql(
-                'LET d = DOCUMENT(@collection, @key) FILTER d != null AND d.orgId == @org_id LIMIT 1 RETURN 1',
+                f'LET d = DOCUMENT(@collection, @key) FILTER d != null AND {aql_app_in_org("d", "@org_id") if graph_type == "app" else "d.orgId == @org_id"} LIMIT 1 RETURN 1',
                 bind_vars={"collection": probe_collection, "key": node_key, "org_id": org_id}, txn_id=transaction))
             return {
                 "role": "READER" if in_org else None,
@@ -25877,7 +25880,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Principals: the user, plus the source account the user authenticated this node's
             // connector as. The link is per connector, so it never grants outside that connector.
-            LET principal_ids = APPEND([{user_var}._id], (
+            // A user who is not of the node's organization reaches nothing through any grant.
+            LET principal_ids = !{aql_user_in_org(user_var, node_var + ".orgId")} ? [] : APPEND([{user_var}._id], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == {user_var}._id AND linked.connectorId == {node_var}.connectorId
                     RETURN linked._to
@@ -26088,7 +26092,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Principals: the user, plus the source account the user authenticated this node's
             // connector as. The link is per connector, so it never grants outside that connector.
-            LET principal_ids = APPEND([{user_var}._id], (
+            // A user who is not of the node's organization reaches nothing through any grant.
+            LET principal_ids = !{aql_user_in_org(user_var, node_var + ".orgId")} ? [] : APPEND([{user_var}._id], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == {user_var}._id AND linked.connectorId == {node_var}.connectorId
                     RETURN linked._to
