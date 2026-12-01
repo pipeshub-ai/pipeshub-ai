@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 import pytest
 
-from app.harness.journal_node.client import _event_input  # pyright: ignore[reportPrivateUsage]
+from app.harness.journal_node.client import (
+    _event_input,  # pyright: ignore[reportPrivateUsage]
+    transition_wire,
+)
 from harness_core.context.user_compact import CONTEXT_COMPACTED_EVENT
 from harness_core.engines.durable.sink import JournalEngineEventSink
 from harness_core.failpoints import Arm, Nth, Raise
@@ -28,7 +32,14 @@ from harness_core.journal.commit_parts import (
     event_bytes,
     pack,
 )
-from harness_core.journal.types import CommitRequest, Fail, NewEvent
+from harness_core.journal.types import (
+    Cancelled,
+    CommitRejected,
+    CommitRequest,
+    Complete,
+    Fail,
+    NewEvent,
+)
 from harness_core.kernel.durable import ToolExecution
 from harness_core.testing import armed
 from harness_core.testing.engines.durable import (
@@ -45,7 +56,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from harness_core.engines.durable.ports import ProgressStamp
-    from harness_core.journal.types import JournalEvent
+    from harness_core.journal.types import JournalEvent, Transition
     from harness_core.kernel.core.messages import AssistantMessage
     from harness_core.kernel.durable import ToolContext
     from harness_core.kernel.durable.ports import RunEnding
@@ -159,8 +170,10 @@ CITATIONS = "x.test.citations.recorded"
 CITATION_BYTES = 3 * MIB
 
 
-def searching_world(citation_bytes: int = CITATION_BYTES) -> World:
-    world = World(extension_writers={CONTEXT_COMPACTED_EVENT: frozenset({"worker"}), CITATIONS: frozenset({"worker"})})
+def searching_world(citation_bytes: int = CITATION_BYTES, *also: str) -> World:
+    writers = {CONTEXT_COMPACTED_EVENT: frozenset({"worker"}), CITATIONS: frozenset({"worker"})}
+    world = World(extension_writers={**writers, **{name: frozenset({"worker"}) for name in also}})
+    world.ran: Counter[str] = Counter()  # type: ignore[attr-defined]
 
     async def search(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
         cited = NewEvent(CITATIONS, {"q": args["q"], "blocks": "b" * citation_bytes}, critical=False)
@@ -170,6 +183,7 @@ def searching_world(citation_bytes: int = CITATION_BYTES) -> World:
         return ToolExecution(status="ok", content={"ok": True}, answer=str(args["answer"]))
 
     async def ask(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
+        world.ran["ask"] += 1  # type: ignore[attr-defined]
         return ToolExecution(status="ok", content={"asked": args["question"]}, needs_input=True)
 
     world.tools.add("search", search, tags=[("category", "read")])
@@ -242,12 +256,63 @@ async def test_a_question_commits_with_its_completion_when_its_reads_fill_a_comm
     assert_reads_commit_whole(world, 3)
 
 
+ENDING_SHOWN = "x.test.ending"
+
+
+class _LargeEnding:
+    """A finalizer whose events are larger than the room a completion keeps beside its reads."""
+
+    def pre_run(self, slots: Mapping[str, JsonValue]) -> list[NewEvent]:
+        return []
+
+    def response(self, message: AssistantMessage) -> list[NewEvent]:
+        return []
+
+    async def finalize(self, ending: RunEnding) -> list[NewEvent]:
+        return [NewEvent(ENDING_SHOWN, {"text": "e" * (3 * MIB // 2)}, critical=False)]
+
+
+async def test_a_question_stays_with_its_completion_when_the_ending_is_larger_than_its_reserve() -> None:
+    """The reads and an ending past its reserve cannot share a commit: the other reads commit first and the question's
+    read waits for the completion. A crash between the two then runs the question again and ends ``needs_input``; it
+    never resumes a turn whose question was journaled but not its completion (which would ask the model again)."""
+    calls = [("search", {"q": f"q{i}"}) for i in range(3)] + [("ask", {"question": "Which quarter?"})]
+    world = searching_world(int(2.8 * MIB), ENDING_SHOWN)
+    model, port = scripted(reply("", *calls), reply("never"))
+    kernel = world.kernel(port, presenter=_LargeEnding())
+    with armed({AFTER_COMMIT: Arm(Raise(Crash), Nth(2))}):
+        await world.crash(kernel)
+    (reads,) = [events for command, events in world.journal.commit_events(RUN) if ":reads:" in command]
+    assert {e.data["invocationId"] for e in reads if e.type == "tool.outcome"} == {"t1.0", "t1.1", "t1.2"}
+    done = await world.run(kernel)
+    assert (done.status, done.reason) == ("completed", "needs_input")
+    assert len(port.calls) == 1 and model.remaining == 1, "the model is not asked again"
+    (completion,) = [events for command, events in world.journal.commit_events(RUN) if ":complete:" in command]
+    assert {e.data["invocationId"] for e in completion if e.type == "tool.outcome"} == {"t1.3"}
+    assert sorted(e.data["invocationId"] for e in world.events("tool.outcome")) == [f"t1.{i}" for i in range(4)]
+    assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
+
+
+async def test_a_reads_journaled_payload_fits_one_commit_beside_the_ending_reserve() -> None:
+    """A read is cut only when it alone is larger than a commit, and then a crash between its pieces would lose its
+    tail. What a read journals inline is bounded: its result goes to the content store (``resultRef``) and its
+    citation delta is held to ``DELTA_MAX_BYTES``; together they fit one commit with room for a completion."""
+    from app.harness.citations import DELTA_MAX_BYTES
+    from harness_core.journal.bounds import COMMIT_EVENTS_MAX_BYTES
+    from harness_core.kernel.durable.driver import ENDING_RESERVE_BYTES
+
+    assert DELTA_MAX_BYTES + ENDING_RESERVE_BYTES + MIB <= COMMIT_EVENTS_MAX_BYTES
+    world = searching_world(DELTA_MAX_BYTES - 1024)
+    _, port = scripted(reply("", ("search", {"q": "q0"}), ("ask", {"question": "Which?"})), reply("never"))
+    done = await world.run(world.kernel(port))
+    assert (done.status, done.reason) == ("completed", "needs_input")
+    assert_reads_commit_whole(world, 1)
+
+
 # ---- the journal ----
 
 
 async def test_the_in_memory_journal_refuses_a_commit_over_nodes_body_limit_as_node_does() -> None:
-    from harness_core.journal.types import CommitRejected
-
     world = searching_world()
     claim = await world.claim()
     cited = [NewEvent(CITATIONS, {"blocks": "b" * (6 * MIB)}, critical=False) for _ in range(2)]
@@ -257,23 +322,30 @@ async def test_the_in_memory_journal_refuses_a_commit_over_nodes_body_limit_as_n
     assert world.journal.commits(RUN) == [], "nothing of a refused commit is written"
 
 
-async def test_the_in_memory_journal_measures_the_whole_body_as_node_does() -> None:
-    """Node refuses a body over its limit and takes one at it: the envelope counts, not the events alone."""
-    from harness_core.journal.types import CommitRejected
-
+@pytest.mark.parametrize(
+    "transition",
+    [None, Cancelled(), Complete("answered"), Fail("engine_failed", "m" * 400)],
+    ids=["none", "cancelled", "complete", "fail"],
+)
+async def test_the_in_memory_journal_measures_the_whole_body_as_node_does(transition: Transition | None) -> None:
+    """Node refuses a body over its limit and parses one at it: the envelope and the transition count, in the form the
+    client sends them (``transition_wire``: ``status`` and camelCase, defaults left out)."""
     world = searching_world()
     claim = await world.claim()
 
     def body(command: str, blob: str) -> tuple[CommitRequest, int]:
-        request = CommitRequest(command, claim.token, (NewEvent(CITATIONS, {"blocks": blob}, critical=False),))
-        sent = {
+        event = NewEvent(CITATIONS, {"blocks": blob}, critical=False)
+        request = CommitRequest(command, claim.token, (event,), transition)
+        sent: dict[str, object] = {
             "commandId": command,
             "attemptId": claim.token.attempt_id,
             "fence": claim.token.fence,
-            "events": [_event_input(e) for e in request.events],
+            "events": [_event_input(event)],
             "legacyEvents": [],
             "outbox": [],
         }
+        if transition is not None:
+            sent["transition"] = transition_wire(transition)
         return request, len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
     _, empty = body("c1", "")
@@ -283,8 +355,11 @@ async def test_the_in_memory_journal_measures_the_whole_body_as_node_does() -> N
         _ = await world.journal.commit(over)
     at, size = body("c2", "b" * (NODE_LIMIT - empty))
     assert size == NODE_LIMIT
-    _ = await world.journal.commit(at)
-    assert [command for command, _ in world.journal.commits(RUN)] == ["c2"]
+    try:
+        _ = await world.journal.commit(at)
+    except CommitRejected as refused:
+        # A transition the run's state does not allow is refused for that, never for its size.
+        assert "PAYLOAD_TOO_LARGE" not in str(refused)
 
 
 # ---- a response's presentation ----

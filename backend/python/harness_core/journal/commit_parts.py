@@ -19,9 +19,20 @@ from typing import TYPE_CHECKING, Final
 
 from pydantic import JsonValue
 
+from harness_core.contracts import dump_contract
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
 from harness_core.journal.bounds import COMMIT_EVENTS_MAX_BYTES
-from harness_core.journal.types import NewEvent
+from harness_core.journal.types import (
+    Cancelled,
+    CommitRejected,
+    Complete,
+    Fail,
+    NewEvent,
+    Quarantine,
+    Suspend,
+    Transition,
+    Yield,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -62,6 +73,82 @@ def event_wire(event: NewEvent) -> dict[str, JsonValue]:
     return wire
 
 
+def transition_wire(transition: Transition) -> dict[str, JsonValue]:
+    """The Node transition for a worker ``Transition`` (the S1 status plus its detail), as a commit's body carries it."""
+    match transition:
+        case Suspend(reason=reason, interaction_id=interaction_id):
+            detail: dict[str, JsonValue] = {"kind": "suspend", "reason": reason}
+            if interaction_id is not None:
+                detail["interactionId"] = interaction_id
+            status = "waiting_approval" if reason == "approval" else "paused"
+            return {"status": status, "detail": detail}
+        case Yield(not_before=not_before, reason=reason, checkpoint_ref=ref):
+            detail = {"kind": "yield", "reason": reason, "notBefore": not_before}
+            if ref is not None:
+                detail["checkpointRef"] = ref
+            return {"status": "queued", "detail": detail}
+        case Complete(outcome=outcome, leaves_input=leaves_input, child_result=result, truncated_by=truncated_by):
+            wire: dict[str, JsonValue] = {
+                "status": "completed",
+                "outcome": "needs_input" if outcome == "needs_input" else "answer",
+            }
+            if leaves_input:
+                wire["leavesInput"] = True
+            if truncated_by is not None:
+                wire["truncatedBy"] = truncated_by
+            if result is not None:
+                wire["childResult"] = {
+                    "resultRef": dump_contract(result.result_ref),
+                    "labels": dict(result.labels),
+                }
+            return wire
+        case Fail(error_type=error_type, message=message, servers=servers, memory_limit_mb=memory_limit_mb):
+            wire = {"status": "failed", "errorType": error_type}
+            failed: dict[str, JsonValue] = {"kind": "fail"}
+            if message:
+                failed["message"] = message
+            if servers:
+                failed["servers"] = list(servers)
+            if memory_limit_mb is not None:
+                failed["memoryLimitMb"] = memory_limit_mb
+            wire["detail"] = failed
+            return wire
+        case Cancelled():
+            return {"status": "cancelled"}
+        case Quarantine(attempts=attempts, last_error_type=last_error_type):
+            detail = {"kind": "quarantine", "attempts": attempts}
+            if last_error_type:
+                detail["lastErrorType"] = last_error_type
+            return {
+                "status": "failed",
+                "errorType": last_error_type or "quarantined",
+                "detail": detail,
+            }
+        case _:  # pragma: no cover - exhaustive
+            raise CommitRejected(f"unknown transition {transition!r}")
+
+
+def commit_body(
+    command_id: str,
+    attempt_id: str,
+    fence: int,
+    events: Iterable[NewEvent],
+    transition: Transition | None = None,
+) -> dict[str, JsonValue]:
+    """A commit's body as the journal client sends it to Node's commit route."""
+    body: dict[str, JsonValue] = {
+        "commandId": command_id,
+        "attemptId": attempt_id,
+        "fence": fence,
+        "events": [event_wire(event) for event in events],
+        "legacyEvents": [],
+        "outbox": [],
+    }
+    if transition is not None:
+        body["transition"] = transition_wire(transition)
+    return body
+
+
 def json_bytes(value: object) -> int:
     """``value``'s size as httpx encodes a JSON body (compact, UTF-8, ``ensure_ascii=False``)."""
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -75,6 +162,11 @@ def event_bytes(event: NewEvent) -> int:
 def commit_bytes(events: Iterable[NewEvent]) -> int:
     """What ``events`` take of a commit's body (each event and the comma after it)."""
     return sum(event_bytes(event) + 1 for event in events)
+
+
+def _saved_bytes(slots: Mapping[str, JsonValue]) -> int:
+    """What the ``loop.state_saved`` that closes a part with ``slots`` takes of it."""
+    return commit_bytes([NewEvent(STATE_SAVED, {"slots": dict(slots)})]) if slots else 0
 
 
 def units(events: Iterable[NewEvent | CommitUnit]) -> list[CommitUnit]:
@@ -113,8 +205,7 @@ def pack(
 
     def fits(count: int, size: int, adding: Mapping[str, JsonValue]) -> bool:
         merged = {**slots, **adding} if adding else slots
-        saved = commit_bytes([NewEvent(STATE_SAVED, {"slots": merged})]) if merged else 0
-        return len(current) + count + (1 if merged else 0) <= limit and used + size + saved <= max_bytes
+        return len(current) + count + (1 if merged else 0) <= limit and used + size + _saved_bytes(merged) <= max_bytes
 
     for unit in units(batch):
         sizes = [commit_bytes([event]) for event in unit.events]
@@ -137,14 +228,43 @@ def pack(
     return parts
 
 
+def group(
+    batch: Sequence[NewEvent | CommitUnit],
+    limit: int = MAX_COMMIT_EVENTS,
+    max_bytes: int = COMMIT_EVENTS_MAX_BYTES,
+) -> list[list[CommitUnit]]:
+    """``batch``'s units, in order, in the parts ``pack`` would make of them, kept as units: a caller that commits
+    the last part later still tells its units apart. A unit larger than a commit is a part of its own (``pack``
+    cuts it when it is committed)."""
+    parts: list[list[CommitUnit]] = []
+    current: list[CommitUnit] = []
+    count = used = 0
+    slots: dict[str, JsonValue] = {}
+    for unit in units(batch):
+        size = commit_bytes(unit.events)
+        merged = {**slots, **unit.slots}
+        over = count + unit.size + (1 if merged else 0) > limit or used + size + _saved_bytes(merged) > max_bytes
+        if current and over:
+            parts.append(current)
+            current, count, used, merged = [], 0, 0, dict(unit.slots)
+        current.append(unit)
+        count, used, slots = count + unit.size, used + size, merged
+    if current:
+        parts.append(current)
+    return parts
+
+
 __all__ = [
     "MAX_COMMIT_EVENTS",
     "STATE_SAVED",
     "CommitUnit",
+    "commit_body",
     "commit_bytes",
     "event_bytes",
     "event_wire",
+    "group",
     "json_bytes",
     "pack",
+    "transition_wire",
     "units",
 ]

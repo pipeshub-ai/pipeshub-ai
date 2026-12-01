@@ -61,7 +61,7 @@ from harness_core.journal.children import (
     forks_for,
     run_workspace,
 )
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, event_wire, json_bytes
+from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, commit_body, json_bytes
 from harness_core.journal.inline import inline_bytes, inline_ref
 from harness_core.journal.live_rate import LiveRateCap
 from harness_core.journal.open_calls import node_closing_outcomes
@@ -256,18 +256,10 @@ def _request_digest(request: ChildRequest) -> str:
 
 
 def _body_bytes(request: CommitRequest) -> int:
-    """The commit's body as the journal client sends it; the transition in its own form, whose size is the wire's to a
-    few bytes (it holds a reference to a child's result, never the result)."""
-    body: dict[str, object] = {
-        "commandId": request.command_id,
-        "attemptId": request.token.attempt_id,
-        "fence": request.token.fence,
-        "events": [event_wire(event) for event in request.events],
-        "legacyEvents": [],
-        "outbox": [],
-    }
-    if request.transition is not None:
-        body["transition"] = _COMMIT.dump_python(request, mode="json")["transition"]
+    """The commit's body as the journal client sends it."""
+    body = commit_body(
+        request.command_id, request.token.attempt_id, request.token.fence, request.events, request.transition
+    )
     return json_bytes(body)
 
 

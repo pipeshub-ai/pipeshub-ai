@@ -150,6 +150,7 @@ from harness_core.journal.commit_parts import (
     MAX_COMMIT_EVENTS,
     CommitUnit,
     commit_bytes,
+    group,
     pack,
 )
 from harness_core.journal.ports import SealingContentStore
@@ -400,9 +401,9 @@ STALE_READ_RETRIES = 3
 BUDGET_STOPS = frozenset({"budget_exhausted", "budget_insufficient"})
 # What a completion adds to the outcomes it commits with: the turn's end, the answer, the finalizer's events.
 ENDING_RESERVE = 8
-# The same in bytes: the answer's text is a reference and a final answer is bounded to ``ANSWER_MAX_BYTES``. A read
-# that asks or answers then commits with its completion; were they split, a crash between the two commits would resume
-# a turn whose question no slot records. An ending larger than this still commits after its reads.
+# The same in bytes (the answer's text is a reference, a final answer is bounded to ``ANSWER_MAX_BYTES``), so the
+# reads that end the run usually commit in one commit with it. When they cannot, ``_landed`` commits the other reads
+# first and keeps those that end the run with the completion.
 ENDING_RESERVE_BYTES = ANSWER_MAX_BYTES
 # The run's error type when the journal moved it to a route this worker cannot build (P4.7).
 MODEL_ROUTE_UNAVAILABLE = "model_route_unavailable"
@@ -481,6 +482,11 @@ class _Read:
 
     unit: CommitUnit
     ends: bool
+
+
+@dataclass(frozen=True)
+class _Ends(CommitUnit):
+    """A read whose result ends the run (a question, a terminal answer): it commits with the completion."""
 
 
 @dataclass
@@ -2669,7 +2675,7 @@ class _ClaimedRun:
         answer: str,
         *,
         reason: str,
-        events: Sequence[NewEvent] = (),
+        events: Sequence[NewEvent | CommitUnit] = (),
         confidence: str | None = None,
         truncated_by: CutShort | None = None,
     ) -> Disposition | None:
@@ -3081,18 +3087,24 @@ class _ClaimedRun:
                 )
         return answers[-1] if answers else None
 
-    async def _landed(self, events: Sequence[NewEvent], ending: Sequence[NewEvent]) -> list[NewEvent]:
-        """``events`` when one commit holds them with the run's ``ending``; otherwise they are committed
-        first and the ending goes alone. A completion Node refuses (input was queued) is then never half
-        journaled, so what follows it commits no outcome twice."""
-        together = [*self._riding, *events, *ending]
-        if len(together) <= self.k.max_commit_events and commit_bytes(together) <= self.k.max_commit_bytes:
+    async def _landed(
+        self, events: Sequence[NewEvent | CommitUnit], ending: Sequence[NewEvent]
+    ) -> list[NewEvent | CommitUnit]:
+        """``events`` when one commit holds them with the run's ``ending``; otherwise the rest are
+        committed first and the reads that end the run (``_Ends``) go with the ending. A completion Node
+        refuses (input was queued) is then never half journaled, so what follows it commits no outcome
+        twice; and a question's read is never journaled without its completion, which no slot records
+        for a resumed attempt."""
+        together = [*self._riding, *events, CommitUnit(tuple(ending))]
+        if len(pack(together, self.k.max_commit_events, self.k.max_commit_bytes)) <= 1:
             return list(events)
-        _ = await self._commit("reads", list(events))
-        return []
+        first = [e for e in events if not isinstance(e, _Ends)]
+        if first:
+            _ = await self._commit("reads", first)
+        return [e for e in events if isinstance(e, _Ends)]
 
     async def _complete_needs_input(
-        self, turn: int, events: Sequence[NewEvent]
+        self, turn: int, events: Sequence[NewEvent | CommitUnit]
     ) -> Disposition | None:
         """A question ends the turn: the outcomes and the completion commit
         together. Input the user queued meanwhile is the next turn's instead."""
@@ -3148,14 +3160,14 @@ class _ClaimedRun:
         self,
         turn: int,
         boundary: str,
-        keep: Sequence[NewEvent] = (),
+        keep: Sequence[NewEvent | CommitUnit] = (),
         *,
         end_turn: bool = False,
     ) -> None:
         """Takes every queued input into the transcript (REPORT 6.2.2, D19);
         ``keep``: the outcomes the turn settled, committed with it."""
         pending = list(self.run.queued_inputs)
-        events = list(keep)
+        events: list[NewEvent | CommitUnit] = list(keep)
         if end_turn and self.run.turn_completed < turn:
             events.append(NewEvent("turn.completed", {"turn": turn}))
         rendered: list[NewEvent] = []
@@ -3253,26 +3265,24 @@ class _ClaimedRun:
             for events, keys, ends in results
         ]
 
-    async def _settled(self, outcomes: list[CommitUnit], reads: list[_Read]) -> list[NewEvent]:
-        """The batch's outcomes as the events its last commit carries; what one commit cannot hold
+    async def _settled(self, outcomes: list[CommitUnit], reads: list[_Read]) -> list[CommitUnit]:
+        """The batch's outcomes as the units its last commit carries; what one commit cannot hold
         is committed first. A read commits whole with the slots it set, so a crash between two
-        commits leaves each read journaled once or not at all."""
+        commits leaves each read journaled once or not at all. A read that ends the run is an
+        ``_Ends``, so ``_landed`` keeps it with the completion."""
         # Reads that end the run leave room for its completion beside them.
         ends = any(read.ends for read in reads)
         room = max(2, self.k.max_commit_events - len(self._riding) - (ENDING_RESERVE if ends else 0))
         # Whichever part commits next carries what is queued for the next commit: its size is kept free too.
         room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding) - (ENDING_RESERVE_BYTES if ends else 0)
-        parts = pack([*outcomes, *(read.unit for read in reads)], room, room_bytes)
+        batch = [*outcomes, *(_Ends(read.unit.events, read.unit.slots) if read.ends else read.unit for read in reads)]
+        parts = group(batch, room, room_bytes)
         if len(parts) > 1:
             # That a read asked the user or gave the run's answer is known in full only to this
             # attempt: its outcome commits with the completion it leads to, or a crash before that
             # commit would resume a run that no longer ends there.
-            parts = pack(
-                [
-                    *outcomes,
-                    *(read.unit for read in reads if not read.ends),
-                    *(read.unit for read in reads if read.ends),
-                ],
+            parts = group(
+                [*(u for u in batch if not isinstance(u, _Ends)), *(u for u in batch if isinstance(u, _Ends))],
                 room,
                 room_bytes,
             )
