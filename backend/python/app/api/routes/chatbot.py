@@ -2390,7 +2390,7 @@ async def _parse_chat_query(
 
     _chat_user = getattr(request.state, "user", {}) or {}
     # The auth layer may still accept a session for a short while after the account is switched off.
-    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId")))
+    require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=_chat_user.get("orgId")))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
     record_event("chat_session_started", {

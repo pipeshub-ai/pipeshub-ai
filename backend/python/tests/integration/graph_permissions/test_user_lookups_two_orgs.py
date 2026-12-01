@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.api.routes.chatbot import _org_user_keys, _resolve_user_keys
+from app.api.routes.chatbot import (
+    _org_user_keys,
+    _resolve_user_keys,
+    readable_for_reader,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import for_org
@@ -139,6 +143,8 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "cached user": (user_info["email"], email),
         # the access check names this org's grants: the collection this org's node owns
         "access check": (await _answer(accessible_node_ids(graph, {w["kb"]}, person, org)), {w["kb"]}),
+        # who may open a shared chat's records: through the lookup hook, whose default is the requesting org
+        "shared chat reader": (set(await _answer(readable_for_reader(graph, {w["kb"]}, person, org)) or ()), {w["kb"]}),
         # creating a folder in that collection
         "folder creation": ((folder.get("valid"), folder.get("user_key")), (True, here)),
         # uploading into it
