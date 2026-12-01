@@ -466,3 +466,21 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
         pass
     assert seen and loop_thread not in seen and asyncio.get_running_loop()
     assert response.headers["X-Content-SHA256"] == sha("a,b\n" * 200000) and response.headers["Content-Length"] == str(len("a,b\n" * 200000))
+
+
+def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
+    push(world, **{"a.py": "abc\n"})
+    before = len(os.listdir("/proc/self/fd"))
+    real, objects = os.stat, str(world.objects)
+
+    def gone(path, *args, **kwargs):
+        if str(path) == objects:
+            raise FileNotFoundError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", gone)
+    for _ in range(20):
+        with pytest.raises(store.StoreError):
+            world.open_object(sha("abc\n"), 4)
+    monkeypatch.undo()
+    assert len(os.listdir("/proc/self/fd")) == before

@@ -248,7 +248,7 @@ def test_no_statement_of_the_versioned_rows_scans_a_table(base):
         "candidate check, current rows": ("SELECT 1 FROM files WHERE sha = ? LIMIT 1", ("x",)),
         "candidate check, history": ("SELECT 1 FROM history WHERE sha = ? LIMIT 1", ("x",)),
         "a folder's .gitignore": ("SELECT sha FROM files WHERE path = ? AND state = 0 UNION ALL SELECT sha FROM history WHERE path = ? AND born <= 1", ("a/.gitignore", "a/.gitignore")),
-        "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 UNION ALL SELECT path FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 ORDER BY path LIMIT 10", (1, "")),
+        "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= :g AND path > :after UNION ALL SELECT path FROM history WHERE born <= :g AND (died IS NULL OR died > :g) AND path > :after ORDER BY path LIMIT 10", {"g": 1, "after": ""}),
     }
     with repo._db().tx() as conn:  # ANALYZE writes its statistics: not on a read connection
         conn.execute("ANALYZE")
@@ -660,3 +660,15 @@ def test_an_earlier_release_that_writes_between_the_check_and_the_write_is_notic
     repo.commit()
     snap = read_at(repo, repo.generation())
     assert snap["a.cc"][0] == sha("a2\n") and snap["b.cc"][0] == sha("b2\n")
+
+
+def test_a_snapshot_page_raises_no_deprecation_warning(base):
+    """Numbered placeholders with a tuple are an error from Python 3.14 and a warning on every page before it."""
+    import warnings
+
+    repo = mk(base)
+    repo.store([e("a.py", "a\n"), e("b.py", "b\n")])
+    repo.commit()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert [p for p, *_ in repo.snapshot_entries(repo.generation())] == ["a.py", "b.py"]
