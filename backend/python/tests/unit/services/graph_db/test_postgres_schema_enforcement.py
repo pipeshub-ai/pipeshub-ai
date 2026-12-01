@@ -261,6 +261,7 @@ CLASSIFICATION: dict[str, str] = {
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
     "create_taxonomy_node_if_absent": "create", "add_taxonomy_aliases": "targeted", "ensure_taxonomy_hierarchy_edge": "edge", "move_taxonomy_edges": "none",
+    "relink_classified_departments": "none",     # department edges from stored records, stage states and departments, and a timestamp
     "batch_upsert_app_users": "delegates",       # builds users and edges, then calls batch_upsert_nodes and batch_create_edges
     # the legacy migrations write what is already stored and constants (no caller payload); they validate what they build anyway
     **dict.fromkeys(["migrate_legacy_kb_to_app", "migrate_agent_hub_knowledge", "migrate_legacy_relation_edge"], "none"),
