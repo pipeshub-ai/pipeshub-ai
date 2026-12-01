@@ -466,6 +466,25 @@ describe('OutboxDispatcher', () => {
         else process.env.REPLICA_SET_AVAILABLE = before;
       }
     });
+
+    it('opens no MongoDB insert stream when the outbox is on PostgreSQL, whatever the replica-set flag says', () => {
+      const before = { rs: process.env.REPLICA_SET_AVAILABLE, store: process.env.DOC_STORE, keep: process.env.DOC_STORE_MONGO_REPOS };
+      process.env.REPLICA_SET_AVAILABLE = 'true';
+      process.env.DOC_STORE = 'postgres';
+      delete process.env.DOC_STORE_MONGO_REPOS;
+      try {
+        const logger = makeLogger();
+        const dispatcher = new OutboxDispatcher(makeProducer() as any, logger as any, NEVER);
+        dispatcher.start();
+        running.push(dispatcher);
+        expect(logger.info.firstCall.args[1]).to.deep.include({ wakesOnInsert: false });
+      } finally {
+        for (const [k, v] of [['REPLICA_SET_AVAILABLE', before.rs], ['DOC_STORE', before.store], ['DOC_STORE_MONGO_REPOS', before.keep]] as const) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    });
   });
 });
 

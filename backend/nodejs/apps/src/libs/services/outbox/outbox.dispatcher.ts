@@ -10,6 +10,7 @@ import type {
 import { mongoStoreMoving } from '../../repositories/fence';
 import { openOutboxInserts } from '../../repositories/outbox/mongo';
 import { isReplicaSet } from '../../utils/replica-set';
+import { docStore, fallbackList } from '../../repositories/store-select';
 
 /**
  * The safety net, not the usual path: a row is normally picked up as soon as
@@ -146,7 +147,9 @@ export class OutboxDispatcher {
   ) {
     this.openInserts =
       options.inserts === undefined
-        ? isReplicaSet()
+        ? // Only a MongoDB outbox has an insert stream; on PostgreSQL the in-process wake and the poll deliver.
+          isReplicaSet() &&
+          (docStore() === 'mongo' || fallbackList().has('outbox'))
           ? openOutboxInserts
           : undefined
         : (options.inserts ?? undefined);
