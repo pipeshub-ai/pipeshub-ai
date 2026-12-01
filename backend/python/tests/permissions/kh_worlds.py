@@ -984,8 +984,50 @@ grants: [[u, g], [u, d]]
 gates: [[u, A]]
 """))
 
+# FROMAPPSEED2: S is a granted OPEN group the walk from the open App reaches, so the check leaves it out as a seed (another arm admits it) and finds no other:
+# the declared group D below it is skipped by the walk, so the record X (a member of the App) is read and c below X, which inherits from it, is denied.
+FROMAPPSEED2 = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: S, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: D, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [S], inherits: [S], belongs: [S]}
+  - {id: X, kind: record, connector: A, rule: OPEN, parents: [D], inherits: [D], belongs: [A]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [X], inherits: [X]}
+grants: [[u, S]]
+gates: [[u, A]]
+"""))
+
+# FROMAPPSEED2B: the control. The same, with S not reached from the App (its parent is a strict declaration nobody is granted): S is a seed the check counts,
+# and c is read below it.
+FROMAPPSEED2B = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s2, kind: group, connector: A, rule: STRICT, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: S, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2]}
+  - {id: D, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [S], inherits: [S], belongs: [S]}
+  - {id: X, kind: record, connector: A, rule: OPEN, parents: [D], inherits: [D], belongs: [A]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [X], inherits: [X]}
+grants: [[u, S]]
+gates: [[u, A]]
+"""))
+
+# GROUPBELONGS: g is a granted OPEN group that BELONGS_TO the declared group d but hangs from nothing (no hierarchy edge puts it in d's scope). The check reads
+# a group's declared scope through hierarchy edges alone, so g is a seed, and k below it, which inherits from it, is read.
+GROUPBELONGS = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE}
+  - {id: d, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: g, kind: group, connector: A, rule: OPEN, belongs: [d]}
+  - {id: k, kind: record, connector: A, rule: OPEN, parents: [g], inherits: [g], belongs: [g]}
+grants: [[u, d], [u, g]]
+gates: [[u, A]]
+"""))
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,
-             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH]
+             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH, FROMAPPSEED2, FROMAPPSEED2B, GROUPBELONGS]

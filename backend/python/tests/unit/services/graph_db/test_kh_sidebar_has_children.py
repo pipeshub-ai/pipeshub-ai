@@ -81,7 +81,8 @@ def test_arango_decides_the_container_filter_on_real_children() -> None:
     assert "hasChildren: kh_side" in slim and 'RETURN [kh_h, node.nodeType, sortKey, false, kh_side AND node.nodeType == "record"]' in slim
     assert "hasChildren: false" not in slim
     rows = ArangoHTTPProvider._kh_v3_listing_aql()["sidebar_rows"]
-    assert "LET kh_has = (kh_sd.hideChildren != true AND (kh_filed OR LENGTH(FOR kh_ch" in rows and "RETURN [kh_h, kh_has, NOT kh_has AND" in rows
+    # the children subquery opens with the node's own below-a-seed test (`kh_pr`), read once and only for a node that has a child
+    assert "LET kh_has = (kh_sd.hideChildren != true AND (kh_filed OR LENGTH(LET kh_pr = " in rows and "FOR kh_ch" in rows and "RETURN [kh_h, kh_has, NOT kh_has AND" in rows
 
 
 def test_arango_main_list_does_not_read_children_before_the_page_is_cut() -> None:

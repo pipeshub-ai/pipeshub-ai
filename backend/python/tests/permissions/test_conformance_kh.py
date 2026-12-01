@@ -52,6 +52,9 @@ from .kh_worlds import (
     DEPTHDEL,
     FLATSIDE,
     FOLDERSTUB,
+    FROMAPPSEED2,
+    FROMAPPSEED2B,
+    GROUPBELONGS,
     HIDESEED,
     INHERITKID,
     INHERITSEED,
@@ -918,6 +921,40 @@ async def test_the_world_seed_80413_made_for_the_stub_under_a_declared_group_is_
             await layer.release([world])
 
     _assert_each_store(await on_every_store(graph_layers, run), "{store} world 24 of seed 80413", "{store} world 24 of seed 80413")
+
+
+async def test_a_seed_the_walk_from_the_app_admits_is_no_seed_for_what_hangs_below_a_declaration(graph_layers) -> None:
+    """FROMAPPSEED2: S is granted and the walk from the open App reaches it, so the check leaves it out as a seed and denies c below X; the browse of X, the
+    flatten below X and a search for c's name list nothing, in every browse mode. FROMAPPSEED2B (S not reached from the App) is the control: c is read."""
+    oracle = OracleLayer()
+    assert not oracle.explain(FROMAPPSEED2, "u", ["c"])["c"].admitted
+    assert oracle.explain(FROMAPPSEED2B, "u", ["c"])["c"].admitted
+    for layer in graph_layers:
+        await layer.preload([FROMAPPSEED2, FROMAPPSEED2B])
+        try:
+            assert await children_of(layer, FROMAPPSEED2, "u", "X", "record") == {}, layer.name
+            assert await children_of(layer, FROMAPPSEED2, "u", "X", "record", flattened=True) == {}, layer.name
+            assert await children_of(layer, FROMAPPSEED2B, "u", "X", "record") == {"c": False}, layer.name
+            for world, tag in ((FROMAPPSEED2, "fromappseed2"), (FROMAPPSEED2B, "fromappseed2b")):
+                bad = _bad(await check_world(layer, world, tag))
+                assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([FROMAPPSEED2, FROMAPPSEED2B])
+
+
+async def test_a_granted_group_that_only_belongs_to_a_declaration_is_a_seed_for_what_hangs_below_it(graph_layers) -> None:
+    """GROUPBELONGS: the declared scope of a group follows hierarchy edges alone, so a group that merely belongs to a declaration is still a seed, and the
+    record below it is read and listed, in the browse and in the flatten."""
+    assert OracleLayer().explain(GROUPBELONGS, "u", ["g", "k"])["k"].admitted
+    for layer in graph_layers:
+        await layer.preload([GROUPBELONGS])
+        try:
+            assert await children_of(layer, GROUPBELONGS, "u", "g", "recordGroup") == {"k": False}, layer.name
+            assert await children_of(layer, GROUPBELONGS, "u", "g", "recordGroup", flattened=True) == {"k": False}, layer.name
+            bad = _bad(await check_world(layer, GROUPBELONGS, "groupbelongs"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([GROUPBELONGS])
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

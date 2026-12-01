@@ -63,6 +63,15 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "check diamonds u1": (2, 2, 96066),
 }
 
+# The legacy browse of a viewer reached only through a grant on the folder reads below a seed, which now asks whether the seed is one the open check counts
+# (`_kh_v3_below_a_seed`): measured on the branch (main in BUDGETS above, db hits), with the tighter margin of a measure taken on the branch and not on main.
+BRANCH_MEASURED = {
+    "legacy page 1 u2": 580712,        # main 313948
+    "legacy cursor u2": 299692,        # main 167887
+    "legacy page 50 u2": 14671262,     # main 7942250
+}
+BRANCH_MARGIN = 1.2
+
 KINDS = {
     "page 1": {},
     "cursor": {"cursor": True},
@@ -113,7 +122,7 @@ async def _cost(hub: _Hub, monkeypatch: pytest.MonkeyPatch, request: Callable[[]
 def _within(name: str, got: tuple[int, int, int], heaviest: str) -> None:
     print(f"KH-COST {name!r}: {got},")  # the line to paste into BUDGETS
     budget = BUDGETS[name]
-    limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(budget[2] * DB_HITS_MARGIN))
+    limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(BRANCH_MEASURED[name] * BRANCH_MARGIN if name in BRANCH_MEASURED else budget[2] * DB_HITS_MARGIN))
     over = [f"{what} {g} > {limit} (main {b})" for what, g, limit, b in zip(("statements", "check ids", "db hits"), got, limits, budget,
                                                                             strict=True) if g > limit]
     assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, set BUDGETS[{name!r}] = {got}.\nHeaviest:\n{heaviest}"

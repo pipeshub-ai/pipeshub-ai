@@ -656,23 +656,58 @@ def _aql_way_below(v: str, *, every_hop: bool = True, from_app: str = "false", a
     return gate + f" {walk} LIMIT 1 RETURN 1) > 0"
 
 
+def _aql_declared_of_app(v: str) -> str:
+    """``v`` is a RECORD_GROUP_LEVEL group of this connector; ``kh_app`` must be in scope."""
+    return (f'(IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", {v}) AND {v}.permissionModel == "RECORD_GROUP_LEVEL"'
+            f' AND {v}.connectorId == kh_app._key)')
+
+
+def _aql_check_from_app(v: str, tag: str) -> str:
+    """The open check's walk from the App: ``v`` reached from the App with every hop passing, never through a RECORD_GROUP_LEVEL group of this
+    connector. ``kh_app``, ``kh_opens`` and ``@granted`` must be in scope."""
+    records, groups, apps = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value
+    relations, hierarchy = CollectionNames.NODE_RELATIONS.value, _HIERARCHY_AQL
+    x, e, path, i, c, pa = (f"kh_{n}{tag}" for n in ("fv", "fe", "fp", "fi", "fc", "fpa"))
+    return f"""(LENGTH(
+                FOR {x}, {e}, {path} IN 1..50 INBOUND {v} {relations}
+                    PRUNE {e} != null AND (IS_SAME_COLLECTION("{apps}", {x})
+                        OR {e}.relationshipType NOT IN {hierarchy}
+                        OR {x}.isDeleted == true
+                        OR {_aql_declared_of_app(x)}
+                        OR NOT (kh_opens OR {_aql_passes_vertex(x)}))
+                    OPTIONS {{uniqueVertices: "path", vertexCollections: ["{records}", "{groups}", "{apps}"]}}
+                    FILTER {x}._id == kh_app._id
+                    FILTER {path}.edges[*].relationshipType ALL IN {hierarchy}
+                    FILTER LENGTH(
+                        FOR {i} IN 0..LENGTH({path}.edges) - 1
+                            LET {c} = {path}.vertices[{i}]
+                            LET {pa} = {path}.vertices[{i} + 1]
+                            FILTER {_aql_declared_of_app(pa)} OR NOT {_aql_granted_hop(c, pa, tag, navigation=False)}
+                            LIMIT 1
+                            RETURN 1) == 0
+                    LIMIT 1
+                    RETURN 1) > 0)"""
+
+
 def _aql_below_a_seed(p: str, tag: str) -> str:
     """Whether ``p`` is an eligible seed or hangs below one over at most 49 hops that each pass the hop below a seed (``_aql_open_hop``), so that a child
     of ``p`` is at most 50 hops below it: the one way a node the walk from the App does not reach lists a child by the hop below a seed, as the check
     reads it (`below_seed`). An eligible seed is a live OPEN node of this App the viewer is granted that the declared scope (``@kh_scope``) does not
-    admit: the check leaves out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the
-    children that are seeds themselves. ``@granted``, ``@kh_scope`` and ``@app_id`` must be in scope."""
+    admit and the walk from the App does not reach: the check leaves out a seed another arm admits, and goes on to look above it. A node the check admits by another arm lists on only the
+    children that are seeds themselves. ``kh_app``, ``kh_opens``, ``@granted``, ``@kh_scope`` and ``@app_id`` must be in scope."""
     v, e, t = f"kh_sv{tag}", f"kh_se{tag}", f"kh_st{tag}"
     i, c, q, g = f"kh_si{tag}", f"kh_sc{tag}", f"kh_sq{tag}", f"kh_sg{tag}"
 
     def eligible(x: str) -> str:
         in_scope = (f'(HAS(@kh_scope, {x}._key) OR (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", {x}) AND LENGTH('
                     f"FOR {g} IN 1..1 OUTBOUND {x} {CollectionNames.BELONGS_TO.value} FILTER HAS(@kh_scope, {g}._key) LIMIT 1 RETURN 1) > 0))")
-        return (f'({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
-                f" AND HAS(@granted, {x}._key) AND NOT {in_scope})")
+        return (f'(({x}.isDeleted != true AND {x}.connectorId == @app_id AND {_aql_access_rule(x)} == "OPEN"'
+                f" AND HAS(@granted, {x}._key) AND NOT {in_scope}) ? NOT {_aql_check_from_app(x, tag + 'f')} : false)")
 
     return (f"({eligible(p)} OR LENGTH(FOR {v}, {e}, {t} IN 1..49 INBOUND {p} {CollectionNames.NODE_RELATIONS.value}"
-            f" PRUNE {e} != null AND {e}.relationshipType NOT IN {_HIERARCHY_AQL}"
+            # as the check's own walk below a seed: it stops at a node the hop below a seed cannot pass (the vertex half of the rule), so the
+            # routes it enumerates are those of OPEN (or granted PARENT_AND_GRANT) nodes alone
+            f" PRUNE {e} != null AND ({e}.relationshipType NOT IN {_HIERARCHY_AQL} OR {v}.isDeleted == true OR NOT {_aql_below_seed_vertex(v)})"
             f' OPTIONS {{uniqueVertices: "path"}}'
             f" FILTER {t}.edges[*].relationshipType ALL IN {_HIERARCHY_AQL} AND {eligible(v)}"
             f" FILTER LENGTH(FOR {i} IN 0..LENGTH({t}.edges) - 1 LET {c} = {t}.vertices[{i}] LET {q} = {t}.vertices[{i} + 1]"
@@ -680,11 +715,14 @@ def _aql_below_a_seed(p: str, tag: str) -> str:
             f" LIMIT 1 RETURN 1) > 0)")
 
 
-def _aql_browse_child(c: str, p: str, tag: str, from_app: str, p_member: str | None = None, *, hiding: bool = True) -> str:
+def _aql_browse_child(
+    c: str, p: str, tag: str, from_app: str, p_member: str | None = None, p_below: str | None = None, *, hiding: bool = True,
+) -> str:
     """Whether child ``c`` is listed under ``p`` when browsing: the hop where the walk from the App (or an
     open App) reaches ``p``, the hop below a seed (``_aql_open_hop``) below one, and the declared scope either way. Written once:
     the expansion and a row's arrow both read it, so an arrow means the expansion lists something.
-    ``kh_opens``, ``@granted`` and ``@kh_scope`` must be in scope."""
+    ``p_below`` is `_aql_below_a_seed` already made for ``p`` (a walk makes it once per parent, not per child).
+    ``kh_app``, ``kh_opens``, ``@granted`` and ``@kh_scope`` must be in scope."""
     # The check does not walk through a declared group of this App, whether or not the App opens everything: a
     # child below one is read by its membership (the scope arm) or its own grant, not by inheriting from the group.
     # Nor does it walk on from a member of one: what hangs under a member inherits from it only below a grant.
@@ -712,7 +750,7 @@ def _aql_browse_child(c: str, p: str, tag: str, from_app: str, p_member: str | N
     hop = f"({_aql_granted_hop(c, p, tag + 'h', navigation=True)} AND {walk} AND {below_member})"
     return (f"({_aql_read_by_app(c)} AND (({from_app} OR {member_of_open_app}) ? ({hop} ? ({from_app} ? true : {visible})"
             f" : ({_aql_in_scope(c, p)} ? {visible} : false)) : ({p}.hideChildren != true AND ((({_aql_open_hop(c, p, tag + 'o')}"
-            f" AND {walk_seeded} AND {below_member_seeded} AND ({seed} OR {_aql_below_a_seed(p, tag + 'r')})) ? true"
+            f" AND {walk_seeded} AND {below_member_seeded} AND ({seed} OR {p_below or _aql_below_a_seed(p, tag + 'r')})) ? true"
             f" : ({_aql_in_scope(c, p)})) ? {visible} : false))))")
 
 
@@ -957,7 +995,8 @@ def _aql_kh_has_children(v: str, *, exact: bool = False, every_hop: bool = False
     # A browse row decides its own children's way in from the row itself (below two parents it may be reached from the App by one and not the
     # other), not from the folder it is listed under: `kh_row_from_app`, set in the page's `enrich_exact` query (`_aql_row_from_app`).
     seeded = f"@kh_from_app AND {v}._id NOT IN @kh_seeded"
-    rule = _aql_browse_child("kh_ch", v, "hc", "kh_row_from_app" if exact else seeded, "kh_pm", hiding=hiding)
+    reach = "kh_row_from_app" if exact else seeded
+    rule = _aql_browse_child("kh_ch", v, "hc", reach, "kh_pm", "kh_pr", hiding=hiding)
     # A stub child is read as opening it reads it, from its own reach; the walk waits on the way-below loop (`kh_gp`), so only a stub child walks.
     stub_reach = _aql_row_from_app("kh_ch", gate="kh_gp != null") if exact else "false"
     records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
@@ -980,6 +1019,9 @@ def _aql_kh_has_children(v: str, *, exact: bool = False, every_hop: bool = False
     # passed it.
     def children_of(passes: str) -> str:
         return (
+            # whether ``v`` lies below a seed depends on ``v`` alone, so it is read once, and not for a node the walk from the App reaches
+            # or one with no child (a leaf row of a page pays nothing)
+            f"LET kh_pr = ({reach} OR NOT {_aql_has_child(v)}) ? false : {_aql_below_a_seed(v, 'hr')} "
             f"FOR kh_ch, kh_ce IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
             f" FILTER kh_ce.relationshipType IN {_HIERARCHY_AQL}"
             f" LET kh_pm = {_aql_is_member(v, 'kh_ce')}"
@@ -21246,33 +21288,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         hierarchy = _HIERARCHY_AQL
         rule = _aql_access_rule
 
-        def declared(v: str) -> str:
-            return (f'(IS_SAME_COLLECTION("{groups}", {v}) AND {v}.permissionModel == "RECORD_GROUP_LEVEL"'
-                    f' AND {v}.connectorId == kh_app._key)')
-
-        def from_app(v: str, tag: str) -> str:
-            """``v`` reached from the App with every hop passing, never through a
-            RECORD_GROUP_LEVEL group of this connector."""
-            x, e, path, i, c, pa = (f"kh_{n}{tag}" for n in ("fv", "fe", "fp", "fi", "fc", "fpa"))
-            return f"""(LENGTH(
-                FOR {x}, {e}, {path} IN 1..50 INBOUND {v} {relations}
-                    PRUNE {e} != null AND (IS_SAME_COLLECTION("{apps}", {x})
-                        OR {e}.relationshipType NOT IN {hierarchy}
-                        OR {x}.isDeleted == true
-                        OR {declared(x)}
-                        OR NOT (kh_opens OR {_aql_passes_vertex(x)}))
-                    OPTIONS {{uniqueVertices: "path", vertexCollections: ["{records}", "{groups}", "{apps}"]}}
-                    FILTER {x}._id == kh_app._id
-                    FILTER {path}.edges[*].relationshipType ALL IN {hierarchy}
-                    FILTER LENGTH(
-                        FOR {i} IN 0..LENGTH({path}.edges) - 1
-                            LET {c} = {path}.vertices[{i}]
-                            LET {pa} = {path}.vertices[{i} + 1]
-                            FILTER {declared(pa)} OR NOT {_aql_granted_hop(c, pa, tag, navigation=False)}
-                            LIMIT 1
-                            RETURN 1) == 0
-                    LIMIT 1
-                    RETURN 1) > 0)"""
+        from_app = _aql_check_from_app
 
         def in_declared_scope(v: str, tag: str) -> str:
             """A group under an admitted RECORD_GROUP_LEVEL declaration, or a
@@ -22589,8 +22605,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """,
             # Below a browse start: what a row's arrow reads too.
             "step_browse": "LET kh_opens = @kh_opens" + children(
-                "", _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", hiding=hiding),
-                f"\n                LET kh_pm = {_aql_is_member('kh_p')}"),
+                "", _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", "kh_pr", hiding=hiding),
+                f"\n                LET kh_pm = {_aql_is_member('kh_p')}"
+                f"\n                LET kh_pr = @kh_from_app ? false : {_aql_below_a_seed('kh_p', 'br')}"),
             "enrich": f"""
             LET kh_app = DOCUMENT("{apps}", @app_id)
             LET kh_opens = {_AQL_APP_OPENS}
@@ -22647,6 +22664,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             queries[f"{step}_undecided"] = (f'LET kh_app = DOCUMENT("{apps}", @app_id) LET kh_opens = @kh_opens LET kh_walked = ({step_body})\n'
                                             f"RETURN {{walked: kh_walked, stubs: {_aql_has_stub_child('DOCUMENT(@kh_frontier[0])')},"
                                             f" undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
+        # The browse step reads the open check's walk from the App (`_aql_below_a_seed`), which needs the App; the undecided form above has it already.
+        queries["step_browse"] = f'LET kh_app = DOCUMENT("{apps}", @app_id)\n            ' + queries["step_browse"]
         # A browse answers a declared group's arrow exactly; a flatten reads arrows by the stricter rule.
         template = queries["enrich"]
         exact_row = template.replace("KH_ROW_FIELDS", ArangoHTTPProvider._kh_v3_row_aql(exact=True, hiding=hiding)).replace(
