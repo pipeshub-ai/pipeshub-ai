@@ -317,7 +317,7 @@ class IgnoreStack:
     def extended(self, base: str, rules: list[_Rule]) -> IgnoreStack:
         return IgnoreStack([*self.layers, (base, rules)]) if rules else self
 
-    def ignored(self, rel: str, is_dir: bool) -> bool:  # noqa: FBT001
+    def ignored(self, rel: str, is_dir: bool) -> bool:
         verdict = False
         for base, rules in self.layers:
             if base and not rel.startswith(base + "/"):
@@ -342,7 +342,7 @@ def walk(
     root: Path,
     user_patterns: list[str] | None = None,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    use_gitignore: bool = True,  # noqa: FBT001, FBT002
+    use_gitignore: bool = True,
     defaults: list[str] | None = None,
     max_links: int = 1,
 ) -> Iterator[Entry]:

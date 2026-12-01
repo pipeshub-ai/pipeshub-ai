@@ -589,7 +589,7 @@ async def test_the_walk_skips_what_a_shared_inode_would_leave_with_too_many_link
     """Negative control: linking every path of one content to one object (what content addressing alone would do) loses files in the walk."""
     import os
 
-    def share_one_inode(self, src, dest, *, own_inode):  # noqa: ANN001
+    def share_one_inode(self, src, dest, *, own_inode):
         os.link(src, dest)
 
     monkeypatch.setattr(store.Repo, "_place", share_one_inode)

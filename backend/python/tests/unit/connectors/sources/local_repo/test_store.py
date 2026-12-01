@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+from typing import NoReturn
 
 import pytest
 
@@ -572,7 +573,7 @@ def test_a_diff_resolves_the_current_generation_once_not_once_per_entry(repo, mo
 
 # --- the manifest diff: removals are written before the staged bytes go, and a page can stop at a deadline and be sent again ---------------
 
-def _agree(repo):
+def _agree(repo) -> None:
     """Every manifest row has the bytes it names, in staging (staged rows) or in the current generation (committed rows)."""
     tree = repo.current_tree()
     with repo._db().read() as conn:
@@ -590,7 +591,7 @@ def test_a_failed_manifest_write_during_a_removal_leaves_the_staged_bytes_the_ma
     repo.commit()
     repo.store([{"path": "a.py", "sha256": sha("v2\n"), "content": "v2\n"}])  # staged v2, committed v1
 
-    def boom(conn, files, size):
+    def boom(conn, files, size) -> NoReturn:
         raise OSError("disk full")
 
     monkeypatch.setattr(store.ManifestDB, "bump", staticmethod(boom))
@@ -605,7 +606,7 @@ def test_a_failed_manifest_write_during_a_removal_leaves_the_staged_bytes_the_ma
 def test_a_page_stopped_at_the_deadline_is_resent_and_ends_with_manifest_and_bytes_in_agreement(repo, monkeypatch, stop_after):
     monkeypatch.setattr(store, "_DEADLINE_EVERY", 1)
     names = [f"d/f{i}.py" for i in range(6)]
-    push(repo, **{n: "v1\n" for n in names})
+    push(repo, **dict.fromkeys(names, "v1\n"))
     repo.commit()
     repo.store([{"path": names[2], "sha256": sha("v2\n"), "content": "v2\n"}])  # an uncommitted change
     page = [entry(n, "v2\n" if n == names[2] else "v1\n") for n in names]

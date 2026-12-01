@@ -1,6 +1,6 @@
 """The janitor clears what a crash left, safely and repeatably; the repository lock holds across real processes."""
 
-# ruff: noqa: ANN201, ANN202, ANN001, S603
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
