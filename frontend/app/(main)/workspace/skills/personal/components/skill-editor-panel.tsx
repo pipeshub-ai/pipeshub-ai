@@ -86,7 +86,8 @@ const shareValueKey = (share: CommandShare): string => `${share.scope}:${share.t
 const formSnapshot = (skill: Skill, name: string, share: CommandShare): string =>
   JSON.stringify([
     name, skill.description, skill.body, skill.category, skill.subcategory, skill.tags, skill.license,
-    skill.compatibility, skill.related, skill.requires, skill.invocation, skill.arguments, shareValueKey(share),
+    skill.compatibility, skill.allowedTools, skill.related, skill.requires, skill.concepts, skill.invocation,
+    skill.arguments, shareValueKey(share),
   ]);
 
 const toTagItems = (values: string[]): TagItem[] => values.map((v) => ({ id: v, value: v }));
@@ -284,6 +285,9 @@ export function SkillEditorPanel() {
     !isReadOnly &&
     baseline !== null &&
     (baseline !== formSnapshot(skill, name, share) || (!isEditMode && staged.length > 0));
+  // The form and its baseline as of the last render, for a callback that awaits: edits made meanwhile count.
+  const formNow = useRef({ form: '', baseline: null as string | null });
+  formNow.current = { form: formSnapshot(skill, name, share), baseline };
   const requestClose = () => {
     if (saving) return;
     if (dirty) setConfirmDiscard(true);
@@ -572,7 +576,9 @@ export function SkillEditorPanel() {
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(editingSkillName!)) };
                     const freshShare = shareOf(fresh);
                     const freshForm = formSnapshot(fresh, fresh.name, freshShare);
-                    if (!dirty) {
+                    // Read after the await: the author may have typed while the skill was fetched.
+                    const { form: formAfter, baseline: baselineAfter } = formNow.current;
+                    if (formAfter === baselineAfter) {
                       setSkill(fresh);
                       setSavedCommand(commandSnapshot(fresh));
                       setShare(freshShare);
@@ -580,7 +586,7 @@ export function SkillEditorPanel() {
                       setBaseline(freshForm);
                       return;
                     }
-                    const unchangedElsewhere = freshForm === baseline;
+                    const unchangedElsewhere = freshForm === baselineAfter;
                     setSkill((s) => ({
                       ...s,
                       resources: fresh.resources,

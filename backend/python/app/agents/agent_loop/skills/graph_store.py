@@ -1881,7 +1881,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if self._holds_content(current_doc, restored, _doc_signature(archived)) and sessions == list(
             current_doc.get("sourceSessionIds") or []
         ):
-            return self._doc_to_metadata(current_doc)
+            # Same content is a no-op only while the current files can be read: the same bytes may sit in another
+            # blob there, and a damaged one is repaired by restoring the archived version's own copies.
+            try:
+                if _is_blob_shaped(current_doc):
+                    await self.document_file_bytes(current_doc)
+                return self._doc_to_metadata(current_doc)
+            except SkillResourcesDamaged:
+                pass
 
         if _is_blob_shaped(archived):
             # A version whose files are gone must not replace a current one that works.
@@ -1903,14 +1910,20 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         restored_refs: dict[str, _ResourceRef], current_doc: dict,
     ) -> SkillMetadata:
         """`rollback`'s archive and conditional commit."""
-        now = _next_updated_at(current_doc.get("updatedAtTimestamp"))
-        bound = await self._with_generation(current_doc)
         # Rollback creates a NEW revision on top of the current one (never
         # reuses the archived version number) — history stays monotonic and
         # a second rollback can always distinguish "restored copy" from
         # "the original".
         bumped_metadata = restored.metadata.model_copy(update={"version": _bump_patch(current_doc.get("version"))})
         restored = restored.model_copy(update={"metadata": bumped_metadata})
+        # The bundle as it will be saved, before anything is written: the new version number can add bytes to an
+        # archive that filled the budget.
+        self._validator.validate_resource_sizes(
+            {path: ref.size for path, ref in restored_refs.items()},
+            skill_md_bytes=len(render_skill_md(restored).encode("utf-8")),
+        )
+        now = _next_updated_at(current_doc.get("updatedAtTimestamp"))
+        bound = await self._with_generation(current_doc)
         doc = self._skill_to_doc(
             restored,
             resources=restored_refs,

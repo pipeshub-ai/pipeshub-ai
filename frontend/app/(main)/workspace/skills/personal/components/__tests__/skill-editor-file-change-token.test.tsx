@@ -92,6 +92,26 @@ describe('saving after a file change', () => {
     expect(await editAndSave()).toBe(100);
   });
 
+  it('keeps what the author typed while the skill was being fetched again', async () => {
+    await screen.findByDisplayValue('Builds decks');
+    let answer: (skill: typeof AFTER_UPLOAD) => void = () => undefined;
+    mocks.api.getSkill.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    act(() => useSkillsStore.getState().setEditorTab('resources'));
+    fireEvent.click(await screen.findByRole('button', { name: 'File uploaded' }));
+    act(() => useSkillsStore.getState().setEditorTab('content'));
+    fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Typed meanwhile' } });
+    await act(async () => answer({ ...AFTER_UPLOAD, description: 'Their newer description' }));
+    expect(screen.getByDisplayValue('Typed meanwhile')).toBeTruthy();
+    // Their change to the text came in meanwhile, so the save keeps the token it loaded and gets a conflict.
+    expect(await editAndSave()).toBe(100);
+  });
+
+  it('counts a change to the allowed tools or concepts by someone else as a change to the text', async () => {
+    fireEvent.change(await screen.findByDisplayValue('Builds decks'), { target: { value: 'Builds better decks' } });
+    await uploadAFile({ ...AFTER_UPLOAD, concepts: ['decks'] } as typeof AFTER_UPLOAD);
+    expect(await editAndSave()).toBe(100);
+  });
+
   it('with no unsaved edits, shows the skill as it now is and saves with its token', async () => {
     await screen.findByDisplayValue('Builds decks');
     await uploadAFile({ ...AFTER_UPLOAD, description: 'Their newer description' });

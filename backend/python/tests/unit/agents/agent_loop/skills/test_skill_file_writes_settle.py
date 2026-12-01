@@ -181,6 +181,67 @@ class TestDamagedFiles:
         assert graph._col(_SKILLS)[_KEY] == before
         assert await store.get_resource(_NAME, "a.md") == "new"
 
+    async def test_a_rollback_to_the_same_content_repairs_a_current_file_that_is_gone(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "g"})
+        await store.write_resource(_NAME, "a.md", "h")
+        await store.write_resource(_NAME, "a.md", "g")  # the same bytes as 1.0.0, in a blob of its own
+        del skill_blobs.documents[graph._col(_SKILLS)[_KEY]["resourceDocIds"][0]]
+
+        await store.rollback(_NAME, "1.0.0")
+        assert await store.get_resource(_NAME, "a.md") == "g"
+
+    async def test_a_rollback_to_the_same_content_with_working_files_changes_nothing(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "g"})
+        await store.write_resource(_NAME, "a.md", "h")
+        await store.write_resource(_NAME, "a.md", "g")
+        before = dict(graph._col(_SKILLS)[_KEY])
+
+        await store.rollback(_NAME, "1.0.0")
+        assert graph._col(_SKILLS)[_KEY] == before
+
+    async def test_a_rollback_checks_the_size_of_the_version_it_saves(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
+        await store.write_resource(_NAME, "a.md", "b")
+        graph._col(_SKILLS)[_KEY]["version"] = "1.0.9"  # the restored copy saves as 1.0.10, one byte longer
+        seen: list[int] = []
+        check = SkillValidator.validate_resource_sizes
+
+        def spy(self: SkillValidator, sizes: dict[str, int], *, skill_md_bytes: int = 0) -> None:
+            seen.append(skill_md_bytes)
+            check(self, sizes, skill_md_bytes=skill_md_bytes)
+
+        with patch.object(SkillValidator, "validate_resource_sizes", spy):
+            await store.rollback(_NAME, "1.0.0")
+        assert graph._col(_SKILLS)[_KEY]["version"] == "1.0.10"
+        assert seen[-1] == len(graph._col(_SKILLS)[_KEY]["content"].encode("utf-8"))
+
+    async def test_a_rollback_over_the_size_limit_writes_nothing(self, skill_blobs: InMemorySkillResourceBlobs) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD, resources={"a.md": "a"})
+        await store.write_resource(_NAME, "a.md", "b")
+        before = dict(graph._col(_SKILLS)[_KEY])
+        versions = len(graph._col(_VERSIONS))
+        with (
+            patch.object(validator_module, "MAX_SKILL_RESOURCE_BYTES", 1),
+            pytest.raises(SkillFormatError),
+        ):
+            await store.rollback(_NAME, "1.0.0")
+        assert graph._col(_SKILLS)[_KEY] == before
+        assert len(graph._col(_VERSIONS)) == versions
+
     async def test_a_full_replacement_repairs_columns_that_cannot_be_paired(
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
