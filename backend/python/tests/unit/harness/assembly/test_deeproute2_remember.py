@@ -84,6 +84,7 @@ async def test_dr2_6_a_run_that_keeps_memories_hands_off_with_remember(deploymen
         memories = RememberTool(source, SCOPES).to_schema().input_schema["properties"]["memories"]
         assert field["items"] == memories["items"]
         assert "do not also call remember" in field["description"]
+        assert "Never secrets, credentials" in field["description"]
         assert REMEMBER_FIELD not in _schema(runtime)["required"]
         item = {"content": BUDGET, "kind": "fact", "scope": "user"}
         call = ToolCall(id="c1", name=CODE_TASK, arguments={"goal": "Add the comparison.", REMEMBER_FIELD: [item]})

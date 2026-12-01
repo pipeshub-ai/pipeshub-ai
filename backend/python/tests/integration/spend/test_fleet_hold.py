@@ -5,7 +5,7 @@ import logging
 import pytest
 
 from app.modules.pipeline.models import StageOutcome, StageResult
-from app.modules.pipeline.pause_budget import Verdict
+from app.modules.pipeline.pause_budget import PauseLimits, Verdict
 from app.modules.pipeline.pause_judge import PauseJudge
 from app.modules.pipeline.pause_store import PauseStore
 from app.services.llm_gateway.fleet_breaker import (
@@ -31,7 +31,7 @@ async def test_many_capped_jobs_put_the_key_on_hold_and_are_redriven(fleet, sim_
     capped within the window the key goes on hold, the jobs are redriven (none FAILED), one hold notice is claimed (its
     payload carries no credential); after recovery one trial succeeds, the hold is released, one release notice goes out
     and every job completes."""
-    world = GatewayWorld(fleet, sim_clock, workers=2)
+    world = GatewayWorld(fleet, sim_clock, workers=2, recovery_epochs=1)
     world.provider.kind = "503"
     world.provider.outage_until_s = 1.0 * HOUR
     for i in range(20):
@@ -75,7 +75,9 @@ async def test_many_capped_jobs_put_the_key_on_hold_and_are_redriven(fleet, sim_
 async def test_redrives_are_spread_over_the_release_cooldown(fleet, sim_clock) -> None:
     """Jobs a hold redrives wake at uniform(0, cooldown) on top of their backoff, so released poison documents do not arrive in step."""
     breaker = FleetBreaker(fleet)
-    judge = PauseJudge(PauseStore(), clock_ms=sim_clock, breaker=breaker)
+    judge = PauseJudge(
+        PauseStore(), clock_ms=sim_clock, breaker=breaker, limits=PauseLimits(recovery_epochs=1)
+    )
     pk = provider_pk(LABEL)
     jitters = []
     from tests.support.stage_worker_harness import make_job
@@ -85,7 +87,7 @@ async def test_redrives_are_spread_over_the_release_cooldown(fleet, sim_clock) -
         # each is at 5 charged sends already; the sixth reaches the cap
         from app.modules.pipeline.pause_budget import PauseState
 
-        await judge._store.put(job.state_key, PauseState(since_ms=sim_clock(), charged=5, sends=5))
+        await judge._store.put(job.budget_key, PauseState(since_ms=sim_clock(), charged=2, sends=2))
         result = StageResult(
             outcome=StageOutcome.PAUSED, reason="x", sent=True, chargeable=True, provider_pk=pk, size_class="s", provider_label=LABEL
         )
@@ -116,12 +118,12 @@ async def test_the_same_set_cannot_trigger_a_second_hold(fleet, sim_clock) -> No
     assert not late.already and not late.newly_held and late.distinct >= 3
 
 
-async def test_a_poison_document_alone_in_its_class_ends_at_the_absolute_cap(fleet, sim_clock) -> None:
-    """A single poison document with no other traffic in its size class makes at most 20 sends and ends FAILED."""
+async def test_a_poison_document_alone_in_its_class_ends_after_three_sends(fleet, sim_clock) -> None:
+    """A single poison document with no other traffic in its size class makes exactly 3 sends and ends FAILED."""
     world = GatewayWorld(fleet, sim_clock)
     world.provider.poison = {"doc-poison"}
     world.add_job("doc-poison")
     outcomes = await world.run()
     assert outcomes["doc-poison"].status == "FAILED"
-    assert world.provider.requests["doc-poison"] == 20, "it ends at the absolute cap, not before"
-    assert "20 times" in (outcomes["doc-poison"].reason or "")
+    assert world.provider.requests["doc-poison"] == 3, "it ends at its third send"
+    assert "3 times" in (outcomes["doc-poison"].reason or "")
