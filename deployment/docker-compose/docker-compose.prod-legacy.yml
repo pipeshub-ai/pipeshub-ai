@@ -147,6 +147,7 @@ services:
       - QDRANT_API_KEY=${QDRANT_API_KEY:?set QDRANT_API_KEY to a random value, e.g. openssl rand -hex 24 (SEC-D-06)}
       - QDRANT_HOST=qdrant
       - QDRANT_MEMORY_LIMIT=${QDRANT_MEMORY_LIMIT:-4G}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - QDRANT_GRPC_PORT=6334
       - QDRANT_PORT=6333
 
