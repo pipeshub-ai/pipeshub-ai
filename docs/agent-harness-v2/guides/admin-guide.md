@@ -54,8 +54,9 @@ reports no engine sandbox on the deployment (Helm today). Pinned by
 To see every check at once on Compose, run `./install.sh --doctor` on the server. It asks the running app's readiness
 check (below) inside the app container, through the compose files the install uses, and prints one line per check
 with its fix: `✓` ok, `✗` action needed, `?` could not be read, `–` Claude Code while its image is missing (it is built
-from your own `claude` binary, see [Which engines and how they run](#which-engines-and-how-they-run)). A fix is a
-server command only where the installer has it (`./install.sh --enable-engines`, `./install.sh --install-gvisor`);
+from your own `claude` binary with `./install.sh --add-claude-code`, see [Which engines and how they run](#which-engines-and-how-they-run)). A fix is a
+server command only where the installer has it (`./install.sh --enable-engines`, `./install.sh --install-gvisor`,
+`./install.sh --add-claude-code`);
 otherwise it is an app page or this guide. It changes nothing, needs no Python on the host and never prints a
 credential, and exits 0 when engines are ready, 1 when not and 2 when the app could not be asked (not running, still
 starting, or a release without the check, which `./install.sh --upgrade` fixes). `--enable-engines`, an install and
@@ -140,6 +141,13 @@ model and pick their own coding engine under **My AI accounts**, add their own k
 The released engines are listed in `backend/python/harness_engines/allowlist.json`: opencode, Codex, Claude Code,
 and the ACP agents (`acp-opencode`, `acp-gemini`) from `backend/python/harness_engines/acp_agents.json`. ACP
 engines run only when an org ceiling names them (`opted_in` in `backend/python/harness_core/engines/profiles.py`).
+
+PipesHub does not ship Claude Code. Whoever runs the server builds its image from their own `claude` binary with
+`./install.sh --add-claude-code` (it takes the newest version in `~/.local/share/claude/versions/`, or the path you
+give it). The binary must be one of the Claude Code versions PipesHub tested; the allowlist pins each one by the
+sha256 of its binary, and the installer lists them when yours is not one (install one with `claude install VERSION`).
+New conversations use the newest tested version built on the server, and a conversation keeps the version it started
+on.
 
 Workspace → **AI settings** (`/workspace/ai-access`) holds **Default coding engine for the org** and **Hand long work
 to the coding engine** (`backend/nodejs/apps/tests/modules/agent-harness/engpick-coding-engine.http.test.ts`).

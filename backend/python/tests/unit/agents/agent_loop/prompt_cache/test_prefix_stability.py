@@ -317,7 +317,13 @@ async def _mode_request(mode: str, question: str) -> tuple[str, dict[str, str | 
     )
     from tests.unit.agents.adapter.conftest import FakeChatModel
 
-    context = make_context(llm=FakeChatModel(), has_knowledge=True, timezone="Asia/Kolkata")
+    # Settings that read back empty, as an org that never changed them: a bare
+    # MagicMock cannot be awaited, so the flags took the unreadable-settings path.
+    config_service = MagicMock()
+    config_service.get_config = AsyncMock(return_value={})
+    context = make_context(
+        llm=FakeChatModel(), has_knowledge=True, timezone="Asia/Kolkata", config_service=config_service,
+    )
     context.tool_state["has_knowledge"] = True
     loop_mode = mode
     if mode == "internal_search":
