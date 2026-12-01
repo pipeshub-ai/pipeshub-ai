@@ -63,6 +63,14 @@ class FakeKernel {
       this.rows.set(row.id as string, row)
       return { rows: [this.returned(text, row)], rowCount: 1 }
     }
+    // The chat a row belongs to, and its lock before the row's (every row write locks the chat first).
+    if (tag === 'message_chat') {
+      const row = this.rows.get(params[1] as string)
+      return { rows: row ? [{ session_id: row.session_id }] : [], rowCount: row ? 1 : 0 }
+    }
+    if (tag === 'lock_chat_rows') {
+      return { rows: [{ '?column?': 1 }], rowCount: 1 }
+    }
     if (tag === 'message_position') {
       const row = this.rows.get(params[1] as string)
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 }
