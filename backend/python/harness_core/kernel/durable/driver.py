@@ -3101,7 +3101,11 @@ class _ClaimedRun:
         first = [e for e in events if not isinstance(e, _Ends)]
         if first:
             _ = await self._commit("reads", first)
-        return [e for e in events if isinstance(e, _Ends)]
+        ends = [e for e in events if isinstance(e, _Ends)]
+        if len(pack([*self._riding, *ends, CommitUnit(tuple(ending))], self.k.max_commit_events, self.k.max_commit_bytes)) > 1:
+            # Split from the completion, a crash between the parts would journal them without it: refuse instead.
+            raise CommitRejected(f"{len(ends)} reads that end the run do not fit one commit with its completion")
+        return ends
 
     async def _complete_needs_input(
         self, turn: int, events: Sequence[NewEvent | CommitUnit]
@@ -3277,15 +3281,17 @@ class _ClaimedRun:
         room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding) - (ENDING_RESERVE_BYTES if ends else 0)
         batch = [*outcomes, *(_Ends(read.unit.events, read.unit.slots) if read.ends else read.unit for read in reads)]
         parts = group(batch, room, room_bytes)
-        if len(parts) > 1:
+        ending = [u for u in batch if isinstance(u, _Ends)]
+        if len(parts) > 1 and ending:
             # That a read asked the user or gave the run's answer is known in full only to this
-            # attempt: its outcome commits with the completion it leads to, or a crash before that
-            # commit would resume a run that no longer ends there.
-            parts = group(
-                [*(u for u in batch if not isinstance(u, _Ends)), *(u for u in batch if isinstance(u, _Ends))],
-                room,
-                room_bytes,
-            )
+            # attempt: every such read commits with the completion it leads to, or a crash before that
+            # commit would resume a run that no longer ends there. They stay one part even past
+            # ``room_bytes``; ``_landed`` refuses them if they cannot share one commit with the ending.
+            parts = group([u for u in batch if not isinstance(u, _Ends)], room, room_bytes)
+            if parts and len(group([*parts[-1], *ending], room, room_bytes)) == 1:
+                parts[-1].extend(ending)
+            else:
+                parts.append(ending)
         for part in parts[:-1]:
             _ = await self._commit("reads", part)
         return parts[-1] if parts else []

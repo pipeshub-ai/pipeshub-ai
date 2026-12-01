@@ -184,7 +184,8 @@ def searching_world(citation_bytes: int = CITATION_BYTES, *also: str) -> World:
 
     async def ask(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
         world.ran["ask"] += 1  # type: ignore[attr-defined]
-        return ToolExecution(status="ok", content={"asked": args["question"]}, needs_input=True)
+        cited = [NewEvent(CITATIONS, {"q": args["q"], "blocks": "b" * citation_bytes}, critical=False)] if "q" in args else []
+        return ToolExecution(status="ok", content={"asked": args["question"]}, events=cited, needs_input=True)
 
     world.tools.add("search", search, tags=[("category", "read")])
     world.tools.add("final", final, tags=[("effect", "read")])
@@ -254,6 +255,36 @@ async def test_a_question_commits_with_its_completion_when_its_reads_fill_a_comm
         "the question's outcome commits with the completion it leads to"
     )
     assert_reads_commit_whole(world, 3)
+
+
+async def test_questions_larger_together_than_a_commits_room_all_commit_with_their_completion() -> None:
+    """Two questions whose reads together pass the room a commit keeps beside the completion: neither is committed
+    before it, or a crash between the two commits would resume a turn whose question nothing records."""
+    calls = [("search", {"q": "q0"}), ("ask", {"q": "q1", "question": "Which?"}), ("ask", {"q": "q2", "question": "When?"})]
+    world = searching_world()
+    _, port = scripted(reply("", *calls), reply("never"))
+    done = await world.run(world.kernel(port))
+    assert (done.status, done.reason) == ("completed", "needs_input")
+    commits = world.journal.commit_events(RUN)
+    (completion,) = [events for command, events in commits if ":complete:" in command]
+    assert {e.data["invocationId"] for e in completion if e.type == "tool.outcome"} >= {"t1.1", "t1.2"}
+    for command, events in commits:
+        if ":complete:" not in command:
+            assert not {e.data["invocationId"] for e in events if e.type == "tool.outcome"} & {"t1.1", "t1.2"}, command
+    assert_reads_commit_whole(world, 3)
+    assert all(size < NODE_LIMIT for _, size in committed(commits))
+
+
+async def test_questions_too_large_for_one_commit_with_their_completion_fail_the_run_unjournaled() -> None:
+    """Questions that cannot share one commit with their completion are never split from it: the run fails and no
+    question's read is journaled (the run's end closes each call as failed)."""
+    calls = [("ask", {"q": f"q{i}", "question": "Which?"}) for i in range(4)]
+    world = searching_world()
+    _, port = scripted(reply("", *calls), reply("never"))
+    done = await world.run(world.kernel(port))
+    assert (done.status, done.reason) == ("failed", "commit_rejected"), done
+    assert not world.events(CITATIONS), "no question's read is journaled"
+    assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
 
 
 ENDING_SHOWN = "x.test.ending"
