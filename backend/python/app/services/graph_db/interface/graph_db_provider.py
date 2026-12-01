@@ -6868,9 +6868,12 @@ class IGraphDBProvider(ABC):
         team_scope: str,
         personal_scope: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict]:
         """
         Get all connector instances accessible to a user (personal + team).
+        A failed read is ``[]`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -6907,9 +6910,11 @@ class IGraphDBProvider(ABC):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get filtered connector instances with pagination.
+        A failed read is ``([], 0)`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             collection: Collection name (e.g., "apps")
@@ -7257,10 +7262,13 @@ class IGraphDBProvider(ABC):
         self,
         user_key: str,
         org_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """
         Get available filter options (KBs and Apps) for a user.
+        A failed read is ``{"apps": []}`` unless ``raise_on_error``, which raises the store's error.
 
         Args:
             user_key: User's internal key
