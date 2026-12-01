@@ -56,7 +56,6 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: new MongoConversationRepository(),
     uow: new MongoUnitOfWork(rsAvailable),
     transactional: rsAvailable,
-    answerShares: true,
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),

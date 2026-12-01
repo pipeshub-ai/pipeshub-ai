@@ -93,6 +93,7 @@ export interface MessageSqlRow {
   requested_by?: string | null;
   in_reply_to?: string | null;
   change_rev?: number | null;
+  consent?: unknown;
   /** Only when the read asked for labels. */
   label?: unknown;
 }
@@ -324,6 +325,8 @@ export function messageDto(
   put(o, 'requestedBy', r.requested_by);
   put(o, 'inReplyTo', r.in_reply_to);
   put(o, 'changeRev', r.change_rev);
+  // An answer's share, as the document store returns it; whom it covers and who asked stay on the server.
+  put(o, 'consent', r.consent);
   return { dto: o as unknown as MessageDto };
 }
 

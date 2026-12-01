@@ -85,6 +85,11 @@ import type {
   AnswerConsentDto,
   EndedAnswerShare,
   AnswerClosureDoc,
+  AnswerConsentChange,
+  AnswerRowRef,
+  ClosedShareRequestState,
+  NewAnswerShare,
+  ShareRequestDto,
   ShareMarkRow,
   OpeningMessageDto,
   EditionRowFilter,
@@ -107,12 +112,8 @@ import {
 import type { StoredMessage } from './pg-rows';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importConversationDocs } from './pg-import';
+import * as answerShares from './answer-shares/pg';
 import { kernelTx } from '../pg';
-
-const answerSharesRefused = (): Error =>
-  new Error(
-    'Answer share requests and consents are not supported on PostgreSQL',
-  );
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -130,7 +131,50 @@ const SHARED_WITH = `COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', m.u
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
   m.citations, m.follow_up_questions, m.feedback, m.metadata, m.model_info, m.applied_filters, m.attachments, m.reference_data,
   m.tools, m.reasoning, m.parts, m.unavailable_tools, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness, m.author_user_id,
-  m.requested_by, m.in_reply_to, m.change_rev`;
+  m.requested_by, m.in_reply_to, m.change_rev, m.consent`;
+/**
+ * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
+ * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
+ */
+const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
+  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to`;
+interface LabelSqlRow {
+  id: string;
+  session_id: string;
+  seq: number;
+  message_type: string;
+  content: string;
+  parts: unknown[];
+  label_ver: string | null;
+  provenance: unknown;
+  label_history: unknown[] | null;
+  created_at: Date;
+  removed_at: Date | null;
+  requested_by: string | null;
+  author_user_id: string | null;
+  run_id: string | null;
+  consent: unknown;
+  consent_to: unknown[];
+}
+const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
+  _id: r.id,
+  sessionId: r.session_id,
+  orgId,
+  seq: r.seq,
+  messageType: r.message_type,
+  content: r.content,
+  parts: r.parts,
+  createdAt: r.created_at,
+  ...(r.label_ver !== null && { labelVer: r.label_ver }),
+  ...(r.provenance !== null && { provenance: r.provenance }),
+  ...(r.label_history !== null && { labelHistory: r.label_history }),
+  ...(r.removed_at !== null && { removedAt: r.removed_at }),
+  ...(r.requested_by !== null && { requestedBy: r.requested_by }),
+  ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
+  ...(r.run_id !== null && { runId: r.run_id }),
+  ...(r.consent !== null && { consent: r.consent }),
+  ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
+});
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';
 
@@ -153,6 +197,7 @@ const MACROS = {
   S: `${SESSION_COLS}, ${SHARED_WITH}`,
   SC: SESSION_COLS,
   M: MESSAGE_COLS,
+  L: LABEL_COLS,
   LIVE: LIVE_ROW,
   C: CITATION_COLS,
   OW: OWNER,
@@ -2247,7 +2292,8 @@ export class PgConversationRepository
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      // Locked and read with its label: the label of the version being replaced is archived in the same statement.
+      // Locked and read with its label: the label of the version being replaced is archived, with its run and share, in the
+      // same statement. The new version is shared with no one and has no asks.
       const found = await k.query<{
         id: string;
         session_id: string;
@@ -2255,8 +2301,13 @@ export class PgConversationRepository
         label_ver: string | null;
         provenance: unknown;
         label_history: unknown;
+        run_id: string | null;
+        consent: unknown;
+        consent_to: unknown;
       }>(
-        '/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text FOR UPDATE',
+        `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
+            m.harness->>'runId' AS run_id, m.consent, m.consent_to
+          FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text FOR UPDATE`,
         [k.orgId, oid],
       );
       const current = found.rows[0];
@@ -2266,6 +2317,9 @@ export class PgConversationRepository
         labelVer: current.label_ver ?? undefined,
         provenance: current.provenance ?? undefined,
         labelHistory: current.label_history,
+        ...(current.run_id !== null && { runId: current.run_id }),
+        consent: current.consent ?? undefined,
+        consentTo: current.consent_to,
       });
       const clean = stripNul(msg, 'conversation', 'message');
       const stamped = opts?.sealed ? clean : sealAnswerForStorage(clean);
@@ -2279,7 +2333,8 @@ export class PgConversationRepository
             attachments = $14::jsonb, reference_data = $15::jsonb, tools = $16::jsonb, reasoning = $17::jsonb, parts = $18::jsonb,
             created_at = $19, updated_at = $20, sender_id = $21, label = $22::jsonb, harness = $23::jsonb,
             label_ver = $24, provenance = $25::jsonb, label_history = $26::jsonb, unavailable_tools = $27::jsonb, change_rev = $28,
-            author_user_id = $29, requested_by = $30, in_reply_to = $31
+            author_user_id = $29, requested_by = $30, in_reply_to = $31,
+            consent = NULL, consent_to = '[]', share_requests = '[]'
           WHERE m.org_id = $1 AND m.id = $2::text RETURNING @{M}`),
         [
           k.orgId,
@@ -2491,30 +2546,142 @@ export class PgConversationRepository
     });
   }
 
-  /**
-   * This store keeps no closures of answer versions: the reader check makes every closure it needs on each read here,
-   * from the labels, as it did before closures were stored, and hides what it cannot finish.
-   */
-  listAnswerClosures(
-    _orgId: string,
-    _keys: string[],
+  async listAnswerClosures(
+    orgId: string,
+    keys: string[],
   ): Promise<Map<string, AnswerClosureDoc>> {
-    return Promise.resolve(new Map<string, AnswerClosureDoc>());
+    const out = new Map<string, AnswerClosureDoc>();
+    const wanted = [...new Set(keys)].filter(
+      (key) => typeof key === 'string' && key !== '',
+    );
+    if (!wanted.length) return out;
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        id: string;
+        session_id: string;
+        row_id: string;
+        ver: string;
+        rev: number;
+        payload: Record<string, unknown>;
+        size: number;
+        digest: string;
+        at: Date;
+      }>(
+        `/* pipeshub:conversation.list_answer_closures */ SELECT c.id, c.session_id, c.row_id, c.ver, c.rev, c.payload, c.size, c.digest, c.at
+          FROM conversation.answer_closures c WHERE c.org_id = $1 AND c.id = ANY($2::text[])`,
+        [k.orgId, wanted],
+      );
+      for (const r of rows) {
+        const { self, add, chain, folded, spans, pub, shares } = r.payload;
+        out.set(r.id, {
+          _id: r.id,
+          orgId: k.orgId,
+          sessionId: r.session_id,
+          rowId: r.row_id,
+          ver: r.ver,
+          rev: r.rev,
+          self,
+          add,
+          chain,
+          folded,
+          size: r.size,
+          spans,
+          pub,
+          shares,
+          digest: r.digest,
+          at: r.at,
+        });
+      }
+      return out;
+    });
   }
 
-  saveAnswerClosures(
-    _orgId: string,
-    _closures: AnswerClosureDoc[],
+  async saveAnswerClosures(
+    orgId: string,
+    closures: AnswerClosureDoc[],
   ): Promise<void> {
-    return Promise.resolve();
+    // Only a closure of one of the org's chats is kept: it goes with its chat. One without is made again when read.
+    const kept = closures.filter(
+      (c) => c.orgId === orgId && c.sessionId && oidOf(c.sessionId),
+    );
+    if (!kept.length) return;
+    // A cache: written in a unit of its own, so a failed write never fails the read that made it. A chat that is not
+    // there (yet, or any more) keeps none.
+    await inUnit(undefined, { write: true, fresh: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.save_answer_closures */ INSERT INTO conversation.answer_closures
+            (org_id, id, session_id, row_id, ver, rev, payload, size, digest, at)
+          SELECT $1, c.id, c.session_id, c.row_id, c.ver, c.rev, c.payload, c.size, c.digest, c.at
+          FROM jsonb_to_recordset($2::jsonb) AS c(id text, session_id text, row_id text, ver text, rev int, payload jsonb,
+            size int, digest text, at timestamptz)
+          WHERE EXISTS (SELECT 1 FROM conversation.chat_sessions s WHERE s.org_id = $1 AND s.id = c.session_id)
+          ON CONFLICT (org_id, id) DO UPDATE SET session_id = EXCLUDED.session_id, row_id = EXCLUDED.row_id, ver = EXCLUDED.ver,
+            rev = EXCLUDED.rev, payload = EXCLUDED.payload, size = EXCLUDED.size, digest = EXCLUDED.digest, at = EXCLUDED.at`,
+        [
+          k.orgId,
+          JSON.stringify(
+            kept.map((c) => ({
+              id: c._id,
+              session_id: oidOf(c.sessionId as string),
+              row_id: c.rowId,
+              ver: c.ver,
+              rev: c.rev,
+              payload: {
+                self: c.self,
+                add: c.add,
+                chain: c.chain,
+                folded: c.folded,
+                spans: c.spans,
+                pub: c.pub,
+                shares: c.shares,
+              },
+              size: c.size,
+              digest: c.digest,
+              at: c.at,
+            })),
+          ),
+        ],
+      );
+    });
   }
 
-  /** Shares on a message are read as absent here (`listMessageLabels`), so there are none to mark either. */
-  listShareMarks(
-    _orgId: string,
-    _sessionIds: string[],
+  async listShareMarks(
+    orgId: string,
+    sessionIds: string[],
   ): Promise<ShareMarkRow[]> {
-    return Promise.resolve([]);
+    const sessions = oidsOf([...new Set(sessionIds)]);
+    if (!sessions.length) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // The predicate is the partial index's (chat_messages_share_marks); removed rows included, as on the other store.
+      const { rows } = await k.query<{
+        id: string;
+        session_id: string;
+        label_ver: string | null;
+        consent: unknown;
+        label_history: Array<{ ver?: unknown; consent?: unknown }>;
+      }>(
+        `/* pipeshub:conversation.list_share_marks */ SELECT m.id, m.session_id, m.label_ver, m.consent,
+            COALESCE((SELECT jsonb_agg(
+                (CASE WHEN e ? 'ver' THEN jsonb_build_object('ver', e->'ver') ELSE '{}'::jsonb END)
+                || (CASE WHEN e ? 'consent' THEN jsonb_build_object('consent', e->'consent') ELSE '{}'::jsonb END) ORDER BY i)
+              FROM jsonb_array_elements(m.label_history) WITH ORDINALITY AS h(e, i)), '[]'::jsonb) AS label_history
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[])
+            AND (jsonb_typeof(m.consent) = 'object' OR m.label_history @? '$[*].consent ? (@.type() == "object")')
+          ORDER BY m.session_id, m.seq`,
+        [k.orgId, sessions],
+      );
+      return rows.map((r) => ({
+        _id: r.id,
+        sessionId: r.session_id,
+        ...(r.label_ver !== null && { labelVer: r.label_ver }),
+        ...(r.consent !== null && { consent: r.consent }),
+        labelHistory: r.label_history,
+      }));
+    });
   }
 
   async listMessageLabels(
@@ -2526,51 +2693,40 @@ export class PgConversationRepository
     if (!ids.length) return out;
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      // This store keeps no authorship, runs or shares on a message: the reader check reads those as absent.
-      const { rows } = await k.query<{
-        id: string;
-        session_id: string;
-        seq: number;
-        message_type: string;
-        content: string;
-        parts: unknown[];
-        label_ver: string | null;
-        provenance: unknown;
-        label_history: unknown[] | null;
-        created_at: Date;
-      }>(
-        SQL(`/* pipeshub:conversation.list_message_labels */ SELECT m.id, m.session_id, m.seq, m.message_type, m.content, m.parts,
-          m.label_ver, m.provenance, m.label_history, m.created_at
+      const { rows } = await k.query<LabelSqlRow>(
+        SQL(`/* pipeshub:conversation.list_message_labels */ SELECT @{L}
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = ANY($2::text[])`),
         [k.orgId, ids],
       );
-      for (const r of rows) {
-        out.set(r.id, {
-          _id: r.id,
-          sessionId: r.session_id,
-          orgId: k.orgId,
-          seq: r.seq,
-          messageType: r.message_type,
-          content: r.content,
-          parts: r.parts,
-          createdAt: r.created_at,
-          ...(r.label_ver !== null && { labelVer: r.label_ver }),
-          ...(r.provenance !== null && { provenance: r.provenance }),
-          ...(r.label_history !== null && { labelHistory: r.label_history }),
-        });
-      }
+      for (const r of rows) out.set(r.id, labelRow(r, k.orgId));
       return out;
     });
   }
 
-  listMessagesOfRuns(
-    _orgId: string,
-    _sessionIds: string[],
-    _runIds: string[],
+  async listMessagesOfRuns(
+    orgId: string,
+    sessionIds: string[],
+    runIds: string[],
   ): Promise<MessageLabelRow[]> {
-    // This store keeps no run on a message, so no writer is found: a file read from another run hides what was built
-    // on it, as before runs were named.
-    return Promise.resolve([]);
+    const sessions = oidsOf([...new Set(sessionIds)]);
+    const runs = [...new Set(runIds)].filter(
+      (id) => typeof id === 'string' && id !== '',
+    );
+    if (!sessions.length || !runs.length) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // The run of a version is in the harness fields of the row (its current one) or in its archived label.
+      const { rows } = await k.query<LabelSqlRow>(
+        SQL(`/* pipeshub:conversation.list_messages_of_runs */ SELECT @{L}
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.message_type IN ('bot_response', 'error')
+            AND (m.harness->>'runId' = ANY($3::text[])
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.label_history) e WHERE e->>'runId' = ANY($3::text[])))
+          ORDER BY m.session_id, m.seq`),
+        [k.orgId, sessions, runs],
+      );
+      return rows.map((r) => labelRow(r, k.orgId));
+    });
   }
 
   async findOpeningMessage(
@@ -2798,30 +2954,78 @@ export class PgConversationRepository
     });
   }
 
-  // ---- answer shares: refused until this store keeps change stamps, which these writes must take so the chat's feed
-  // sees them; group chats do not run on PostgreSQL yet
-  addShareRequest(): Promise<boolean> {
-    return Promise.reject(answerSharesRefused());
+  // ---- answer shares
+  addShareRequest(
+    row: AnswerRowRef,
+    labelVer: string | undefined,
+    request: ShareRequestDto,
+    share: AnswerConsentDto | null,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.addShareRequest(k, row, labelVer, request, share);
+    });
   }
 
-  closeShareRequests(): Promise<string[]> {
-    return Promise.reject(answerSharesRefused());
+  closeShareRequests(
+    row: AnswerRowRef,
+    asks: {
+      ver: string;
+      state: ClosedShareRequestState;
+      by?: readonly string[];
+      notSince?: string | null;
+    },
+    tx?: Tx,
+  ): Promise<string[]> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.closeShareRequests(k, row, asks);
+    });
   }
 
-  setAnswerConsent(): Promise<string[] | null> {
-    return Promise.reject(answerSharesRefused());
+  setAnswerConsent(
+    row: AnswerRowRef,
+    share: NewAnswerShare,
+    tx?: Tx,
+  ): Promise<string[] | null> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.setAnswerConsent(k, row, share);
+    });
   }
 
-  changeAnswerConsent(): Promise<boolean> {
-    return Promise.reject(answerSharesRefused());
+  changeAnswerConsent(
+    row: AnswerRowRef,
+    change: AnswerConsentChange,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.changeAnswerConsent(k, row, change);
+    });
   }
 
-  clearAnswerConsent(): Promise<EndedAnswerShare | null> {
-    return Promise.reject(answerSharesRefused());
+  clearAnswerConsent(
+    row: AnswerRowRef,
+    onlyBy?: string,
+    tx?: Tx,
+  ): Promise<EndedAnswerShare | null> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.clearAnswerConsent(k, row, onlyBy);
+    });
   }
 
-  clearArchivedConsents(): Promise<AnswerConsentDto[]> {
-    return Promise.reject(answerSharesRefused());
+  clearArchivedConsents(
+    row: AnswerRowRef,
+    only: { by?: string; ver?: string } = {},
+    tx?: Tx,
+  ): Promise<AnswerConsentDto[]> {
+    return inUnit(tx, { write: true }, (k) => {
+      assertOrg(k, row.orgId);
+      return answerShares.clearArchivedConsents(k, row, only);
+    });
   }
 
   // ---- citations

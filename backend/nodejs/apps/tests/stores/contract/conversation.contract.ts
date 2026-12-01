@@ -17,8 +17,6 @@ export interface ConversationFixture {
   transactional: boolean;
   /** True when the store removes U+0000 from text before storing it (PostgreSQL cannot hold it). */
   stripsNul?: boolean;
-  /** False on a store that refuses the answer-share writes (PostgreSQL keeps no change stamps, which they take). */
-  answerShares: boolean;
   /** True on a store that applies an access policy's own conditions and changes (`EditionSessionFilter`); else refused. */
   editionPolicies?: boolean;
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
@@ -739,24 +737,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       return consent ? { by: String(consent.by), scope: consent.scope, people } : null;
     };
 
-    if (!fx.answerShares) {
-      it('refuses every answer-share write, naming the store', async () => {
-        const ref = { orgId: fx.newId(), sessionId: fx.newId(), messageId: fx.newId() };
-        const consent = { by: fx.newId(), at: new Date(), ver: 'v1', scope: 'everyone' as const };
-        const writes = [
-          () => repo.addShareRequest(ref, 'v1', ask(fx.newId(), 'v1'), null),
-          () => repo.closeShareRequests(ref, { ver: 'v1', state: 'dismissed' }),
-          () => repo.setAnswerConsent(ref, { labelVer: 'v1', expected: null, consent, covers: 'everyone' }),
-          () => repo.clearAnswerConsent(ref),
-          () => repo.clearArchivedConsents(ref),
-        ];
-        for (const write of writes) {
-          const refused = await write().then(() => undefined, (e: unknown) => e);
-          expect((refused as Error)?.message).to.match(/not supported on PostgreSQL/);
-        }
-      });
-      return;
-    }
+    it('the reader check reads the share, whom it covers, who asked and the run that wrote it; a replaced version keeps its share and run in its archive, and its asks go', async () => {
+      const org = fx.newId(), dana = fx.newId(), bob = fx.newId();
+      const s = await open(org, dana);
+      const [a] = (await repo.appendMessages(s._id, org, [botMsg('One.', { requestedBy: dana, runId: 'run-1' } as never)])) as [MessageDto];
+      const ref = { orgId: org, sessionId: s._id, messageId: a._id };
+      const ver = a.labelVer as string;
+      expect(await repo.listShareMarks(org, [s._id]), 'not shared yet').to.deep.equal([]);
+      expect(await repo.addShareRequest(ref, ver, ask(bob, ver), null)).to.equal(true);
+      const toBob = { by: dana, at: new Date(), ver, scope: 'people' as const };
+      expect(await repo.setAnswerConsent(ref, { labelVer: ver, expected: null, consent: toBob, consentTo: [{ userId: bob, memberSince: 'direct:1' }], covers: [bob] })).to.deep.equal([bob]);
+      const row = (await repo.listMessageLabels(org, [a._id])).get(a._id)!;
+      expect(row).to.include({ requestedBy: dana, runId: 'run-1' });
+      expect(await shareOf(org, a._id)).to.deep.equal({ by: dana, scope: 'people', people: [bob] });
+      expect((await repo.findMessage(s._id, org, a._id))!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
+      const marks = await repo.listShareMarks(org, [s._id]);
+      expect(marks.map((m) => [m._id, m.sessionId, m.labelVer, (m.consent as { ver?: string }).ver])).to.deep.equal([[a._id, s._id, ver, ver]]);
+      expect(await repo.listShareMarks(fx.newId(), [s._id]), 'another org').to.deep.equal([]);
+
+      const [b] = [await repo.replaceMessage(a._id, org, botMsg('Two.', { requestedBy: dana, runId: 'run-2' } as never))];
+      const next = b!.labelVer as string;
+      const replaced = (await repo.listMessageLabels(org, [a._id])).get(a._id)!;
+      expect(replaced.consent ?? null, 'the new version is not shared').to.equal(null);
+      expect(replaced.consentTo ?? [], 'nor names anyone').to.deep.equal([]);
+      const archived = (replaced.labelHistory ?? []) as Array<{ ver?: string; runId?: string; consent?: { scope?: string }; consentTo?: unknown[] }>;
+      expect(archived.map((e) => [e.ver, e.runId, e.consent?.scope, e.consentTo?.length])).to.deep.equal([[ver, 'run-1', 'people', 1]]);
+      expect(await repo.closeShareRequests(ref, { ver, state: 'dismissed' }), 'the asks went with their version').to.deep.equal([]);
+      const kept = await repo.listShareMarks(org, [s._id]);
+      expect(kept.map((m) => [m._id, m.labelVer, m.consent ?? null, (m.labelHistory ?? []).map((e) => e.ver)])).to.deep.equal([[a._id, next, null, [ver]]]);
+
+      const byRun = async (run: string) => (await repo.listMessagesOfRuns(org, [s._id], [run])).map((r) => r._id);
+      expect(await byRun('run-2'), 'the run of its current version').to.deep.equal([a._id]);
+      expect(await byRun('run-1'), 'the run of an archived version').to.deep.equal([a._id]);
+      const [found] = await repo.listMessagesOfRuns(org, [s._id], ['run-1']);
+      expect(found).to.include({ requestedBy: dana, runId: 'run-2', labelVer: next });
+      expect(await repo.listMessagesOfRuns(fx.newId(), [s._id], ['run-1']), 'another org').to.deep.equal([]);
+    });
 
     it('an ask is added once per person and version, never to a version that moved on', async () => {
       const org = fx.newId(), dana = fx.newId(), bob = fx.newId(), carol = fx.newId();
@@ -1045,6 +1061,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.listAnswerClosures(fx.newId(), [key])).size).to.equal(0);
       expect(await repo.listShareMarks(org, [s._id])).to.deep.equal([]);
       expect(await repo.listShareMarks(org, [])).to.deep.equal([]);
+    });
+
+    it('a kept closure is read back whole by its key, replaced under the same key, kept to its org, and goes with its chat', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user);
+      const rowId = fx.newId(), ver = fx.newId();
+      const doc = (digest: string) => ({
+        _id: `${rowId}@${ver}`, orgId: org, sessionId: s._id, rowId, ver, rev: 1,
+        self: { askers: {}, rows: ['r'] }, add: {}, chain: [{ key: 'k@v', digest: 'd' }], folded: [], size: 3, spans: ['x'],
+        pub: { self: false, below: false, rows: [], chats: [] }, shares: { [s._id]: [] }, digest, at: new Date(1_700_000_000_000),
+      });
+      await repo.saveAnswerClosures(org, [doc('one')]);
+      expect((await repo.listAnswerClosures(org, [doc('one')._id, 'nothing@here'])).get(doc('one')._id)).to.deep.equal(doc('one'));
+      await repo.saveAnswerClosures(org, [doc('two')]);
+      expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest).to.equal('two');
+      expect((await repo.listAnswerClosures(other, [doc('two')._id])).size, 'another org').to.equal(0);
+      await repo.saveAnswerClosures(other, [doc('theirs')]);
+      expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest, 'a closure of another org is not written').to.equal('two');
+      await repo.discardSession(s._id, org);
+      expect((await repo.listAnswerClosures(org, [doc('two')._id])).size, 'gone with its chat').to.equal(0);
     });
 
     it('a question gets no version id: only answers and errors carry a label', async () => {

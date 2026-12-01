@@ -393,7 +393,8 @@ export const CONVERSATION_IGNORED: IgnoredCollection[] = [
   {
     collection: 'chatAnswerClosures',
     reason:
-      "the reader check's closures of answer versions; PostgreSQL keeps none and makes them from the labels on each read",
+      "the reader check's closures of answer versions, a cache: PostgreSQL makes each again from the labels on its first read",
+    tables: ['conversation.answer_closures'],
   },
 ];
 

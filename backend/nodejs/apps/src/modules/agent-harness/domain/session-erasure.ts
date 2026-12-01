@@ -179,7 +179,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'conversation' },
   },
-  // The reader check's stored closures of the chat's answer versions, by chat; PostgreSQL keeps none.
+  // The reader check's stored closures of the chat's answer versions, by chat; on PostgreSQL they go with the chat's row.
   {
     store: 'chatAnswerClosures',
     kind: 'mongo',
