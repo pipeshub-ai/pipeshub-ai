@@ -334,3 +334,40 @@ class TaxonomyMixin(PgBase):
             WHERE c.records > 0 ORDER BY n.id COLLATE "C" LIMIT $6""",
                                                  current_org_id(), collection, TAXONOMY_EDGE_COLLECTIONS[collection], org_id, after_key, max(1, int(limit))), transaction)
         return [{"_key": r["id"], "name": v["name"], "mergedInto": v["mergedInto"], "records": r["records"]} for r in rows for v in (_doc(r["v"]),)]
+
+    # ---- departments -------------------------------------------------------------------------------------------
+    async def relink_classified_departments(self, org_id: str, batch_size: int = 1000) -> dict:
+        """Write the ``belongsToDepartment`` edges a classified record of the org lacks, from the departments its current revision's completed
+        ``classify`` stage state kept in its output; ``{"linked": n}``. Only a record with no department edge at all is linked, so a record
+        classified since keeps what that classification wrote, and a second run links nothing. A name picks the org's own department of that
+        name, else the global one, the lowest key first (``GraphDBTransformer._department_for_org``). Each page of records is one statement,
+        so a revision that moves meanwhile is read and linked in one snapshot."""
+        if org_id != current_org_id():
+            raise OrgMismatch("the org argument differs from the ambient org")
+        linked, after, size = 0, "", max(1, int(batch_size))
+        while True:
+            row = await self._q(lambda tx, after=after: tx.fetchrow("""/* pipeshub:graph.relink_classified_departments */
+                WITH page AS (SELECT r.id, r.doc FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id COLLATE "C" > $2::text COLLATE "C"
+                              ORDER BY r.id COLLATE "C" LIMIT $3),
+                kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
+                         JOIN graph.nodes s ON s.org_id = $1 AND s.coll = 'stageStates'
+                           AND s.id = (p.doc->>'virtualRecordId') || ':' || (p.doc->>'contentRev') || ':classify' AND s.doc->>'status' = 'COMPLETED'
+                         WHERE p.doc->>'orgId' = $1
+                           AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records'
+                                             AND e.from_id = p.id)),
+                picks AS (SELECT DISTINCT ON (k.id, dn.name) k.id AS rid, d.id AS did FROM kept k
+                          CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(k.out->'departments') = 'array' THEN k.out->'departments'
+                                                                            ELSE '[]'::jsonb END) AS dn(name)
+                          JOIN graph.nodes d ON d.org_id = $1 AND d.coll = 'departments' AND d.doc->>'departmentName' = dn.name
+                            AND coalesce(d.doc->>'orgId', $1) = $1
+                          ORDER BY k.id, dn.name, d.doc->>'orgId' IS NULL, d.id COLLATE "C"),
+                ins AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                        SELECT $1, 'belongsToDepartment', 'records', rid, 'departments', did, '', jsonb_build_object('createdAtTimestamp', $4::bigint) FROM picks
+                        ON CONFLICT DO NOTHING RETURNING 1)
+                SELECT (SELECT count(*) FROM ins) AS linked, (SELECT count(*) FROM page) AS n,
+                       (SELECT p.id FROM page p ORDER BY p.id COLLATE "C" DESC LIMIT 1) AS last""",
+                                                                    current_org_id(), after, size, get_epoch_timestamp_in_ms()), None, write=True)
+            linked += int(row["linked"])
+            if row["n"] < size:
+                return {"linked": linked}
+            after = row["last"]

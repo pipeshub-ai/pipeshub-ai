@@ -20,6 +20,7 @@ from app.edition_services import bootstrap_guard
 from app.health.health import Health
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
+from app.migrations.departments_migration import run_departments_migration
 from app.migrations.service_account_kind_migration import (
     run_service_account_kind_migration,
 )
@@ -189,6 +190,7 @@ async def _kh_graph_migrations(
     steps = [
         ("Record link", run_record_link_migration, ()),
         ("Folder mimeType", run_folder_mime_type_migration, ()),
+        ("Departments", run_departments_migration, ()),
     ]
     if kb_apps_done:
         steps += [

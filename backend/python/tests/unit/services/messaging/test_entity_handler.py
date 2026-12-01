@@ -135,6 +135,75 @@ class TestProcessEvent:
 class TestOrgCreated:
     """Tests for __handle_org_created."""
 
+    @staticmethod
+    def _recording_graph(existing_departments: list[dict]) -> tuple[AsyncMock, list[tuple]]:
+        calls: list[tuple] = []
+        graph_provider = AsyncMock()
+
+        async def upsert(nodes, collection, *a, **k):
+            calls.append(("upsert", collection, [n.get("departmentName") or n.get("id") for n in nodes]))
+
+        async def read(collection, filters, *a, **k):
+            calls.append(("read", collection, filters))
+            return existing_departments
+
+        async def edges(edges, collection, *a, **k):
+            calls.append(("edges", collection, [e["to_id"] for e in edges]))
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=upsert)
+        graph_provider.get_nodes_by_filters = AsyncMock(side_effect=read)
+        graph_provider.batch_create_edges = AsyncMock(side_effect=edges)
+        return graph_provider, calls
+
+    @pytest.mark.asyncio
+    async def test_the_departments_are_seeded_after_the_org_and_before_they_are_linked(self):
+        """A store with no departments (PostgreSQL) gets every default one, and the org is linked to what is then there."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        graph_provider, calls = self._recording_graph([])
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc.process_event("orgCreated", {"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value, "userId": "u-1"})
+
+        assert [c[:2] for c in calls] == [
+            ("upsert", CollectionNames.ORGS.value),
+            ("read", CollectionNames.DEPARTMENTS.value),        # which departments exist
+            ("upsert", CollectionNames.DEPARTMENTS.value),      # the missing ones
+            ("read", CollectionNames.DEPARTMENTS.value),        # what the org links to
+        ]
+        assert calls[2][2] == [d.value for d in DepartmentNames]
+
+    @pytest.mark.asyncio
+    async def test_existing_departments_are_not_written_again_and_are_linked(self):
+        from app.config.constants.arangodb import DepartmentNames
+
+        existing = [{"id": f"k{i}", "departmentName": d.value} for i, d in enumerate(DepartmentNames)]
+        graph_provider, calls = self._recording_graph(existing)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc.process_event("orgCreated", {"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value, "userId": "u-1"})
+
+        assert [c for c in calls if c[0] == "upsert" and c[1] == CollectionNames.DEPARTMENTS.value] == []
+        assert [c for c in calls if c[0] == "edges"] == [
+            ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, [d["id"] for d in existing]),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_the_departments(self):
+        """A bootstrap retried after a failure that followed the org's write returns early; the departments are seeded first."""
+        graph_provider, calls = self._recording_graph([])
+        graph_provider.create_node_if_absent = AsyncMock(return_value=False)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value}, bootstrap=True) is True
+
+        assert ("upsert", CollectionNames.DEPARTMENTS.value) in [c[:2] for c in calls]
+        assert [c for c in calls if c[0] == "edges"] == []
+        svc._create_all_team_for_org.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_enterprise_account_type(self):
         """Business/enterprise payload maps to ENTERPRISE account type."""
