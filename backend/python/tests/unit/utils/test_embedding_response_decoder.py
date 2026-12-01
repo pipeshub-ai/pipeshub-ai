@@ -117,7 +117,7 @@ def test_malformed_bodies_raise_a_typed_error_and_return_nothing(label: str, bod
 
 def _realistic_float_body(count: int = 50, dims: int = 3072) -> bytes:
     rng = np.random.default_rng(11)
-    # About 13 characters per number, as the gateway of the 2026-11-27 probe sent (40 KB per 3072-float vector).
+    # About 13 characters per number, as a gateway sends (40 KB per 3072-float vector).
     vectors_text = np.round(rng.standard_normal((count, dims)), 9).tolist()
     return _body([{"index": i, "embedding": v} for i, v in enumerate(vectors_text)], usage={"prompt_tokens": 1, "total_tokens": 1})
 
