@@ -197,7 +197,7 @@ def test_wire_hooks_stay_installed_on_adapted_clients(server: FakeEmbeddingServe
 def test_providers_outside_the_seam_are_untouched(
     server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fireworks and Together joined the seam in E1; their tests are in test_embedding_seam_fireworks_together.py.
+    # Fireworks and Together joined the seam; their tests are in test_embedding_seam_fireworks_together.py.
     model = _build(provider, server.base_url, True, monkeypatch)
     for attr in ("client", "async_client"):
         sub = getattr(model, attr, None)
