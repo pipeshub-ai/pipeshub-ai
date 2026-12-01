@@ -1,6 +1,7 @@
-"""The relink of classified records reads each record's classify stage state by its key, under the application's role (row-level security on the
-bound org) and whatever the statistics say: a read of the org's stage states per page made a page cost the org's whole step history, so a large org
-passed the statement timeout and the start-up step failed at every start.
+"""The relink of classified records reads each record's classify stage state, and probes for its department edge, by key, under the application's
+role (row-level security on the bound org) and whatever the statistics say: a read of the org's stage states per page made a page cost the org's
+whole step history, so a large org passed the statement timeout and the start-up step failed at every start; a read of the department edges per
+record made each page cost every edge the run had written before it.
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_ADMIN_URL (to analyse and to clear statistics), PG_POOLER=none.
 """
@@ -27,7 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 RECORDS, PAGE = 20000, 1000      # every record: its completed classify state and three more steps' states; a large org decides the plan
 SITE = "pipeshub:graph.relink_classified_departments "
-PARTITIONS = "SELECT relid FROM pg_partition_tree('graph.nodes'::regclass)"
+PARTITIONS = "SELECT relid FROM pg_partition_tree('graph.nodes'::regclass) UNION ALL SELECT relid FROM pg_partition_tree('graph.edges'::regclass)"
 
 
 @pytest.fixture
@@ -41,6 +42,10 @@ async def classified(pg_db) -> AsyncIterator[str]:
             SELECT $1, 'stageStates', 'v' || i || ':1:' || st, jsonb_build_object('orgId', $1::text, 'stage', st, 'status', 'COMPLETED', 'virtualRecordId', 'v' || i,
                    'rev', '1', 'output', CASE WHEN st = 'classify' THEN '{"departments": ["Sales"]}' END)
             FROM generate_series(1, $2::int) i, unnest(ARRAY['classify', 'embed', 'entities', 'parse']) st""", org, RECORDS), write=True)
+        # the org's other edges, ten a record: the planner weighs a key range of the record's edges against the size of the edge table
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'permission', 'users', 'u' || u, 'records', 'r' || lpad(i::text, 6, '0'), 'USER', '{}'::jsonb
+            FROM generate_series(1, $2::int) i, generate_series(1, 10) u""", org, RECORDS), write=True)
         yield org
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
@@ -62,7 +67,7 @@ def _stage_state_reads(plan: Any) -> list[dict]:  # noqa: ANN401
 
 
 @pytest.mark.pg_table_lock           # analyses the shared nodes table and clears its statistics
-async def test_the_relink_reads_each_stage_state_by_its_key_with_and_without_statistics(pg_provider, classified, monkeypatch) -> None:
+async def test_the_relink_reads_stage_states_and_probes_edges_by_key_with_and_without_statistics(pg_provider, classified, monkeypatch) -> None:
     org = classified
     ran: list[tuple] = []
     real = uow.Tx._run
@@ -97,14 +102,14 @@ async def test_the_relink_reads_each_stage_state_by_its_key_with_and_without_sta
             finally:
                 await pg_provider.rollback_transaction(t)
 
-    await _admin("ANALYZE graph.nodes")
+    await _admin("ANALYZE graph.nodes, graph.edges")
     seen = {("analysed", mode): plan for mode, plan in (await plans()).items()}
     try:
         # as after a restore, before autovacuum analyses: no column statistics (the row counts are there, written by the index builds)
         await _admin(f"DELETE FROM pg_statistic WHERE starelid IN ({PARTITIONS})")
         seen |= {("no statistics", mode): plan for mode, plan in (await plans()).items()}
     finally:
-        await _admin("ANALYZE graph.nodes")
+        await _admin("ANALYZE graph.nodes, graph.edges")
 
     for case, plan in seen.items():
         assert not [n["Node Type"] for n in plan_gate.scans(plan, "nodes") if not plan_gate.bounds(n)], (case, "a read of graph.nodes with no index")
@@ -112,3 +117,8 @@ async def test_the_relink_reads_each_stage_state_by_its_key_with_and_without_sta
         assert reads, (case, "no read of the stage states in the plan")
         for scan in reads:
             assert plan_gate.keyed(scan, r"\bid = ", r"nodes_.*pkey"), (case, scan["Node Type"], plan_gate.bounds(scan))
+        # explained after the run linked every record: the check for a record's department edge is a lookup by the record, not a read of
+        # the edges the run wrote
+        probes = plan_gate.scans(plan, "edges")
+        assert probes, (case, "no read of the department edges in the plan")
+        assert not (bad := plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")), (case, bad)

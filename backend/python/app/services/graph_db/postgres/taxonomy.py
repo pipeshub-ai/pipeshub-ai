@@ -353,9 +353,11 @@ class TaxonomyMixin(PgBase):
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
                          CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey LIMIT 1) s
-                         WHERE p.org = $1 AND s.doc->>'status' = 'COMPLETED'
-                           AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment' AND e.from_coll = 'records'
-                                             AND e.from_id = p.id)),
+                         -- a keyed count per record too: as NOT EXISTS (or a LIMIT 1 probe), without statistics the planner read every
+                         -- department edge the run had written, once per record; a count of a record's few edges is costed as the key range
+                         CROSS JOIN LATERAL (SELECT count(*) AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment'
+                                               AND e.from_coll = 'records' AND e.from_id = p.id) l
+                         WHERE p.org = $1 AND s.doc->>'status' = 'COMPLETED' AND l.n = 0),
                 picks AS (SELECT DISTINCT ON (k.id, dn.name) k.id AS rid, d.id AS did FROM kept k
                           CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(k.out->'departments') = 'array' THEN k.out->'departments'
                                                                             ELSE '[]'::jsonb END) AS dn(name)
