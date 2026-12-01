@@ -1267,6 +1267,14 @@ class TestGraphErrorsAreUnknownAncestry:
         result = await build_hierarchical_storage_path(record, _FailingOnlyWhenAskedProvider())
         assert result is None
 
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_inside_a_transaction_is_reraised(self) -> None:
+        record = _Record(record_group_id="grp-1", id=None, record_name="f.txt")
+        with pytest.raises(RuntimeError, match="graph down"):
+            await build_hierarchical_storage_path(
+                record, _FailingOnlyWhenAskedProvider(), virtual_record_id="vrid-1", transaction="tx-1",
+            )
+
 
 # ---------------------------------------------------------------------------
 # Byte limits: a segment must fit a filesystem name (255 bytes) and the whole

@@ -132,8 +132,13 @@ class TestPostgres:
 
     @pytest.mark.parametrize("error", [DbTimeout("canceling statement due to statement timeout"), PoolTimeout("no connection")])
     def test_a_statement_or_pool_timeout_is_a_timeout(self, provider: PostgresGraphProvider, error: Exception) -> None:
+        error.from_graph = True  # type: ignore[attr-defined]
         assert provider.is_transaction_timeout(error) is True
         assert provider.is_transient_error(error) is False
+
+    @pytest.mark.parametrize("error", [DbTimeout("canceling statement due to statement timeout"), PoolTimeout("no connection")])
+    def test_the_same_timeout_from_another_store_is_not_the_graph(self, provider: PostgresGraphProvider, error: Exception) -> None:
+        assert provider.is_transaction_timeout(error) is False
 
     def test_a_lock_timeout_stays_a_transient_conflict(self, provider: PostgresGraphProvider) -> None:
         """Retried on the conflict budget as before, not counted twice."""
