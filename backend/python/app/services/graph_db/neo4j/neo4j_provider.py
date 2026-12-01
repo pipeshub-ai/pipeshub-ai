@@ -17882,11 +17882,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 SET r.deferralPending = CASE WHEN r.id IN $deferring AND r.retryNotBefore IS NOT NULL
                     AND coalesce(r.queuedAtTimestamp, 0) < r.retryNotBefore AND coalesce(r.lastRepublishedAt, 0) < r.retryNotBefore
                     THEN true ELSE r.deferralPending END
-                SET r.queuedAtTimestamp = CASE WHEN r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL
+                SET r.queuedAtTimestamp = CASE WHEN (r.queuedAtTimestamp IS :: INTEGER NOT NULL OR r.queuedAtTimestamp IS :: FLOAT NOT NULL) AND r.queuedAtTimestamp >= 0
                                                THEN r.queuedAtTimestamp ELSE row.clock END
                 RETURN count(r) AS written
                 """,
-                parameters={"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "deferring": list(deferring)},
+                parameters={"rows": [{"key": k, "clock": max(0.0, c)} for k, c in rows], "org_id": org_id, "deferring": list(deferring)},
             )
         except Exception as e:
             raise GraphQueryError("Could not mark the waiting records") from e

@@ -16,13 +16,13 @@ writes the same values.
 """
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 
 if TYPE_CHECKING:
+    import logging
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 WAITING = ("QUEUED", "NOT_STARTED")
@@ -34,6 +34,12 @@ def _number(value: object) -> float | None:
     if isinstance(value, (int, float)):
         return float(value) if value == value and abs(value) != float("inf") else None
     return None
+
+
+def _clock(value: object) -> float | None:
+    """A queue time the seeks of the waiting reads can find: a finite number at or after the epoch (they start at 0, as the vetted function's range does)."""
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
 
 
 def backfill_clock(record: dict[str, Any], now_ms: int) -> float:
@@ -124,7 +130,7 @@ async def backfill_waiting_markers(
                     break
                 pages += 1
                 unmarked = set(getattr(page, "unmarked", None) or ())            # rows the store says lack the marker, even with a numeric queue time
-                needs = [r for r in page if (r.get("_key") or r.get("id")) and (_number(r.get("queuedAtTimestamp")) is None or (r.get("_key") or r.get("id")) in unmarked)]
+                needs = [r for r in page if (r.get("_key") or r.get("id")) and (_clock(r.get("queuedAtTimestamp")) is None or (r.get("_key") or r.get("id")) in unmarked)]
                 # rows that need nothing for their queue time but carry a pending wait without the flag are repaired too
                 flagged = [r for r in page if (r.get("_key") or r.get("id")) and r not in needs and needs_deferral_flag(r, float(_number(r.get("queuedAtTimestamp")) or 0))]
                 needs = needs + flagged

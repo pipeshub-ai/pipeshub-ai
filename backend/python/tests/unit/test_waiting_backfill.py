@@ -5,7 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.modules.indexing.waiting_backfill import BackfillState, backfill_clock, backfill_waiting_markers
+from app.modules.indexing.waiting_backfill import (
+    BackfillState,
+    backfill_clock,
+    backfill_waiting_markers,
+)
 from tests.support.fake_record_graph import FakeRecordGraph
 
 NOW = 1_800_000_000_000
@@ -94,3 +98,27 @@ async def test_a_row_with_a_numeric_clock_and_no_marker_is_found_and_marked_and_
         await backfill_waiting_markers(graph, MagicMock(), "org-1", ["c1"], state, page_size=10, max_pages=5, now_ms=NOW)
     state.restart()
     assert state.last_cycle_repaired == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [-1, -1.5, -10**12])
+async def test_a_negative_queue_time_is_clamped_to_zero_where_it_is_written_so_the_seeks_can_find_the_row(stored: float) -> None:
+    """The seeks start at clock 0 (the vetted function takes 0 and up): a stored negative queue time would be sent by none of them, so the marker clamps it."""
+    graph = FakeRecordGraph()
+    graph.add_queued("neg", "c1", NOW, updatedAtTimestamp=1234)
+    graph.records["neg"]["queuedAtTimestamp"] = stored
+    state = BackfillState()
+    while not state.cycle_done(["c1"]):
+        await backfill_waiting_markers(graph, MagicMock(), "org-1", ["c1"], state, page_size=3, max_pages=2, now_ms=NOW)
+    assert graph.records["neg"]["queuedAtTimestamp"] >= 0 and graph.records["neg"]["waitingMarker"] is True
+    page = await graph.get_waiting_split_page("org-1", "due", "QUEUED", "c1", float(NOW), None, 10)
+    assert [r.get("_key") or r.get("id") for r in page] == ["neg"], "the first due page must hold the record"
+
+
+@pytest.mark.asyncio
+async def test_the_marker_never_writes_a_negative_clock() -> None:
+    graph = FakeRecordGraph()
+    graph.add_queued("a", "c1", NOW)
+    graph.records["a"].pop("queuedAtTimestamp", None)
+    await graph.mark_waiting_records("org-1", [("a", -5.0)])
+    assert graph.records["a"]["queuedAtTimestamp"] == 0

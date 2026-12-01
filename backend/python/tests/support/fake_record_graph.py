@@ -98,7 +98,7 @@ class FakeRecordGraph:
             if record is None or record.get("indexingStatus") not in ("QUEUED", "NOT_STARTED"):
                 continue
             queued = record.get("queuedAtTimestamp")
-            clock_now = queued if isinstance(queued, (int, float)) and not isinstance(queued, bool) else clock
+            clock_now = queued if isinstance(queued, (int, float)) and not isinstance(queued, bool) and queued >= 0 else max(0.0, clock)
             record.update(queuedAtTimestamp=clock_now, waitingMarker=True)
             if key in deferring:
                 record["deferralPending"] = True

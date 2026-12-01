@@ -3737,11 +3737,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FOR row IN @rows
                     LET d = DOCUMENT(@@records, row.key)
                     FILTER d != null AND d.orgId == @org_id AND d.indexingStatus IN @waiting
-                    LET clock = IS_NUMBER(d.queuedAtTimestamp) ? d.queuedAtTimestamp : row.clock
+                    LET clock = (IS_NUMBER(d.queuedAtTimestamp) AND d.queuedAtTimestamp >= 0) ? d.queuedAtTimestamp : row.clock
                     UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingMarker: true }, (row.key IN @deferring AND IS_NUMBER(d.retryNotBefore) AND clock < d.retryNotBefore AND (d.lastRepublishedAt == null OR d.lastRepublishedAt < d.retryNotBefore)) ? { deferralPending: true } : {}) IN @@records
                     RETURN 1
                 """,
-                {"rows": [{"key": k, "clock": c} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "deferring": list(deferring), "@records": CollectionNames.RECORDS.value},
+                {"rows": [{"key": k, "clock": max(0.0, c)} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "deferring": list(deferring), "@records": CollectionNames.RECORDS.value},
             )
         except Exception as e:
             raise GraphQueryError("Could not mark the waiting records") from e
