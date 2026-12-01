@@ -1551,9 +1551,14 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted
             AND ($7::text IS NULL OR s.session_type = $7) AND ($8::text IS NULL OR s.agent_key = $8)
             AND (($5::boolean AND s.user_id = $3::text)
-              OR ($6::boolean AND s.is_shared AND (s.session_type <> 'agent' OR NOT s.is_archived)
+              OR ($6::boolean AND s.is_shared
                   AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $3::text))
-              OR (s.project_id = ANY($4::text[]) AND s.project_visibility = 'project' AND NOT s.is_archived))
+              OR (s.project_id = ANY($4::text[]) AND s.project_visibility = 'project'))
+            -- An archived chat is listed only where the archive can open it: for its owner, and for the people an assistant
+            -- chat is shared with, however the list reached it.
+            AND (NOT s.is_archived OR s.user_id = $3::text
+              OR (s.session_type <> 'agent'
+                  AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $3::text)))
           ORDER BY s.id`,
         [
           k.orgId,

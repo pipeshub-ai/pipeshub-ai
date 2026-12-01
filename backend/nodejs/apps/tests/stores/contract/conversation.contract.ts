@@ -1431,6 +1431,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await titles({ kind: 'any', owned: false, shareRows: false, projectIds: [] })).to.deep.equal([]);
     });
 
+    // An archived chat is listed only where the archive can open it: for its owner, and for people an assistant chat is
+    // shared with, however the list reached it (here through its project); never for other project members.
+    it('listVisibleSummaries lists an archived project chat to the people it is shared with, and to no other member', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), member = fx.newId(), project = fx.newId();
+      const chat = await open(org, owner, { title: 'archived chat', projectId: project, projectVisibility: 'project' });
+      const agentChat = await open(org, owner, { title: 'archived agent chat', sessionType: 'agent', agentKey: 'k', projectId: project, projectVisibility: 'project' });
+      await repo.setSharing(CHAT, chat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      await repo.setSharing(agent('k'), agentChat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      await repo.setArchived(CHAT, chat._id, { by: owner });
+      await repo.setArchived(agent('k'), agentChat._id, { by: owner });
+      const viaProject: ListAccess = { kind: 'any', owned: false, shareRows: false, projectIds: [project] };
+      const titles = async (user: string) =>
+        (await repo.listVisibleSummaries(org, user, [chat._id, agentChat._id], [project], { access: viaProject })).map((r) => r.title);
+      expect(await titles(reader), 'shared with them').to.deep.equal(['archived chat']);
+      expect(await titles(member), 'another project member').to.deep.equal([]);
+    });
+
     it('listMessages narrows to the message types asked for', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1511,7 +1528,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const s = await open(org, user, {}, userMsg('plain'));
       await repo.appendMessages(s._id, org, [botMsg('see ::artifact[a1] here'), botMsg('and ::artifact[b2]')]);
       expect(await repo.listArtifactMarkerContents(s._id, org, 2)).to.deep.equal(['see ::artifact[a1] here']);
-      expect((await repo.listArtifactMarkerContents(s._id, org, 3)).sort()).to.deep.equal(['and ::artifact[b2]', 'see ::artifact[a1] here']);
+      // In message order, on both stores.
+      expect(await repo.listArtifactMarkerContents(s._id, org, 3)).to.deep.equal(['see ::artifact[a1] here', 'and ::artifact[b2]']);
       expect(await repo.listArtifactMarkerContents(s._id, fx.newId(), 3)).to.deep.equal([]);
     });
 

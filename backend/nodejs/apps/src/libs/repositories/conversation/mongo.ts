@@ -2069,7 +2069,9 @@ export class MongoConversationRepository implements ConversationRepository {
         content: { $regex: '::artifact\\[' },
       },
       { content: 1, senderId: 1 },
-    ).lean();
+    )
+      .sort({ seq: 1 })
+      .lean();
     // The owner's own turns only, checked here: a `senderId` key in the query would replace one the row filter holds.
     return rows
       .filter((row) => (row as { senderId?: unknown }).senderId == null)
