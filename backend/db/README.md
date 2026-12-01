@@ -194,7 +194,7 @@ registers the function. The review checklist, and where it is enforced:
 |---|---|
 | 1 read-only, STABLE, no DML, no dynamic SQL (`EXECUTE`, `format()`, `query_to_xml`), no `ON CONFLICT` in a write function, SQL or PL/pgSQL only; no side channel: `RAISE` only as a constant `EXCEPTION` with an SQLSTATE (no notice, no format argument, no DETAIL, no `ASSERT`) | checks 36, 55, 56, 57, 74; the suite fails on any notice |
 | 2 path is `pg_catalog`, own schema, `ext`, `pg_temp` last | checks 16, 58; the shadowing test |
-| 3 org from the GUC, never an argument; global lookups are exact-match | checks 59, 60, 61; foreign-org test |
+| 3 org from the GUC, never an argument; global lookups are exact-match | checks 59, 60, 61; foreign-org test. For a `graph` or `kg` function (not in the generated suite) the manifest's text lint (`vetted.parse`: an org filter per table read, declared tables, no `v_org` assignment, no unqualified table) catches common mistakes and is **not** a guarantee of org isolation; the real-PostgreSQL cross-organisation test of that function is the gate |
 | 4 every argument validated, `22023` | check 62; validation test |
 | 5 minimal columns: no whole rows (also as `json`), no content column unless registered `content_ok` | checks 63, 64 |
 | 6 hard LIMIT | check 65 |

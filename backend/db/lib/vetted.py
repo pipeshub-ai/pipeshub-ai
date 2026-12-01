@@ -377,8 +377,9 @@ def _check_identity(fn: Fn, where: str) -> None:
         for name in re.findall(r"(?<!distinct )\b(?:from|join)\s+([a-z_][a-z0-9_]*)\b(?!\s*[.(])", text, re.I):
             if name.lower() not in ctes and name.lower() not in ("lateral", "unnest", "only"):
                 raise ManifestError(f"{where}: the body reads {name} without a schema (search_path would resolve it; name the table as {fn.schema}.{name})")
-        # every table of the schema the body reads is read under the session's organisation: ``<alias>.org_id = v_org`` as many times as
-        # the body names a table (the prologue returns nothing with no organisation bound; this is the predicate that confines the rows)
+        # A LINT for the common mistakes, not a guarantee of org isolation (text patterns: some bodies get past it; a parser-based rule is a follow-up):
+        # ``<alias>.org_id = v_org`` as many times as the body names a table of its schema. The gate for a graph function is its real-PostgreSQL
+        # cross-organisation test (the generated suite does not cover graph or kg).
         if not set(fn.global_reads) <= set(fn.reads):
             raise ManifestError(f"{where}: global_reads names a table that reads does not")
         named = _TABLE_REF.findall(text) + re.findall(rf",\s*({re.escape(fn.schema)}\.[a-z_][a-z0-9_]*)\b(?![.(])", text, re.I)      # FROM a, b: a table too
