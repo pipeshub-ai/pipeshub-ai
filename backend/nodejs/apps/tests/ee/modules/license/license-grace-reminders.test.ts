@@ -180,10 +180,16 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
       }
     }
     expect(sentAt).to.deep.equal([14, 7, 3, 1]);
-    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([14, 7, 3, 1]);
+    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([
+      14, 14, 7, 7, 3, 3, 1, 1,
+    ]);
+    // One mail per admin, so nobody sees the other admins' addresses.
+    expect(sent.slice(0, 2).map((mail) => mail.to)).to.deep.equal([
+      ['admin@example.com'],
+      ['second@example.com'],
+    ]);
     expect(sent[0]).to.deep.include({
       orgId: 'org',
-      to: ['admin@example.com', 'second@example.com'],
       endsAt: ENDS.toISOString(),
     });
     for (const days of [14, 7, 3, 1]) {
@@ -196,7 +202,7 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
   it('a threshold passed while down is not sent late once a nearer one is due', async () => {
     expect(await sendGraceReminder(replica(), left(5))).to.equal(7);
     expect(await sendGraceReminder(replica(), left(2))).to.equal(3);
-    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([5, 2]);
+    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([5, 5, 2, 2]);
   });
 
   it('sends nothing while a licence key is in force', async () => {
@@ -297,7 +303,7 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     expect(results.filter((days) => days === 7)).to.have.length(1);
     resetGraceReminderLog(); // a restart forgets everything it held in memory
     expect(await sendGraceReminder(replica(), left(6))).to.equal(null);
-    expect(sent).to.have.length(1);
+    expect(sent).to.have.length(2);
   });
 
   it('with no mail set up: skips quietly, logs once at info, and sends once mail is set up', async () => {
@@ -322,7 +328,36 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     expect(await sendGraceReminder(replica(), left(7))).to.equal(7);
     expect(await sendGraceReminder(outcome('failed'), left(3))).to.equal(null);
     expect(await sendGraceReminder(replica(), left(3))).to.equal(null);
-    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([7, 7, 3]);
+    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([7, 7, 7, 7, 3, 3]);
+  });
+
+  it('one admin refused for good does not stop the others, and the reminder is not sent again', async () => {
+    const oneRefused = replica({
+      send: async (mail) => {
+        sent.push(mail);
+        // A 5xx for this address is `permanent`, which reminderOutcome maps to failed.
+        return mail.to.includes('admin@example.com') ? 'failed' : 'sent';
+      },
+    });
+    expect(await sendGraceReminder(oneRefused, left(7))).to.equal(7);
+    expect(oneRefused.log.warn.callCount).to.equal(1);
+    expect(await sendGraceReminder(replica(), left(6))).to.equal(null);
+    expect(sent.map((mail) => mail.to)).to.deep.equal([
+      ['admin@example.com'],
+      ['second@example.com'],
+    ]);
+  });
+
+  it('nobody mailed with one send worth retrying gives the claim back', async () => {
+    const mixed = replica({
+      send: async (mail) => {
+        sent.push(mail);
+        return mail.to.includes('admin@example.com') ? 'failed' : 'retry';
+      },
+    });
+    expect(await sendGraceReminder(mixed, left(7))).to.equal(null);
+    expect(await sendGraceReminder(replica(), left(7))).to.equal(7);
+    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([7, 7, 7, 7]);
   });
 
   it('a mail result that fails every time keeps the claim; only one that may pass gives it back', () => {
@@ -348,7 +383,7 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     }
     expect(error).to.be.instanceOf(Error);
     expect(await sendGraceReminder(replica(), left(7))).to.equal(7);
-    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([7]);
+    expect(sent.map((mail) => mail.daysLeft)).to.deep.equal([7, 7]);
   });
 
   it('a store that cannot be read fails the reminder, not the caller of the check', async () => {

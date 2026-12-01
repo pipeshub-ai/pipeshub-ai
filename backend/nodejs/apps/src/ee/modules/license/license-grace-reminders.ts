@@ -100,9 +100,10 @@ const toldNoMail = new Set<string>();
  * Mails the install's admins the reminder due now, while the upgrade grace runs
  * with no licence key in force, unless a key dated ahead takes over before it
  * ends (as the banner decides, `keyTakesOver`). Each reminder is claimed in the
- * store before it is sent, so restarts and other replicas never send it again;
- * a send that can be retried gives the claim back. Returns the reminder sent,
- * or null.
+ * store before it is sent, so restarts and other replicas never send it again.
+ * Each admin is mailed separately; the reminder counts as sent when one admin
+ * got it, and when nobody did, a send that can be retried gives the claim back.
+ * Returns the reminder sent, or null.
  */
 export async function sendGraceReminder(
   deps: GraceReminderDeps,
@@ -134,27 +135,49 @@ export async function sendGraceReminder(
   if (!(await deps.claim(key, { endsAt, sentAt: now.toISOString() }))) {
     return null;
   }
-  let outcome: Awaited<ReturnType<GraceReminderDeps['send']>>;
-  try {
-    outcome = await deps.send({
-      orgId: admins.orgId,
-      to: admins.emails,
-      daysLeft,
-      endsAt,
-      key: grace.key,
-      keyDate: grace.keyDate,
-      keyIncludesSync: grace.keyIncludesSync,
-    });
-  } catch (error) {
-    // Nothing was sent (e.g. the stored mail settings could not be read): give the claim back.
-    await deps.release(key);
-    throw error;
+  // One mail per admin: an address the server refuses, or one the transport cannot take, does not stop the others.
+  const outcomes: ReminderOutcome[] = [];
+  let thrown: Error | undefined;
+  for (const email of admins.emails) {
+    try {
+      outcomes.push(
+        await deps.send({
+          orgId: admins.orgId,
+          to: [email],
+          daysLeft,
+          endsAt,
+          key: grace.key,
+          keyDate: grace.keyDate,
+          keyIncludesSync: grace.keyIncludesSync,
+        }),
+      );
+    } catch (error) {
+      // Nothing went to this admin (e.g. the stored mail settings could not be read).
+      outcomes.push('retry');
+      thrown ??= error instanceof Error ? error : new Error(String(error));
+    }
   }
-  if (outcome === 'sent') return days;
-  if (outcome === 'retry') await deps.release(key);
+  const failed = outcomes.filter((outcome) => outcome !== 'sent');
+  // shortcut: one claim per reminder, so an admin whose send can be retried is not retried once another admin got it; claim per admin if that matters.
+  if (failed.length < outcomes.length) {
+    if (failed.length > 0) {
+      deps.log.warn(
+        'Could not mail the upgrade grace reminder to every admin',
+        {
+          days,
+          sent: outcomes.length - failed.length,
+          failed: failed.length,
+        },
+      );
+    }
+    return days;
+  }
+  // Nobody was mailed: give the claim back when any send may pass next time.
+  if (failed.includes('retry')) await deps.release(key);
+  if (thrown !== undefined) throw thrown;
   deps.log.warn('Could not mail the upgrade grace reminder', {
     days,
-    outcome,
+    outcome: failed.includes('retry') ? 'retry' : 'failed',
   });
   return null;
 }
