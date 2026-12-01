@@ -1538,7 +1538,7 @@ class TestDepth2ContextEnrichment:
 
 
     @pytest.mark.asyncio
-    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self):
+    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self) -> None:
         state = self._state_on_folder()
         gp = state["graph_provider"]
         record = MagicMock(weburl="https://console.example.com/bucket/item.pdf", hide_weburl=True)

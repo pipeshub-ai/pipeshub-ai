@@ -544,7 +544,7 @@ class TestEnrichedLookupOutput:
         assert "Web URL" in text
         assert "* Status" in text
 
-    def test_a_hidden_link_is_not_carried_on_the_match(self):
+    def test_a_hidden_link_is_not_carried_on_the_match(self) -> None:
         from app.agents.actions.knowledge_graph.resolver import _record_to_match
 
         rec = _mock_record("r1", "PA-1787 issue")
