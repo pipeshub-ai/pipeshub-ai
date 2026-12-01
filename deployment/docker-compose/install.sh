@@ -5452,10 +5452,10 @@ elif $_CA_CHANGED; then
     die "Failed to recreate pipeshub-ai with the new CA certificates."
   fi
 fi
-record_qdrant_storage_version
 if $FLAG_REMOVE_CA_CERTS; then
   remove_ca_files
 fi
+record_qdrant_storage_version
 
 # ==============================================================================
 # 16. HEALTH WAIT

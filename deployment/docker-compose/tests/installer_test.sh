@@ -900,10 +900,10 @@ fi
 check "--ca-cert flag is parsed" "$inner" 'CLI_CA_CERTS+=("$2")'
 check "--remove-ca-certs flag is parsed" "$inner" "FLAG_REMOVE_CA_CERTS=true"
 check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")'
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'echo false)"\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  prepare_sandbox_plane\n  info "Starting containers..."'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'echo false)"\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
-check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\n\n# ==============================================================================\n# 16. HEALTH WAIT'
+check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
 check "--print-env-only builds the bundle only from an image on this host" "$inner" $'if docker image inspect "$_ca_image" >/dev/null 2>&1; then\n      ensure_ca_bundle "$_ca_image"'
 check "--print-env-only prints the bundle step when the image is absent" "$inner" 'printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"'
 # Every compose call must carry the CA override, or the app starts without the CA.
