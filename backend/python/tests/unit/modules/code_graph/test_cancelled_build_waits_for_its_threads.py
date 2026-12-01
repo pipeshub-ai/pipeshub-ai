@@ -83,3 +83,23 @@ async def test_a_cancelled_call_waits_for_its_thread_and_a_failing_thread_is_not
 
     with pytest.raises(ValueError, match="from the thread"):
         await eb._off_loop(boom)
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_work_task_is_cancelled_at_shutdown_still_waits_for_its_thread() -> None:
+    """At shutdown the loop cancels every task, the call's own work task included: that task reads as done while its thread still runs."""
+    started, finished = threading.Event(), threading.Event()
+
+    def work() -> int:
+        started.set()
+        time.sleep(0.3)
+        finished.set()
+        return 1
+
+    task = asyncio.create_task(eb._off_loop(work))
+    await asyncio.to_thread(started.wait, 30)
+    inner = next(t for t in asyncio.all_tasks() if t.get_name() == "code-graph-off-loop")
+    inner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set(), "the caller went on (and would close the scratch store) while the thread still ran"

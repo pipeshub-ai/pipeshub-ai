@@ -64,7 +64,7 @@ async def test_the_spilled_prepass_build_writes_the_same_edges(family: str, seed
 
 
 @pytest.mark.asyncio
-async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(tmp_path) -> None:
+async def test_a_budgeted_build_shrinks_its_units_when_another_build_takes_memory(tmp_path) -> None:
     """The units follow the headroom of the moment (scripted), and the edges are still the whole build's."""
     import random
 

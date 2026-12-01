@@ -37,4 +37,4 @@ async def test_a_per_owner_list_that_keeps_every_overload_writes_extra_edges(mon
     want = await whole_build(whole_graph)
     monkeypatch.setattr(si.MethodsByOwner, "of", lambda self, owner: self._plain.get(owner, []))
     got = await prepass_build(graph, 1, 1)
-    assert set(got) - set(want), "the old behaviour no longer differs on this slice: the test cannot catch the regression"
+    assert set(got) - set(want), "the old behaviour no longer differs on this input: the test cannot catch the regression"

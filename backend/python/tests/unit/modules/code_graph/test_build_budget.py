@@ -25,7 +25,7 @@ async def _nosleep(_):  # noqa: ANN202
 
 
 @pytest.mark.asyncio
-async def test_a_cotenant_taking_memory_between_units_shrinks_the_next_unit() -> None:
+async def test_another_build_taking_memory_between_units_shrinks_the_next_unit() -> None:
     source = Scripted(4096 * MIB, 4096 * MIB, 1024 * MIB)      # admit, unit 1, then another process takes 3 GiB
     budget = BuildBudget(source=source, sleep=_nosleep)
     assert budget.admit(8192 * MIB) == 2048 * MIB

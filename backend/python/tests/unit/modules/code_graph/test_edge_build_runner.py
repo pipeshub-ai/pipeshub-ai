@@ -430,3 +430,17 @@ async def test_the_generation_never_goes_down_whatever_is_deleted_between_builds
         assert got > last or graph.edge_generation < last, f"{got} after {last}, which the edges carry"
         last = got
         graph.edge_generation = max(graph.edge_generation, got if rng.random() < 0.7 else got - 1)
+
+
+@pytest.mark.asyncio
+async def test_waiting_and_left_out_files_keep_separate_counts() -> None:
+    """A repo that waited for memory does not start its left-out files' retries further along, and a built run clears both."""
+    runner, graph = _runner(OWED)
+    for _ in range(3):
+        _point(graph)["edgeBuildPending"] = True
+        await _run(runner, AsyncMock(side_effect=WaitingOnMemory("64 bytes free")))
+    assert _point(graph)["edgeBuildWaitedAttempts"] == 3
+    assert not _point(graph).get("edgeBuildOwedAttempts")
+    _point(graph)["edgeBuildPending"] = True
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-bad"], facts_missing=1)))
+    assert _point(graph)["edgeBuildOwedAttempts"] == 1 and _point(graph)["edgeBuildWaitedAttempts"] == 0

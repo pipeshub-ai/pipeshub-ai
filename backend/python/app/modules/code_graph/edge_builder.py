@@ -10,6 +10,7 @@ import asyncio
 import builtins
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -257,19 +258,37 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  
     at once, not whenever the pool thread gets round to letting go."""
     box = [fn, args, kwargs]
     answer: list[Any] = []
+    lock = threading.Lock()
+    phase = ["new"]            # new -> running -> ended, or new -> abandoned when the call was cancelled before a thread took it
 
     def run() -> list[Any]:
-        func, arguments, keywords = box
-        box.clear()
-        answer.append(func(*arguments, **keywords))
-        return answer
+        with lock:
+            if phase[0] == "abandoned":
+                return answer
+            phase[0] = "running"
+        try:
+            func, arguments, keywords = box
+            box.clear()
+            answer.append(func(*arguments, **keywords))
+            return answer
+        finally:
+            phase[0] = "ended"
 
     work = spawn_in_request(asyncio.to_thread(run), name="code-graph-off-loop")        # request child work: the caller's org context is kept
     try:
         await asyncio.shield(work)
     except asyncio.CancelledError:
         # Cancelling a task does not stop the thread it waits on. The caller owns what the thread uses (the scratch store, the disk claim, the
-        # process's gc freeze) and releases it as it unwinds, so it waits here for the thread to finish before it does.
+        # process's gc freeze) and releases it as it unwinds, so it waits here for the thread to finish before it does. The thread's own
+        # phase is what is waited on: at shutdown the work task itself is cancelled and reads as done while the thread still runs.
+        with lock:
+            if phase[0] == "new":
+                phase[0] = "abandoned"
+        while phase[0] == "running":
+            try:
+                await asyncio.sleep(0.005)
+            except asyncio.CancelledError:
+                continue
         while not work.done():
             try:
                 await asyncio.wait({work})

@@ -619,7 +619,7 @@ class CodeGraphMixin(PgBase):
         group = filters.get("recordGroupId")
         if isinstance(group, str) and group:
             # By the vetted read: row-level security keeps the group's equality (a jsonb field read, not leakproof) out of the index conditions
-            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group`` (graph_0027).
+            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group``.
             return int(await self._q(lambda tx: tx.fetchval(
                 """/* pipeshub:graph.edges_max_generation */ SELECT generation FROM graph.edges_max_generation($1::text[], $2, $3, $4::text[], $5::jsonb[])""",
                 pcolls, kind, group, keys, vals), transaction) or 0)   # text; none when no edge carries one

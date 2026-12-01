@@ -814,9 +814,9 @@ functions:
       RETURN QUERY SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll IN ('records', 'recordGroups') AND n.doc->>'connectorId' = p_connector_id
         AND (coalesce(n.doc->>'name', '') || ' ' || coalesce(n.doc->>'recordName', '') || ' ' || coalesce(n.doc->>'groupName', '')) ILIKE p_pattern LIMIT p_limit;
 
-# ---- the code graph's build counter (graph_0027) --------------------------------------------------------------------------------------
+# ---- the code graph's build counter --------------------------------------------------------------------------------------
 # The highest buildGeneration among a repo's edges: the counter of a repo whose build state was deleted restarts above it. The repo's group as a plain
-# equality (index edges_by_record_group, graph_0027). Row-level security keeps that equality (a jsonb field read, not leakproof) out of the index
+# equality (index edges_by_record_group). Row-level security keeps that equality (a jsonb field read, not leakproof) out of the index
 # conditions of a statement it binds, so the read goes through this function, which applies the org itself. p_kind is the edge scope (0 all, 1 the
 # edges without a key, 2 record links and keyed edges), p_keys and p_vals the provider's other filters (an edge must hold every value).
   - name: graph.edges_max_generation

@@ -127,6 +127,8 @@ class BuildState(NamedTuple):
     generation: int = 0
     # Retries of files a build left out (no readable facts), counted to space them out; reset when none is left.
     owed_attempts: int = 0
+    # Times in a row a build found no memory or scratch disk: its own count, so waiting never stretches the retry gap of left-out files.
+    waited_attempts: int = 0
 
 
 class PendingBuild(NamedTuple):
@@ -263,6 +265,7 @@ _STATE_FIELDS = (
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
+    "edgeBuildWaitedAttempts",
 )
 
 
@@ -295,6 +298,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildIncRecords")),
         _ms_or_none(row.get("edgeBuildGeneration")) or 0,
         _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
+        _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
     )
 
 
@@ -420,7 +424,7 @@ class BuildStateStore:
         return await self._settle(org_id, record_group_id, lease_token, lambda _: {
             "edgeBuildStatus": outcome.value,
             "edgeBuildPending": True,
-            "edgeBuildOwedAttempts": max(waited, 0) + 1,
+            "edgeBuildWaitedAttempts": max(waited, 0) + 1,
             "edgeBuildNextAttemptAt": now_ms + gap_ms,
             "edgeBuildLastError": reason[:500],
         })
@@ -444,6 +448,7 @@ class BuildStateStore:
             out: dict[str, Any] = {
                 "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files else BuildOutcome.READY).value,
                 "edgeBuildOwedAttempts": owed_attempts,
+                "edgeBuildWaitedAttempts": 0,
                 "edgeBuildSelection": None,       # the build completed: its persisted selection is spent
                 # Owed until built: a request that finds nothing new would otherwise never retry them.
                 "edgeBuildPending": still_owed(now, started_at_ms, start.request_id) or bool(owed_files),

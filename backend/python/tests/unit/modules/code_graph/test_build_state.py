@@ -287,11 +287,11 @@ class TestLifecycle:
             await store.settle_waiting(ORG, REPO, lease_token="l1", now_ms=1000, outcome=BuildOutcome.WAITING_ON_MEMORY, reason="low", waited=waited)
             state = await store.read_or_empty(ORG, REPO)
             gaps.append(_point(points)["edgeBuildNextAttemptAt"] - 1000)
-            waited = state.owed_attempts
+            waited = state.waited_attempts
         assert gaps == [60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000]
         start = await store.begin(ORG, CONN, REPO, "l1")
         await store.settle_built(ORG, REPO, lease_token="l1", start=start, started_at_ms=200, advance_watermark=True, full=False)
-        assert (await store.read_or_empty(ORG, REPO)).owed_attempts == 0
+        assert (await store.read_or_empty(ORG, REPO)).waited_attempts == 0
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:

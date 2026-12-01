@@ -300,7 +300,7 @@ async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generatio
 async def test_the_generation_read_touches_the_repos_edges_not_the_organisations(pg_provider, pg_db, monkeypatch) -> None:
     """``max_edge_generation`` runs after every full sync. As the app role a plain statement with the group's equality scans the organisation's
     partition (row-level security keeps the jsonb field read, which is not leakproof, out of the index conditions), so it is a vetted read. The
-    buffers it touches are the repo's edges' pages through ``edges_by_record_group`` (graph_0027), a few dozen against the thousand the
+    buffers it touches are the repo's edges' pages through ``edges_by_record_group``, a few dozen against the thousand the
     organisation's partition holds."""
     import json
     import os
