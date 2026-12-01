@@ -172,9 +172,12 @@ async def _verify_marked(vector_db: Any, collection: str, flt: FilterExpression,
     does not depend on the store's answer to the update. A store that cannot count is not checked."""
     try:
         remaining = await vector_db.count_points(collection, flt)
-    except (NotImplementedError, PartialResult):
+    except NotImplementedError:
         logger.warning("The symbol unit kind back-fill could not check a page in %s: the store cannot count its points", collection)
         return
+    except PartialResult as exc:
+        # The store counted only part of the points: nothing proves the page is whole, so the page is not passed.
+        raise RuntimeError(f"the check of a page in {collection} counted only part of its points; the next pass does the page again") from exc
     if isinstance(remaining, int) and remaining > 0:
         raise RuntimeError(
             f"{remaining} symbol point(s) in {collection} were not marked by the update (a write touched them meanwhile); "
@@ -241,16 +244,22 @@ async def backfill_symbol_unit_kind(
             if not await mark_page(org_id, [record_id]):
                 held.remove((org_id, record_id))
     reached = (saved.get("org", ""), saved.get("after", ""))
+    overflowed = False
     for org_id in (o for o in orgs if o >= saved.get("org", "")):
+        if overflowed:
+            break
         with for_org(org_id, job="symbol_unit_kind_backfill"):
             after: str | None = saved.get("after") if org_id == saved.get("org") else None
             while True:
                 ids = await graph_provider.page_record_ids_by_type(org_id, CANDIDATE_RECORD_TYPES, after_key=after, limit=_PAGE)
                 if not ids:
                     break
-                for record_id in await mark_page(org_id, ids):
-                    if (org_id, record_id) not in held:
-                        held.append((org_id, record_id))
+                fresh = [r for r in await mark_page(org_id, ids) if (org_id, r) not in held]
+                if len(held) + len(fresh) > _MAX_HELD:
+                    # No room to keep these apart: the position stays before this page (it is not passed), so none of them is dropped.
+                    overflowed = True
+                    break
+                held.extend((org_id, r) for r in fresh)
                 after = ids[-1]
                 reached = (org_id, after)
                 await save_position(*reached)
@@ -262,6 +271,12 @@ async def backfill_symbol_unit_kind(
     for collection in collections:
         await vector_db.make_searchable(collection)      # one refresh, for the stores that do not show a write at once
     logger.info("symbol unit kind back-fill marked the code records of %d virtual record(s)", done)
+    if overflowed:
+        raise RuntimeError(
+            f"the symbol unit kind back-fill found more than {_MAX_HELD} records it could not read from the graph; the position stays before "
+            "the page that has more, and the marker is not set. Fix the records named in the log (their isOfType edge, or an extension on "
+            "their file document), or delete their vector points, and the next pass goes on"
+        )
     if skipped:
         raise RuntimeError(
             f"the symbol unit kind back-fill could not read {len(skipped)} record(s) from the graph (first: {skipped[0]}); "

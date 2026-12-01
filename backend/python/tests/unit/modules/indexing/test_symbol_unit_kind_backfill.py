@@ -1,6 +1,7 @@
 """The one-time back-fill that marks the symbol points of already indexed code files (``symbol_unit_kind_backfill``)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -571,3 +572,68 @@ def test_a_code_file_the_record_handlers_gate_accepts_by_its_extension_is_read_a
                 missed.append((extension, mime))
     assert routed, "the gate routes some code files by their extension"
     assert not missed, f"read as source by the writer, not by the back-fill: {missed[:5]}"
+
+
+async def test_more_unreadable_records_than_the_cap_stop_the_position_and_set_no_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = __import__("app.modules.indexing.symbol_unit_kind_backfill", fromlist=["_MAX_HELD"])
+    monkeypatch.setattr(mod, "_MAX_HELD", 2)
+    monkeypatch.setattr(mod, "_PAGE", 10)
+    bad = [f"a{i}" for i in range(5)]
+    graph = _graph({"o": [_rec(b, f"vb{i}") for i, b in enumerate(bad)] + [_rec(f"r{i}", f"v{i}") for i in range(3)]}, untyped={b: None for b in bad})
+    db, (config, store) = _vector_db(), _config()
+
+    async def count(collection: str, flt: object) -> int:
+        verifying = any(c.key == "metadata.unitKind" for c in flt.must_not)      # the check of a page, not the look for a record's points
+        return 0 if verifying else 7
+
+    db.count_points = AsyncMock(side_effect=count)      # every unreadable record has points, so each is held
+
+    with pytest.raises(RuntimeError, match="more than 2 records"):
+        await _run(graph, db, config, ["c"])
+
+    assert MARKER_KEY not in store
+    assert POSITION_KEY not in store or store[POSITION_KEY].get("after", "") < "r0", "the page with the overflow is not passed"
+    assert len((store.get(POSITION_KEY) or {}).get("held", [])) <= 2
+
+
+async def test_a_partial_count_when_a_page_is_verified_fails_the_page() -> None:
+    from app.services.vector_db.errors import PartialResult
+
+    graph = _graph({"o": [_rec("a", "va")]})
+    db, (config, store) = _vector_db(), _config()
+    db.count_points = AsyncMock(side_effect=PartialResult("only part of the shards answered"))
+
+    with pytest.raises(RuntimeError, match="counted only part"):
+        await _run(graph, db, config, ["col"])
+
+    assert POSITION_KEY not in store and MARKER_KEY not in store
+
+
+async def test_the_wait_between_failed_passes_doubles_up_to_an_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    waits: list[float] = []
+
+    async def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) >= 14:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(mod.asyncio, "sleep", record_wait)
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_startup_grace_seconds", property(lambda _: 0.0))
+    monkeypatch.setattr(mod.messaging_env.__class__, "vector_membership_backfill_interval_seconds", property(lambda _: 30.0))
+    monkeypatch.setattr(mod, "is_backfilled", AsyncMock(return_value=False))
+    monkeypatch.setattr(mod, "backfill_symbol_unit_kind", AsyncMock(side_effect=RuntimeError("store down")))
+    lock = MagicMock(try_acquire=AsyncMock(return_value=True), release=AsyncMock(), close=AsyncMock(), refresh=AsyncMock(return_value=True))
+    monkeypatch.setattr(mod, "VectorMembershipBackfillLeaderLock", MagicMock(return_value=lock))
+    monkeypatch.setattr(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value={}))
+    pipeline = MagicMock(vector_db_service=MagicMock(), collection_locator=MagicMock(all_collections=AsyncMock(return_value=["c"])))
+    monkeypatch.setattr(mod, "_resolve_indexing_pipeline", AsyncMock(return_value=pipeline))
+    container = MagicMock()
+    container.logger.return_value = logging.getLogger("backoff-test")
+
+    with pytest.raises(asyncio.CancelledError):
+        await mod.run_symbol_unit_kind_backfill_loop(container, MagicMock())
+
+    assert waits[:5] == [60.0, 120.0, 240.0, 480.0, 960.0], waits
+    assert max(waits) == 3600.0 and waits[-1] == 3600.0, waits
