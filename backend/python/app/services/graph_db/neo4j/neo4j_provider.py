@@ -1219,6 +1219,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self._backfilled_at: int | None = None
         # An older member has been reported since the last backfill that ran with the fleet clean: what it parked has no flag.
         self._older_member_seen = False
+        # The fleet was seen clean after an older member, and the pass that follows has been started (reset once, not on every call).
+        self._clean_pass_started = False
         # The last backfill left a row unflagged; it is tried again at the start of the next walk, not on every page.
         self._backfill_pending: set[str] | None = None
         self._backfill_failed: set[str] = set()
@@ -2147,7 +2149,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         clean = oldest is not None and oldest >= SCHEMA_GENERATION
         if older:
             self._older_member_seen = True
-        elif clean and self._older_member_seen:
+            self._clean_pass_started = False
+        elif clean and self._older_member_seen and not self._clean_pass_started:
+            self._clean_pass_started = True          # once per clean spell: an incomplete pass is retried by connector, not restarted on every page
             self._parked_flag_ready = False          # the fleet is clean again: what the older member parked since is flagged by one more pass
             self._backfill_pending = None
         gone = False if clean else await self._reason_index_gone(latch=not older)
@@ -2180,6 +2184,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self._backfill_pending = None
             if clean:
                 self._older_member_seen = False
+                self._clean_pass_started = False
             settle = getattr(self.fleet_verdict, "settle", None)
             if settle is not None:
                 try:
