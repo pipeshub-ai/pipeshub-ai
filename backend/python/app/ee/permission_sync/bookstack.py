@@ -156,10 +156,10 @@ class BookStackPermissionsMixin:
             user_id, name = self._parse_id_and_name_from_event(event)
 
             if user_id is None:
-                self.logger.warning(f"Could not parse user ID from event: {event}")
+                self.logger.warning(f"Could not parse user ID from audit event {event.get('id')}")
                 continue
 
-            self.logger.info(f"Processing role updates for user: {name} (ID: {user_id})")
+            self.logger.info(f"Processing role updates for user {user_id}")
 
             try:
                 # Get the updated user details to find their roles
@@ -180,7 +180,7 @@ class BookStackPermissionsMixin:
 
                 user_email = user_details.get('email')
                 if not user_email:
-                    self.logger.warning(f"User {name} (ID: {user_id}) has no email, skipping role updates.")
+                    self.logger.warning(f"User {user_id} has no email, skipping role updates.")
                     continue
 
                 # Read every role the user is in, with its members, before taking the
@@ -196,7 +196,7 @@ class BookStackPermissionsMixin:
                         self.logger.warning(f"Role '{role.get('display_name')}' has no ID, skipping resync")
                 if any(outcome is ReadOutcome.INTERRUPTED for outcome, _ in role_reads):
                     self.logger.warning(
-                        f"Could not read every role of user {name} (ID: {user_id}); their roles stay as stored this sync"
+                        f"Could not read every role of user {user_id}; their roles stay as stored this sync"
                     )
                     done = False
                     continue
@@ -205,7 +205,7 @@ class BookStackPermissionsMixin:
                 # than answering None, which would count the change as applied.
                 user = await self.data_entities_processor.get_user_by_email(user_email, raise_on_error=True)
                 if not user:
-                    self.logger.warning(f"User {name} (ID: {user_id}) not found in the database, skipping role updates.")
+                    self.logger.warning(f"User {user_id} not found in the database, skipping role updates.")
                     continue
                 await self.data_entities_processor.delete_edges_between_collections(
                     user.id, CollectionNames.USERS.value, CollectionNames.PERMISSION.value, CollectionNames.ROLES.value,
@@ -213,11 +213,11 @@ class BookStackPermissionsMixin:
                 )
 
                 if not roles:
-                    self.logger.info(f"User {name} (ID: {user_id}) has no roles assigned.")
+                    self.logger.info(f"User {user_id} has no roles assigned.")
                     continue
 
                 # Resync each role the user is part of
-                self.logger.info(f"User {name} is part of {len(roles)} role(s). Resyncing...")
+                self.logger.info(f"User {user_id} is part of {len(roles)} role(s). Resyncing...")
                 read_roles = [role for _, role in role_reads if role]
                 if read_roles:
                     await self.data_entities_processor.on_new_app_roles(read_roles)
@@ -243,7 +243,7 @@ class BookStackPermissionsMixin:
         )
         if not user:
             return
-        self.logger.warning(f"Withdrawing the stored roles of user {name} (ID: {user_id})")
+        self.logger.warning(f"Withdrawing the stored roles of user {user_id}")
         await self.data_entities_processor.delete_edges_between_collections(
             user.id, CollectionNames.USERS.value, CollectionNames.PERMISSION.value, CollectionNames.ROLES.value,
             connector_id=self.connector_id,

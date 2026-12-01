@@ -23,6 +23,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +450,8 @@ class TestBookStackUserEvents:
 
 
 
-    async def test_handle_user_upsert_event(self, bookstack_connector):
+    async def test_handle_user_upsert_event(self, bookstack_connector, caplog):
+        caplog.set_level(logging.DEBUG, logger="test.bookstack")
         from app.models.entities import AppUser
         bookstack_connector.data_source = MagicMock()
         bookstack_connector.data_source.get_user = AsyncMock(
@@ -470,6 +472,18 @@ class TestBookStackUserEvents:
         ]
         await bookstack_connector._handle_user_upsert_event(events, app_users)
         bookstack_connector.data_entities_processor.on_new_app_roles.assert_awaited_once_with([role])
+        # The audit detail is "(id) Name": only the id is logged (docs/logging.md, "Personal data").
+        assert "Processing role updates for user 5" in caplog.text
+        assert_not_logged(caplog.records, "TestUser")
+
+    async def test_unparseable_user_event_logs_its_id_not_its_detail(self, bookstack_connector, caplog) -> None:
+        caplog.set_level(logging.DEBUG, logger="test.bookstack")
+        bookstack_connector._handle_user_create_event = AsyncMock()
+        bookstack_connector._copies_no_source_access = AsyncMock(return_value=False)
+        events = [{"id": 77, "detail": "Ann Example", "ip": "203.0.113.9"}]
+        assert await bookstack_connector._handle_user_upsert_event(events, []) is True
+        assert "audit event 77" in caplog.text
+        assert_not_logged(caplog.records, "Ann Example", "203.0.113.9")
 
 
 # ===========================================================================
