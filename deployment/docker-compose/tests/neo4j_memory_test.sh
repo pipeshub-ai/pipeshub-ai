@@ -249,7 +249,13 @@ oom() {
   local mem=3g shape rep smallest
   smallest="$(field "$(derived 6000)" l_min)m"   # the derived sizes run at the smallest size the wrapper accepts
   for shape in $SHAPES; do
-    oom_arm stock "$shape" "$mem"
+    # The negative control: the load can kill the stock split. Whether it does on a given run depends on how much of the page cache the runner
+    # lets the JVM touch (93.2 % and survived once, 98-100 % and killed in every other run), so it gets up to STOCK_TRIES runs and must kill once.
+    for try in $(seq 1 "${STOCK_TRIES:-3}"); do
+      oom_arm stock "$shape" "$mem"
+      [[ "$OOM_VERDICT" == died ]] && break
+      echo "     stock/$shape survived try $try of ${STOCK_TRIES:-3} (anon ${OOM_ANON_PM}/1000 of the limit): trying again"
+    done
     check "$shape: the stock sizes (2G heap + 1G page cache) are killed at $mem" "died" "$OOM_VERDICT"
     check "$shape: the stock sizes are OOM-killed by the cgroup, not stopped some other way" "true" "$([[ "$OOM_STATE" == *oomkilled=true* || "$OOM_OOMK" -gt 0 ]] && echo true || echo false)"
     # Claimed: the stock sizes die at 3g (above); the derived sizes survive at the smallest size with anonymous memory under the gate.
