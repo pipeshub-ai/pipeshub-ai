@@ -134,7 +134,7 @@ async def test_upload_chat_attachments_missing_org():
 
 
 @pytest.mark.asyncio
-async def test_upload_chat_attachments_reads_the_uploader_in_the_request_org():
+async def test_upload_chat_attachments_reads_the_uploader_in_the_request_org() -> None:
     """A person in two orgs has a user record in each; the attachment's owner edge starts at this org's one."""
     import base64
 
