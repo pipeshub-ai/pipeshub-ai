@@ -719,7 +719,7 @@ class IdentityMixin(PgBase):
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND n.doc->>'orgId' = n.org_id AND __LIMIT_ADMITS__)
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__)
                 OR (n.doc->>'accessLimit' IS NULL AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
                     WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4

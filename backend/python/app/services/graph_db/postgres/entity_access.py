@@ -215,8 +215,8 @@ class EntityAccessMixin(PgBase):
                     JOIN graph.nodes kb ON kb.org_id = g.org_id AND kb.coll = 'apps' AND kb.id = g.to_id AND kb.doc->>'type' = $4 AND kb.doc->>'orgId' = $3
                     WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                   UNION SELECT unnest($7::text[])
-                  UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND l.doc->>'orgId' = $3 AND l.doc->>'accessLimit' IS NOT NULL)
-                AND (a.doc->>'accessLimit' IS NULL OR (a.doc->>'orgId' = $3 AND __LIMIT_ADMITS__))
+                  UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND coalesce(l.doc->>'orgId', '') IN ('', $3) AND l.doc->>'accessLimit' IS NOT NULL)
+                AND (a.doc->>'accessLimit' IS NULL OR (coalesce(a.doc->>'orgId', '') IN ('', $3) AND __LIMIT_ADMITS__))
                 AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""".replace(
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")),       # a limited app: whom its limit admits, whatever edges exist
                                   org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip, user_id)
