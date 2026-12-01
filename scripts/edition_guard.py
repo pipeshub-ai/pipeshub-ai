@@ -715,7 +715,7 @@ def _script_primary(source: str, i: int) -> tuple[object, int]:
         text = number.group()
         digits = text.lstrip("-")
         value = float(text) if digits[:2].lower() not in ("0x", "0o", "0b") else int(text, 0)
-        if not math.isfinite(value) or value != int(value):  # 1e999 reads as inf, which int() cannot take
+        if isinstance(value, float) and not value.is_integer():  # 1e999 reads as inf; a huge int is bounded below
             raise _NotConstant
         return _js_bounded(int(value)), _gap(source, number.end())
     raise _NotConstant
@@ -931,6 +931,22 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     return True, i
 
 
+# What may stand between an import or export declaration's keyword and its ``from``: names, ``*``, braces and commas.
+_CLAUSE_CHARS = frozenset("{}*,$_") | frozenset(" \t\r\n")
+_CLAUSE_LIMIT = 20000
+_DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
+
+
+def _declaration_start(source: str, at: int) -> int:
+    """Where the declaration whose ``from`` is at ``source[at]`` starts: its ``import``/``export`` keyword, so a deletion
+    inside a multi-line clause touches the import. ``at`` itself when the clause holds anything else (a comment)."""
+    i = at
+    while i > max(at - _CLAUSE_LIMIT, 0) and (source[i - 1].isalnum() or source[i - 1] in _CLAUSE_CHARS):
+        i -= 1
+    keywords = list(_DECLARATION_KEYWORD.finditer(source, i, at))
+    return keywords[-1].start() if keywords else at
+
+
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:
     """The (first, last) line of every script import in ``source`` that names a closed ee/ target (an ``@/ee/`` alias,
     or a relative specifier that resolves under an ee/ directory no open root admits), or whose specifier is built only
@@ -960,7 +976,8 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         else:
             closed = False
         if closed:
-            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, stop) + 1, False))
+            start = _declaration_start(source, match.start()) if match.group() == "from" else match.start()
+            spans.append((source.count("\n", 0, start) + 1, source.count("\n", 0, stop) + 1, False))
     return spans
 
 PYTHON_SOURCES = (".py", ".pyi")
@@ -1091,15 +1108,23 @@ def check(
     for line in lines:
         added_at.setdefault(line.path, set()).add(line.number)
     touched = {path: set(numbers) for path, numbers in added_at.items()}
-    for path, numbers in deleted_next_to(diff).items():
+    beside_deletions = deleted_next_to(diff)
+    for path, numbers in beside_deletions.items():
         touched.setdefault(path, set()).update(numbers)
     # Per parsed Python file, and per script file read whole (so a specifier on the line after ``require(`` is still
     # judged): the line each closed or unjudgeable import this diff adds, changes or deletes a line of is reported at
     # (its first touched line), with whether it is unjudgeable; None for a file that could not be read.
     parsed: dict[str, dict[int, bool] | None] = {}
+    # The lines beside a deletion in a file that was read but did not parse, for the line-alone check below.
+    unparsed_beside: list[AddedLine] = []
     for path in (p for p in touched if p.endswith(PYTHON_SOURCES + SCRIPT_SOURCES)):
         reader = _closed_python_imports if path.endswith(PYTHON_SOURCES) else _closed_script_imports
-        spans = reader(path, read(path))
+        source = read(path)
+        spans = reader(path, source)
+        if spans is None and source is not None:
+            text = source.splitlines()
+            near = sorted(n for n in beside_deletions.get(path, ()) if 0 < n <= len(text))
+            unparsed_beside += [AddedLine(path, n, text[n - 1]) for n in near]
         parsed[path] = None if spans is None else {
             min(hit): unjudgeable
             for start, end, unjudgeable in spans
@@ -1139,7 +1164,7 @@ def check(
     imports = []  # (path, line, unjudgeable)
     for path, closed in parsed.items():
         imports.extend((path, number, unjudgeable) for number, unjudgeable in (closed or {}).items())
-    for line in lines:
+    for line in [*lines, *unparsed_beside]:
         if parsed.get(line.path) is not None:
             continue
         # No whole file to read: the line alone.
@@ -1149,7 +1174,7 @@ def check(
         )
         if line.path.endswith(PYTHON_SOURCES) and python_import or line.path.endswith(SCRIPT_SOURCES) and script_import:
             imports.append((line.path, line.number, False))
-    for path, number, unjudgeable in sorted(imports):
+    for path, number, unjudgeable in sorted(set(imports)):
         if unjudgeable:
             report.errors.append(f"{path}:{number}: {UNJUDGEABLE_ERROR}")
         elif path.endswith(PYTHON_SOURCES):

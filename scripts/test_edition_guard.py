@@ -553,7 +553,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                      "this && '../billing/secret'", "null ?? '../billing/secret'", "undefined || '../billing/secret'",
                      "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'",
                      # A number too large for a float reads as infinity: not an integer.
-                     "'.'.repeat(1e999) + '/billing/secret'", "['../billing/secret'][1e999]"):
+                     "'.'.repeat(1e999) + '/billing/secret'", "['../billing/secret'][1e999]",
+                     # An integer too large for a float stays an integer, refused by its size.
+                     "'.'.repeat(0x" + "f" * 257 + ") + '/billing/secret'"):
             for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
@@ -613,6 +615,29 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         deleted = f"+++ b/{python}\n@@ -2 +1,0 @@\n-from app.ee.permission_sync import (\n-    x,\n-)\n"
         (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
         self.assertIn("imports an edition package", error)
+
+    def test_a_deletion_inside_a_multi_line_import_clause_is_judged(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "import {\n  a,\n  c,\n  d,\n} from '@/ee/billing';\nrun(a);\n"
+        deleted = f"+++ b/{path}\n@@ -3 +2,0 @@\n-  b,\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{path}:2: imports an edition directory"), error)
+        for kind in ("export", "import type"):
+            with self.subTest(kind=kind):
+                text = source.replace("import", kind, 1)
+                self.assertEqual(len(edition_guard.check([], deleted, read=lambda _p: text).errors), 1)
+        # The span still ends at the specifier: a deletion after the next statement passes.
+        later = f"+++ b/{path}\n@@ -8 +7,0 @@\n-cleanup();\n"
+        self.assertEqual(edition_guard.check([], later, read=lambda _p: source + "\nfinish();\n").errors, [])
+
+    def test_a_deletion_in_a_python_file_that_does_not_parse_is_read_line_by_line(self) -> None:
+        path = "backend/python/app/x.py"
+        source = "from app.ee import (\n    billing)\n\ndef broken(:\n    pass\n"
+        deleted = f"+++ b/{path}\n@@ -2 +1,0 @@\n-    permission_sync,\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertEqual(error, f"{path}:1: imports an edition package; use an extension point instead")
+        far = f"+++ b/{path}\n@@ -6 +5,0 @@\n-    return\n"
+        self.assertEqual(edition_guard.check([], far, read=lambda _p: source).errors, [])
 
     def test_a_deletion_away_from_an_import_leaves_it_alone(self) -> None:
         source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\nrun(m);\n\nfinish();\n"
