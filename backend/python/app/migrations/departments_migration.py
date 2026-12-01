@@ -7,6 +7,7 @@ their classification kept, so their department filters work without a reindex; t
 """
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -35,10 +36,9 @@ async def run_departments_migration(
         created = await ensure_org_departments(graph_provider, org_id)
         linked = 0
         if relink:
-            try:
+            # NotImplementedError: this store always had departments, so nothing was classified without them
+            with contextlib.suppress(NotImplementedError):
                 linked = int((await graph_provider.relink_classified_departments(org_id)).get("linked", 0))
-            except NotImplementedError:
-                pass  # this store always had departments: nothing was classified without them
         if created or linked:
             # The org's entity-index pass ran without these departments or links: clearing its marker runs it again.
             await graph_provider.update_node(org_id, CollectionNames.ORGS.value, {"entityIndexState": None})

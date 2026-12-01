@@ -140,14 +140,14 @@ class TestOrgCreated:
         calls: list[tuple] = []
         graph_provider = AsyncMock()
 
-        async def upsert(nodes, collection, *a, **k):
+        async def upsert(nodes, collection, *a, **k) -> None:
             calls.append(("upsert", collection, [n.get("departmentName") or n.get("id") for n in nodes]))
 
-        async def read(collection, filters, *a, **k):
+        async def read(collection, filters, *a, **k) -> list[dict]:
             calls.append(("read", collection, filters))
             return existing_departments
 
-        async def edges(edges, collection, *a, **k):
+        async def edges(edges, collection, *a, **k) -> None:
             calls.append(("edges", collection, [e["to_id"] for e in edges]))
 
         graph_provider.batch_upsert_nodes = AsyncMock(side_effect=upsert)
@@ -156,7 +156,7 @@ class TestOrgCreated:
         return graph_provider, calls
 
     @pytest.mark.asyncio
-    async def test_the_departments_are_seeded_after_the_org_and_before_they_are_linked(self):
+    async def test_the_departments_are_seeded_after_the_org_and_before_they_are_linked(self) -> None:
         """A store with no departments (PostgreSQL) gets every default one, and the org is linked to what is then there."""
         from app.config.constants.arangodb import DepartmentNames
 
@@ -175,7 +175,7 @@ class TestOrgCreated:
         assert calls[2][2] == [d.value for d in DepartmentNames]
 
     @pytest.mark.asyncio
-    async def test_existing_departments_are_not_written_again_and_are_linked(self):
+    async def test_existing_departments_are_not_written_again_and_are_linked(self) -> None:
         from app.config.constants.arangodb import DepartmentNames
 
         existing = [{"id": f"k{i}", "departmentName": d.value} for i, d in enumerate(DepartmentNames)]
@@ -191,7 +191,7 @@ class TestOrgCreated:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_the_departments(self):
+    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_the_departments(self) -> None:
         """A bootstrap retried after a failure that followed the org's write returns early; the departments are seeded first."""
         graph_provider, calls = self._recording_graph([])
         graph_provider.create_node_if_absent = AsyncMock(return_value=False)

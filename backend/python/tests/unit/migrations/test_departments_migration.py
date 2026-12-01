@@ -5,7 +5,10 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.config.constants.arangodb import CollectionNames, DepartmentNames
-from app.migrations.departments_migration import RELINK_FLAG_KEY, run_departments_migration
+from app.migrations.departments_migration import (
+    RELINK_FLAG_KEY,
+    run_departments_migration,
+)
 from app.services.graph_db.taxonomy import global_department_key
 
 _LOG = logging.getLogger("departments-migration-test")
