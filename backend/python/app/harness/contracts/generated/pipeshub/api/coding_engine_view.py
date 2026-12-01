@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictStr
 
 
 class Reason(BaseModel):
@@ -53,6 +53,93 @@ class Engine(BaseModel):
             description="Why the engine cannot be used now: a catalogue code without its wire prefix (ENGINE_UNAVAILABLE, ENGINE_SANDBOX_MISSING when the broker reports no engine sandbox here, ENGINE_RUNS_OFF when no live worker runs engines, ENGINE_ISOLATION_UNAVAILABLE when the server lacks the sandbox runtime the engine's floor needs, or the vendor rule's for the org's configured models, such as OFFERING_NOT_PERMITTED or ROUTE_NOT_CONFIGURED). Absent when it can."
         ),
     ] = None
+
+
+class ReadyEngine(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(pattern='^[a-z0-9][a-z0-9_.-]{0,63}$')]
+
+
+class Engine2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    kind: Annotated[StrictStr, Field(pattern='^[a-z0-9][a-z0-9_.-]{0,63}$')]
+    state: Annotated[
+        Literal['ok', 'action_needed', 'unknown'],
+        Field(
+            description='ok: the check passes. action_needed: it does not, and `fix` says what to do. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed.'
+        ),
+    ]
+
+
+class Fix(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    kind: Literal['server_command', 'app_link', 'doc_link']
+    value: Annotated[StrictStr, Field(max_length=512, min_length=1)]
+
+
+class SetupCheck(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    id: Annotated[
+        Literal['engine_sandbox', 'engine_runs', 'isolation', 'images', 'models', 'labs'],
+        Field(
+            description="engine_sandbox: the sandbox broker reports an engine sandbox here (its engineSandbox). engine_runs: a live worker runs coding engines (executor_engine). isolation: the broker offers a sandbox runtime at each engine's isolation floor (gVisor on production). images: each engine's image is there and its profile signed for this deployment (the broker's enginesUnavailable and enginesUntrusted). models: the org's configured models may reach each engine (the vendor rules). labs: the org's Labs Agent harness switch."
+        ),
+    ]
+    state: Annotated[
+        Literal['ok', 'action_needed', 'unknown'],
+        Field(
+            description='ok: the check passes. action_needed: it does not, and `fix` says what to do. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed.'
+        ),
+    ]
+    engines: Annotated[
+        list[Engine2] | None,
+        Field(
+            description="Per-engine checks only (isolation, images, models): each listed engine's own state. The check's state is the worst of them: action_needed, then unknown, then ok.",
+            max_length=32,
+        ),
+    ] = None
+    fix: Annotated[
+        Fix | None,
+        Field(
+            description="What to do, present only while the check is action_needed. server_command (an org admin's view and the operator's CLI only): a command to run on the server, such as ./install.sh --enable-engines. app_link: a page of the app. doc_link: a guide. Anyone else gets a doc_link where an admin gets a server_command."
+        ),
+    ] = None
+
+
+class Setup(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    ready: Annotated[
+        StrictBool,
+        Field(
+            description='True only when every org-wide check (engine_sandbox, engine_runs, labs) is ok and at least one engine is ok on every per-engine check (isolation, images, models), that is when `readyEngines` is not empty.'
+        ),
+    ]
+    ready_engines: Annotated[
+        list[ReadyEngine],
+        Field(
+            alias='readyEngines',
+            description="The engines ok on every per-engine check, in release order. The org's, not the person's: an engine the caller's groups do not hold is still listed.",
+            max_length=32,
+        ),
+    ]
+    checks: Annotated[
+        list[SetupCheck],
+        Field(
+            description='One entry per check, in this order: engine_sandbox, engine_runs, isolation, images, models, labs.',
+            max_length=16,
+        ),
+    ]
 
 
 class CodingEngineView(BaseModel):
@@ -108,5 +195,11 @@ class CodingEngineView(BaseModel):
         Field(
             alias='autoRoute',
             description="DEEPROUTE: whether a chat turn that may use a coding engine hands work bigger than a chat reply (research across many sources, planning, long reports, many tool calls) to it on its own, up front or once the turn outgrows a reply. The org's switch, on by default; `PUT …/admin/coding-engine` sets it. Absent from a Node older than DEEPROUTE.",
+        ),
+    ] = None
+    setup: Annotated[
+        Setup | None,
+        Field(
+            description="ENGINE-SETUP: every check coding engines need on this server and org, each with its state, as `GET …/coding-engine` and the operator's engine-readiness CLI show them alike. Only `GET` answers it; absent from a `PUT` and from a Node older than ENGINE-SETUP."
         ),
     ] = None

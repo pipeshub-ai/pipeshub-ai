@@ -59,7 +59,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}

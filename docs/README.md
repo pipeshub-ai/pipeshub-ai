@@ -19,6 +19,8 @@ In-repo design docs:
 - [Answer rules — the ANSWER_COMPOSITION_RULES, THOROUGH_RETRIEVAL and MULTI_STEP_ANSWER_RULES switches](./answer-rules.md)
 - [Local Repository store — put it on a volume of its own, and the limits it derives](./deployment/local-repository-store.md)
 - [Vector database sizing — how much memory Qdrant needs for a given corpus, and the Services page warning](./deployment/vector-db-sizing.md)
+- [Upgrading to Qdrant 1.20 and the self-correcting vector layout — what changes for existing deployments, what to watch, how to opt out](./deployment/upgrading-vector-storage.md)
+- [Vector storage autotune — first principles, measured layout choices, and how a deployment short of memory corrects itself](./deployment/vector-storage-autotune.md)
 - [Web search and fetch — providers, typed failures, address policy, metrics and QA checks](./web-search.md)
 - [Logging — levels, formats, line shape, field names and the conventions every log line follows](./logging.md)
 - [Query service profiling — one-command load test, flame graphs and resource usage](./query-profiling.md)

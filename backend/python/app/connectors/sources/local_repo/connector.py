@@ -7,7 +7,9 @@ can only ever select one of the owner's own mirrors, and the whole root is one r
 the repository group the code graph lists.
 """
 import asyncio  # noqa: I001
+import hashlib
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +23,11 @@ from app.connectors.core.registry.connector_builder import (
     SyncStrategy,
 )
 from app.connectors.sources.local_folder import scan
-from app.connectors.sources.local_folder.connector import FolderConnector, HeadUnreadable, _cfg
-from app.connectors.sources.local_repo import code_rule, store
+from app.connectors.sources.local_folder.connector import FolderConnector, HeadUnreadable, _cfg, _ext_allowed
+from app.connectors.sources.local_repo import code_rule, snapshot_walk, store
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 REPOSITORY_REMOVED = "nothing has been pushed to this repository, or it was removed"  # the one refusal for a repository that is not there, on every path
 
@@ -63,23 +66,178 @@ class LocalRepoConnector(FolderConnector):
 
     MAX_LINKS = store.MAX_FILE_LINKS  # one link per retained generation that shares the file, plus a staged object and one spare (all server-made)
 
-    async def _load_config(self) -> None:
-        await super()._load_config()
-        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
-        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
-        self.use_gitignore = False
-
     async def run_sync(self) -> None:
-        """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root."""
+        """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root.
+
+        With ``PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS`` set, the generation is read from the manifest instead of the tree: the sync holds a lease on it,
+        renewed by a timer while it works, and checks the lease before it deletes anything."""
         self._pinned: tuple[Path, Any] | None = None
         self._syncing = True
+        self._lease = None
+        began = time.monotonic()
         try:
             await super().run_sync()
+            if self._reads_snapshots():
+                await asyncio.to_thread(self._repo().note_sync_cost, time.monotonic() - began)
         finally:
             self._syncing = False
             pinned, self._pinned = self._pinned, None
             if pinned is not None:
                 await asyncio.to_thread(pinned[1])  # removing the mark touches the disk
+            await self._release_lease()
+
+    # ---------------------------------------------------------- reading a snapshot of the manifest
+    @staticmethod
+    def _reads_snapshots() -> bool:
+        return (os.environ.get("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS") or "").strip().lower() in ("1", "true", "yes")
+
+    def _repo(self) -> store.Repo:
+        return store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
+
+    async def _take_lease(self) -> None:
+        """Read the current generation and take a lease on it in one transaction; a timer renews it while the sync reads."""
+        repo = self._repo()
+        seconds = await asyncio.to_thread(repo.lease_seconds)
+        lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
+        self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False, "ok_at": time.time()}
+        self._lease["task"] = asyncio.create_task(self._keep_lease())
+
+    async def _keep_lease(self) -> None:
+        lease = self._lease
+        while lease is not None and not lease["lost"]:
+            await asyncio.sleep(max(lease["seconds"] / 3, 0.05))
+            if await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
+                lease["ok_at"] = time.time()
+            else:
+                await self._lease_lost(lease)
+
+    async def _lease_lost(self, lease: dict[str, Any]) -> None:
+        """Expired before a renewal got through: what was read may have been collected. The gap is kept, so the next lease outlasts it."""
+        lease["lost"] = True
+        await asyncio.to_thread(self._repo().note_lease_gap, time.time() - lease["ok_at"])
+
+    async def _release_lease(self) -> None:
+        lease, self._lease = getattr(self, "_lease", None), None
+        if lease is not None:
+            lease["task"].cancel()
+            await asyncio.to_thread(self._repo().release_lease, lease["id"])
+
+    async def _before_delete(self) -> None:
+        """No record is retired by a sync that lost its lease: the generation it read may have been collected, and an absent file would be taken for a removed one."""
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return
+        if lease["lost"] or not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
+            if not lease["lost"]:
+                await self._lease_lost(lease)
+            if not self._repo().exists():
+                raise scan.WalkFailed(f"{REPOSITORY_REMOVED}; nothing was deleted")
+            raise scan.WalkFailed("the sync's lease on its generation ran out; nothing was deleted, and the next sync reads the whole repository again")
+
+    def _list_entries(self, sync_filters: Any) -> list[scan.Entry]:  # noqa: ANN401
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return super()._list_entries(sync_filters)
+        repo, g = self._repo(), lease["g"]
+
+        self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
+        rows = repo.snapshot_entries(g)
+        return [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+                if _ext_allowed(e.rel, sync_filters)]
+
+    @staticmethod
+    def _read_ignore_file(repo: store.Repo, g: int, folder: str) -> str | None:
+        """The ``.gitignore`` of ``folder`` as generation ``g`` has it, read from its object and checked against the row's sha-256 before it becomes
+        ignore rules. Bytes that are not the row's are never applied: the object is taken away (the repair pass makes it again from the verified tree
+        file) and the listing fails, so nothing is indexed or retired from a wrong view."""
+        row = repo.snapshot_row(g, f"{folder}/.gitignore" if folder else ".gitignore")
+        if row is None:
+            return None
+        fd = repo.open_object(row[0], row[1])
+        with os.fdopen(fd, "rb") as f:
+            data = f.read()
+        if hashlib.sha256(data).hexdigest() != row[0]:
+            repo.report_damaged_object(row[0])
+            raise scan.WalkFailed("the stored bytes of a .gitignore are not what their row says; nothing was deleted, and the next sync reads the repository again")
+        return data.decode("utf-8", "replace")
+
+    def _force_reindex(self, rel: str) -> bool:
+        return rel in getattr(self, "_resend", {})
+
+    def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
+        sha, binary = super()._inspect(entry)
+        if self._reads_snapshots() and entry.sha and sha != entry.sha:
+            # The object is not the bytes its row names: it is never indexed as them. The file is unreadable this run (its record, if it has one,
+            # stays), and the object is taken away so the repair pass makes it again from the verified tree file or marks the row missing.
+            self._repo().report_damaged_object(entry.sha)
+            raise scan.PathRefused("the stored bytes are not what their row says")
+        return sha, binary
+
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
+        """In snapshot mode every content read, whatever its size, carries its length and the row's sha-256 in headers, so the receiver can refuse a short
+        or wrong body whatever happens to the stream in between, and is hashed as it is served and checked at the end of the file, before the last chunk
+        goes out. The sha and size are the ones captured when the object was opened (a commit that lands meanwhile changes neither). Nothing is buffered."""
+        opened = self._opened.pop(fd, None) if hasattr(self, "_opened") else None
+        if opened is None:
+            return None, {}
+        expected, size = opened
+        repo = self._repo()
+
+        class Check:
+            def __init__(self) -> None:
+                self.h = hashlib.sha256()
+
+            def update(self, chunk: bytes) -> None:
+                self.h.update(chunk)
+
+            def finish(self) -> None:
+                if self.h.hexdigest() != expected:
+                    repo.report_damaged_object(expected)  # the object whose bytes were read, and no other
+                    raise scan.PathRefused("the stored bytes are not what their row says")
+
+        return Check(), {"Content-Length": str(size), "X-Content-SHA256": expected}
+
+    def _open_for_reading(self, rel: str) -> int:
+        """A content read: the descriptor, and (in snapshot mode) the sha and size of the row it was opened for, remembered for ``_stream_info``."""
+        if not self._reads_snapshots():
+            try:
+                return super()._open_for_reading(rel)
+            except scan.PathRefused as exc:
+                if not self._repo().exists():
+                    raise scan.PathRefused(REPOSITORY_REMOVED) from exc
+                raise
+        fd, row = self._open_row(rel)
+        if not hasattr(self, "_opened"):
+            self._opened: dict[int, tuple[str, int]] = {}
+        self._opened[fd] = (row[0], row[1])
+        return fd
+
+    def _open_row(self, rel: str) -> tuple[int, tuple[str, int, int]]:
+        """Open the object of the row at the sync's generation (outside a sync, at the current one): the descriptor and the row it was opened for."""
+        lease = getattr(self, "_lease", None)
+        repo = self._repo()
+        try:
+            g = lease["g"] if lease is not None else repo.generation()
+            row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))
+            if row is None:
+                raise scan.PathRefused(REPOSITORY_REMOVED if not repo.exists() else "no such file at this generation")
+            return repo.open_object(row[0], row[1]), row
+        except store.StoreError as exc:
+            raise scan.PathRefused(f"cannot open: {exc.reason}") from exc
+
+    def _open_fd(self, rel: str) -> int:
+        """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""
+        if not self._reads_snapshots():
+            return super()._open_fd(rel)
+        return self._open_row(rel)[0]
+
+    async def _load_config(self) -> None:
+        await super()._load_config()
+        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
+        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
+        self.use_gitignore = False
+        if getattr(self, "_syncing", False) and self._reads_snapshots() and getattr(self, "_lease", None) is None:
+            await self._take_lease()  # once per sync, after the repository's key is known and before anything is read
 
     def _resolve_root(self, sync_cfg: Any) -> Path:  # noqa: ANN401
         # The refusals of the syncs so far, by path. Not reset here: the indexer's content reads call this too, in the middle of a sync, and a reset
@@ -139,7 +297,7 @@ class LocalRepoConnector(FolderConnector):
 
     def _head(self, entry: scan.Entry) -> bytes | None:
         try:
-            fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+            fd = self._open_fd(entry.rel)
         except (scan.PathRefused, OSError):
             return None
         try:
@@ -148,6 +306,10 @@ class LocalRepoConnector(FolderConnector):
             os.close(fd)
 
     async def _sync_finished(self, live: dict[str, int], walked: set[str] | None = None) -> None:
+        sent = getattr(self, "_resend", None)
+        if sent:  # sent again this run: forgotten
+            await asyncio.to_thread(self._repo().clear_resend, set(sent.values()))
+            self._resend = {}
         # What `status` shows: the files left out altogether, by reason.
         repo = store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
         excluded = {rel: why for rel, why in {**repo.meta().get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
@@ -173,6 +335,10 @@ class LocalRepoConnector(FolderConnector):
 
     def _file_record(self, entry: scan.Entry, sha: str, manual_only: bool):  # noqa: ANN202, FBT001
         rec = super()._file_record(entry, sha, manual_only)
+        if rec is not None and self._force_reindex(entry.rel):
+            # The record's revision is the file's sha, and a record whose revision did not change keeps its indexing status, so a record that is sent
+            # again because its stored bytes were made again carries a revision that differs, and is queued for indexing like any changed file.
+            rec.external_revision_id = f"{sha}+{get_epoch_timestamp_in_ms()}"
         if isinstance(rec, FileRecord):
             self._read_text_as_text(rec)
         # An image (SVG included) is described by a vision model; with none set up (a fresh standalone) its record would fail and with it the

@@ -392,9 +392,35 @@ class FolderConnector(BaseConnector):
     def _sync_key(self) -> str:
         return generate_record_sync_point_key(RecordType.FILE.value, "folder", self.connector_id)
 
+    def _list_entries(self, sync_filters: FilterCollection) -> list[scan.Entry]:
+        """The files this sync is about (blocking; run in a thread): the walk of the root, less what the extension filter leaves out."""
+        return [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
+                if _ext_allowed(e.rel, sync_filters)]
+
+    def _open_fd(self, rel: str) -> int:
+        """An open descriptor of the file at ``rel`` (``scan.PathRefused`` when it cannot be read); a connector that does not read a tree overrides it."""
+        return scan.safe_open(self.root, rel, self.MAX_LINKS)
+
+    def _open_for_reading(self, rel: str) -> int:
+        """The descriptor a content read gets."""
+        return self._open_fd(rel)
+
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
+        """For a content read just opened as ``fd``: something with ``update(bytes)`` and ``finish()`` that checks the read as it goes (``finish`` raises when
+        the bytes are not the right ones), or None, and headers that let the receiver check it too (a length and a digest). A connector that holds a
+        record of what a file must contain overrides it."""
+        return None, {}
+
+    def _force_reindex(self, rel: str) -> bool:
+        """Whether this file's record is sent again even though nothing about the file changed (its stored bytes were made again, say)."""
+        return False
+
+    async def _before_delete(self) -> None:
+        """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
+
     def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
         """sha256 of the file and whether it looks binary (blocking; run in a thread)."""
-        fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+        fd = self._open_fd(entry.rel)
         try:
             binary = scan.looks_binary(fd)
         except BaseException:
@@ -433,10 +459,7 @@ class FolderConnector(BaseConnector):
             prev_dirs = {d for d in prev_dirs if external_id(d) in stored}
         started = get_epoch_timestamp_in_ms()
 
-        entries = await asyncio.to_thread(
-            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
-                     if _ext_allowed(e.rel, sync_filters)]
-        )
+        entries = await asyncio.to_thread(self._list_entries, sync_filters)
         self._repos = await asyncio.to_thread(self._find_repos, entries)
         await self._repo_groups(self._repos)
         manifest: dict[str, tuple[int, int, str]] = {}
@@ -464,7 +487,9 @@ class FolderConnector(BaseConnector):
                 left_out += 1
                 continue
             old = prev.get(e.rel)
-            if old and old[0] == e.mtime_ns and old[1] == e.size:
+            # Unchanged: the same stamp and size, or (where the row's sha is known) the same sha; a known different sha is a change whatever the stamp says.
+            forced = self._force_reindex(e.rel)  # a file the connector knows must be sent again whatever the stamp, the size or the sha say
+            if old and not forced and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
                 manifest[e.rel] = old
                 continue
             try:
@@ -483,7 +508,7 @@ class FolderConnector(BaseConnector):
                 manifest[e.rel] = (e.mtime_ns, e.size, "")  # known skip
                 continue
             manifest[e.rel] = (e.mtime_ns, e.size, sha)
-            if old and old[2] == sha:
+            if old and old[2] == sha and not forced:
                 continue  # touched, content identical
             pending.append((e, sha))
 
@@ -576,6 +601,8 @@ class FolderConnector(BaseConnector):
 
     async def _delete(self, ext_ids: list[str]) -> list[str]:
         """Retire records by external id; return the ids that failed."""
+        if ext_ids:
+            await self._before_delete()  # a sync that can no longer vouch for what it read deletes nothing
         failed = []
         for x in ext_ids:
             try:
@@ -631,7 +658,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = scan.safe_open(self.root, cand, self.MAX_LINKS)
+                fd = self._open_for_reading(cand)
                 break
             except scan.PathRefused as exc:
                 last = exc
@@ -639,14 +666,27 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"File unavailable: {last}")
         name = rel.rsplit("/", 1)[-1]
 
+        verifier, extra_headers = self._stream_info(fd)
+
+        def read_next(f: Any) -> bytes:  # noqa: ANN401
+            chunk = f.read(CHUNK)
+            if chunk and verifier is not None:
+                verifier.update(chunk)  # hashed in the reading thread, off the event loop
+            return chunk
+
         async def body() -> AsyncGenerator[bytes, None]:
             with os.fdopen(fd, "rb") as f:
-                while chunk := await asyncio.to_thread(f.read, CHUNK):
+                chunk = await asyncio.to_thread(read_next, f)
+                while chunk:
+                    following = await asyncio.to_thread(read_next, f)
+                    if verifier is not None and not following:
+                        verifier.finish()  # at the end of the file, before its last chunk goes out: a mismatch fails the read
                     yield chunk
+                    chunk = following
 
         return StreamingResponse(
             body(), media_type=record.mime_type or "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"'},
+            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"', **extra_headers},
         )
 
     # -------------------------------------------------------- lifecycle

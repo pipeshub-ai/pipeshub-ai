@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -1515,6 +1516,114 @@ class Repo:
             ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
         return removed
 
+    def resend_paths(self) -> set[str]:
+        """Paths whose record the next sync must send again whatever it thinks of them (their object was made again)."""
+        db = self._db()
+        if db is None:
+            return set()
+        with db.read() as conn:
+            return {r[0] for r in conn.execute("SELECT path FROM resend")}
+
+    def clear_resend(self, paths: set[str]) -> None:
+        db = self._db()
+        if db is not None and paths:
+            with db.tx() as conn:
+                conn.executemany("DELETE FROM resend WHERE path = ?", [(p,) for p in paths])
+
+    def lease_seconds(self) -> float:
+        """How long a sync's lease lasts between renewals: three times the longest a renewal gap could be at this repository's measured cost of reading
+        a file (a first sync has no measurement and starts from the cost of a manifest entry), never under a minute. The lease is renewed by a timer
+        every third of it, so this is how long a stalled sync is held for, not how long a sync may run."""
+        db = self._db()
+        files, per_file = 0, 0.005
+        if db is not None:
+            with db.read() as conn:
+                files = ManifestDB.counters(conn)[0]
+                measured = float(ManifestDB.get_meta(conn, "sync_seconds_per_file", "0") or 0)
+                diff_s, diff_n = float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0), float(ManifestDB.get_meta(conn, "diff_entries", "0") or 0)
+            per_file = measured or (diff_s / diff_n * 20 if diff_n else per_file)
+        gap = 0.0
+        if db is not None:
+            with db.read() as conn:
+                gap = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+        # the longest silent stretch is a tenth of the sync's work, the lease covers three of them, and never less than twice a gap a lease was lost in
+        return max(60.0, 3 * per_file * files / 10, 2 * gap)
+
+    def note_lease_gap(self, seconds: float) -> None:
+        """A lease was lost after this long without a renewal getting through: the next lease must outlast it, or a sync whose phase always runs that
+        long would fail every time."""
+        db = self._db()
+        if db is not None:
+            with db.tx() as conn:
+                kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+                ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
+
+    def note_sync_cost(self, seconds: float) -> None:
+        """Remember what a sync cost per file, so the next lease is sized from it."""
+        db = self._db()
+        if db is None:
+            return
+        with db.tx() as conn:
+            files = max(ManifestDB.counters(conn)[0], 1)
+            ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
+
+    def snapshot_row(self, g: int, path: str) -> tuple[str, int, int] | None:
+        """``(sha, size, mtime_ns)`` of ``path`` at generation ``g``, or None: one point read (the committed row born by ``g``, else the version of
+        ``history`` that was live at ``g``). Refuses a generation whose history was collected."""
+        db = self._db()
+        if db is None:
+            return None
+        with db.read() as conn:
+            if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                raise StoreError("generation_collected")
+            row = conn.execute("SELECT sha, size, mtime_ns FROM files WHERE path = ? AND state = 0 AND born <= ?", (path, g)).fetchone()
+            if row is None:
+                row = conn.execute("SELECT sha, size, mtime_ns FROM history WHERE path = ? AND born <= ? AND (died IS NULL OR died > ?) "
+                                   "ORDER BY born DESC LIMIT 1", (path, g, g)).fetchone()
+        return (row[0], int(row[1]), int(row[2])) if row else None
+
+    def open_object(self, sha: str, size: int | None = None) -> int:
+        """Open the object of ``sha`` read-only and return the descriptor, or raise ``StoreError('object_missing')``.
+
+        It is the store's own file: the path is built from a validated sha under ``objects/``, opened one component at a time with ``O_NOFOLLOW``
+        from a directory descriptor, on the same device as the store, and a size that is not the row's is refused. No link-count rule applies."""
+        if not SHA_RE.fullmatch(sha):
+            raise StoreError("object_missing")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        dirflag = getattr(os, "O_DIRECTORY", 0)
+        try:
+            root = os.open(self.objects, os.O_RDONLY | dirflag)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        try:
+            shard = os.open(sha[:2], os.O_RDONLY | dirflag | nofollow, dir_fd=root)
+            try:
+                fd = os.open(sha, os.O_RDONLY | os.O_NONBLOCK | nofollow, dir_fd=shard)  # a FIFO in its place must not block the open
+            finally:
+                os.close(shard)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        finally:
+            os.close(root)
+        try:
+            st = os.fstat(fd)
+            ok = stat.S_ISREG(st.st_mode) and st.st_dev == os.stat(self.objects).st_dev and (size is None or st.st_size == size)
+            if ok:
+                os.set_blocking(fd, True)
+                return fd
+        except BaseException as exc:  # the repository went between the open and the check: the descriptor must not outlive this call
+            os.close(fd)
+            if isinstance(exc, OSError):
+                raise StoreError("object_missing") from exc
+            raise
+        os.close(fd)
+        raise StoreError("object_missing")
+
+    def report_damaged_object(self, sha: str) -> None:
+        """An object whose bytes are not its sha: take it away, so the repair pass finds the committed row without its object and makes it again from
+        the verified tree file (or marks the row missing, and the diff asks for it). It is never served again meanwhile."""
+        self._object(sha).unlink(missing_ok=True)
+
     def repair_objects(self, scan: int = 1000, until: float | None = None) -> int:
         """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.
 
@@ -1545,8 +1654,10 @@ class Repo:
                 except OSError:
                     data = None
                 if data is None or hashlib.sha256(data).hexdigest() != sha:
+                    # Not re-makeable here: the row stays committed (the path stays in every generation it was in, and its record is kept, as for any file
+                    # that cannot be read), and the diff asks the client for the bytes again.
                     with db.tx() as conn:
-                        conn.execute("UPDATE files SET state = ? WHERE path = ? AND sha = ? AND state = ?", (MISSING, path, sha, COMMITTED))
+                        conn.execute("INSERT OR REPLACE INTO damaged (path, sha) VALUES (?, ?)", (path, sha))
                     continue
                 obj.parent.mkdir(parents=True, exist_ok=True)
                 obj.unlink(missing_ok=True)
@@ -1555,6 +1666,9 @@ class Repo:
                 except OSError:
                     _clone_or_copy(src, obj)
                 fixed += 1
+                with db.tx() as conn:  # the record may have been indexed from other bytes (or not at all): the next sync sends it again
+                    conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))
+                    conn.execute("DELETE FROM damaged WHERE path = ?", (path,))
             with db.tx() as conn:
                 done_all = looked == len(rows) and len(rows) < scan
                 ManifestDB.set_meta(conn, "repair_cursor", "" if done_all else rows[looked - 1][0] if looked else "")
@@ -1644,7 +1758,8 @@ class Repo:
                 continue
             listed.add(path)
             cur = ManifestDB.row(conn, path)
-            if cur and cur[0] == sha and ((cur[3] == STAGED and self._object(sha).is_file()) or (cur[3] == COMMITTED and (tree / path).is_file())):
+            if cur and cur[0] == sha and ((cur[3] == STAGED and self._object(sha).is_file())
+                                          or (cur[3] == COMMITTED and (tree / path).is_file() and not ManifestDB.is_damaged(conn, path))):
                 out.unchanged += 1
                 continue
             if not cur:
@@ -1745,6 +1860,8 @@ class Repo:
                     ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
                     if old is not None and old[3] == STAGED and old[0] != sha:
                         conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named
+                    if conn.execute("DELETE FROM damaged WHERE path = ?", (path,)).rowcount:  # new bytes for the path: whatever was wrong with the old ones is over
+                        conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))  # and its record, which may be truncated or failed, is sent again
                     conn.execute("INSERT INTO files (path, sha, size, blocks, state, born, mtime_ns) VALUES (?, ?, ?, ?, ?, 0, ?) "
                                  "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state, "
                                  "born = 0, mtime_ns = excluded.mtime_ns",

@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS history (path TEXT NOT NULL, sha TEXT NOT NULL, size 
 CREATE TABLE IF NOT EXISTS pins (id INTEGER PRIMARY KEY AUTOINCREMENT, g INTEGER NOT NULL, lease_until REAL NOT NULL, owner TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS sync_cursor (connector_id TEXT PRIMARY KEY, g_synced INTEGER NOT NULL, fingerprint TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS gc_candidates (sha TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS resend (path TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS damaged (path TEXT PRIMARY KEY, sha TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_born ON files (born);
 CREATE INDEX IF NOT EXISTS files_sha_all ON files (sha);
 CREATE INDEX IF NOT EXISTS history_died ON history (died);
@@ -46,7 +48,7 @@ SCHEMA_VERSION = 1
 _PREPARED: dict[str, tuple[int, int]] = {}
 _PREPARE_LOCK = threading.Lock()
 # What a database must hold for a read to go ahead without the write path (every table and index the readers and writers use).
-_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "files_sha", "files_born", "files_sha_all", "history_died",
+_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "resend", "damaged", "files_sha", "files_born", "files_sha_all", "history_died",
                        "history_sha"})
 
 
@@ -237,6 +239,11 @@ class ManifestDB:
             conn.execute("INSERT OR IGNORE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)", (path, *r))
 
     @staticmethod
+    def is_damaged(conn: sqlite3.Connection, path: str) -> bool:
+        """Whether the bytes of this path's committed row could not be made again here (the client is asked for them)."""
+        return conn.execute("SELECT 1 FROM damaged WHERE path = ?", (path,)).fetchone() is not None
+
+    @staticmethod
     def has_below(conn: sqlite3.Connection, folder: str) -> bool:
         """Whether any row lies under ``folder/`` (the range ``folder/`` to ``folder0`` is every such path, and uses the key)."""
         return conn.execute("SELECT 1 FROM files WHERE path >= ? AND path < ? LIMIT 1", (folder + "/", folder + "0")).fetchone() is not None
@@ -265,9 +272,9 @@ class ManifestDB:
         staged or missing row is never part of a snapshot. Two rows for one path in a page mean the rows are wrong, and the caller must not go on."""
         # One row more than the page: two rows for one path are adjacent in this order, and a pair split by the page's edge is caught by it.
         rows = conn.execute(
-            "SELECT path, sha, size, mtime_ns FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 "
-            "UNION ALL SELECT path, sha, size, mtime_ns FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 "
-            "ORDER BY path LIMIT ?3", (g, after, limit + 1)).fetchall()
+            "SELECT path, sha, size, mtime_ns FROM files WHERE state = 0 AND born <= :g AND path > :after "
+            "UNION ALL SELECT path, sha, size, mtime_ns FROM history WHERE born <= :g AND (died IS NULL OR died > :g) AND path > :after "
+            "ORDER BY path LIMIT :lim", {"g": g, "after": after, "lim": limit + 1}).fetchall()
         for first, second in zip(rows, rows[1:]):
             if first[0] == second[0]:
                 raise ValueError(f"two rows for {first[0]!r} at generation {g}")

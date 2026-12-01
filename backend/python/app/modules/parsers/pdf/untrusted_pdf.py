@@ -25,6 +25,7 @@ Callers parse the bytes returned here, never the ones they passed in.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
@@ -105,8 +106,11 @@ async def inspect_untrusted_pdf(content: bytes, *, label: str = "") -> Inspected
     return InspectedPdf(copy.content, await _needs_ocr(copy, label), copy.repaired, page_count)
 
 
-async def inspect_for_class(content: bytes, *, label: str = "") -> PdfFacts | None:
+async def inspect_for_class(content: bytes | str, *, label: str = "") -> PdfFacts | None:
     """The page count and text layer of *content*, read on the inspect pool, for the cost class.
+
+    A ``str`` is the path of a file on disk (a record's spool file): the job carries the path and the worker opens the
+    file, so a large file is neither read into this process nor copied through the worker's pipe.
 
     Cheap and best effort: ``None`` when the file cannot be read this way (the class then stays on its size
     prior and the full inspection at parse time deals with the file), and for a stop or a dead worker, which
@@ -182,9 +186,11 @@ async def _try(fn: Callable[..., T], content: bytes, *args: object, label: str) 
         return exc
 
 
-async def _in_worker(fn: Callable[..., T], content: bytes, *args: object, label: str) -> T:
+async def _in_worker(fn: Callable[..., T], content: bytes | str, *args: object, label: str) -> T:
+    # Admission prices the job by the file's size whether it carries the bytes or a path.
+    size = os.path.getsize(content) if isinstance(content, str) else len(content)
     return await parse_pool.submit(
-        fn, content, *args, label=label, size=len(content), timeout=inspection_timeout_seconds(),
+        fn, content, *args, label=label, size=size, timeout=inspection_timeout_seconds(),
         kind=ParseKind.INSPECT,
     )
 
