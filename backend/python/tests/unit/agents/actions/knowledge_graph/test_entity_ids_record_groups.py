@@ -17,7 +17,10 @@ import pytest
 
 from app.agent_loop_lib.tools.base import ToolOutput
 from app.agent_loop_lib.tools.toolset import ToolsetBuilder
-from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph, _failed_if_error
+from app.agents.actions.knowledge_graph.knowledge_graph import (
+    KnowledgeGraph,
+    _failed_if_error,
+)
 from app.agents.actions.knowledge_graph.ops import entity_records, timeline
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
@@ -211,7 +214,7 @@ class TestNavigateRemembers:
             _make_node_item("fold-1", "A folder", node_type="folder"),
         ]
 
-        async def nameable(_state, _gp, _uk, _org, *, ancestor_ids, row_ids, related_ids):  # noqa: ANN001, ANN202
+        async def nameable(_state, _gp, _uk, _org, *, ancestor_ids, row_ids, related_ids):
             return None, {i for i in row_ids if i != "grp-hidden"}, set(related_ids)
 
         with patch(
@@ -245,7 +248,7 @@ class TestTheErrorCode:
         ({"start": "2026-05-31", "end": "2026-03-01"}, "invalid_call"),
     ])
     async def test_the_timeline_tool_reports_bad_input_as_an_invalid_call(
-        self, kwargs: dict[str, Any], code: str,  # noqa: ANN401
+        self, kwargs: dict[str, Any], code: str,
     ) -> None:
         corpus = _Corpus(_THREE_MONTHS)
         instance = KnowledgeGraph(state=_state(corpus))
@@ -267,7 +270,9 @@ class TestTheErrorCode:
 
     @pytest.mark.asyncio
     async def test_navigate_reports_a_bad_date_as_an_invalid_call(self) -> None:
-        from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import _make_state
+        from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
+            _make_state,
+        )
 
         out = await KnowledgeGraph(state=_make_state()).navigate(created_after="not-a-date")
 

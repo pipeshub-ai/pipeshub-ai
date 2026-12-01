@@ -88,7 +88,10 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unknown_entity_ids_error,
     unresolved_entity_ids,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL, parse_time_range
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    INVALID_CALL,
+    parse_time_range,
+)
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,

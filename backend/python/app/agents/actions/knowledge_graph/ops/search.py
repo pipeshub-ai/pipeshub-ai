@@ -50,12 +50,12 @@ from app.agents.actions.knowledge_graph.ops.results import (
     tool_output,
 )
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
-from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     response_format_error,
     run_response_format,
     search_budget,
 )
+from app.agents.actions.knowledge_graph.ops.time_range import INVALID_CALL
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.core.org_context import spawn_in_request
