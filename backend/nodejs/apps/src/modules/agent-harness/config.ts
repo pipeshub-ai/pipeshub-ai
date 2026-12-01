@@ -126,6 +126,21 @@ export async function orgHarnessOn(
   }
 }
 
+/**
+ * The org's Labs Agent harness switch alone, for the engine setup check (ENGINE-SETUP): null before a reader is
+ * recorded or when the setting cannot be read, which the check shows as unknown, never as off.
+ */
+export async function orgHarnessLabsFlag(
+  orgId: string,
+): Promise<boolean | null> {
+  if (orgHarnessReader === null) return null;
+  try {
+    return await orgHarnessReader(orgId);
+  } catch {
+    return null;
+  }
+}
+
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
 export type OrgHarnessTurnedOn = (orgId: string) => void;
 
