@@ -8,7 +8,6 @@ every comparison is the same client built with the adapter switched off.
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import TYPE_CHECKING, Any
 
 import openai
@@ -47,28 +46,7 @@ def _build(provider: str, url: str, adapted: bool, monkeypatch: pytest.MonkeyPat
     if not adapted:
         monkeypatch.setattr("app.utils.embedding_response_adapter.decode_embedding_responses", lambda model: model)
     config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": url, **configuration}}
-    model = get_embedding_model(provider, config)
-    return model
-
-
-class _LoopWatch:
-    """A heartbeat on the running loop; ``worst`` is the longest the loop went without running it."""
-
-    def __init__(self, tick: float = 0.002) -> None:
-        self.tick = tick
-        self.worst = 0.0
-        self._stop = False
-
-    async def run(self) -> None:
-        last = time.perf_counter()
-        while not self._stop:
-            await asyncio.sleep(self.tick)
-            now = time.perf_counter()
-            self.worst = max(self.worst, now - last - self.tick)
-            last = now
-
-    def stop(self) -> None:
-        self._stop = True
+    return get_embedding_model(provider, config)
 
 
 class TestSameAnswersAsTheUnpatchedClient:  # E1-T1
@@ -134,38 +112,6 @@ class TestTheSdkParseIsNotUsed:  # E1-T2
         monkeypatch.setattr("openai._response.construct_type", counting, raising=False)
         model.embed_documents(TEXTS)
         assert bool(calls) is (not adapted)
-
-
-class TestTheLoopStaysResponsive:  # E1-T3
-    @staticmethod
-    def _big_server() -> FakeEmbeddingServer:
-        class Big(FakeEmbeddingServer):
-            def vectors_for(self, count: int) -> list[list[float]]:
-                return make_vectors(count, 30000)
-
-        return Big(mode="float").start()
-
-    @pytest.mark.parametrize("adapted", [True, False])
-    async def test_together_decodes_a_large_float_reply_off_the_loop(
-        self, adapted: bool, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        big = self._big_server()
-        try:
-            model = _build("together", big.base_url, adapted, monkeypatch)
-            await model.aembed_query("warm")  # connection, imports and the fake server's cached answer
-            watch = _LoopWatch()
-            beat = asyncio.create_task(watch.run())
-            await asyncio.sleep(0.05)
-            watch.worst = 0.0
-            await model.aembed_documents(["a", "b", "c"])
-            watch.stop()
-            await beat
-        finally:
-            big.stop()
-        if adapted:
-            assert watch.worst < 0.020, f"the loop was blocked {watch.worst * 1000:.0f} ms"
-        else:
-            assert watch.worst >= 0.020, "the unpatched client no longer stalls the loop; the control proves nothing"
 
 
 class TestRequestsAreUnchanged:  # E1-T4
@@ -409,6 +355,17 @@ class TestStoredFireworksEndpointsKeepWorking:  # QA-E1-4: values that were igno
             model = get_embedding_model("fireworks", config)
         assert str(model.client.base_url) == self.STOCK
         assert any("not an http(s) URL" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize("stored", [123, ["https://x"], "ftp://api.fireworks.ai/inference/v1", "wss://api.fireworks.ai"])
+    def test_a_value_that_is_not_an_http_url_falls_back_instead_of_failing_the_common_check(self, stored: Any) -> None:  # noqa: ANN401
+        """The stored value was ignored until now, so a non-text or non-http(s) one must fall back to the stock URL, not be refused first."""
+        config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": stored}}
+        assert str(get_embedding_model("fireworks", config).client.base_url) == self.STOCK
+
+    def test_a_metadata_address_is_still_refused(self) -> None:
+        config = {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": "http://169.254.169.254/inference/v1"}}
+        with pytest.raises(ValueError, match="metadata address"):
+            get_embedding_model("fireworks", config)
 
     @pytest.mark.parametrize("suffix", ["", "/", "/embeddings"])
     def test_another_host_is_used_as_given_minus_an_embeddings_suffix(

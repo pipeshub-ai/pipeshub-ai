@@ -744,7 +744,12 @@ def _get_embedding_model_impl(
     provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
 ) -> Embeddings:
     configuration = config['configuration']
-    require_allowed_endpoint(configuration.get("endpoint"))
+    # Fireworks ignored its stored endpoint until it was honoured, so a value nobody validated (blank, not text, not http(s)) falls back
+    # to the stock URL: it is normalized first and the destination it resolves to is the one checked, metadata addresses included.
+    fireworks_endpoint = (
+        _fireworks_base_url(configuration.get("endpoint")) if provider == EmbeddingProvider.FIREWORKS.value else None
+    )
+    require_allowed_endpoint(fireworks_endpoint or configuration.get("endpoint"))
     is_default = config.get("isDefault")
     model_name = select_model_name(
         configuration,
@@ -810,7 +815,6 @@ def _get_embedding_model_impl(
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
-        fireworks_endpoint = _fireworks_base_url(configuration.get('endpoint'))
         fireworks_embeddings = FireworksEmbeddings(
             model=model_name,
             api_key=configuration['apiKey'],
