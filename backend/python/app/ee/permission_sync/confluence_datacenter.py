@@ -948,16 +948,15 @@ class ConfluenceDataCenterPermissionsMixin:
                         self.data_entities_processor.note_kept_user_groups(self.connector_id, [pseudo_group])
 
                     if pseudo_group:
-                        self.logger.debug(
-                            f"Using pseudo-group for user {principal_id} (no email available)"
-                        )
+                        # Not the id: on Data Center it is the user key, which can be the username.
+                        self.logger.debug("Using a pseudo-group for a user with no email available")
                         return Permission(
                             external_id=pseudo_group.source_user_group_id,
                             type=permission_type,
                             entity_type=EntityType.GROUP
                         )
 
-                self.logger.debug(f"  User {principal_id} not found in DB, skipping permission")
+                self.logger.debug("  A user not found in DB, skipping permission")
                 return None
 
             elif principal_type == "group":
