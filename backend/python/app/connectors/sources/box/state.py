@@ -6,7 +6,8 @@
 - ``event_stream_cursor_v2`` (a sync point): while a walk is owed, why (``reasons``), and the stream position taken when
   the walk started (the anchor). The walk reads Box as it is, so the changes it may have missed all come after the
   anchor, and the event stream replays them once the walk is done. A reason this build does not know (a newer build's)
-  is taken as a walk reason: it walks once, then drops it.
+  is taken as a walk reason: it walks once, then drops it. It also keeps the checkpoint's ``arrivals``, whose save can
+  fail: a checkpoint that lacks any of them is not resumed.
 - ``box/walk`` (KV, which a platform full sync's prep does not delete, as it deletes every sync point): the walk's
   generation, its anchor, the filters it reads under (``scope_key``), the roots it finished and the items whose write
   at the top failed (``arrivals``: the walk is then done again, sweep included, to place them). Only an unfinished
@@ -132,6 +133,8 @@ class OwedWalk:
     position: Optional[Anchor] = None
     # With ``position``: the filters the last walk read under, as v1 keeps them (``scope_key``).
     scope_key: str = ""
+    # The checkpoint's ``arrivals``, kept here too: a walk whose checkpoint lacks any of them does not resume it.
+    arrivals: list[str] = field(default_factory=list)
 
     @classmethod
     def from_doc(cls, doc: Optional[dict]) -> "OwedWalk":
@@ -147,7 +150,7 @@ class OwedWalk:
             position = Anchor(str(doc["position"]), int(doc.get("position_updated_at") or 0))
         return cls(
             {str(r) for r in reasons if r}, anchor, doc.get("generation") or None, position,
-            str(doc.get("scope_key") or ""),
+            str(doc.get("scope_key") or ""), [str(i) for i in doc.get("arrivals") or []],
         )
 
     def as_doc(self) -> dict[str, Any]:
@@ -160,6 +163,7 @@ class OwedWalk:
             "position": self.position.cursor if self.position else "",
             "position_updated_at": self.position.taken_at if self.position else 0,
             "scope_key": self.scope_key,
+            "arrivals": self.arrivals,
         }
 
     @property

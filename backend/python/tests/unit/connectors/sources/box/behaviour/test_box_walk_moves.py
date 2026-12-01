@@ -36,6 +36,8 @@ from box_walk_worlds import add, differences, mail, platform_full_sync, runner_g
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.box import connector as box_connector_module
+from app.connectors.sources.box.state import WalkCheckpoint, WalkState
 
 PEOPLE = ["u-ann", "u-bob", "u-dee"]
 
@@ -1877,6 +1879,50 @@ class TestWhatTheRunCannotVouchFor:
 
         assert db.records["file-new"].parent_external_record_id is None
         assert "file-new" not in db.readable(mail("u-bob")), sorted(db.readable(mail("u-bob")))
+
+    async def test_a_failed_write_at_the_top_whose_checkpoint_save_fails_is_still_placed_before_the_walk_settles(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """As above, and the save of the checkpoint that names new.txt fails too, so the stored one is the earlier save:
+        finished roots, swept or not, and no word of new.txt. Resumed, the next walk would skip the root that holds
+        new.txt and settle with bob still reading it through Bob's stale grant. It walks afresh instead, and takes
+        new.txt to the top before it settles."""
+        monkeypatch.setattr(box_connector_module, "CHECKPOINT_EVERY", 1)
+        kept_folder_world(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await zed_away_and_back(box_api, db, connector, "new file")
+        box_api.fail("GET", "/2.0/folders/fold-bob", 503, times=100_000, as_user="u-zed")
+        write, failed = db.on_new_records, []
+
+        async def on_new_records(records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
+            if not failed and any(r.external_record_id == "file-new" and r.parent_external_record_id is None
+                                  for r, _ in records_with_permissions):
+                failed.append(True)
+                raise RuntimeError("database unavailable")
+            await write(records_with_permissions)
+
+        save = WalkState.save_checkpoint
+
+        async def save_checkpoint(state: WalkState, checkpoint: WalkCheckpoint) -> bool:
+            return False if checkpoint.arrivals and len(failed) == 1 else await save(state, checkpoint)
+
+        monkeypatch.setattr(db, "on_new_records", on_new_records)
+        monkeypatch.setattr(WalkState, "save_checkpoint", save_checkpoint)
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        failed.append(True)
+
+        stored = await connector._walk_state.read_checkpoint()
+        assert stored is not None and stored.completed_roots and not stored.arrivals
+        assert db.records["file-new"].parent_external_record_id == "fold-nest"
+        assert checkpoints.cursor() is None
+
+        await connector.run_sync()
+
+        assert db.records["file-new"].parent_external_record_id is None
+        assert "file-new" not in db.readable(mail("u-bob")), sorted(db.readable(mail("u-bob")))
+        assert checkpoints.cursor() is not None
 
     async def test_a_failed_ask_of_a_returning_accounts_restore_vouches_for_nothing_under_it(
         self, box_api, db, checkpoints,

@@ -3455,7 +3455,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
           when the run ends without one: an error, or a read the unlink will not trust (``full_sync_coverage``).
         A failed write is logged; the next run reads them again. A full walk places its arrivals before it settles
         (``_unplace_under_unvouched``), so here only the walks of a run that ended before that are left."""
-        await self._unplace_under_unvouched()
+        if failed := await self._unplace_under_unvouched():
+            await self._owe_arrivals(failed)
         # ``_unplaced`` holds what a platform run's re-read set aside when the run ended before ``_write_unplaced``.
         moved, self._moved_left_to_unlink, self._unplaced = [*self._moved_left_to_unlink, *self._unplaced], [], []
         try:
@@ -3635,6 +3636,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
                 checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
                 checkpoint.completed_roots, checkpoint.swept = [], False
+                await self._owe_arrivals(failed, checkpoint)
             await self._write_unplaced()
             await self._finish_walk(walk, checkpoint)
 
@@ -3791,7 +3793,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 self.logger.info("box.walk.unknown_reasons", extra={"walk_reasons": sorted(owed.unknown_reasons)})
             checkpoint = WalkCheckpoint.new(await self._take_anchor(), self._scope.key())
             checkpoint.after_gap = GAP in owed.reasons
-        await self._walk_state.owe(OwedWalk({WALK_INCOMPLETE}, checkpoint.anchor, checkpoint.generation))
+        checkpoint.arrivals = sorted(set(checkpoint.arrivals) | set(owed.arrivals))
+        await self._walk_state.owe(
+            OwedWalk({WALK_INCOMPLETE}, checkpoint.anchor, checkpoint.generation, arrivals=checkpoint.arrivals),
+        )
         if checkpoint.anchor is not None:
             await self._walk_state.save_checkpoint(checkpoint)
         return checkpoint
@@ -3804,7 +3809,24 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             and owed.generation in (None, checkpoint.generation)
             # A walk under other filters skipped what these may take in, or wrote what they leave out.
             and checkpoint.scope_key == self._scope.key()
+            # Saved before a placement that failed, whose own save then failed too: resumed, it would skip the roots
+            # and the sweep that place those arrivals again.
+            and set(owed.arrivals) <= set(checkpoint.arrivals)
         )
+
+    async def _owe_arrivals(self, failed: set[str], checkpoint: Optional[WalkCheckpoint] = None) -> None:
+        """Arrivals a walk could not write at the top, kept on the owed walk as well as on its checkpoint, whose save
+        can fail: the next walk then does not resume a checkpoint that lacks them (``_resumable``) and counts them as
+        arrived. Only while a walk is owed: an incremental run owes none, and owing one would drop its position."""
+        try:
+            if checkpoint is not None:
+                owed = OwedWalk({WALK_INCOMPLETE}, checkpoint.anchor, checkpoint.generation, arrivals=checkpoint.arrivals)
+            elif not (owed := await self._walk_state.read_owed()).walk_reasons:
+                return
+            owed.arrivals = sorted(set(owed.arrivals) | failed)
+            await self._walk_state.owe(owed)
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.walk.arrivals_not_owed", e, include_error_text=False)
 
     async def _retry_kept_removals(self, reconciler: Optional[EventReconciler] = None) -> None:
         """Removals kept on marks from earlier runs (the graph refused them, or could not find the grantee) are graph
