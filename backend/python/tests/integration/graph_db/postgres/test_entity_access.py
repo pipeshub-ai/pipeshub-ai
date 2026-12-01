@@ -123,6 +123,19 @@ async def test_groups_departments_people_and_organizations_link_records_each_the
     assert ids(one[("person", "p1")]) == ["a"]
 
 
+async def test_an_organisation_id_probed_as_every_other_type_is_found_through_its_own_edges_only(w: World) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity type in one call."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    await w.nodes("organizations", {"_key": "ext", "isExternal": True, "parentOrgId": w.org}, {"_key": "ext2", "isExternal": True, "parentOrgId": "other-org"})
+    await w.nodes("records", rec("a", **done()), rec("b", **done()))
+    await w.edge("entityRelations", ("records", "a"), ("organizations", "ext"), edgeType="ACCOUNT")
+    await w.edge("entityRelations", ("records", "b"), ("organizations", "ext2"), edgeType="ACCOUNT")
+    for key, expected in (("ext", {("organization", "ext"): ["a"]}), ("ext2", {}), ("nobody", {})):
+        got = await w.p.get_permitted_entity_records([ref(t, key) for t in _OTHER_TYPES], w.org, "u", app_level_connector_ids=[APP])
+        assert {k: ids(v) for k, v in got.items() if v} == expected
+
+
 # ---- the records a user holds a role on ------------------------------------------------------------------------------------------------
 
 def permitted_ids(rows: dict, key: tuple[str, str] = ("named_entity", "E")) -> list[str]:
@@ -408,6 +421,26 @@ async def test_a_limited_connector_is_reached_by_whom_its_limit_admits_whatever_
     assert await apps("uid-c1") == {"appl", "kb", "mine"}                       # not conn or src, though linked; not orgWide, though its team is: c1 belongs to no organization
     assert await apps("uid-c2") == {"conn", "src", "orgWide"}                    # no link at all
     assert await apps("uid-c3") == set()                                         # ORG is the app's own org, not any
+
+
+async def test_a_limited_connector_without_an_org_id_is_reached_by_whom_its_limit_admits(w: World) -> None:
+    """A connector from before apps carried an orgId is the org's once the org links it, and keeps its limit: CREATOR, its creator alone; ORG names
+    no org, so nobody."""
+    await user(w, "c2")
+    await user(w, "c3")
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c2", "c3"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "blankMine", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c2", "orgId": None},
+                  {"_key": "blankOrg", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-c2", "orgId": None})
+
+    async def apps(user_id: str) -> set[str]:
+        return {a["id"] for a in (await w.p.get_entity_access_context(user_id, w.org))["apps"]}
+    assert await apps("uid-c2") == set()                                         # not linked by the org yet: nobody's
+    for app in ("blankMine", "blankOrg"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await apps("uid-c2") == {"blankMine"}
+    assert await apps("uid-c3") == set()
 
 
 async def test_a_collection_shared_with_the_users_team_is_reached(w: World) -> None:

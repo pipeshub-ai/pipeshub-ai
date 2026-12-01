@@ -6,8 +6,8 @@ classify and entities stages registered as in the runtime (a recording producer 
 EventProcessor.on_event with a counting parser that does what the sink does on success. The stage workers are
 simulated by settling the dispatched stage states COMPLETED. The broker and download legs are not covered here.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_update_coalescing_e2e.py -m integration
 

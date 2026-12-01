@@ -256,11 +256,12 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     finds it. Every read that gates org A's limited connectors must judge them on the org-A node: the connector list, the
     entity access context, search (record ids, containers, connector types) and the record check. The creator's and the company
     connector pass, someone else's creator-limited one does not, and nothing linked to the org-B node (an unlimited app of
-    org B) comes back under org A."""
+    org B) comes back under org A. The connector lists that apply the limit judge it on that node too: ``s``, whose org-B node
+    (stored first) holds a membership edge into org A and whose org-A node holds none, is not admitted to the company connector."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-l-{suffix}", f"org-m-{suffix}"
-    person = f"p-{suffix}"
-    ids = {name: f"{name}-{suffix}" for name in ("there", "here", "mine", "company", "theirs", "foreign")}
+    person, second = f"p-{suffix}", f"s-{suffix}"
+    ids = {name: f"{name}-{suffix}" for name in ("there", "here", "sThere", "sHere", "mine", "company", "theirs", "foreign")}
 
     def _limited(key: str, limit: str, created_by: str, connector: str = "JIRA") -> dict:
         return app(ids[key], ids[key], connector=connector, app_group="Test", orgId=org, permissionModel="APP_LEVEL",
@@ -276,6 +277,8 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
 
     nodes = [
         _node("User", ids["there"], orgId=other, userId=person, email=f"there-{suffix}@example.com", fullName="There"),
+        _node("User", ids["sThere"], orgId=other, userId=second, email=f"sthere-{suffix}@example.com", fullName="S there"),
+        _node("User", ids["sHere"], orgId=org, userId=second, email=f"shere-{suffix}@example.com", fullName="S here"),
         _node("User", ids["here"], orgId=org, userId=person, email=f"here-{suffix}@example.com", fullName="Here"),
         _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
         _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
@@ -286,6 +289,7 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     edges = [
         bt(ids["here"], org, entity_type="ORGANIZATION"), bt(ids["there"], other, entity_type="ORGANIZATION"),
         user_app(ids["there"], ids["foreign"]),
+        bt(ids["sThere"], other, entity_type="ORGANIZATION"), bt(ids["sThere"], org, entity_type="ORGANIZATION"),
     ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
          for o, k in ((org, "mine"), (org, "company"), (org, "theirs"), (other, "foreign"))]
     for key, connector in (("mine", "JIRA"), ("company", "JIRA"), ("theirs", "CONFLUENCE")):
@@ -304,6 +308,19 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     )
     assert {d.get("_key") or d.get("id") for d in docs} == reached
     assert total == len(reached)
+
+    ours = {ids[k] for k in ("mine", "company", "theirs")}
+
+    async def limited_lists(user: str) -> tuple[set[str], set[str]]:
+        mine = await provider.get_user_connector_instances(
+            collection=CollectionNames.APPS.value, user_id=user, org_id=org, team_scope="team", personal_scope="personal",
+            apply_access_limit=True)
+        page, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
+            user_id=user, search=suffix, limit=50, apply_access_limit=True)
+        return ({a.get("_key") or a.get("id") for a in mine} & ours, {a.get("_key") or a.get("id") for a in page} & ours)
+    assert await limited_lists(person) == (reached, reached)
+    assert await limited_lists(second) == (set(), set())
 
     context = await provider.get_entity_access_context(person, org)
     assert context["user_key"] == ids["here"]
@@ -462,46 +479,61 @@ async def test_search_reads_the_collections_of_the_persons_node_in_the_request_o
 async def test_a_connector_without_an_org_id_is_the_org_s_that_links_it(provider, neo4j_settings, arango_settings) -> None:
     """A connector from before Apps carried an orgId, which the backfill left blank (linked from two orgs), is still org A's
     when org A links it: a member reaches it, directly or through a team, as the admin's connector list shows it. One that
-    only org B links is not org A's, and neither is one whose orgId names org B, whatever links it."""
+    only org B links is not org A's, and neither is one whose orgId names org B, whatever links it. A limit set on such a
+    connector still holds: CREATOR admits its creator alone, and ORG, which names no org, admits nobody."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-n-{suffix}", f"org-o-{suffix}"
-    person = f"m-{suffix}"
-    ids = {name: f"{name}-{suffix}" for name in ("u", "t", "here", "viaTeam", "there", "foreign", "kbHere", "kbThere")}
+    person, peer = f"m-{suffix}", f"v-{suffix}"
+    ids = {name: f"{name}-{suffix}" for name in ("u", "v", "t", "here", "viaTeam", "there", "foreign", "kbHere", "kbThere",
+                                                 "limMine", "limOrg", "limThere")}
 
-    def _legacy(key: str, connector: str = "DRIVE") -> dict:
-        return app(ids[key], ids[key], connector=connector, app_group="Test", with_org=False)
+    def _legacy(key: str, connector: str = "DRIVE", **props) -> dict:
+        return app(ids[key], ids[key], connector=connector, app_group="Test", with_org=False, **props)
 
     nodes = [
         _node("User", ids["u"], orgId=org, userId=person, email=f"n-{suffix}@example.com", fullName="Member"),
+        _node("User", ids["v"], orgId=org, userId=peer, email=f"v-{suffix}@example.com", fullName="Peer"),
         _node("Teams", ids["t"], orgId=org, name="Team"),
         _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
         _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
         _legacy("here"), _legacy("viaTeam"), _legacy("there"), _legacy("kbHere", "KB"), _legacy("kbThere", "KB"),
+        _legacy("limMine", accessLimit="CREATOR", createdBy=person), _legacy("limThere", accessLimit="CREATOR", createdBy=person),
+        _legacy("limOrg", accessLimit="ORG", createdBy=peer),
         app(ids["foreign"], ids["foreign"], connector="DRIVE", app_group="Test", orgId=other),
     ] + [rec(f"r-{ids[k]}", k, origin="UPLOAD", connector_id=ids[k], orgId=org, virtualRecordId=f"v-{ids[k]}",
              indexingStatus="COMPLETED") for k in ("kbHere", "kbThere")]
     edges = [
-        bt(ids["u"], org, entity_type="ORGANIZATION"), perm(ids["u"], ids["t"]),
+        bt(ids["u"], org, entity_type="ORGANIZATION"), bt(ids["v"], org, entity_type="ORGANIZATION"), perm(ids["u"], ids["t"]),
         user_app(ids["u"], ids["here"]), user_app(ids["t"], ids["viaTeam"]), user_app(ids["u"], ids["there"]),
         user_app(ids["u"], ids["foreign"]),
         perm(ids["u"], ids["kbHere"], role="OWNER"), perm(ids["u"], ids["kbThere"], role="OWNER"),
         bt(f"r-{ids['kbHere']}", ids["kbHere"]), bt(f"r-{ids['kbThere']}", ids["kbThere"]),
     ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
-         for o, k in ((org, "here"), (org, "viaTeam"), (org, "kbHere"), (org, "foreign"), (other, "there"), (other, "kbThere"))]
+         for o, k in ((org, "here"), (org, "viaTeam"), (org, "kbHere"), (org, "foreign"), (org, "limMine"), (org, "limOrg"),
+                      (other, "there"), (other, "kbThere"), (other, "limThere"))]
     if provider.__class__.__name__.startswith("Arango"):
         await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
-    reached = {ids["here"], ids["viaTeam"]}
-
+    connectors = {ids[k] for k in ("here", "viaTeam", "there", "foreign", "limMine", "limOrg", "limThere")}
     team_keys = getattr(provider, "_get_user_accessible_team_app_keys", None) or provider._get_user_accessible_team_app_ids
-    assert set(await team_keys(person, org)) == reached
-    docs, _ = await provider.get_filtered_connector_instances(
-        collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
-        org_id=org, user_id=person, scope="team", search=suffix, limit=50, is_admin=False,
-    )
-    assert {d.get("_key") or d.get("id") for d in docs} == reached
-    context = await provider.get_entity_access_context(person, org)
-    assert {a["id"] for a in context["apps"]} & {ids[k] for k in ("here", "viaTeam", "there", "foreign")} == reached
+    for who, reached in ((person, {ids["here"], ids["viaTeam"], ids["limMine"]}), (peer, set())):
+        assert set(await team_keys(who, org)) == reached, who
+        docs, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+            org_id=org, user_id=who, scope="team", search=suffix, limit=50, is_admin=False,
+        )
+        assert {d.get("_key") or d.get("id") for d in docs} == reached, who
+        context = await provider.get_entity_access_context(who, org)
+        assert {a["id"] for a in context["apps"]} & connectors == reached, who
+        limited = {ids[k] for k in ("limMine", "limOrg", "limThere")}
+        mine = await provider.get_user_connector_instances(
+            collection=CollectionNames.APPS.value, user_id=who, org_id=org, team_scope="team", personal_scope="personal",
+            apply_access_limit=True)
+        page, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
+            user_id=who, search=suffix, limit=50, apply_access_limit=True)
+        assert {a.get("_key") or a.get("id") for a in mine} & limited == reached & limited, who
+        assert {a.get("_key") or a.get("id") for a in page} & limited == reached & limited, who
     mapped = await provider._get_kb_virtual_ids(person, org, raise_on_error=True)
     assert set(mapped) == {f"v-{ids['kbHere']}"}

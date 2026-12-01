@@ -63,8 +63,12 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
       // ADR-SEC-01 D7: the image is there but its profile is signed by no key this deployment trusts.
       if (reasonCode === 'engine_profile_untrusted') return i18n.t('chatStream.admission.engineProfileUntrusted');
       return i18n.t('chatStream.admission.engineUnavailable');
+    // ENGINE-SETUP: the server's setup is not finished. Whoever reads it gets the sentence members read on the
+    // settings pages, never the admin's install text: the checklist in AI settings holds each fix.
     case 'ENGINE_SANDBOX_MISSING':
-      return i18n.t('chatStream.admission.engineSandboxMissing');
+    case 'ENGINE_RUNS_OFF':
+    case 'ENGINE_ISOLATION_UNAVAILABLE':
+      return i18n.t('chatStream.runError.engineNotSetUp');
     case 'RUN_CONFIG_UNAVAILABLE':
       return i18n.t('chatStream.admission.configUnavailable');
     // WP-64: today's loop would serve it and holds no gates; only an admin can turn the runtime on.
@@ -254,10 +258,10 @@ export function runErrorText(
     // WP103-FU-2: the egress proxy refused a compressed model call it cannot inspect; the engine's setup is the cause.
     case 'model_call_encoded':
       return i18n.t('chatStream.runError.engineUnavailable');
-    // The engine's floor is gVisor and this server has no runsc: only an admin can install it. Each locale holds
-    // the guide's address itself (QA17-U1 reads the words as catalogued); gvisor-notice.test.tsx keeps it current.
+    // The engine's floor is gVisor and this server has no runsc: setup is not finished (ENGINE-SETUP), and the
+    // checklist in AI settings holds the install command, so the run ends with the same sentence as the admission.
     case 'gvisor_unavailable':
-      return i18n.t('chatStream.runError.gvisorUnavailable');
+      return i18n.t('chatStream.runError.engineNotSetUp');
     // ADR-SEC-01: the run's image signature is missing or not trusted here; only an admin can fix it.
     case 'image_untrusted':
       return i18n.t('chatStream.runError.imageUntrusted');
