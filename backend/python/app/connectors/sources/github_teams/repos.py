@@ -86,7 +86,11 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.github.github_async import GhObject
 
@@ -138,6 +142,9 @@ def _oversized(file_path: str, repo_name: str, size: int) -> HTTPException:
     )
 
 
+_EXCLUDE_MEANING_KEY = "exclude_meaning"
+
+
 class ReposSync:
     """Handles code repository (file/blob) synchronisation for ``GitHubTeamsConnector``."""
 
@@ -162,6 +169,10 @@ class ReposSync:
         Returns False when the code could not be brought up to date."""
         c = self.c
         owner, name = repo.owner.login, repo.name
+        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        if not self._exclude_patterns_usable(repo):
+            return False
         branch = self.branch_for(repo)
         if not branch:
             self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
@@ -196,6 +207,12 @@ class ReposSync:
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
 
+        if last_sha is not None and exclude_meaning_stale(
+            code_exclude_globs(c.sync_filters), checkpoint.get(_EXCLUDE_MEANING_KEY),
+        ):
+            # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
+            last_sha = None
         if last_sha is None:
             self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
             ok = await self._full_sync(repo, current_sha)
@@ -264,6 +281,31 @@ class ReposSync:
             )
         return rules
 
+    def _exclude_patterns_usable(self, repo: GhObject) -> bool:
+        """False, before anything is read or written, when an Exclude Paths entry cannot be compiled.
+
+        Ignoring such an entry would index what the admin excluded, so the repository fails until it is fixed. An entry
+        saved before the matcher was exact keeps its old meaning and is named once, as a warning.
+        """
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for %s is not matched exactly as git would (%s); it keeps its old meaning. "
+                "Rewrite it to apply git's rules.", pattern, repo.full_name, why,
+            )
+        invalid = self._policy.invalid_patterns
+        if invalid:
+            self.logger.error(
+                "Code of %s not synced, existing records kept: Exclude path %s cannot be read. Fix or remove it.",
+                repo.full_name, "; ".join(f"{pattern!r} ({why})" for pattern, why in invalid),
+            )
+            # What the owner reads: the same entry fails every repository, so the notice names it (once; ``note`` drops a repeat).
+            self.c.run_state.note(
+                "Not synced, because an Exclude Paths entry cannot be read: "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in invalid)
+                + ". Fix or remove it; the records already synced are kept."
+            )
+        return not invalid
+
     def _keeps_file(self, path: str) -> bool:
         return self._policy.keeps_file(path)
 
@@ -326,6 +368,7 @@ class ReposSync:
                 GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
                 GitHubLiterals.SYNCED_BRANCH.value: branch,
                 GitHubLiterals.FULL_NAME.value: repo.full_name,
+                _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
             },
         )
         await self._record_synced_commit(repo, commit_sha)
