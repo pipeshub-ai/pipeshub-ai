@@ -603,6 +603,14 @@ class TestBookStackCoverageGaps:
         await connector._handle_user_create_event([{"detail": "(5)"}], [])
 
     @pytest.mark.asyncio
+    async def test_an_unparseable_user_detail_is_logged_by_event_id_not_by_name(self, connector):
+        connector.logger = MagicMock()
+        await connector._handle_user_create_event([{"id": 7, "detail": "Ann"}], [])
+        logged = " ".join(str(c) for c in connector.logger.mock_calls)
+        assert "audit event 7" in logged
+        assert "Ann" not in logged
+
+    @pytest.mark.asyncio
     async def test_user_upsert_unparseable_event(self, connector):
         connector._handle_user_create_event = AsyncMock()
         await connector._handle_user_upsert_event([{}], [])
