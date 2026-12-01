@@ -213,3 +213,25 @@ async def test_no_class_verdict_outlives_its_page(pg_db, monkeypatch) -> None:
     await flip(pg_db, org)
     second, _ = await _by_class(p, org, 50, monkeypatch, granted_ids=["r0000", "r0001", "r0002", "r0005"])
     assert second == ["r0000", "r0001", "r0002", "r0005"], json.dumps(second)
+
+
+@pytest.mark.parametrize("undecided", ["fenced", "unstamped", "no_class", "no_path"])
+async def test_a_row_no_class_decides_is_asked_of_the_check(pg_db, monkeypatch, undecided) -> None:
+    """Rows kg holds but cannot decide by class (a restamp hides it, it was never stamped, it has no class, it has no path): the window hands each to the check, which
+    decides them as the walk does, readable or not."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    change = {"fenced": "fence_job = 1", "unstamped": "r13 = NULL", "no_class": "class_id = NULL", "no_path": "path = NULL"}[undecided]
+    await _admin(f"UPDATE kg.records SET {change} WHERE org_id = $1 AND coll = 3 AND id IN ('r0002', 'r0009')", org)      # one readable, one not
+    expected = await _walked(p, org, 4, monkeypatch, granted=7)
+    asked: list[str] = []
+    real = PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def check(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        asked.extend(node_ids)
+        return await real(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check)
+    ids, seen = await _by_class(p, org, 4, monkeypatch, granted=7)
+    assert ids == expected and "r0002" in ids and "r0009" not in ids
+    assert {"r0002", "r0009"} <= set(asked), asked
+    assert seen["walked"] >= 2, seen
