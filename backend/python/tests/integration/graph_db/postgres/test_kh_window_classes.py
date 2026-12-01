@@ -1,0 +1,215 @@
+"""A connector with more classes than a page evaluates whole (CLASS_MAX): each window of the flat listing is decided by the classes it holds, read once a page, and every row
+those classes do not decide is the access check's. The listing must equal the walk's, row for row and in order, whatever the classes, documents and distrust say."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.services.graph_db.postgres import kh_listing
+from app.services.graph_db.postgres.kg import net
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+from .pg_support import new_org, statements, window_classes
+from .test_kg_derivation import ctx
+from .test_kg_read import _admin, flip
+from .test_kh_listing_flat import asks, prov, seed, walk
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+async def _walked(p, org: str, limit: int, monkeypatch, **kw) -> list[str]:
+    """The listing as the walk alone answers it (kg's read off): the reference every by-class listing must equal."""
+    with monkeypatch.context() as m:
+        m.setenv("PG_KG_READ", "0")
+        ids, _, _ = await walk(p, org, limit, **kw)
+    return ids
+
+
+async def _by_class(p, org: str, limit: int, monkeypatch, **kw) -> tuple[list[str], dict]:
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    ids, _, _ = await walk(p, org, limit, **kw)
+    assert seen["windows"] > 0, seen
+    return ids, seen
+
+
+async def test_each_window_reads_only_the_classes_no_window_before_it_read_and_none_of_its_rows_reach_the_kg_check(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 60, readable=9)
+    expected = await _walked(p, org, 4, monkeypatch, granted=9)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 5)
+    asked: list[list[int]] = []
+    real = kh_listing.class_sets
+
+    async def spy(tx, org_, app_sk, held, only=None, **kw) -> object:
+        if only is not None and kw.get("bound") == kh_listing.CLASS_WINDOW_MAX:
+            asked.append(list(only))
+        return await real(tx, org_, app_sk, held, only, **kw)
+    monkeypatch.setattr(kh_listing, "class_sets", spy)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    by_window = window_classes(monkeypatch)
+    with statements(monkeypatch) as seen, ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=50)
+    assert [r["id"] for r in page["rows"]] == expected
+    assert by_window["walked"] == 0 and by_window["windows"] >= 3, by_window
+    flat = [c for a in asked for c in a]
+    assert asked and len(flat) == len(set(flat)), asked          # within a page no class is read twice (each page is its own snapshot: a later page reads its own)
+    assert seen["kg.listing_classes_of"] == len(asked), seen
+
+
+@pytest.mark.parametrize("where", ["no_row", "another_connector"])
+async def test_a_row_whose_class_this_connector_does_not_hold_is_asked_of_the_check_never_denied(pg_db, monkeypatch, where) -> None:
+    """r0003 (readable) points at a class with no row, or at a class of another connector: the classes decide nothing of it, so the check does, and admits it."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    if where == "no_row":
+        await _admin("UPDATE kg.records SET class_id = 990001 WHERE org_id = $1 AND id = 'r0003' AND coll = 3", org)
+    else:
+        await _admin("INSERT INTO kg.node_keys (org_id, sk, coll, id) VALUES ($1, 990002, 1, 'appz')", org)
+        await _admin("INSERT INTO kg.scope_classes (org_id, id, app_sk, group_sk, clauses, hash) VALUES ($1, 990003, 990002, NULL, '[[]]'::jsonb, '\\x01')", org)
+        await _admin("UPDATE kg.records SET class_id = 990003 WHERE org_id = $1 AND id = 'r0003' AND coll = 3", org)
+    expected = await _walked(p, org, 4, monkeypatch, granted=7)
+    asked: list[str] = []
+    real = PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def check(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        asked.extend(node_ids)
+        return await real(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check)
+    ids, _ = await _by_class(p, org, 4, monkeypatch, granted=7)
+    assert ids == expected and "r0003" in ids
+    assert "r0003" in asked, asked
+
+
+async def test_an_id_kg_holds_in_two_collections_is_asked_of_the_check(pg_db, monkeypatch) -> None:
+    """A record group with the id of the readable record r0002: the walk answers such an id by id, so the window hands it to the check, as ``read.decide`` does."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7, promote=False)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r0002", "groupName": "Twin", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+    await flip(pg_db, org)
+    expected = await _walked(p, org, 4, monkeypatch, granted=7)
+    asked: list[str] = []
+    real = PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def check(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        asked.extend(node_ids)
+        return await real(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check)
+    ids, _ = await _by_class(p, org, 4, monkeypatch, granted=7)
+    assert ids == expected
+    assert "r0002" in asked, asked
+
+
+async def _other_org_document(org: str, rec: str) -> None:
+    """``rec``'s document names another organisation while kg still holds it as before (the change is not logged for the drain: kg and the graph disagree, which only the
+    check's target read sees, and refuses)."""
+    await _admin("UPDATE graph.nodes SET doc = jsonb_set(doc, '{orgId}', to_jsonb($3::text)) WHERE org_id = $1 AND coll = 'records' AND id = $2", org, rec, new_org())
+    await _admin("DELETE FROM kg.graph_changes WHERE org_id = $1", org)
+
+
+@pytest.mark.parametrize("window_max", [2_000, 2], ids=["one_window", "a_window_of_two"])
+async def test_a_row_whose_document_is_refused_mid_page_loses_no_later_row_and_keeps_the_order(pg_db, monkeypatch, window_max) -> None:
+    """Pages of 3 (4 asked). The classes admit r0000-r0006; the documents of r0001 and r0002 are refused. The window admitted rows past the page's end, so the page resumes
+    right after its last kept row (r0003), not where the window began or ended: no row is listed twice or skipped, and the order holds on the pages that follow. With windows
+    of two and no time budget each window hands back the position it reached, and the refused rows still never show."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    for rec in ("r0001", "r0002"):
+        await _other_org_document(org, rec)
+    expected = await _walked(p, org, 3, monkeypatch, granted=7)
+    assert expected == ["r0000", *(f"r{i:04d}" for i in range(3, 7))]
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", window_max)
+    if window_max == 2:
+        monkeypatch.setattr(kh_listing, "BUDGET_S", -1.0)
+    refused: list[str] = []
+    real = kh_listing.WindowClasses.refuse
+
+    async def refuse(self, rows) -> set:
+        got = await real(self, rows)
+        refused.extend(got)
+        return got
+    monkeypatch.setattr(kh_listing.WindowClasses, "refuse", refuse)
+    ids, _ = await _by_class(p, org, 3, monkeypatch, granted=7)
+    assert ids == expected
+    assert sorted(refused) == ["r0001", "r0002"], refused          # the classes admitted them; their documents refused them, once each
+
+
+async def test_a_distrust_between_two_windows_sends_every_later_window_to_the_check(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 40, readable=9)
+    expected = await _walked(p, org, 20, monkeypatch, granted=9)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 5)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    decided: list[int] = []
+    asked_after: list[str] = []
+    real_admit, real_check = kh_listing.WindowClasses.admit, PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def admit(self, rows) -> set:
+        got = await real_admit(self, rows)
+        decided.append(len(rows))
+        if len(decided) == 1:
+            monkeypatch.setattr(net, "DISTRUSTED", {(org, "app1"): None})
+        return got
+
+    async def check(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        if decided:
+            asked_after.extend(node_ids)
+        return await real_check(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(kh_listing.WindowClasses, "admit", admit)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=20)
+    assert [r["id"] for r in page["rows"]] == expected[:20]
+    assert len(decided) >= 2 and len(asked_after) >= sum(decided[1:]), (decided, len(asked_after))
+
+
+async def test_the_class_decisions_are_sampled_by_a_unit_that_outlives_the_page(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    calls: list[tuple] = []
+
+    def sample(run, db, org_, decided, access) -> None:
+        calls.append((run, org_, set(decided), access))
+    monkeypatch.setattr(net, "maybe_sample", sample)
+    ids, _ = await _by_class(p, org, 50, monkeypatch, granted=7)
+    assert ids == [f"r{i:04d}" for i in range(7)]
+    assert calls and {i for c in calls for i in c[2]} >= {f"r{i:04d}" for i in range(12)}, calls
+    run = calls[0][0]
+
+    async def one(tx) -> int:
+        return await tx.fetchval("SELECT 1")
+    with ctx(org):
+        assert await run(one) == 1          # the page's snapshot has ended: the sample's unit is its own
+
+
+async def test_a_class_read_that_fails_leaves_the_window_and_the_rest_of_the_page_to_the_check(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 30, readable=9)
+    expected = await _walked(p, org, 20, monkeypatch, granted=9)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 5)
+    real = kh_listing.class_sets
+
+    async def broken(tx, org_, app_sk, held, only=None, **kw) -> object:
+        if only is not None and kw.get("bound") == kh_listing.CLASS_WINDOW_MAX:
+            await tx.fetchval("SELECT 1/0")
+        return await real(tx, org_, app_sk, held, only, **kw)
+    monkeypatch.setattr(kh_listing, "class_sets", broken)
+    ids, seen = await _by_class(p, org, 20, monkeypatch, granted=9)
+    assert ids == expected
+    assert seen["walked"] > 0, seen
+
+
+async def test_no_class_verdict_outlives_its_page(pg_db, monkeypatch) -> None:
+    """Each page is its own snapshot and its own verdicts: a grant added between two pages is seen by the second (no verdict outlives its page)."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=3)
+    first, _ = await _by_class(p, org, 50, monkeypatch, granted=3)
+    assert first == [f"r{i:04d}" for i in range(3)]
+    from .test_kg_derivation import edge
+    with ctx(org):
+        await p.batch_create_edges([edge("u1", "users", "r0005", "records", type="USER", role="READER")], "permission")
+    await flip(pg_db, org)
+    second, _ = await _by_class(p, org, 50, monkeypatch, granted_ids=["r0000", "r0001", "r0002", "r0005"])
+    assert second == ["r0000", "r0001", "r0002", "r0005"], json.dumps(second)

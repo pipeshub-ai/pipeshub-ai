@@ -6,11 +6,10 @@ import pytest
 from app.services.graph_db.postgres.kg import drainer
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
 
-from .pg_support import new_org
+from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, flip
 from .test_kh_listing_flat import prov
-from .test_kh_page_statements import statements
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 

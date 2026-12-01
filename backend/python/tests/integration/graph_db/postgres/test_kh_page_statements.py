@@ -1,41 +1,16 @@
 """The statements one Knowledge Hub page sends: what a page reads once instead of once per window, and that it still lists exactly the same rows."""
 from __future__ import annotations
 
-import re
-from collections import Counter
-from contextlib import contextmanager
-from typing import TYPE_CHECKING
-
 import pytest
 
-import app.core.db.uow as uow
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
 
-from .pg_support import new_org
+from .pg_support import new_org, statements
 from .test_kg_read import _admin
 from .test_kh_listing_flat import prov, seed, walk
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
-
-_TAG = re.compile(r"pipeshub:([\w.]+)")
-
-
-@contextmanager
-def statements(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter]:
-    """The statements the code under test sends, by their ``pipeshub:`` tag."""
-    seen: Counter = Counter()
-    real = uow.Tx._run
-
-    async def run(self, op, sql, *args, internal=False) -> object:
-        m = _TAG.search(sql or "")
-        seen[m.group(1) if m else "?"] += 1
-        return await real(self, op, sql, *args, internal=internal)
-    monkeypatch.setattr(uow.Tx, "_run", run)
-    yield seen
 
 
 async def test_a_page_sets_the_window_settings_once_not_around_every_window(pg_db, monkeypatch) -> None:
