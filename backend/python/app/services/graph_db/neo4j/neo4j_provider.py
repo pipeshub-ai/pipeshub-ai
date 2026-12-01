@@ -2740,6 +2740,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
+                # vocabulary: closed (order_filters are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
@@ -2755,9 +2756,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             def statement(hint: str) -> str:
                 return f"""
             MATCH (n:{label})
-            {hint}
+            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
+            }
             {where_cypher}
-            {order_cypher}
+            {order_cypher  # vocabulary: closed (ORDER BY n.<sort_field> ASC, or the filter keys in sequence; literal property names)
+            }
             SKIP $skip LIMIT $limit
             RETURN {return_expr}
             """
