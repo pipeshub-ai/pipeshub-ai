@@ -249,7 +249,7 @@ class TestNavigateRemembers:
         ]
         real = kg_module.render_navigation_view_with_ids
 
-        def capped(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        def capped(*args: Any, **kwargs: Any) -> tuple[str, list[str]]:  # noqa: ANN401
             text, emitted = real(*args, **kwargs)
             return text, [node_id for node_id in emitted if node_id != "grp-cut"]
 
@@ -264,7 +264,9 @@ class TestNavigateRemembers:
 
     @pytest.mark.asyncio
     async def test_a_group_on_the_path_shown_is_remembered(self) -> None:
-        from app.connectors.sources.localKB.api.knowledge_hub_models import BreadcrumbItem
+        from app.connectors.sources.localKB.api.knowledge_hub_models import (
+            BreadcrumbItem,
+        )
         from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
             _make_knowledge_hub_response,
             _make_node_item,
