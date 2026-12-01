@@ -8,7 +8,10 @@ import uuid
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.services.artifact_registry.access import AccessPolicy
+from app.services.artifact_registry.models import Actor
 from app.services.cache.interface import NoopAccessibleRecordsCache
+from app.utils.chat_helpers import accessible_node_ids
 
 from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
 from .loaders import arango_shape, load_into_arango, load_into_neo4j
@@ -253,6 +256,10 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
+    # Opening a record (the content route and chat context) and the artifact policy find the person the same way.
+    assert await accessible_node_ids(provider, {f"r-{ids[k]}" for k in ("mine", "company", "theirs")}, person, org) == {
+        f"r-{ids['mine']}", f"r-{ids['company']}"}
+    assert await AccessPolicy(provider).resolve_user_key(Actor(org_id=org, user_id=person)) == ids["here"]
 
 
 class _PassThroughCache(NoopAccessibleRecordsCache):
