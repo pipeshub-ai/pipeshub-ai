@@ -62,6 +62,7 @@ import {
   deriveSetup,
   sandboxModeGap,
   type CodingEngineSetup,
+  type SandboxModeGap,
   type SetupReadings,
   type SetupState,
 } from './engine-setup';
@@ -198,7 +199,11 @@ export class CodingEngineService {
   /** WP-111: whether a chosen engine is on for this person, as admission and a child's spec pin ask it. */
   private readonly eligibility: EngineEligibility;
 
+  /** SANDBOX_MODE leaves engines no sandbox (`sandboxModeGap`): then nothing here asks the broker. */
+  private readonly sandboxGap: SandboxModeGap | null;
+
   constructor(private readonly options: CodingEngineServiceOptions) {
+    this.sandboxGap = sandboxModeGap(options.sandboxMode);
     this.releases = options.releases ?? RELEASE_ENGINE_PROFILES;
     this.withoutGvisor = options.withoutGvisor ?? enginesWithoutGvisor();
     this.eligibility = new EngineEligibility({
@@ -267,9 +272,14 @@ export class CodingEngineService {
     };
   }
 
+  /** The broker, unless SANDBOX_MODE leaves engines no sandbox: a broker that cannot be there is never asked. */
+  private get broker(): EngineAvailability | undefined {
+    return this.sandboxGap === null ? this.options.availability : undefined;
+  }
+
   /** Drops the broker's remembered answer, so the next read asks it again (an admin's re-check). */
   forgetAvailability(): void {
-    this.options.availability?.forget?.();
+    this.broker?.forget?.();
   }
 
   /**
@@ -281,16 +291,14 @@ export class CodingEngineService {
     orgId: string,
     viewer: { admin: boolean },
   ): Promise<CodingEngineSetup> {
-    const sandboxGap = sandboxModeGap(this.options.sandboxMode);
-    // With no engine sandbox its own setting the broker is not asked at all, not even for which images are built.
+    const sandboxGap = this.sandboxGap;
+    // With no engine sandbox by the server's own setting, `broker` is unset: no read below asks it.
     const allowed = this.allowed(
       await this.ceiling(orgId),
-      sandboxGap === null ? await this.releasesHere() : this.releases,
+      await this.releasesHere(),
     );
     const [read, engineRuns, labs] = await Promise.all([
-      sandboxGap === null
-        ? this.brokerReadings()
-        : Promise.resolve({ broker: null, unreachable: false }),
+      this.brokerReadings(),
       this.engineRunsState(),
       (this.options.labs ?? orgHarnessLabsFlag)(orgId).catch(() => null),
     ]);
@@ -341,7 +349,7 @@ export class CodingEngineService {
     broker: BrokerReadings | null;
     unreachable: boolean;
   }> {
-    const availability = this.options.availability;
+    const availability = this.broker;
     if (availability === undefined) return { broker: null, unreachable: false };
     try {
       const [sandboxMissing, unavailable, untrusted, modes] = await Promise.all(
@@ -946,7 +954,7 @@ export class CodingEngineService {
   /** The broker's runtimes; null when it cannot be asked or does not say (admission and the worker decide again). */
   private async offeredModes(): Promise<ReadonlySet<string> | null> {
     try {
-      return (await this.options.availability?.modes?.()) ?? null;
+      return (await this.broker?.modes?.()) ?? null;
     } catch {
       return null;
     }
@@ -955,7 +963,7 @@ export class CodingEngineService {
   /** Whether the broker's gVisor filters its guests' syscalls; null when it offers no gVisor, does not say or cannot be asked. */
   private async gvisorSyscallFilter(): Promise<boolean | null> {
     try {
-      return (await this.options.availability?.gvisorSyscallFilter?.()) ?? null;
+      return (await this.broker?.gvisorSyscallFilter?.()) ?? null;
     } catch {
       return null;
     }
@@ -995,9 +1003,9 @@ export class CodingEngineService {
 
   /** The broker's unrunnable engines; null when it cannot be asked or is not configured. */
   private async knownMissing(): Promise<ReadonlySet<string> | null> {
-    if (this.options.availability === undefined) return null;
+    if (this.broker === undefined) return null;
     try {
-      return await this.options.availability.unavailable();
+      return await this.broker.unavailable();
     } catch {
       return null;
     }
@@ -1006,7 +1014,7 @@ export class CodingEngineService {
   /** The broker's unrunnable engines; when it cannot be asked, none (admission decides again). */
   private async missingImages(): Promise<ReadonlySet<string>> {
     try {
-      return (await this.options.availability?.unavailable()) ?? new Set();
+      return (await this.broker?.unavailable()) ?? new Set();
     } catch {
       return new Set();
     }
@@ -1015,7 +1023,7 @@ export class CodingEngineService {
   /** The unavailable engines whose profile no trusted key signed; when the broker cannot be asked or does not say, none. */
   private async untrustedProfiles(): Promise<ReadonlySet<string>> {
     try {
-      return (await this.options.availability?.untrusted?.()) ?? new Set();
+      return (await this.broker?.untrusted?.()) ?? new Set();
     } catch {
       return new Set();
     }
@@ -1023,9 +1031,9 @@ export class CodingEngineService {
 
   /** Whether the broker says engines have no sandbox here (Helm today). A broker that cannot be asked: no. */
   private async sandboxMissing(): Promise<boolean> {
-    return (
-      this.options.availability?.sandboxMissing?.() ?? Promise.resolve(false)
-    ).catch(() => false);
+    return (this.broker?.sandboxMissing?.() ?? Promise.resolve(false)).catch(
+      () => false,
+    );
   }
 }
 

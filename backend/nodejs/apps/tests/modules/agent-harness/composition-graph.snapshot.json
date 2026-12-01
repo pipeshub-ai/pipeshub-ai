@@ -9721,6 +9721,7 @@
     "actors": "fake:schedules.actors",
     "engines": {
      "class": "CodingEngineService",
+     "brokerFailure": "null",
      "eligibility": {
       "class": "EngineEligibility",
       "options": "Object"
@@ -9733,6 +9734,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -9889,6 +9891,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "logger": "fake:logger",
@@ -10617,6 +10620,7 @@
   },
   "AgentHarnessCodingEngines": {
    "class": "CodingEngineService",
+   "brokerFailure": "null",
    "eligibility": {
     "class": "EngineEligibility",
     "options": {
@@ -10668,6 +10672,7 @@
     },
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
+    "sandboxMode": "string",
     "transaction": "fake:controlPlane"
    },
    "releases": [
@@ -11072,6 +11077,7 @@
      }
     }
    ],
+   "sandboxGap": "null",
    "withoutGvisor": "boolean"
   },
   "AgentHarnessConversationGrants": {
@@ -14433,6 +14439,7 @@
    },
    "codingEngine": {
     "class": "CodingEngineService",
+    "brokerFailure": "null",
     "eligibility": {
      "class": "EngineEligibility",
      "options": {
@@ -14469,6 +14476,7 @@
      },
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
+     "sandboxMode": "string",
      "transaction": "fake:controlPlane"
     },
     "releases": [
@@ -14873,6 +14881,7 @@
       }
      }
     ],
+    "sandboxGap": "null",
     "withoutGvisor": "boolean"
    },
    "collaboratorTurns": "fake:collaboratorTurns",
@@ -14975,6 +14984,7 @@
       },
       "codingEngine": {
        "class": "CodingEngineService",
+       "brokerFailure": "null",
        "eligibility": "EngineEligibility",
        "options": "Object",
        "releases": [
@@ -14987,6 +14997,7 @@
         "Object",
         "Object"
        ],
+       "sandboxGap": "null",
        "withoutGvisor": "boolean"
       },
       "eligibility": {
@@ -15354,6 +15365,7 @@
      "class": "Object",
      "engines": {
       "class": "CodingEngineService",
+      "brokerFailure": "null",
       "eligibility": "EngineEligibility",
       "options": "Object",
       "releases": [
@@ -15366,6 +15378,7 @@
        "Object",
        "Object"
       ],
+      "sandboxGap": "null",
       "withoutGvisor": "boolean"
      },
      "logger": "fake:logger",
@@ -18030,6 +18043,7 @@
     "class": "Object",
     "engines": {
      "class": "CodingEngineService",
+     "brokerFailure": "null",
      "eligibility": {
       "class": "EngineEligibility",
       "options": "Object"
@@ -18042,6 +18056,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -18198,6 +18213,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "logger": "fake:logger",
@@ -18691,6 +18707,7 @@
     },
     "codingEngines": {
      "class": "CodingEngineService",
+     "brokerFailure": "null",
      "eligibility": {
       "class": "EngineEligibility",
       "options": "Object"
@@ -18703,6 +18720,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -18859,6 +18877,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "isolation": "function",

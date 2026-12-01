@@ -662,6 +662,28 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       }
     });
 
+    it('ES-29: the whole view (picker, gVisor notices and setup) asks the broker nothing when SANDBOX_MODE leaves no sandbox', async () => {
+      for (const sandboxMode of ['', 'e2b']) {
+        const { availability, calls } = counting();
+        const view = await service({ sandboxMode, availability }).view(
+          'org-1',
+          'u1',
+          { setup: ADMIN, fresh: true },
+        );
+        expect(calls(), JSON.stringify(sandboxMode)).to.equal(0);
+        expect(view.setup?.ready).to.equal(false);
+      }
+      const { availability, calls } = counting();
+      await service({ sandboxMode: 'docker', availability }).view(
+        'org-1',
+        'u1',
+        {
+          setup: ADMIN,
+        },
+      );
+      expect(calls(), 'docker still asks').to.be.greaterThan(0);
+    });
+
     it("ES-24: the CLI prints the installer's own sentence for each", () => {
       const lines = (sandboxGap: 'code_execution_off' | 'no_sandbox_broker') =>
         setupLines(
