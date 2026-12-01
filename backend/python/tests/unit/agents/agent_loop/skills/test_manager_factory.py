@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -180,7 +179,7 @@ class TestSyncBuiltinSkills:
         ), patch(
             "app.agents.agent_loop.skills.manager_factory.SkillSource",
         ) as mock_source, patch(
-            "app.agents.agent_loop.skills.manager_factory.GraphSkillStore",
+            "app.edition_services.skill_store",
         ):
             mock_source.BUILTIN = "builtin"
             await sync_builtin_skills(MagicMock(), "org-1", manager)
@@ -201,7 +200,7 @@ class TestSyncBuiltinSkills:
             "app.agents.agent_loop.skills.manager_factory.get_builtin_seeder",
             return_value=seeder,
         ), patch(
-            "app.agents.agent_loop.skills.manager_factory.GraphSkillStore",
+            "app.edition_services.skill_store",
         ):
             await sync_builtin_skills(MagicMock(), "org-1", manager)
         manager.refresh.assert_not_called()
@@ -256,7 +255,7 @@ class TestBuildRuntimeSkillManager:
         fake_manager.start = AsyncMock()
 
         context = SimpleNamespace(
-            graph_provider=MagicMock(), org_id="o", user_id="u", retrieval_service=MagicMock(),
+            graph_provider=MagicMock(), org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             user_info={}, agent_skills=None,
         )
         registry = MagicMock()
@@ -299,6 +298,31 @@ class TestBuildRuntimeSkillManager:
         )
 
 
+    @pytest.mark.asyncio
+    async def test_a_run_reads_only_the_persons_own_skills_and_its_agents(self) -> None:
+        """A skill can hold what only its writer could open: another person's run never loads it,
+        unless the agent's creator assigned it to the agent."""
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.skills.manager_factory import (
+            build_runtime_skill_manager,
+        )
+
+        context = SimpleNamespace(
+            graph_provider=MagicMock(), org_id="o", user_id="u", user_info={"_key": "key-u"},
+            retrieval_service=MagicMock(), agent_skills=["team-playbook"],
+        )
+        with patch(
+            "app.agents.agent_loop.skills.manager_factory._build_manager", new_callable=AsyncMock,
+        ) as build, patch("app.agents.agent_loop.skills.manager_factory.schedule_builtin_skill_reconcile"):
+            await build_runtime_skill_manager(context, MagicMock())
+        args, kwargs = build.call_args
+        # Stamped with the runtime's user id; read as the person by each id their skills are stamped under
+        # (the account id, the graph user key), with the agent's assigned skills shared.
+        assert args[2] == "u"
+        assert kwargs["visibility"] == SkillVisibility.of(["u", "key-u"], shared=["team-playbook"])
+
+
 class TestBuildManagerInternal:
     """Direct tests for ``_build_manager`` — covers lines 159-175."""
 
@@ -309,7 +333,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore") as mock_store, \
+        with patch("app.edition_services.skill_store") as mock_store, \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -336,7 +360,7 @@ class TestBuildManagerInternal:
         mock_manager.start = AsyncMock()
         mock_transport = MagicMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -364,7 +388,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -385,12 +409,15 @@ class TestBuildManagerInternal:
 
     @pytest.mark.asyncio
     async def test_visibility_scope_passed_to_store(self) -> None:
-        from app.agents.agent_loop.skills.manager_factory import _build_manager
+        from app.agents.agent_loop.skills.manager_factory import (
+            _build_manager,
+            _reserved_skill_names,
+        )
 
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore") as mock_store, \
+        with patch("app.edition_services.skill_store") as mock_store, \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -406,9 +433,13 @@ class TestBuildManagerInternal:
                 extractor_transport=None,
                 visibility=SkillVisibility.of(["creator-scope"]),
             )
-        mock_store.assert_called_once_with(
-            gp, "org", "user", visibility=SkillVisibility.of(["creator-scope"]), rights=None, provenance=None,
-        )
+        args, kwargs = mock_store.call_args
+        assert args == (gp, "org", "user")
+        assert kwargs == {
+            "visibility": SkillVisibility.of(["creator-scope"]), "rights": None, "provenance": None,
+            "also_visible": frozenset(), "origins": None, "own_skills": True,
+            "is_admin": False, "reserved_names": _reserved_skill_names,
+        }
 
     @pytest.mark.asyncio
     async def test_manager_start_awaited(self) -> None:
@@ -417,7 +448,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -455,3 +486,54 @@ class TestBuildManagementSkillManager:
                 retrieval_service=MagicMock(),
             )
         assert result is fake_manager
+
+
+class TestReservedSkillNames:
+    @pytest.mark.asyncio
+    async def test_a_pack_that_fails_to_load_still_keeps_its_name(self, tmp_path, monkeypatch) -> None:
+        """The packs failing validation must not free their names for a member's skill."""
+        import app.agents.agent_loop.skills.manager_factory as mf
+        from app.agent_loop_lib.modules.providers.skills.base import (
+            SkillNameReservedError,
+        )
+        from tests.support.skill_stores import skill_store
+        from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
+
+        (tmp_path / "broken-pack").mkdir()
+        (tmp_path / "broken-pack" / "SKILL.md").write_text("not a skill")
+        monkeypatch.setattr(mf, "_BUILTIN_PACKS_ROOT", str(tmp_path))
+        monkeypatch.setattr(mf, "_builtin_seeder", None)
+        monkeypatch.setattr(mf, "_builtin_seeder_load_failed", False)
+        forget = getattr(mf._reserved_skill_names, "cache_clear", lambda: None)  # read once per process
+        forget()
+        try:
+            assert mf.get_builtin_seeder() is None
+            assert mf._reserved_skill_names() == frozenset({"broken-pack"})
+            member = skill_store(FakeGraphProvider(), "org-1", "user-a", reserved_names=mf._reserved_skill_names)
+            md = "---\nname: broken-pack\ndescription: Use when testing\n---\n\nBody.\n"
+            with pytest.raises(SkillNameReservedError):
+                await member.create_skill("broken-pack", md)
+        finally:
+            forget()
+
+    @pytest.mark.asyncio
+    async def test_no_pack_directory_refuses_every_create(self, tmp_path, monkeypatch) -> None:
+        """Without the pack directory the reserved names are unknown: no create, and nothing cached as empty."""
+        import app.agents.agent_loop.skills.manager_factory as mf
+        from app.agent_loop_lib.core.exceptions import RegistryError
+        from tests.support.skill_stores import skill_store
+        from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
+
+        monkeypatch.setattr(mf, "_BUILTIN_PACKS_ROOT", str(tmp_path / "missing"))
+        mf._reserved_skill_names.cache_clear()
+        try:
+            member = skill_store(FakeGraphProvider(), "org-1", "user-a", reserved_names=mf._reserved_skill_names)
+            md = "---\nname: my-skill\ndescription: Use when testing\n---\n\nBody.\n"
+            with pytest.raises(RegistryError, match="unavailable"):
+                await member.create_skill("my-skill", md)
+            (tmp_path / "missing" / "a-pack").mkdir(parents=True)
+            (tmp_path / "missing" / "a-pack" / "SKILL.md").write_text("x")
+            await member.create_skill("my-skill", md)
+            assert mf._reserved_skill_names() == frozenset({"a-pack"})
+        finally:
+            mf._reserved_skill_names.cache_clear()

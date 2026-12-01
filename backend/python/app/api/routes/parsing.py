@@ -72,6 +72,13 @@ from app.services.parsing.load import (
     stuck_conversions,
 )
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.text_fallback import (
+    TEXT_FALLBACK_FORMATS,
+    is_content_rejection,
+    note_parse,
+    read_as_text,
+    text_fallback_stats,
+)
 from app.services.parsing.thread_work import ThreadWork, track
 from app.services.resource_governor import (
     acquire_gate_with_backpressure,
@@ -154,6 +161,37 @@ class _StageDeadlineExceeded(Exception):
     def __init__(self, limit_s: float) -> None:
         super().__init__(limit_s)
         self.limit_s = limit_s
+
+
+# Verdicts, stops and waits that say nothing about the file's content.
+_NOT_A_REJECTION = (
+    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
+)
+
+
+async def _parse_or_read_as_text(
+    registry: ParserRegistry, parser: Any, content: bytes, record_name: str,  # noqa: ANN401
+    config: dict[str, Any], *, fmt: str | None, extension: str, provider: ParserProvider,
+) -> Any:  # noqa: ANN401
+    """``parser.parse``; a typed parser's rejection of a text file's content reads it as plain text instead.
+
+    Only a parser's own refusal of the content counts (``is_content_rejection``). Empty, unsupported and password
+    verdicts, a parse worker's stop, MemoryError, timeouts and waits keep their answers, and so does the parser's
+    error when the bytes are not text.
+    """
+    note_parse(fmt)
+    try:
+        return await parser.parse(content, record_name, config)
+    except Exception as exc:
+        if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
+            raise
+        rejection = exc
+    text = await read_as_text(
+        content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,
+    )
+    if text is None:
+        raise rejection
+    return text
 
 
 #: A conversion still running this long after its parse ended is logged (with its age) at every tick.
@@ -247,7 +285,8 @@ def _count_rejection(tier: ParseTier, reason: str) -> None:
 def parse_admission_stats() -> dict[str, Any]:
     """Parse requests refused with a 429, by tier and reason, for the health endpoint."""
     with _rejected_lock:
-        return {"rejected": {tier: dict(reasons) for tier, reasons in _rejected.items()}}
+        rejected = {tier: dict(reasons) for tier, reasons in _rejected.items()}
+    return {"rejected": rejected, "text_fallbacks": text_fallback_stats()}
 
 
 def _config_service(request: Request) -> Any:  # noqa: ANN401
@@ -548,7 +587,10 @@ async def _parse_file(
                 try:
                     with track(thread_work):
                         async with stage_timer:
-                            result = await parser.parse(content, record_name, config)
+                            result = await _parse_or_read_as_text(
+                                registry, parser, content, record_name, config,
+                                fmt=fmt, extension=extension, provider=provider_enum,
+                            )
                 except BaseException as exc:
                     # A parse that failed keeps its open manifest, brought up to date: what it paid for stays protected.
                     await abandon_run(paid_run, _config_service(request), logger)

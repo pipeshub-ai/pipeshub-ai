@@ -498,12 +498,12 @@ class MessagingEnvConfig:
     def record_deferral_fields_write(self) -> bool:
         """Whether a record handed back for a model provider's rate limit is given ``deferredUntilMs`` and ``rateLimitedSinceMs``.
 
-        Off (the default) in the release that adds the fields: a process on an older record schema re-applies it at start and
-        refuses a write of a field it does not know, so the fields are accepted by the schema first and written one release
-        later. With it off a rate-limited record is not handed back; it is retried and failed on its delivery attempts, as
-        before. The next release turns it on by default.
+        On by default. A process on an older record schema re-applies it at start and refuses a write of a field it does not
+        know, so a rolling upgrade or a rollback past this release sets it to false. With it off a rate-limited record is not
+        handed back (it is retried and failed on its delivery attempts), and a provider refusal is bounded by the delivery
+        backstop only.
         """
-        return os.getenv("RECORD_DEFERRAL_FIELDS_WRITE", "false").strip().lower() in {"1", "true", "yes", "on"}
+        return os.getenv("RECORD_DEFERRAL_FIELDS_WRITE", "true").strip().lower() in {"1", "true", "yes", "on"}
 
     @property
     def rate_limit_max_wait_seconds(self) -> float:

@@ -402,9 +402,9 @@ test.describe('WP-18 error words and next steps (replay)', () => {
     },
     {
       id: 'wp18-03-gvisor-unavailable',
-      title: 'WP18-03: gvisor_unavailable says to ask the admin, with the guide and no button',
+      title: 'WP18-03: gvisor_unavailable says setup is not finished and the admin finishes it, no button',
       reply: (q: string) => runError('gvisor_unavailable', 'gVisor required', q),
-      words: 'Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it',
+      words: "Coding engines aren't set up yet. Your admin can finish setup in AI settings.",
       button: null,
     },
     {

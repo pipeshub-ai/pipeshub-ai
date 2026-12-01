@@ -13,7 +13,13 @@ vi.mock('@/app/(main)/workspace/users/api', () => ({ UsersApi: { getUsersByIds: 
 vi.mock('@/app/(main)/agents/api', () => ({ AgentsApi: { fetchAgentConversation: h.fetchAgentConversation } }));
 vi.mock('../api', () => ({ ChatApi: { fetchConversation: h.fetchConversation } }));
 vi.mock('../project-api', () => ({ ProjectApi: {} }));
-vi.mock('@/config', () => ({ useAuthStore: { getState: () => ({ user: null }) } }));
+vi.mock('@/config', async () => {
+  const { defaultChatExtension } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>(
+    '@/app/(main)/chat/chat-extension',
+  );
+  return { useAuthStore: { getState: () => ({ user: null }) }, chatExtension: defaultChatExtension };
+});
+// The real chat extension sets up i18n (with `i18next.use`), so `t` answers here; a stand-in for i18next would break it.
 vi.mock('@/lib/store/user-store', () => ({ useUserStore: { getState: () => ({ profile: h.profile }) } }));
 
 import { useChatStore } from '../store';
@@ -177,5 +183,13 @@ describe('chat share adapter', () => {
 
     expect(sharedWithOf(open)).toEqual([BEN, CARA]);
     expect(sharedWithOf(background)).toEqual([BEN, CARA]);
+  });
+
+  it('tells the owner of an agent chat that the agent is not shared with the chat', () => {
+    expect(createChatShareAdapter('conv-1', { agentId: 'agent-1' }).notice).toBeTruthy();
+  });
+
+  it('has no notice for a plain chat', () => {
+    expect(createChatShareAdapter('conv-1').notice).toBeUndefined();
   });
 });

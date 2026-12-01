@@ -191,6 +191,11 @@
    "id": "memory.session",
    "label": "A memory kept for one conversation: kept when the run ends, given to that conversation's next turn and to no other (R49-PLAN, ADR-MEM-01 D7)",
    "area": "memory"
+  },
+  {
+   "id": "memory.forget",
+   "label": "\"Forget that\" is asked on a card every time: denied the memory stays, allowed it is gone and the same fact said again waits for review (ADR-MEM-04)",
+   "area": "memory"
   }
  ],
  "paths": [
@@ -716,7 +721,8 @@
     "approval.ask",
     "approval.allow",
     "question",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "classic"
@@ -770,7 +776,8 @@
     "attachments",
     "cancel",
     "delete",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "scheduled.cron",
@@ -797,7 +804,8 @@
     "approval.org_rule",
     "approval.flow_guard",
     "steering",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "resume.approval",
@@ -817,7 +825,8 @@
     "memory",
     "cancel",
     "steering",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "loop.subagent"
@@ -848,7 +857,8 @@
     "answer_contract",
     "budget_partial",
     "memory",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "command"
@@ -887,7 +897,8 @@
     "mcp.oauth",
     "question",
     "memory",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [],
    "shapes": [
@@ -3910,6 +3921,27 @@
    "shapes": [],
    "why": "R49-PLAN's conversation-memory probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick, assistant.mode). A job proposes through code_task's remember and a surface's run through the same pin, so session scope reaches them too; the probe does not drive them yet.",
    "waitsOn": "buildable now (the probe on the job and surface paths), then Docker lane"
+  },
+  {
+   "id": "MEM04-FU-1",
+   "features": [
+    "memory.forget"
+   ],
+   "paths": [
+    "assistant.mode",
+    "agent.deep",
+    "job.opencode",
+    "job.codex",
+    "job.claude_code",
+    "job.acp-opencode",
+    "job.acp-gemini",
+    "job.acp-goose",
+    "job.acp-qwen",
+    "job.acp-dsh"
+   ],
+   "shapes": [],
+   "why": "ADR-MEM-04's forget probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick). On these paths the turn's own chat model is offered forget_memory too (an engine or a child never is), before any hand-off; the probe does not drive them yet.",
+   "waitsOn": "buildable now (the probe on these paths), then Docker lane"
   }
  ],
  "mustRun": [
@@ -4184,6 +4216,7 @@
    "cells": [
     [
      "memory.session",
+     
      "assistant.agent",
      "owner"
     ]

@@ -25,6 +25,7 @@ async def test_the_entity_index_carries_a_payload_index_on_the_precision_tag() -
     store = object.__new__(EntityVectorStore)
     store.logger = log
     store.vector_db_service = AsyncMock()
+    store._index_ensures, store._drops = {}, 0
     await store._ensure_payload_indexes("entities")
     fields = [call.kwargs["field_name"] for call in store.vector_db_service.create_index.await_args_list]
     assert EMBED_PRECISION_FIELD in fields
