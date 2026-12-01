@@ -85,6 +85,16 @@ class TestItRefusesToGuess:
         gp.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_no_liveness_and_two_app_replicas_means_hands_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One worker per pod, two pods (the Helm chart's default): a pod that restarts must not reset the SYNCING of a
+        sync the other pod is running."""
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        gp = _graph(stuck=["c1"])
+        await _sweep(gp, _manager(reports_liveness=False), workers=1)
+        gp.get_nodes_by_field_in.assert_awaited()
+        gp.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_failed_liveness_read_touches_nothing(self) -> None:
         gp = _graph(stuck=["c1"])
         manager = _manager(peek_raises=True)
@@ -98,6 +108,15 @@ class TestTheSingleProcessCaseStillWorks:
     async def test_one_worker_with_no_liveness_still_repairs(self) -> None:
         """OSS installs a null lease. If the guard caught this case too, a crash
         would leave the connector SYNCING until someone edited the database."""
+        gp = _graph(stuck=["c1"])
+        await _sweep(gp, _manager(reports_liveness=False), workers=1, external=False)
+        assert [n["status"] for n in _written(gp)] == [AppStatus.IDLE.value]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replicas", ["1", "", "two"])
+    async def test_one_replica_or_an_unreadable_count_still_repairs(self, replicas: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Compose and the desktop app leave the replica count unset; an unreadable one counts as one, as Node reads it."""
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
         gp = _graph(stuck=["c1"])
         await _sweep(gp, _manager(reports_liveness=False), workers=1, external=False)
         assert [n["status"] for n in _written(gp)] == [AppStatus.IDLE.value]

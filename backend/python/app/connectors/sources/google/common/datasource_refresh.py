@@ -19,7 +19,7 @@ from google.oauth2.credentials import Credentials
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.token_refresh_service import (
-    connector_refresh_lock,
+    connector_refresh_guard,
 )
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleAuthError,
@@ -254,10 +254,10 @@ async def refresh_google_datasource_credentials(
         _remember_agreement(in_memory, saved.refresh_token)
         return
 
-    # Decide from settings read under TokenRefreshService's lock, so a token it saves
+    # Decide from settings read under TokenRefreshService's locks (this process's and the shared one), so a token it saves
     # after the read above is seen here, and nothing it writes lands between our read
     # and our write.
-    async with connector_refresh_lock(connector_id):
+    async with connector_refresh_guard(connector_id, config_service):
         latest = await _read_connector_settings(config_service, config_path, service_name)
         for _ in range(_MAX_RECONCILE_ROUNDS):
             saved = _saved_state(latest.get("credentials") or {})

@@ -163,7 +163,7 @@ from app.connectors.core.registry.connector_registry import ConnectorInstanceNot
 from app.connectors.core.registry.filters import SyncFilterKey, sync_filter_selection_problems
 from app.connectors.core.registry.sync_field_validation import sync_custom_field_problems
 from app.connectors.sources.atlassian.core.auth_fields import apply_confluence_jira_scope
-from app.connectors.core.sync.sync_coordinator import get_coordinator
+from app.connectors.core.sync.sync_coordinator import connector_processes, get_coordinator
 from app.edition_services import max_connector_workers, sync_executor_enabled
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import write_app_status
@@ -5882,7 +5882,7 @@ async def stop_connector_sync(
         # then a per-process dict. Repairing writes IDLE over a sync still
         # running elsewhere, and unlike the case below there is no claim left to
         # decline the follow-up, so a genuinely concurrent second sync can start.
-        if max_connector_workers() > 1 or sync_executor_enabled():
+        if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
             if coordinator is None or not getattr(
                 coordinator, "reports_liveness", False
             ):

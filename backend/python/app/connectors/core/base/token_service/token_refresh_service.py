@@ -8,7 +8,8 @@ import hashlib
 import logging
 import time
 import weakref
-from contextlib import AbstractContextManager
+from collections.abc import AsyncIterator
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -32,6 +33,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.notification.notification_service import NotificationService
 from app.services.notification.types import NotificationOrigin, NotificationSeverity, NotificationType
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.credential_refresh_log import (
     EVENT_APP_DISABLED_EVENT_FAILED,
     EVENT_DEAUTHENTICATE_FAILED,
@@ -99,6 +101,19 @@ def connector_refresh_lock(connector_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _refresh_locks[key] = lock
     return lock
+
+
+def connector_refresh_lock_key(connector_id: str) -> str:
+    """The lock every process takes on refreshing the connector's stored token (see :func:`cluster_refresh_lock`)."""
+    return f"/services/connectors/{connector_id}/refresh-lock"
+
+
+@asynccontextmanager
+async def connector_refresh_guard(connector_id: str, config_service: ConfigurationService) -> AsyncIterator[None]:
+    """This process's lock, then the one shared by every process: hold it from reading the stored token to storing the
+    new one."""
+    async with connector_refresh_lock(connector_id), cluster_refresh_lock(config_service, connector_refresh_lock_key(connector_id)):
+        yield
 
 
 def _once_key(connector_id: str) -> str:
@@ -910,7 +925,7 @@ class TokenRefreshService:
         with self._scope(connector_id, connector_type):
             async with connector_refresh_lock(connector_id), refresh_attempt(
                 self.logger, once_key=_once_key(connector_id)
-            ) as attempt:
+            ) as attempt, cluster_refresh_lock(self.configuration_service, connector_refresh_lock_key(connector_id)):
                 return await self._perform_token_refresh_locked(
                     connector_id, connector_type, refresh_token, attempt
                 )
@@ -952,12 +967,14 @@ class TokenRefreshService:
         )
 
         try:
-            new_token = await oauth_provider.refresh_access_token(refresh_token)
+            new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
 
-            await self._persist_refreshed_credentials(connector_id, config_key, config, new_token)
+            stored = await self._persist_refreshed_credentials(connector_id, config_key, config, new_token, refresh_token)
+            if stored is not new_token:
+                attempt.reason = "superseded"
 
             self._invalid_refresh_failures.pop(connector_id, None)
-            return new_token
+            return stored
         finally:
             await oauth_provider.close()
 
@@ -967,21 +984,28 @@ class TokenRefreshService:
         config_key: str,
         fallback_config: dict,
         new_token: OAuthToken,
-    ) -> None:
-        """Save the new access and refresh token together, retrying a failed write.
+        spent_refresh_token: str,
+    ) -> OAuthToken:
+        """Save the new access and refresh token together, retrying a failed write, and return the token now in force.
 
-        Raises ``CredentialSaveError`` when nothing was stored.
+        Writes only while the stored refresh token is still the one this refresh spent: a sign-in that stored newer
+        credentials meanwhile wins, and its token is returned. Raises ``CredentialSaveError`` when nothing was stored.
         """
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
             latest = await self.configuration_service.get_config(config_key) or fallback_config
-            if self._credentials_match(latest.get('credentials'), new_token):
+            stored = latest.get('credentials')
+            if self._credentials_match(stored, new_token):
                 self.logger.debug("Refreshed credentials already stored")
-                return
+                return new_token
+            if (isinstance(stored, dict) and stored.get('access_token')
+                    and stored.get('refresh_token') not in (None, spent_refresh_token, new_token.refresh_token)):
+                self.logger.info("Newer credentials were stored while refreshing; keeping them")
+                return OAuthToken.from_dict(stored)
             # A copy: get_config hands back the cached dict, and a failed write must not change it.
             updated = {**latest, 'credentials': new_token.to_dict()}
             if await self.configuration_service.set_config(config_key, updated) is not False:
                 self.logger.debug("Stored the refreshed credentials")
-                return
+                return new_token
             self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt})
             if attempt < CREDENTIAL_SAVE_ATTEMPTS:
                 await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)

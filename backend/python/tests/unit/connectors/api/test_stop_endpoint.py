@@ -175,6 +175,18 @@ class TestNothingIsRunning:
         assert body["status"] == AppStatus.IDLE.value
 
     @pytest.mark.asyncio
+    async def test_a_syncing_status_is_left_alone_when_another_app_replica_may_run_it(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Two pods with one worker each: the sync may be running in the other pod, which this one cannot see."""
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        gp = _graph({"id": "c1", "status": AppStatus.SYNCING.value})
+        body, _, _ = await _call(gp)
+        assert body["stopped"] is False
+        assert body["status"] == AppStatus.SYNCING.value
+        assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]
+
+    @pytest.mark.asyncio
     async def test_a_deleting_connector_keeps_deleting(self) -> None:
         """It is mid-deletion, not mid-sync. Reporting IDLE would invite a retry."""
         gp = _graph({"id": "c1", "status": "DELETING", "isLocked": True})

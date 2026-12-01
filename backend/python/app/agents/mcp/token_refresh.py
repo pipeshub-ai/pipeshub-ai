@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-import uuid
 from collections import defaultdict
-from contextlib import AbstractContextManager, asynccontextmanager
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Optional
 
 from app.agents.constants.mcp_server_constants import (
@@ -32,6 +30,7 @@ from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp.url_guard import MCPUrlPolicy
 from app.config.configuration_service import ConfigurationService
 from app.harness.credentials.read_through import credentials_switch_on
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
     EVENT_STRIKE,
@@ -48,6 +47,8 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     from app.agents.mcp.models import OAuthTokens
 
 logger = logging.getLogger(__name__)
@@ -88,24 +89,14 @@ CLUSTER_LOCK_WAIT_SECONDS = 20.0
 _CLUSTER_LOCK_POLL_SECONDS = 0.25
 
 
-@asynccontextmanager
-async def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService):  # noqa: ANN202
-    key = get_mcp_refresh_lock_path(instance_id, owner_id)
-    token = uuid.uuid4().hex
-    deadline = time.monotonic() + CLUSTER_LOCK_WAIT_SECONDS
-    while not await config_service.create_config_if_absent(key, {"owner": token}, ttl_seconds=CLUSTER_LOCK_TTL_SECONDS):
-        if time.monotonic() >= deadline:
-            raise MCPRefreshLockTimeoutError(
-                f"Another process is still refreshing the token at {get_mcp_credentials_path(instance_id, owner_id)}"
-            )
-        await asyncio.sleep(_CLUSTER_LOCK_POLL_SECONDS)
-    try:
-        yield
-    finally:
-        # Only our own lock: after an expiry another holder may own the key now.
-        current = await config_service.get_config(key, default=None, use_cache=False)
-        if isinstance(current, dict) and current.get("owner") == token:
-            await config_service.delete_config(key)
+def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AbstractAsyncContextManager[None]:
+    return cluster_refresh_lock(
+        config_service, get_mcp_refresh_lock_path(instance_id, owner_id),
+        ttl_seconds=CLUSTER_LOCK_TTL_SECONDS, wait_seconds=CLUSTER_LOCK_WAIT_SECONDS, poll_seconds=_CLUSTER_LOCK_POLL_SECONDS,
+        busy=lambda: MCPRefreshLockTimeoutError(
+            f"Another process is still refreshing the token at {get_mcp_credentials_path(instance_id, owner_id)}"
+        ),
+    )
 
 
 class MCPTokenRefreshError(ValueError):

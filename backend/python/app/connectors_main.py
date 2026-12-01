@@ -57,6 +57,7 @@ from app.connectors.core.sync.sync_dispatcher import (
     set_dispatcher,
 )
 from app.connectors.core.sync.sync_coordinator import (
+    connector_processes,
     executor_identity,
     get_coordinator,
     process_identity,
@@ -270,7 +271,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             # only good enough when this process is the only one that can sync;
             # otherwise this would reset a sync running elsewhere to IDLE, and the
             # start guard would then read IDLE and let a second one begin.
-            if max_connector_workers() > 1 or sync_executor_enabled():
+            if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
                 logger.warning(
                     "Startup sweep skipped: sync leases are unavailable, so a "
                     "running sync on another process cannot be told from a stale one."

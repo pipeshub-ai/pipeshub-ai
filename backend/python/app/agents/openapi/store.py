@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.agents.constants.api_toolset_constants import (
     SIGN_IN_STATE_TTL_SECONDS,
     get_credentials_path,
+    get_refresh_lock_path,
     get_credentials_prefix,
     get_instance_path,
     get_instances_prefix,
@@ -26,10 +27,12 @@ from app.agents.openapi.models import (
 )
 from app.config.configuration_service import delete_config_or_raise
 from app.utils import error_class
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.concurrency import gather_with_concurrency
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
     from app.config.configuration_service import ConfigurationService
 
@@ -85,6 +88,10 @@ class ApiToolsetStore:
         path = get_credentials_path(instance_id, owner_id)
         if not await self._config.set_config(path, credentials.model_dump(by_alias=True, mode="json", exclude_none=True)):
             raise RuntimeError("The credentials could not be saved")
+
+    def refresh_lock(self, instance_id: str, owner_id: str) -> AbstractAsyncContextManager[None]:
+        """Held while one process renews the credential's OAuth token, so no two spend one refresh token."""
+        return cluster_refresh_lock(self._config, get_refresh_lock_path(instance_id, owner_id))
 
     async def delete_credentials(self, instance_id: str, owner_id: str) -> None:
         """Raises when the credential may still be stored."""

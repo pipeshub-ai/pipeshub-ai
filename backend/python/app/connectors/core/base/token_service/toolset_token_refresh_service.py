@@ -24,6 +24,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (
     CredentialSaveError,
 )
 from app.core.org_context import spawn_detached
+from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
     Attempt,
@@ -61,6 +62,22 @@ MIN_SHORT_LIVED_REFRESH_WINDOW_SECONDS = 60  # Minimum proactive window for shor
 SHORT_LIVED_TOKEN_BUFFER_RATIO = 0.2  # For short-lived tokens, refresh ~20% before expiry
 # Consecutive rejections before deactivating; guards against provider blips
 MAX_REFRESH_TOKEN_INVALID_FAILURES = 3
+
+
+def toolset_refresh_lock_key(config_path: str) -> str:
+    """The shared lock on refreshing the credential at ``config_path`` (``/services/toolsets/{instanceId}/{ownerId}``). Not
+    under ``/services/toolsets/``, whose keys the refresher reads as credentials."""
+    return "/services/oauths/toolsets/refresh-locks/" + config_path.strip("/").removeprefix("services/toolsets/")
+
+
+def _already_rotated(config: dict, refresh_token: str) -> Optional[OAuthToken]:
+    """The stored token when another refresh already replaced ``refresh_token`` and its access token is still good."""
+    stored = config.get("credentials") or {}
+    if stored.get("refresh_token") not in (None, refresh_token) and stored.get("access_token"):
+        live = OAuthToken.from_dict(stored)
+        if not live.is_expired:
+            return live
+    return None
 
 
 def _once_key(config_path: str) -> str:
@@ -758,7 +775,9 @@ class ToolsetTokenRefreshService:
     ) -> OAuthToken:
         """One refresh attempt, logged as exactly one credential_refresh.end (the caller holds the toolset lock)."""
         with self._scope(config_path, toolset_type):
-            async with refresh_attempt(self.logger, once_key=_once_key(config_path)) as refresh:
+            async with refresh_attempt(self.logger, once_key=_once_key(config_path)) as refresh, cluster_refresh_lock(
+                self.configuration_service, toolset_refresh_lock_key(config_path)
+            ):
                 return await self._perform_token_refresh_attempt(config_path, toolset_type, refresh_token, refresh)
 
     async def _perform_token_refresh_attempt(
@@ -782,11 +801,15 @@ class ToolsetTokenRefreshService:
             ValueError: If config or credentials are missing
             Exception: If refresh fails
         """
-        # 1. Load toolset config
-        config = await self.configuration_service.get_config(config_path)
+        # 1. Load toolset config. Under the shared refresh lock, so a refresh another process finished meanwhile is seen.
+        config = await self.configuration_service.get_config(config_path, default=None, use_cache=False)
 
         if not config:
             raise RefreshConfigError(f"No config found for toolset {config_path}")
+        adopted = _already_rotated(config, refresh_token)
+        if adopted is not None:
+            refresh.reason = "adopted"
+            return adopted
         # Unlinked is normal for a personal instance; for another it is a sign-in to re-link.
         refresh.fields["oauth_app"] = "linked" if config.get("oauthConfigId") else "unlinked"
 
@@ -846,13 +869,10 @@ class ToolsetTokenRefreshService:
 
         try:
             # 5. Perform the token refresh
-            new_token = await oauth_provider.refresh_access_token(refresh_token)
+            new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
 
-            # 6. Update stored credentials with retry on verification failure
-            config["credentials"] = new_token.to_dict()
-            config["updatedAt"] = int(datetime.now().timestamp() * 1000)  # Epoch timestamp in ms
-
-            # Retry logic to handle transient verification failures from race conditions
+            # 6. Store it, retrying a failed write. Each try re-reads the record: it may have been removed or signed in
+            # again while the provider answered, and neither may be overwritten with this refresh's copy.
             max_retries = TOKEN_REFRESH_MAX_RETRIES
             retry_delay = INITIAL_RETRY_DELAY
             last_error = None
@@ -860,15 +880,18 @@ class ToolsetTokenRefreshService:
             for attempt in range(max_retries):
                 # Add pre-write delay on retries to ensure previous write/verification completes
                 if attempt > 0:
-                    pre_write_delay = 0.1  # 100ms delay before retry
-                    self.logger.debug(
-                        f"Waiting {pre_write_delay}s before retry attempt {attempt + 1} "
-                        f"for toolset {config_path} (allows previous verification to complete)"
-                    )
-                    await asyncio.sleep(pre_write_delay)
+                    await asyncio.sleep(0.1)
 
                 try:
-                    success = await self.configuration_service.set_config(config_path, config)
+                    current = await self.configuration_service.get_config(config_path, default=None, use_cache=False)
+                    if not isinstance(current, dict):
+                        raise RefreshConfigError(f"The toolset credential at {config_path} was removed while it was being refreshed")
+                    stored = current.get("credentials") or {}
+                    if stored.get("refresh_token") not in (None, refresh_token, new_token.refresh_token) and stored.get("access_token"):
+                        refresh.reason = "superseded"
+                        return OAuthToken.from_dict(stored)
+                    updated = {**current, "credentials": new_token.to_dict(), "updatedAt": get_epoch_timestamp_in_ms()}
+                    success = await self.configuration_service.set_config(config_path, updated)
 
                     if success:
                         self.logger.debug("Stored the refreshed credentials", extra={"attempt": attempt + 1})
@@ -885,6 +908,8 @@ class ToolsetTokenRefreshService:
                         await asyncio.sleep(retry_delay)
                         retry_delay *= 2  # Exponential backoff
 
+                except RefreshConfigError:
+                    raise
                 except Exception as e:
                     last_error = str(e)
                     self.logger.warning(
@@ -900,7 +925,6 @@ class ToolsetTokenRefreshService:
                     f"Failed to save refreshed credentials for {config_path} "
                     f"after {max_retries} attempts. Last error: {last_error}"
                 )
-
             # Update last refresh time to prevent duplicate refreshes
             self._last_refresh_time[config_path] = time.time()
             self.logger.debug(f"Updated last refresh time for {config_path}")
