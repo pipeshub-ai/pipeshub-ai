@@ -2096,6 +2096,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2148,6 +2150,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2189,6 +2193,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2285,6 +2291,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2375,7 +2383,7 @@ describe('Enterprise Search Controller', () => {
 
     it('shareConversationById: ignores and preserves rows without userId, adds the new user', async () => {
       const valid = { userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }
-      stubThenableFindOne(ChatSession, { _id: VALID_OID, sharedWith: [...malformed(), valid], isShared: false })
+      stubThenableFindOne(ChatSession, { _id: VALID_OID, userId: VALID_OID, sharedWith: [...malformed(), valid], isShared: false })
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { _id: VALID_OID2 } })
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ _id: VALID_OID, isShared: true, sharedWith: [] } as any)
@@ -2393,7 +2401,7 @@ describe('Enterprise Search Controller', () => {
     it('unshareConversationById: ignores and preserves rows without userId, removes only the targeted user', async () => {
       const keep = { userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }
       const drop = { userId: new mongoose.Types.ObjectId(VALID_OID2), accessLevel: 'read' }
-      stubThenableFindOne(ChatSession, { _id: VALID_OID, sharedWith: [...malformed(), keep, drop] })
+      stubThenableFindOne(ChatSession, { _id: VALID_OID, userId: VALID_OID, sharedWith: [...malformed(), keep, drop] })
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ _id: VALID_OID, isShared: true, sharedWith: [keep] } as any)
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
@@ -2411,10 +2419,12 @@ describe('Enterprise Search Controller', () => {
   describe('unshareConversationById', () => {
     it('should revoke artifact permissions (in addition to attachment permissions) after unsharing', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
-      stubMongooseFind(ChatSession, 'findOne', mockConversation)
+      stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
@@ -2553,6 +2563,8 @@ describe('Enterprise Search Controller', () => {
 
     it('should unshare conversation successfully', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
@@ -8937,10 +8949,12 @@ describe('Enterprise Search Controller', () => {
   describe('unshareConversationById (findOneAndUpdate null)', () => {
     it('should call next when findOneAndUpdate returns null', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
-      stubMongooseFind(ChatSession, 'findOne', mockConversation)
+      stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves(null)
       stubChatSessionMessageLeanFind([])
@@ -15083,7 +15097,7 @@ describe('Enterprise Search Controller', () => {
 
     it('unshareConversationById scopes both the lookup and the update to sessionType chat', async () => {
       const handler = unshareConversationById(createMockAppConfig())
-      const mockConversation = { _id: VALID_OID, sharedWith: [] }
+      const mockConversation = { _id: VALID_OID, userId: VALID_OID, sharedWith: [] }
       const findOne = stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({

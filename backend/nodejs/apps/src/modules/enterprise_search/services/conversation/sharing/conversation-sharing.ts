@@ -126,6 +126,43 @@ const requestIdOf = (identity: CallerIdentity): { requestId?: string } => {
   return typeof id === 'string' ? { requestId: id } : {};
 };
 
+/** A share change that read a chat another change then wrote: applied again on a fresh read (`retrying`). */
+class SharingRaceLost extends ConflictError {}
+
+/** How many times a share change is applied before it answers a conflict. */
+const SHARE_ATTEMPTS = 3;
+
+/**
+ * Whether the caller may still change who the chat is shared with, on the chat as just read: the guard granted it on an
+ * earlier read (who started a chat never changes). As the owner, they must still own it; otherwise they must still be
+ * listed on it.
+ */
+const stillMayShare = (
+  grant: ConversationAccessGrant,
+  fresh: ChatSessionDto,
+  callerId: string,
+): boolean =>
+  grant.role === 'owner' || grant.via.some((path) => path.type === 'owner')
+    ? String(fresh.userId) === callerId
+    : userSharedWithRows(persistableSharedWith(fresh.sharedWith)).some(
+        (row) =>
+          (sharedWithUserId(row) ?? '').toLowerCase() ===
+          callerId.toLowerCase(),
+      );
+
+/** The chat as read in the change's unit, refused when it is gone or the caller lost the right to share it. */
+const freshGranted = async (
+  grant: ConversationAccessGrant,
+  identity: CallerIdentity,
+  tx: Tx,
+): Promise<ChatSessionDto> => {
+  const conversation = await findConversation(grant, identity, tx);
+  if (!conversation || !stillMayShare(grant, conversation, identity.userId)) {
+    throw new NotFoundError('Conversation not found or unauthorized');
+  }
+  return conversation;
+};
+
 /** An ObjectId is hex, so 'ABC' and 'abc' name the same user: compare and de-duplicate on one form. */
 const normalizedIds = (userIds: readonly string[]): string[] => [
   ...new Set(userIds.map((id) => id.toLowerCase())),
@@ -181,10 +218,7 @@ export class ConversationSharing implements IConversationSharing {
       grant,
       identity,
       async (tx, before) => {
-        const conversation = await findConversation(grant, identity, tx);
-        if (!conversation) {
-          throw new NotFoundError('Conversation not found or unauthorized');
-        }
+        const conversation = await freshGranted(grant, identity, tx);
         // Read before the merge below, which edits the shares in place.
         before(conversation);
         title = conversation.title;
@@ -259,10 +293,7 @@ export class ConversationSharing implements IConversationSharing {
       grant,
       identity,
       async (tx, before) => {
-        const conversation = await findConversation(grant, identity, tx);
-        if (!conversation) {
-          throw new NotFoundError('Conversation not found or unauthorized');
-        }
+        const conversation = await freshGranted(grant, identity, tx);
         before(conversation);
         const updatedSharedWith = persistableSharedWith(
           conversation.sharedWith,
@@ -321,11 +352,39 @@ export class ConversationSharing implements IConversationSharing {
       tx,
     );
     if (!updated) {
-      throw new ConflictError(
+      throw new SharingRaceLost(
         'The conversation was shared or unshared meanwhile; try again',
       );
     }
     return { result: toResult(updated, appliedAccessLevel), updated };
+  }
+
+  /**
+   * Runs a share change, and when it lost a race to another change of the same chat (it read the chat before the other
+   * wrote), runs it again on a fresh read: adding or removing people is the same intent whatever the list now holds.
+   * Answers a conflict only when every attempt lost.
+   */
+  private async withParticipantRecord(
+    recorder: ParticipantRecorder | undefined,
+    grant: ConversationAccessGrant,
+    identity: CallerIdentity,
+    change: (
+      tx: Tx,
+      before: (conversation: ChatSessionDto) => void,
+    ) => Promise<ParticipantChange>,
+  ): Promise<ConversationShareResult> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.recordedChange(recorder, grant, identity, change);
+      } catch (error) {
+        if (!(error instanceof SharingRaceLost) || attempt >= SHARE_ATTEMPTS)
+          throw error;
+        // A short, jittered pause, so two changes that met do not meet again.
+        await new Promise((resolve) =>
+          setTimeout(resolve, attempt * (10 + Math.random() * 30)),
+        );
+      }
+    }
   }
 
   /**
@@ -334,7 +393,7 @@ export class ConversationSharing implements IConversationSharing {
    * does. Without a recorder (the harness off) the change runs in its own unit of work.
    * `before` takes the conversation as it was read, ahead of any edit.
    */
-  private async withParticipantRecord(
+  private async recordedChange(
     recorder: ParticipantRecorder | undefined,
     grant: ConversationAccessGrant,
     identity: CallerIdentity,
