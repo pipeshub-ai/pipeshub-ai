@@ -383,9 +383,17 @@ for (const bin of pgBins()) {
             ledger!.seq,
           ),
         );
+        // Every row carries a change stamp taken from its session's counter, in write order and never past it (a stamp past
+        // the counter would be handed out again). The two paths take different numbers of stamps, so the values are not
+        // compared between them, nor the counters they end at.
+        const sessionRev = (await transactAs(() => repo().findById(sessionId), org))!.rev as number;
+        const stamps = messages.map((m) => m.changeRev as number);
+        expect(stamps.every((r) => Number.isInteger(r) && r > 0 && r <= sessionRev), `stamps ${String(stamps)} within rev ${sessionRev}`).to.equal(true);
+        expect([...stamps].sort((a, b) => a - b), 'stamps follow the write order').to.deep.equal(stamps);
+        const { rev: _rev, ...session } = (row?.session ?? {}) as Record<string, unknown>;
         return comparable({
-          row: { ...row, harnessLedger: { ...ledger, digest: 'digest' } },
-          messages,
+          row: { ...row, session, harnessLedger: { ...ledger, digest: 'digest' } },
+          messages: messages.map(({ changeRev: _stamp, ...m }) => m),
           citations,
         });
       };
@@ -482,8 +490,7 @@ for (const bin of pgBins()) {
           lean.saveRunTranscript(run, transcript, tx),
       });
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
+      it('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
         const org = hexOrg(),
           owner = hexOrg(),
           collaborator = hexOrg();
@@ -824,8 +831,7 @@ for (const bin of pgBins()) {
         );
       });
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('a write by someone else between harness writes marks the ledger diverged', async () => {
+      it('a write by someone else between harness writes marks the ledger diverged', async () => {
         const org = hexOrg(),
           owner = hexOrg();
         const sessionId = await newSession(org, owner);

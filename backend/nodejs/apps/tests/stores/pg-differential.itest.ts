@@ -358,8 +358,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       }
     });
 
-    // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-    it.skip('every answer is JSON-semantically equal', async () => {
+    it('every answer is JSON-semantically equal', async () => {
       const ledger = new OrgLedger();
       const pg: Repos = {
         conv: scoped(new PgConversationRepository(), ledger, {

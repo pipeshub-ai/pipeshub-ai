@@ -14,7 +14,7 @@ Secrets: the passwords come from the container environment. They are not in the 
 
 ## Document store on PostgreSQL (`docker-compose.postgres-docstore.yml`)
 
-**Not with chats, in this version.** The Node API refuses to start with `DOC_STORE=postgres` or `DOC_STORE=shadow`, and says `Chats need MongoDB storage in this version. Set DOC_STORE=mongo.`: chats read and write MongoDB themselves, so on PostgreSQL the API would come up healthy while every chat waits on a MongoDB that is not there. `DOC_STORE_MONGO_REPOS` does not change that. This override, and `docker-compose.postgres-only.yml` below, set `DOC_STORE=postgres`, so they do not start the API until chats can run on PostgreSQL; keep `DOC_STORE=mongo` (the default) meanwhile. The steps below stay as they are for then.
+**Chats run on PostgreSQL.** With `DOC_STORE=postgres` the Node API stores and serves chats in PostgreSQL, through the same repositories as every other document. It refuses to start in two cases, and says why: `DOC_STORE=shadow` (chat reads are not compared yet), and `DOC_STORE=postgres` with `DOC_STORE_MONGO_REPOS` keeping a repository a chat writes with its conversation (`conversation`, `project`, `notification`, `outbox`, `user`) on MongoDB, since those writes would no longer commit together.
 
 For a **new** install, the Node API can keep its documents (users, organisations, conversations and the rest) in PostgreSQL instead of MongoDB (`DOC_STORE=postgres`). Run from a repository checkout (the migration job's image is built from `backend/db/Dockerfile`). The simplest way is the installer, from `deployment/docker-compose`: `PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml ./install.sh`, which sets both profiles and generates the passwords. By hand, put the `PG_*_PASSWORD` values in `.env` and activate **both** profiles `postgres` and `postgres-migrate` (the override depends on services of both):
 
@@ -27,6 +27,17 @@ COMPOSE_PROFILES=graph-neo4j,sandbox,postgres,postgres-migrate \
 If a profile is missing, compose stops with `service "pipeshub-ai" depends on undefined service "pgbouncer": invalid compose project`; add the profile.
 
 Start order: `postgres` healthy, `pgbouncer` healthy, `pipeshub-migrate` exits 0, then `pipeshub-ai`. The migration job (`python -m db.migrate`, built from `backend/db/Dockerfile`) connects straight to `postgres` (it needs a session and an advisory lock, so not through the pooler) as `pipeshub_migrate`. It is idempotent: a database at head is left as it is, an installed database is upgraded in one transaction, and a failed run changes nothing there. Exit 4 means the catalog or security-surface check found violations; the app is then not started: read `docker compose logs pipeshub-migrate`. Exit codes: `backend/db/README.md`. The app uses the pooled node and jobs logins (`PG_NODE_URL`, `PG_JOBS_URL`, built from the passwords). It also passes each Python service its own pooled login (`PG_CORE_CONNECTORS_URL`, `PG_CORE_INDEXING_URL`, `PG_CORE_QUERY_URL`, and `PG_CORE_KV_URL` for embedding, docling, parsing and extraction, which only read their configuration; `PG_CORE_URL` is the connectors login for anything else): `process_monitor.sh` gives each process only its own, so each acts as its own service role and gets only that role's grants and key-value prefixes. They are used once a Python store is on PostgreSQL. Cross-process change push (PostgreSQL `LISTEN`) is off, because the pooled node login cannot LISTEN and no direct address (`PG_LISTEN_URL`) is set; only the PostgreSQL-backed key-value store and queue (`KV_STORE_TYPE=postgres`, `MESSAGE_BROKER=postgres`) use it, and this override sets neither. A failed migration stops the app from starting. This does not copy existing MongoDB data, and MongoDB and the other stores stay as they are. `./install.sh --uninstall --yes` keeps the PostgreSQL data volume; add `--delete-postgres` to remove it (an interactive uninstall asks).
+
+### Documents and graph on PostgreSQL, with Redis and Qdrant (`docker-compose.postgres-graph.yml`)
+
+Layered after the document-store override, it puts the graph in PostgreSQL too (`DATA_STORE=postgres`) and removes the MongoDB, Neo4j and ArangoDB services from the project, so no profile selection starts them. Redis stays the broker, key-value store and cache, and Qdrant the vector store. For a **new** install; it copies no data:
+
+```bash
+cd deployment/docker-compose
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml ./install.sh
+```
+
+The installer's summary then lists `postgres` for the graph. `tests/postgres_graph_overlay_test.sh` checks the services it renders (no `mongodb`, `neo4j` or `arango`; `postgres`, `pgbouncer`, `pipeshub-migrate`, `redis`, `qdrant` and the app) and the stores the app selects.
 
 ## Metrics (profile `postgres-metrics`)
 
@@ -70,7 +81,7 @@ The migration job accepts the login (`kernel_0019`, see `backend/db/README.md`);
 
 ## PipesHub on PostgreSQL alone (`docker-compose.postgres-only.yml`)
 
-It sets `DOC_STORE=postgres`, so in this version the Node API refuses to start with it (see "Not with chats, in this version" above).
+It sets `DOC_STORE=postgres`; chats run on it as on the document-store override (see "Chats run on PostgreSQL" above).
 
 For a **new** install that should run on one database: documents (`DOC_STORE=postgres`), the graph (`DATA_STORE=postgres`), vectors (`VECTOR_DB_TYPE=pgvector`), configuration (`KV_STORE_TYPE=postgres`), the message queue (`MESSAGE_BROKER=postgres`), the crawl scheduler (`CRAWL_SCHEDULER=postgres`) and what Redis would hold across processes (`REDIS_MODE=postgres`) all live in this PostgreSQL. The MongoDB, Qdrant, Redis, Neo4j, ArangoDB, etcd and Kafka services are removed from the project, so no profile selection (`--profile "*"` included) starts them. An install that already runs those stores keeps them: this override copies no data. Run from a repository checkout with Docker Compose v2.24.4 or later. The simplest way is the installer, which generates the passwords and keeps the override for later runs (`--stop`, `--upgrade`, `--uninstall`); its summary then lists `postgres` for the graph, key-value store and broker:
 
