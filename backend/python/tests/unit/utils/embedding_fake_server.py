@@ -70,7 +70,9 @@ class FakeEmbeddingServer:
     def reply_bytes(self, body: dict[str, Any], as_base64: bool) -> bytes:
         """The serialised answer, cached by shape: serialising 50 x 3072 floats in this process would hold the GIL."""
         inputs = body.get("input")
-        count = len(inputs) if isinstance(inputs, list) else 1
+        # A flat list of token ids is ONE input (as the real API reads it); any other list holds one input per item.
+        flat_tokens = isinstance(inputs, list) and bool(inputs) and all(isinstance(t, int) and not isinstance(t, bool) for t in inputs)
+        count = len(inputs) if isinstance(inputs, list) and not flat_tokens else 1
         if self.custom is not None:
             return self.custom
         key = (count, as_base64, body.get("model"), self.short, json.dumps(inputs) if self.by_content else None)

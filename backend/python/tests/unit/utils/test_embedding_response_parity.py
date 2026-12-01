@@ -1,7 +1,7 @@
 """The decoding adapter against the unadapted client: malformed answers, token-array chunking, body variants,
 identity headers, providers outside the seam, float parsing, cancellation and the caller's retry loop.
 
-Promoted from the QA probes of G34. Every comparison builds the same client twice, with the adapter switched off and on.
+Every comparison builds the same client twice, with the adapter switched off and on.
 """
 
 from __future__ import annotations

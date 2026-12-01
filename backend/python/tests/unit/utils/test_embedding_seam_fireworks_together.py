@@ -49,7 +49,7 @@ def _build(provider: str, url: str, adapted: bool, monkeypatch: pytest.MonkeyPat
     return get_embedding_model(provider, config)
 
 
-class TestSameAnswersAsTheUnpatchedClient:  # E1-T1
+class TestSameAnswersAsTheUnpatchedClient:
     @pytest.mark.parametrize("mode", ["float", "base64", "honour"])
     @pytest.mark.parametrize("provider", PROVIDERS)
     def test_sync_documents_and_query(
@@ -91,7 +91,7 @@ class TestSameAnswersAsTheUnpatchedClient:  # E1-T1
             assert got == [content_vector(text, 16) for text in batch]
 
 
-class TestTheSdkParseIsNotUsed:  # E1-T2
+class TestTheSdkParseIsNotUsed:
     """With the seam in place no reply is built through the SDK's per-float constructor; without it every one is."""
 
     @pytest.mark.parametrize("provider", PROVIDERS)
@@ -114,7 +114,7 @@ class TestTheSdkParseIsNotUsed:  # E1-T2
         assert bool(calls) is (not adapted)
 
 
-class TestRequestsAreUnchanged:  # E1-T4
+class TestRequestsAreUnchanged:
     @pytest.mark.parametrize("provider", PROVIDERS)
     def test_the_request_reaches_the_server_as_before(
         self, server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch
@@ -150,7 +150,7 @@ class TestRequestsAreUnchanged:  # E1-T4
         assert [item["index"] for item in response["data"]] == [0]
 
 
-class TestLimitsAndErrors:  # E1-T5
+class TestLimitsAndErrors:
     @pytest.mark.parametrize("provider", PROVIDERS)
     def test_the_request_timeout_and_retries_are_those_of_the_other_providers(
         self, server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch
@@ -206,7 +206,7 @@ class TestLimitsAndErrors:  # E1-T5
                 model.embed_documents(TEXTS)
 
 
-class TestWireHooksSeeTheRequests:  # E1-T6
+class TestWireHooksSeeTheRequests:
     @pytest.mark.parametrize("provider", PROVIDERS)
     def test_the_gateway_hook_is_on_the_client_the_adapter_sends_through(
         self, server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch
@@ -220,7 +220,7 @@ class TestWireHooksSeeTheRequests:  # E1-T6
         assert seen and set(seen) == {200}
 
 
-class TestTogetherReadsBothReplyShapes:  # E1-T7
+class TestTogetherReadsBothReplyShapes:
     """``TogetherEmbeddings`` collected vectors only from an SDK model; a dict reply produced an empty answer."""
 
     class _Resource:
@@ -254,7 +254,7 @@ class TestTogetherReadsBothReplyShapes:  # E1-T7
         assert await model.aembed_query("a") == [0.5, 0.25]
 
 
-class TestEveryOpenAIProtocolClientGetsTheAdapter:  # E1-T8
+class TestEveryOpenAIProtocolClientGetsTheAdapter:
     @pytest.mark.parametrize("provider", PROVIDERS)
     def test_adapted_once(self, server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
         model = _build(provider, server.base_url, True, monkeypatch)
@@ -275,7 +275,7 @@ class TestEveryOpenAIProtocolClientGetsTheAdapter:  # E1-T8
             assert "create" not in getattr(getattr(model, attr, None), "__dict__", {})
 
 
-class TestFireworksUsesTheConfiguredEndpoint:  # G-35 follow-up
+class TestFireworksUsesTheConfiguredEndpoint:
     """FireworksEmbeddings ignores the base_url it is given and talks to api.fireworks.ai; the seam sets it on its client."""
 
     def test_the_request_reaches_the_configured_server(self, server: FakeEmbeddingServer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,7 +284,7 @@ class TestFireworksUsesTheConfiguredEndpoint:  # G-35 follow-up
         assert [r["path"] for r in server.requests] == ["/v1/embeddings"]
 
 
-class TestLargeRepliesAreDecodedOnAThread:  # QA-E1-1
+class TestLargeRepliesAreDecodedOnAThread:
     """A reply of OFF_LOOP_BODY_BYTES or more is decoded off the loop; a small one inline (no hop)."""
 
     @staticmethod
@@ -326,7 +326,7 @@ class TestLargeRepliesAreDecodedOnAThread:  # QA-E1-1
             small.stop()
 
 
-class TestStoredFireworksEndpointsKeepWorking:  # QA-E1-4: values that were ignored until now must not break on upgrade
+class TestStoredFireworksEndpointsKeepWorking:  # values that were ignored until now must not break on upgrade
     STOCK = "https://api.fireworks.ai/inference/v1/"
 
     @pytest.mark.parametrize("stored", ["", "   ", None])
