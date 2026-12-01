@@ -328,19 +328,22 @@ export function ShareSidebar({
         teamIds: selectedItems.filter((s) => s.type === 'team').map((s) => s.id),
         role: adapter.supportsRoles ? selectedRole : 'READER',
       };
+      const sharedFrom = membersRead.current;
       await adapter.share(submission);
 
-      // Refresh members
-      const read = ++membersRead.current;
-      // It replaces any read still pending, so its failure is the one the list must show.
-      const updatedMembers = await adapter.getSharedMembers().catch((error) => {
-        if (read === membersRead.current) setMembersLoadFailed(true);
-        throw error;
-      });
-      // Reopened for another item while this ran: its list is not this one.
-      if (read === membersRead.current) {
-        setExistingMembers(updatedMembers);
-        setMembersLoadFailed(false);
+      // Reopened for another item while the share ran: refreshing would replace that item's list with this one's.
+      if (sharedFrom === membersRead.current) {
+        const read = ++membersRead.current;
+        // It replaces any read still pending, so its failure is the one the list must show.
+        const updatedMembers = await adapter.getSharedMembers().catch((error) => {
+          if (read === membersRead.current) setMembersLoadFailed(true);
+          throw error;
+        });
+        // Reopened for another item while this ran: its list is not this one.
+        if (read === membersRead.current) {
+          setExistingMembers(updatedMembers);
+          setMembersLoadFailed(false);
+        }
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');

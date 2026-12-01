@@ -161,3 +161,36 @@ describe('share sidebar members, refresh after a share fails', () => {
     expect(screen.queryByText('Walter Writer')).toBeNull();
   });
 });
+
+describe('share sidebar, item changed while the share was still running', () => {
+  it('does not refresh the earlier item into the new one', async () => {
+    let shareDone: () => void = () => {};
+    let newRead: (v: SharedMember[]) => void = () => {};
+    const OLD: SharedMember[] = [{ ...MEMBERS[0]!, id: 'a1', name: 'Old Item Member' }];
+    const NEW: SharedMember[] = [{ ...MEMBERS[0]!, id: 'b1', name: 'New Item Member' }];
+    const users = { users: [{ id: 'u9', name: 'Pat Picker', email: 'p@x.com', isInOrg: true }], totalCount: 1 };
+    const a = adapter({
+      entityId: 'kb-a',
+      getSharedMembers: vi.fn().mockResolvedValueOnce([]).mockResolvedValue(OLD),
+      share: vi.fn().mockReturnValue(new Promise<void>((resolve) => { shareDone = resolve; })),
+      getSharingUsersPaginated: vi.fn().mockResolvedValue(users),
+    });
+    const b = adapter({
+      entityId: 'kb-b',
+      getSharedMembers: vi.fn().mockReturnValue(new Promise<SharedMember[]>((resolve) => { newRead = resolve; })),
+    });
+    const view = renderInTheme(sidebar(a));
+
+    fireEvent.click(await screen.findByText('Pat Picker'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(a.share).toHaveBeenCalled());
+
+    view.rerender(<Theme>{sidebar(b)}</Theme>);
+    await act(async () => shareDone());
+    await act(async () => newRead(NEW));
+
+    expect(await screen.findByText('New Item Member')).toBeTruthy();
+    expect(screen.queryByText('Old Item Member')).toBeNull();
+    expect(a.getSharedMembers).toHaveBeenCalledTimes(1);
+  });
+});
