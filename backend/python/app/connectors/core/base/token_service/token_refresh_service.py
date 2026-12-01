@@ -116,6 +116,12 @@ def connector_refresh_lock(connector_id: str) -> asyncio.Lock:
     return lock
 
 
+def token_pair(credentials: object) -> tuple[object, object]:
+    """The access and refresh token of a stored credential, the identity of what one sign-in or refresh wrote."""
+    stored = credentials if isinstance(credentials, dict) else {}
+    return stored.get("access_token"), stored.get("refresh_token")
+
+
 def connector_refresh_lock_key(connector_id: str) -> str:
     """The lock every process takes on refreshing the connector's stored token (see :func:`cluster_refresh_lock`)."""
     key = refresh_lock_key(f"/services/connectors/{connector_id}/config")
@@ -979,7 +985,7 @@ class TokenRefreshService:
             new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
 
             await lock.ensure_held()
-            stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, refresh_token)
+            stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, config.get('credentials'))
             if stored is not new_token:
                 attempt.reason = "superseded"
 
@@ -993,12 +999,12 @@ class TokenRefreshService:
         connector_id: str,
         config_key: str,
         new_token: OAuthToken,
-        spent_refresh_token: str,
+        read_credentials: dict | None,
     ) -> OAuthToken:
         """Save the new access and refresh token together, retrying a failed write, and return the token now in force.
 
-        Writes only while the stored refresh token is still the one this refresh spent: a sign-in that stored newer
-        credentials meanwhile wins, and its token is returned. A connector removed meanwhile is not written back
+        Writes only while the stored access and refresh token are still the pair this refresh read (``read_credentials``):
+        a sign-in that stored newer credentials meanwhile wins, even one with no refresh token, and its token is returned. A connector removed meanwhile is not written back
         (``CredentialRemovedError``). Raises ``CredentialSaveError`` when nothing was stored.
         """
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
@@ -1018,8 +1024,10 @@ class TokenRefreshService:
             if self._credentials_match(stored, new_token):
                 self.logger.debug("Refreshed credentials already stored")
                 return new_token
-            if (isinstance(stored, dict) and stored.get('access_token')
-                    and stored.get('refresh_token') not in (None, spent_refresh_token, new_token.refresh_token)):
+            if token_pair(stored) != token_pair(read_credentials):
+                # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
+                if not isinstance(stored, dict) or not stored.get('access_token'):
+                    raise CredentialRemovedError(f"Connector {connector_id} was signed out while its token was being refreshed")
                 self.logger.info("Newer credentials were stored while refreshing; keeping them")
                 return OAuthToken.from_dict(stored)
             # A copy: get_config hands back the cached dict, and a failed write must not change it.

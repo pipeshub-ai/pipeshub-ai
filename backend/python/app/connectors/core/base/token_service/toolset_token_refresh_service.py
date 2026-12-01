@@ -23,6 +23,7 @@ from app.connectors.core.base.token_service.oauth_service import (
 from app.connectors.core.base.token_service.token_refresh_service import (
     CredentialRemovedError,
     CredentialSaveError,
+    token_pair,
 )
 from app.core.org_context import spawn_detached
 from app.utils.cluster_refresh_lock import (
@@ -813,6 +814,7 @@ class ToolsetTokenRefreshService:
 
         if not config:
             raise RefreshConfigError(f"No config found for toolset {config_path}")
+        read_credentials = config.get("credentials") or {}
         adopted, refresh_token = _already_rotated(config, refresh_token)
         if adopted is not None:
             refresh.reason = "adopted"
@@ -896,7 +898,10 @@ class ToolsetTokenRefreshService:
                     if not isinstance(current, dict):
                         raise CredentialRemovedError(f"The toolset credential at {config_path} was removed while it was being refreshed")
                     stored = current.get("credentials") or {}
-                    if stored.get("refresh_token") not in (None, refresh_token, new_token.refresh_token) and stored.get("access_token"):
+                    if token_pair(stored) not in (token_pair(read_credentials), (new_token.access_token, new_token.refresh_token)):
+                        # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
+                        if not stored.get("access_token"):
+                            raise CredentialRemovedError(f"The toolset credential at {config_path} was signed out while it was being refreshed")
                         refresh.reason = "superseded"
                         self._invalid_refresh_failures.pop(config_path, None)
                         return OAuthToken.from_dict(stored)

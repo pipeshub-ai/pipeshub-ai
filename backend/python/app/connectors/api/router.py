@@ -164,6 +164,7 @@ from app.connectors.core.sync.sync_coordinator import (
 )
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
+    STALE_SYNC_REPAIR_INTERVAL_SEC,
     repair_stale_sync,
     stale_sync_after_ms,
     sync_progress_is_stale,
@@ -5960,7 +5961,8 @@ async def stop_connector_sync(
                     "status": app_doc.get("status"),
                     "message": (
                         "Stop sent, but another worker may be running this sync, and this one cannot stop it there. "
-                        "If no sync is running, the status clears once it has shown no progress for "
+                        "If no sync is running, the connector is marked failed automatically within "
+                        f"{STALE_SYNC_REPAIR_INTERVAL_SEC // 60} minutes after it has shown no progress for "
                         f"{stale_sync_after_ms() // 60000} minutes."
                     ),
                 }

@@ -4,8 +4,9 @@ import logging
 import os
 import time
 import traceback
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -69,6 +70,7 @@ from app.connectors.core.sync.sync_dispatcher import (
     set_dispatcher,
 )
 from app.connectors.core.sync.sync_runner import (
+    STALE_SYNC_REPAIR_INTERVAL_SEC,
     drain_queued_syncs,
     join_cleanup_tasks,
     repair_stale_sync,
@@ -246,7 +248,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             CollectionNames.APPS.value,
             "status",
             [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value],
-            ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT],
+            _STALE_CHECK_FIELDS,
         ), org_id)
         locked = of_org(await graph_provider.get_nodes_by_field_in(
             CollectionNames.APPS.value,
@@ -283,9 +285,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
-                now = get_epoch_timestamp_in_ms()
-                stale = [doc for doc in stuck if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
-                repaired = [doc["id"] for doc in stale if await repair_stale_sync(graph_provider, doc["id"], doc, now)]
+                repaired = await _repair_stale(graph_provider, logger, stuck)
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
                     "were repaired",
@@ -355,6 +355,48 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
         # ERROR, not the helper's WARNING: this runs once per boot, and the org's
         # locked connectors keep answering 409 until the next one.
         logger.error(f"Startup sweep for stale sync state failed org={org_id}: {e}", exc_info=True)
+
+
+_RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
+_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT]
+
+
+async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict]) -> list[str]:
+    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
+    still shows that run (a sync that started since keeps it). Returns the connector ids repaired."""
+    now = get_epoch_timestamp_in_ms()
+    return [
+        doc["id"] for doc in docs
+        if doc.get("id") and sync_progress_is_stale(doc, now, logger) and await repair_stale_sync(graph_provider, doc["id"], doc, now)
+    ]
+
+
+async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
+    docs = of_org(await graph_provider.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
+    ), org_id)
+    if repaired := await _repair_stale(graph_provider, logger, docs):
+        logger.warning("Marked failed the syncs that made no progress for the stale window", extra={"repaired": len(repaired)})
+
+
+async def repair_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger) -> None:
+    """One pass of the stale check over every org."""
+    await for_each_org(
+        graph_provider, "stale_sync_repair", functools.partial(_repair_org_stale_syncs, graph_provider, logger), logger,
+    )
+
+
+async def repair_stale_syncs_forever(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Every STALE_SYNC_REPAIR_INTERVAL_SEC, mark failed the syncs whose process died, so a connector does not show
+    "syncing" until a restart or a Stop. Several processes may run it: the repair's write is conditional, so one wins."""
+    while True:
+        await sleep(STALE_SYNC_REPAIR_INTERVAL_SEC)
+        try:
+            await repair_stale_syncs(graph_provider, logger)
+        except Exception as e:
+            error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False)
 
 
 async def resume_sync_services(app_container: ConnectorAppContainer, data_store: GraphDataStore = None) -> bool:
@@ -1157,6 +1199,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await reset_stale_sync_state(graph_provider, logger)
         except Exception as e:
             logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
+        # The sweep above runs once; with other processes it cannot see, a sync whose process dies later is caught here.
+        if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+            app.state.stale_sync_repair_task = spawn_detached(
+                repair_stale_syncs_forever(graph_provider, logger), name="stale_sync_repair",
+            )
 
         # Refreshes OAuth tokens, so it has to land before connector init() runs
         # against credentials that expired during downtime.
@@ -1357,7 +1404,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task",
+        "flat_storage_migration_task", "stale_sync_repair_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

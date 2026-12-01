@@ -492,9 +492,9 @@ config:
   # pod; per-process budgets divide by the count (app/utils/worker_scaling.py).
   # Blank by default, matching compose: unset means "let the service decide".
   queryUvicornWorkers: ""
-  # Seconds a connector may show "syncing" with no progress before another app pod repairs it (marks the run failed and
-  # owes a resync). A running sync records progress every minute, so this only catches a sync whose pod died. Applies
-  # when the chart runs more than one app pod; values below 300 count as 300.
+  # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
+  # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
+  # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
   connectorSyncStaleAfterSec: 1800
   # Query-service runtime tuning. Defaults reproduce current behaviour.
   # agentTransport: "langchain" (default) or "direct"

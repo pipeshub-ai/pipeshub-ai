@@ -388,3 +388,47 @@ def test_an_unreadable_replica_count_counts_as_more_than_one(raw: str, replicas:
     monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", raw)
     assert app_max_replicas() == replicas
 
+
+class TestThePeriodicCheck:
+    """With other processes it cannot see, each connectors process checks every few minutes for a sync whose process died
+    after start-up, so the connector does not show "syncing" until a restart or a Stop."""
+
+    async def test_each_pass_marks_failed_only_the_syncs_with_no_recent_progress(self) -> None:
+        from app.connectors_main import repair_stale_syncs_forever
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(dead=31 * 60_000, running=60_000)
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
+        passes = 0
+
+        async def sleep(_seconds: float) -> None:
+            nonlocal passes
+            passes += 1
+            if passes > 2:
+                raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await repair_stale_syncs_forever(gp, _LOG, sleep=sleep)
+
+        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        assert apps["running"]["status"] == "SYNCING"
+        # One repair: the second pass finds the dead one repaired and leaves the running one alone.
+        assert gp.update_node_fields_if_match.await_count == 1
+
+    async def test_a_failing_pass_is_logged_and_the_next_one_still_runs(self) -> None:
+        from app.connectors_main import repair_stale_syncs_forever
+
+        gp = _graph()
+        gp.get_all_orgs = AsyncMock(side_effect=[RuntimeError("graph down"), [{"_key": "o1"}]])
+        passes = 0
+
+        async def sleep(_seconds: float) -> None:
+            nonlocal passes
+            passes += 1
+            if passes > 2:
+                raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await repair_stale_syncs_forever(gp, _LOG, sleep=sleep)
+        assert gp.get_all_orgs.await_count == 2
+

@@ -33,8 +33,12 @@ def _no_cluster_lock() -> "Iterator[None]":
     from contextlib import asynccontextmanager
 
     @asynccontextmanager
-    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[None]":
-        yield
+    class _Lock:
+        async def held(self) -> bool:
+            return True
+
+    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[_Lock]":
+        yield _Lock()
 
     with patch("app.agents.mcp.token_refresh._cluster_refresh_lock", _held):
         yield

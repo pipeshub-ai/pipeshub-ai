@@ -329,3 +329,203 @@ class TestApiAction:
         await deletion
 
         assert path not in config.data
+
+
+class TestASignInWithoutARefreshToken:
+    """A sign-in to a provider that grants no refresh token lands while a refresh of the old grant runs: it is kept."""
+
+    SIGNED_IN = {"access_token": "at-signin", "expires_in": 3600}
+
+    async def test_connector(self) -> None:
+        store = _Store({CONNECTOR_PATH: {"auth": {}, "credentials": EXPIRED}})
+        _Provider.meanwhile = lambda: store.data[CONNECTOR_PATH].update(credentials=dict(self.SIGNED_IN))
+
+        token = await _refresh_connector(store)
+
+        assert store.data[CONNECTOR_PATH]["credentials"] == self.SIGNED_IN
+        assert token.access_token == "at-signin"
+
+    async def test_toolset(self) -> None:
+        store = _Store({TOOLSET_PATH: {"auth": {"type": "OAUTH"}, "isAuthenticated": True, "credentials": EXPIRED}})
+        _Provider.meanwhile = lambda: store.data[TOOLSET_PATH].update(credentials=dict(self.SIGNED_IN))
+
+        token = await _refresh_toolset(store)
+
+        assert store.data[TOOLSET_PATH]["credentials"] == self.SIGNED_IN
+        assert token.access_token == "at-signin"
+
+
+class TestLockLost:
+    """Another process took the lock (it expired) while the provider answered: nothing is stored."""
+
+    async def test_toolset(self) -> None:
+        store = _Store({TOOLSET_PATH: {"auth": {"type": "OAUTH"}, "isAuthenticated": True, "credentials": EXPIRED}})
+        lock_key = "/services/oauths/toolsets/refresh-locks/inst-1/user-1"
+        _Provider.meanwhile = lambda: store.data.update({lock_key: {"owner": "successor"}})
+
+        with pytest.raises(RefreshLockLostError):
+            await _refresh_toolset(store)
+
+        assert store.data[TOOLSET_PATH]["credentials"] == EXPIRED
+        assert store.data[lock_key] == {"owner": "successor"}
+
+    async def test_api_action(self) -> None:
+        from app.agents.mcp.models import OAuthTokens
+        from app.agents.openapi import auth as auth_module
+        from app.agents.openapi.executor import ApiCallError
+
+        store, config = TestApiAction._seeded()
+        lock_key = "/services/api-toolsets/refresh-locks/inst-1/user-1"
+        before = copy.deepcopy(config.data["/services/api-toolsets/credentials/inst-1/user-1"])
+
+        async def endpoint(*_: Any, **__: Any) -> OAuthTokens:  # noqa: ANN401
+            config.data[lock_key] = {"owner": "successor"}
+            return OAuthTokens(access_token="at-refreshed", refresh_token="rt-2", expires_in=3600)
+
+        with patch.object(auth_module, "refresh_access_token", endpoint), pytest.raises(ApiCallError):
+            await TestApiAction._source(store).access_token()
+
+        assert config.data["/services/api-toolsets/credentials/inst-1/user-1"] == before
+
+    async def test_notion_connection(self) -> None:
+        from app.connectors.core.base.user_access import UserConnection, connection_path
+        from app.connectors.sources.notion import per_user
+
+        path = connection_path("c1", "u1")
+        connection = UserConnection(user_id="u1", email="u@example.com", token="at-0", source_user_id="n1",
+                                    source_email="u@example.com", connected_at=5, refresh_token="rt-1", method="oauth")
+        store = _Store({path: connection.to_dict()})
+        store.list_keys_in_directory = AsyncMock(return_value=[])  # type: ignore[attr-defined]
+        lock_key = per_user.connection_refresh_lock_key("c1", "u1")
+        _Provider.meanwhile = lambda: store.data.update({lock_key: {"owner": "successor"}})
+
+        with patch.object(per_user, "user_oauth_config", AsyncMock(return_value=MagicMock())), \
+             patch.object(per_user, "OAuthProvider", _Provider):
+            refreshed = await per_user.refresh_connection(
+                connection, connector_id="c1", config_service=store, org_id="o1", logger=MagicMock())
+
+        assert refreshed is None
+        assert store.data[path] == connection.to_dict()
+
+    async def test_mcp(self) -> None:
+        from app.agents.mcp import oauth_client as oauth_client_module
+        from app.agents.mcp.models import OAuthTokens
+        from app.agents.mcp.token_refresh import (
+            MCPTokenRefreshError,
+            refresh_credential_record,
+        )
+
+        cred_path, lock_key = "/services/mcp/credentials/inst-1/user-1", "/services/mcp/refresh-locks/inst-1/user-1"
+        record = {"isAuthenticated": True, "oauthTokens": {"accessToken": "at-0", "refreshToken": "rt-1", "expiresIn": 3600,
+                                                          "tokenUrl": "https://auth.example.com/token"}}
+        store = _Store({cred_path: record, "/services/mcp/dcr-clients/inst-1": {"clientId": "client"}})
+
+        async def endpoint(**_: Any) -> OAuthTokens:  # noqa: ANN401
+            store.data[lock_key] = {"owner": "successor"}
+            return OAuthTokens(access_token="at-1", refresh_token="rt-2", expires_in=3600, token_url="https://auth.example.com/token")
+
+        with patch.object(oauth_client_module, "refresh_access_token", new=endpoint), \
+             pytest.raises(MCPTokenRefreshError, match="expired before the new token was stored"):
+            await refresh_credential_record("inst-1", "user-1", store)
+
+        assert store.data[cred_path] == record
+
+
+class TestApiActionClientCredentials:
+    async def test_a_credential_deleted_during_a_renewal_stays_deleted(self) -> None:
+        """A client-credentials renewal takes the shared lock too, so a delete between its last read and its save waits."""
+        import asyncio
+
+        from app.agents.mcp.models import OAuthTokens
+        from app.agents.openapi import auth as auth_module
+        from app.agents.openapi.auth import OAuthTokenSource
+        from app.agents.openapi.models import (
+            ApiToolsetCredentials,
+            AuthScheme,
+            AuthType,
+        )
+        from app.agents.openapi.store import ApiToolsetStore
+
+        path = "/services/api-toolsets/credentials/inst-1/user-1"
+        config = _Store({path: {"clientId": "cid", "clientSecret": "secret"}})
+        store = ApiToolsetStore(config)
+        scheme = AuthScheme(name="cc", type=AuthType.OAUTH2_CLIENT_CREDENTIALS, token_url="https://auth.example.com/token")
+        reads = 0
+        deletion: asyncio.Task | None = None
+
+        async def load() -> Any:  # noqa: ANN401
+            nonlocal reads, deletion
+            stored = await store.get_credentials("inst-1", "user-1")
+            reads += 1
+            if reads == 2:  # the read just before the save
+                deletion = asyncio.create_task(store.delete_credentials("inst-1", "user-1"))
+                await asyncio.sleep(0.05)  # done by now, unless it waits for the renewal's lock
+            return stored
+
+        async def save(updated: ApiToolsetCredentials) -> None:
+            await store.save_credentials("inst-1", "user-1", updated)
+
+        source = OAuthTokenSource(scheme, ApiToolsetCredentials(client_id="cid", client_secret="secret"),
+                                  token_url="https://auth.example.com/token", allow_private=True, save=save, load=load,
+                                  lock_key="inst-1/user-1", shared_lock=lambda: store.refresh_lock("inst-1", "user-1"))
+
+        async def token(*_: Any, **__: Any) -> OAuthTokens:  # noqa: ANN401
+            return OAuthTokens(access_token="at-cc", expires_in=3600)
+
+        with patch.object(auth_module, "request_client_credentials_token", token):
+            await source.access_token()
+        assert deletion is not None
+        await deletion
+
+        assert path not in config.data
+
+
+class TestSignIn:
+    """The OAuth callback's save of new credentials, against a refresh that holds the credential's lock."""
+
+    @staticmethod
+    def _provider(store: _Store) -> Any:  # noqa: ANN401
+        config = oauth_service.OAuthConfig(client_id="c", client_secret="s", redirect_uri="https://app.example/cb",
+                                           authorize_url="https://idp.example/a", token_url="https://idp.example/t")
+        provider = _REAL_PROVIDER(config, store, CONNECTOR_PATH)
+        provider.exchange_code_for_token = AsyncMock(  # type: ignore[method-assign]
+            return_value=OAuthToken(access_token="at-signin", refresh_token="rt-signin", expires_in=3600))
+        return provider
+
+    @staticmethod
+    def _store() -> _Store:
+        return _Store({CONNECTOR_PATH: {"auth": {}, "credentials": EXPIRED, "oauth": {"state": "s1", "code_verifier": "v"}}})
+
+    async def test_it_waits_out_a_refresh_holding_the_lock_and_then_stores(self) -> None:
+        import asyncio
+
+        store = self._store()
+        lock_key = "/services/connectors/c1/refresh-lock"
+        store.data[lock_key] = {"owner": "refresh"}
+
+        async def the_refresh_ends() -> None:
+            await asyncio.sleep(0.3)
+            store.data[CONNECTOR_PATH]["credentials"] = {"access_token": "at-refreshed", "refresh_token": "rt-2"}
+            del store.data[lock_key]
+
+        ends = asyncio.create_task(the_refresh_ends())
+        token = await self._provider(store).handle_callback("code-1", "s1")
+        await ends
+
+        assert token.access_token == "at-signin"
+        assert store.data[CONNECTOR_PATH]["credentials"]["access_token"] == "at-signin"
+
+    @pytest.mark.timeout(60)
+    async def test_a_sign_in_that_cannot_get_the_lock_stores_nothing_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import cluster_refresh_lock as refresh_locks
+
+        monkeypatch.setattr(refresh_locks, "CLUSTER_LOCK_TTL_SECONDS", 0.2)
+        monkeypatch.setattr(oauth_service, "SIGN_IN_LOCK_MARGIN_SECONDS", 0.1, raising=False)
+        store = self._store()
+        store.data["/services/connectors/c1/refresh-lock"] = {"owner": "someone, forever"}
+
+        with pytest.raises(oauth_service.OAuthStoreUnavailableError):
+            await self._provider(store).handle_callback("code-1", "s1")
+
+        assert store.data[CONNECTOR_PATH]["credentials"] == EXPIRED
+

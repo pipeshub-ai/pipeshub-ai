@@ -246,6 +246,7 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert body["stopped"] is False
         assert body["status"] == AppStatus.SYNCING.value
         assert "another worker may be running this sync" in body["message"]
+        assert "marked failed automatically within 5 minutes after it has shown no progress for 30 minutes" in body["message"]
         dispatcher.request_stop.assert_awaited()  # the stop still went out through the usual path
         gp.update_node_fields_if_match.assert_not_awaited()
         assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]

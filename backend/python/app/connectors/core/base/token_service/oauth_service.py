@@ -1,9 +1,11 @@
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -12,11 +14,13 @@ from urllib.parse import parse_qs, quote_plus, urlencode
 
 from aiohttp import ClientSession, ClientTimeout
 
+import app.utils.cluster_refresh_lock as refresh_locks
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
 from app.utils.cluster_refresh_lock import (
     TOKEN_REQUEST_TIMEOUT_SECONDS,
+    RefreshLockTimeoutError,
     cluster_refresh_lock,
     refresh_lock_key,
 )
@@ -86,6 +90,8 @@ class OAuthStoreUnavailableError(Exception):
 
 # RFC 6749 4.1.2: a code lives at most 10 minutes. The claim only has to outlast one exchange; used_codes guards replays.
 _CODE_CLAIM_TTL_SECONDS = 600
+# Past the refresh lock's TTL, so a sign-in's save waits out any refresh that holds the lock.
+SIGN_IN_LOCK_MARGIN_SECONDS = 5.0
 
 
 def _code_claim_path(credentials_path: str, code: str) -> str:
@@ -651,14 +657,32 @@ class OAuthProvider:
         await self.configuration_service.set_config(self.credentials_path, config)
         return self._get_authorization_url(state=state, **extra)
 
-    async def _save_sign_in(self, config: dict) -> bool:
-        """Store a sign-in's credentials under the credential's refresh lock where it has one, so a refresh that read the
-        old refresh token re-reads after this write and keeps the new sign-in, instead of writing over it."""
+    async def _under_refresh_lock(self, write: Callable[[], Awaitable[bool]]) -> bool:
+        """Run ``write`` under the credential's refresh lock where it has one, waiting longer than the lock's TTL: a
+        refresh that holds it then ends, or its lock expires, before the wait does. Raises RefreshLockTimeoutError, having
+        written nothing, only when other holders keep taking it."""
         key = refresh_lock_key(self.credentials_path)
         if key is None:
-            return await self.configuration_service.set_config(self.credentials_path, config)
-        async with cluster_refresh_lock(self.configuration_service, key):
-            return await self.configuration_service.set_config(self.credentials_path, config)
+            return await write()
+        async with cluster_refresh_lock(
+            self.configuration_service, key, wait_seconds=refresh_locks.CLUSTER_LOCK_TTL_SECONDS + SIGN_IN_LOCK_MARGIN_SECONDS,
+        ):
+            return await write()
+
+    async def _save_sign_in(self, config: dict) -> bool:
+        """Store a sign-in's credentials under the credential's refresh lock, so a refresh that read the old refresh token
+        re-reads after this write and keeps the new sign-in, instead of writing over it."""
+        return await self._under_refresh_lock(lambda: self.configuration_service.set_config(self.credentials_path, config))
+
+    async def _mark_code_used(self, oauth_data: dict) -> None:
+        """After a failed exchange or save: record the code as used, keeping the credentials that are stored now (never
+        this sign-in's, and never an older copy over a refresh's). Best effort: the code's claim already stops a replay."""
+        async def write() -> bool:
+            latest = await read_oauth_config(self.configuration_service, self.credentials_path)
+            return await self.configuration_service.set_config(self.credentials_path, {**latest, "oauth": oauth_data})
+
+        with contextlib.suppress(Exception):
+            await self._under_refresh_lock(write)
 
     async def handle_callback(self, code: str, state: str) -> OAuthToken:
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
@@ -726,12 +750,14 @@ class OAuthProvider:
             }
 
             saved = await self._save_sign_in(config)
+        except RefreshLockTimeoutError as e:
+            # Nothing was written, and the code is spent: the user signs in again.
+            raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         except Exception:
             # If token exchange fails, still mark the code as used to prevent retry loops
             used_codes.append(code)
             oauth_data["used_codes"] = used_codes
-            config['oauth'] = oauth_data
-            await self.configuration_service.set_config(self.credentials_path, config)
+            await self._mark_code_used(oauth_data)
             raise
         if not saved:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved")

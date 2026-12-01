@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from app.agents.mcp.models import OAuthTokens
+    from app.utils.cluster_refresh_lock import HeldLock
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ CLUSTER_LOCK_WAIT_SECONDS = 20.0
 _CLUSTER_LOCK_POLL_SECONDS = 0.25
 
 
-def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AbstractAsyncContextManager[None]:
+def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AbstractAsyncContextManager[HeldLock]:
     return cluster_refresh_lock(
         config_service, get_mcp_refresh_lock_path(instance_id, owner_id),
         ttl_seconds=CLUSTER_LOCK_TTL_SECONDS, wait_seconds=CLUSTER_LOCK_WAIT_SECONDS, poll_seconds=_CLUSTER_LOCK_POLL_SECONDS,
@@ -271,9 +272,9 @@ async def _refresh_credential_record_under_locks(
 ) -> OAuthTokens:
     # Around both locks: an attempt that never gets them still has its one `end` line.
     async with refresh_attempt(logger, once_key=f"mcp:{instance_id}/{owner_id}") as attempt:
-        async with _refresh_locks[(instance_id, owner_id)], _cluster_refresh_lock(instance_id, owner_id, config_service):
+        async with _refresh_locks[(instance_id, owner_id)], _cluster_refresh_lock(instance_id, owner_id, config_service) as lock:
             return await _refresh_credential_record_locked(
-                instance_id, owner_id, config_service, stale_access_token, attempt,
+                instance_id, owner_id, config_service, stale_access_token, attempt, lock,
             )
 
 
@@ -310,6 +311,7 @@ async def _refresh_credential_record_locked(
     config_service: ConfigurationService,
     stale_access_token: Optional[str],
     attempt: Attempt,
+    lock: HeldLock,
 ) -> OAuthTokens:
     cred_path = get_mcp_credentials_path(instance_id, owner_id)
     record = await config_service.get_config(cred_path, default=None, use_cache=False)
@@ -383,6 +385,12 @@ async def _refresh_credential_record_locked(
         attempt.reason = "superseded"
         return oauth_client_module.parse_tokens(current_tokens)
 
+    if not await lock.held():
+        # Another process may be refreshing this credential now: storing over it could keep a spent refresh token.
+        raise MCPTokenRefreshError(
+            f"The refresh lock of {cred_path} expired before the new token was stored; nothing was stored",
+            refresh_reason="lock_lost",
+        )
     # A success ends the run of strikes. A new dict: the config cache holds the one get_config returned, and a failed
     # write must not change it.
     updated = {key: value for key, value in current.items() if key not in (REJECTIONS_FIELD, LAST_REJECTED_AT_FIELD)}

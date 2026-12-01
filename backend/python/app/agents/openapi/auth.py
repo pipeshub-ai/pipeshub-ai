@@ -142,7 +142,7 @@ class OAuthTokenSource:
             tokens = self._credentials.oauth
             if tokens is not None and not force_refresh and not _expires_soon(tokens):
                 return tokens.access_token
-            if self._shared_lock is None or self._scheme.type is AuthType.OAUTH2_CLIENT_CREDENTIALS:
+            if self._shared_lock is None:
                 return await self._renew(tokens, force_refresh=force_refresh, lock=None)
             try:
                 async with self._shared_lock() as lock:

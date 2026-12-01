@@ -76,6 +76,8 @@ _GRAPH_BUSY = "graph_busy"
 # A running sync touches its app document's updatedAtTimestamp this often, so another process can tell a sync that is still
 # making progress from one whose process died (see `sync_progress_is_stale`).
 SYNC_HEARTBEAT_SECONDS = 60
+# How often each connectors process looks for a SYNCING whose sync stopped making progress, when it cannot see the others'.
+STALE_SYNC_REPAIR_INTERVAL_SEC = 300
 _STALE_AFTER_DEFAULT_SEC = 1800
 _RUNNING_STATUSES = (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
 
