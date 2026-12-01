@@ -40,34 +40,59 @@ def _names_waiting(node: ast.AST) -> bool:
     return any(status in text for status in WAITING)
 
 
+def _writers_in(rel: str, source: str) -> dict[tuple[str, str], bool]:
+    """{(file, function): every waiting-status write of the function also sets the clock}, from one file's source.
+
+    A function with several writes is stamped only if each is: one write without the clock fails it whatever the others do. A dict
+    literal is stamped by its own ``queuedAtTimestamp`` key; an assignment ``x["indexingStatus"] = <waiting>`` into a dict a caller builds
+    is stamped by an assignment ``x["queuedAtTimestamp"] = ...`` to the SAME name in the same function (a clock in another dict, or
+    only named in a string, does not count)."""
+    found: dict[tuple[str, str], bool] = {}
+    if "indexingStatus" not in source:
+        return found
+    tree = ast.parse(source)
+    functions = [fn for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)]
+    owner: dict[int, ast.AST] = {}
+    for fn in functions:
+        for node in ast.walk(fn):
+            owner[id(node)] = fn
+
+    def record(node: ast.AST, stamped: bool) -> None:
+        fn = owner.get(id(node))
+        key = (rel, getattr(fn, "name", "<module>"))
+        found[key] = found.get(key, True) and stamped
+
+    def assigns_clock_to(fn: ast.AST | None, name: str) -> bool:
+        return any(
+            isinstance(node, ast.Assign) and any(_is_subscript_of(t, name, CLOCK) for t in node.targets)
+            for node in ast.walk(fn if fn is not None else tree)
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if isinstance(key, ast.Constant) and key.value == "indexingStatus" and _names_waiting(value):
+                    record(node, CLOCK in {k.value for k in node.keys if isinstance(k, ast.Constant)})
+        elif isinstance(node, ast.Assign) and _names_waiting(node.value):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value == "indexingStatus":
+                    holder = ast.unparse(target.value)
+                    record(node, assigns_clock_to(owner.get(id(node)), holder))
+    return found
+
+
+def _is_subscript_of(target: ast.AST, name: str, key: str) -> bool:
+    return (
+        isinstance(target, ast.Subscript) and ast.unparse(target.value) == name
+        and isinstance(target.slice, ast.Constant) and target.slice.value == key
+    )
+
+
 def _writers() -> dict[tuple[str, str], bool]:
-    """{(file, function): the dict (or the function's other writes) sets the clock} for every waiting-status write found."""
+    """{(file, function): the function's waiting-status writes all set the clock} for every file under ``app/``."""
     found: dict[tuple[str, str], bool] = {}
     for path in sorted(APP.rglob("*.py")):
-        source = path.read_text()
-        if "indexingStatus" not in source:
-            continue
-        tree = ast.parse(source)
-        owner: dict[int, str] = {}
-        for fn in ast.walk(tree):
-            if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                for node in ast.walk(fn):
-                    owner[id(node)] = fn.name
-        rel = str(path.relative_to(APP))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values, strict=True):
-                    if isinstance(key, ast.Constant) and key.value == "indexingStatus" and _names_waiting(value):
-                        keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
-                        found[(rel, owner.get(id(node), "<module>"))] = CLOCK in keys
-            elif isinstance(node, ast.Assign) and _names_waiting(node.value):
-                for target in node.targets:
-                    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value == "indexingStatus":
-                        # an assignment into a dict a caller builds: the clock must be assigned in the same function
-                        fn_source = next(
-                            (ast.unparse(fn) for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and fn.name == owner.get(id(node))), "",
-                        )
-                        found[(rel, owner.get(id(node), "<module>"))] = CLOCK in fn_source
+        found.update(_writers_in(str(path.relative_to(APP)), path.read_text()))
     return found
 
 
@@ -82,12 +107,33 @@ def test_every_writer_of_a_waiting_status_sets_the_clock_or_is_listed_with_its_r
     assert stamped == STAMPED, f"the list of stamped writers differs: new {sorted(stamped - STAMPED)}, gone {sorted(STAMPED - stamped)}"
 
 
-def test_the_check_sees_a_writer_that_forgets_the_clock(tmp_path: Path) -> None:
-    """The scan itself: a dict that sets a waiting status and no clock is found unstamped (the two writers fixed with this test were)."""
-    tree = ast.parse('def f():\n    return {"indexingStatus": ProgressStatus.QUEUED.value}\n\ndef g():\n    return {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": 1}\n')
-    flags = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
-            flags[CLOCK in keys] = flags.get(CLOCK in keys, 0) + 1
-    assert flags == {False: 1, True: 1}
+def _stamped(source: str) -> dict[str, bool]:
+    return {fn: ok for (_, fn), ok in _writers_in("x.py", source).items()}
+
+
+def test_the_check_sees_a_writer_that_forgets_the_clock() -> None:
+    """The scan itself, on the code it reads: a dict that sets a waiting status and no clock is found unstamped."""
+    assert _stamped('def f():\n    return {"indexingStatus": ProgressStatus.QUEUED.value}\n') == {"f": False}
+    assert _stamped('def g():\n    return {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": 1}\n') == {"g": True}
+
+
+def test_one_unstamped_write_fails_a_function_whatever_its_other_writes_do() -> None:
+    both = (
+        'def f():\n'
+        '    first = {"indexingStatus": "QUEUED"}\n'
+        '    second = {"indexingStatus": "QUEUED", "queuedAtTimestamp": 1}\n'
+        '    return first, second\n'
+    )
+    assert _stamped(both) == {"f": False}
+    assert _stamped(both.replace("first = {", "first = {'queuedAtTimestamp': 0, ")) == {"f": True}
+
+
+def test_an_assignment_is_stamped_only_by_a_clock_assigned_to_the_same_dict() -> None:
+    same = 'def f(updates):\n    updates["indexingStatus"] = "QUEUED"\n    updates["queuedAtTimestamp"] = 1\n'
+    assert _stamped(same) == {"f": True}
+    other_dict = 'def f(updates):\n    updates["indexingStatus"] = "QUEUED"\n    return {"queuedAtTimestamp": 1}\n'
+    assert _stamped(other_dict) == {"f": False}
+    other_name = 'def f(updates, extra):\n    updates["indexingStatus"] = "QUEUED"\n    extra["queuedAtTimestamp"] = 1\n'
+    assert _stamped(other_name) == {"f": False}
+    only_text = 'def f(updates):\n    updates["indexingStatus"] = "QUEUED"\n    log("queuedAtTimestamp")\n'
+    assert _stamped(only_text) == {"f": False}

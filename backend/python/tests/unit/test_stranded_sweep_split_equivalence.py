@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.indexing_main import _republish_stranded_records
+from app.indexing_main import _BACKFILL_CLEAN_CYCLES, _republish_stranded_records
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.fake_record_graph import FakeRecordGraph
 from tests.support.waiting_split_reference import split_page
@@ -78,14 +78,26 @@ async def _sent(graph: FakeRecordGraph, monkeypatch: pytest.MonkeyPatch, *, lega
     monkeypatch.setattr("app.indexing_main.get_epoch_timestamp_in_ms", lambda: _FROZEN["now"])
     monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
     monkeypatch.setenv("STRANDED_SWEEP_LEGACY_WALK", "true" if legacy else "false")
+    graph.split_reads = []  # type: ignore[attr-defined]
+    if split:
+        # With the walk flag off the sweep still walks until its own backfill has had two cycles in a row repair nothing (``_pages_waiting``);
+        # ``_backfill`` above did the repair, so the sweep is put where two such cycles leave it, and the spy below shows the seeks were read.
+        monkeypatch.setitem(_BACKFILL_CLEAN_CYCLES, "org-1", 2)
+        read = graph.get_waiting_split_page
+
+        async def spied(org_id, kind, *args, **kwargs):  # noqa: ANN202
+            graph.split_reads.append(kind)  # type: ignore[attr-defined]
+            return await read(org_id, kind, *args, **kwargs)
+
+        graph.get_waiting_split_page = spied  # type: ignore[method-assign]
     if not split:
-        async def nothing(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def nothing(*_args, **_kwargs):  # noqa: ANN202
             return split_page([], "org-1", "due", "QUEUED", "c", 0, None, 1)
 
         graph.get_waiting_split_page = nothing  # type: ignore[method-assign]
     producer = AsyncMock()
 
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro):  # noqa: ANN202
         return await coro
 
     await _republish_stranded_records(
@@ -96,7 +108,10 @@ async def _sent(graph: FakeRecordGraph, monkeypatch: pytest.MonkeyPatch, *, lega
 
 async def _backfill(graph: FakeRecordGraph, now: int) -> None:
     """One finished backfill cycle, as the sweep runs it (a few pages a pass) before the legacy walk is turned off."""
-    from app.modules.indexing.waiting_backfill import BackfillState, backfill_waiting_markers
+    from app.modules.indexing.waiting_backfill import (
+        BackfillState,
+        backfill_waiting_markers,
+    )
 
     connectors = ["c1", "c2"]
     state = BackfillState()
@@ -113,6 +128,10 @@ async def test_the_seeks_alone_send_what_the_walk_of_the_waiting_set_sends(seed:
     backfilled = _world(seed, now)
     await _backfill(backfilled, now)
     seeks = await _sent(backfilled, monkeypatch, legacy=False, split=True)
+    assert {"due", "upload", "deferral"} <= set(backfilled.split_reads), (
+        f"the seek reader did not run for every kind of waiting record (it ran for {sorted(set(backfilled.split_reads))}); with the walk off the sweep still walks "
+        "until two backfill cycles in a row have repaired nothing"
+    )
     assert walk, "the world sends nothing: the case would pass for any seek"
     assert seeks == walk, f"missed by the seeks: {sorted(walk - seeks)}; sent only by them: {sorted(seeks - walk)}"
 
@@ -126,7 +145,7 @@ async def test_the_walk_and_the_seeks_together_send_each_record_once(monkeypatch
     monkeypatch.setenv("STRANDED_SWEEP_LEGACY_WALK", "true")
     producer = AsyncMock()
 
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro):  # noqa: ANN202
         return await coro
 
     await _republish_stranded_records(
