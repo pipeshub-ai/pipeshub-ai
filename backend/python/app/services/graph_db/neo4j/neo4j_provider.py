@@ -515,7 +515,7 @@ def _cypher_access_limit_keeps(app: str) -> str:
     """Keep ``app`` unless it is limited and the limit does not admit the requesting user (``$user_id``, a userId) under the
     request's org (``$org_id``), as the team list's limited arm (``_get_user_accessible_team_app_ids``) weighs it: on the person of
     that org (``_cypher_person_of_org``), not on any node with the userId."""
-    return (f"({app}.accessLimit IS NULL OR ({app}.orgId = $org_id"
+    return (f"({app}.accessLimit IS NULL OR ({_cypher_app_of_org(app, '$org_id')}"
             f" AND EXISTS {{ MATCH (kh_lu:User {{userId: $user_id}}) {_cypher_person_of_org('kh_lu', '$org_id')}"
             f" WITH kh_lu WHERE {_cypher_limit_admits(app, 'kh_lu')} }}))")
 

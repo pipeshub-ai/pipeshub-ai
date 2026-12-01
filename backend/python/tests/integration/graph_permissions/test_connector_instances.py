@@ -526,5 +526,14 @@ async def test_a_connector_without_an_org_id_is_the_org_s_that_links_it(provider
         assert {d.get("_key") or d.get("id") for d in docs} == reached, who
         context = await provider.get_entity_access_context(who, org)
         assert {a["id"] for a in context["apps"]} & connectors == reached, who
+        limited = {ids[k] for k in ("limMine", "limOrg", "limThere")}
+        mine = await provider.get_user_connector_instances(
+            collection=CollectionNames.APPS.value, user_id=who, org_id=org, team_scope="team", personal_scope="personal",
+            apply_access_limit=True)
+        page, _ = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value, org_id=org,
+            user_id=who, search=suffix, limit=50, apply_access_limit=True)
+        assert {a.get("_key") or a.get("id") for a in mine} & limited == reached & limited, who
+        assert {a.get("_key") or a.get("id") for a in page} & limited == reached & limited, who
     mapped = await provider._get_kb_virtual_ids(person, org, raise_on_error=True)
     assert set(mapped) == {f"v-{ids['kbHere']}"}

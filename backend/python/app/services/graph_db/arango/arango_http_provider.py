@@ -588,7 +588,7 @@ def _aql_access_limit_user() -> str:
 def _aql_access_limit_filter() -> str:
     """Keep ``doc`` unless it is limited and the limit does not admit ``kh_lu`` under the request's org (``@org_id``), as the
     team list's limited arm (``_get_user_accessible_team_app_keys``) weighs it."""
-    return (f" FILTER doc.accessLimit == null OR (kh_lu != null AND doc.orgId == @org_id"
+    return (f" FILTER doc.accessLimit == null OR (kh_lu != null AND {_aql_app_of_org('doc', '@org_id')}"
             f" AND {_aql_limit_admits('doc', 'kh_lu')})\n")
 
 
