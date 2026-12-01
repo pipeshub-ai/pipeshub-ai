@@ -6,7 +6,7 @@ second for two hours. Here one long run holds record R while more events
 for R and for other records of the same connector arrive.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 

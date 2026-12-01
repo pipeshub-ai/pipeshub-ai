@@ -191,6 +191,7 @@ class GitHubTeamsPermissionsMixin:
                 "the repo filter.",
                 repo.full_name, error, getattr(repo, "visibility", "private"),
             )
+            self._unlistable_repos.append(str(repo.full_name))
             return None
 
         self.logger.error(

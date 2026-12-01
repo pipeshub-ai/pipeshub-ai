@@ -172,7 +172,7 @@ class ZammadPermissionsMixin:
 
         if app_roles:
             await self.data_entities_processor.on_new_app_roles(app_roles)
-            self.logger.info(f"✅ Synced {len(app_roles)} roles")
+            self.logger.info(f"Synced {len(app_roles)} roles")
         else:
             self.logger.info("No roles found")
 

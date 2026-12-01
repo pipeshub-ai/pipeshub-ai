@@ -24,6 +24,7 @@
    "J-assistant.agent-owner-flow",
    "J-assistant.agent-owner-hub",
    "J-assistant.agent-owner-memory",
+   "J-assistant.agent-owner-memory_forget",
    "J-assistant.agent-owner-memory_session",
    "J-assistant.agent-owner-oom",
    "J-assistant.agent-owner-plan",
@@ -53,6 +54,7 @@
    "J-agent.quick-seeded-erase",
    "J-agent.quick-seeded-flow",
    "J-agent.quick-seeded-hub",
+   "J-agent.quick-seeded-memory_forget",
    "J-agent.quick-seeded-memory_session",
    "J-agent.quick-seeded-oom",
    "J-agent.quick-seeded-plan",
@@ -280,6 +282,7 @@
    "J-assistant.agent-owner-flow",
    "J-assistant.agent-owner-hub",
    "J-assistant.agent-owner-memory",
+   "J-assistant.agent-owner-memory_forget",
    "J-assistant.agent-owner-memory_session",
    "J-assistant.agent-owner-oom",
    "J-assistant.agent-owner-plan",
@@ -302,6 +305,7 @@
    "J-assistant.agent-owner_pinned-flow",
    "J-assistant.agent-owner_pinned-hub",
    "J-assistant.agent-owner_pinned-memory",
+   "J-assistant.agent-owner_pinned-memory_forget",
    "J-assistant.agent-owner_pinned-memory_session",
    "J-assistant.agent-owner_pinned-oom",
    "J-assistant.agent-owner_pinned-plan",
@@ -333,6 +337,7 @@
    "J-agent.quick-seeded-flow",
    "J-agent.quick-seeded-hub",
    "J-agent.quick-seeded-memory",
+   "J-agent.quick-seeded-memory_forget",
    "J-agent.quick-seeded-memory_session",
    "J-agent.quick-seeded-oom",
    "J-agent.quick-seeded-plan",
@@ -1193,6 +1198,15 @@
    ]
   },
   {
+   "id": "J-assistant.agent-owner-memory_forget",
+   "path": "assistant.agent",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-assistant.agent-owner-memory_session",
    "path": "assistant.agent",
    "shape": "owner",
@@ -1395,6 +1409,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-assistant.agent-owner_pinned-memory_forget",
+   "path": "assistant.agent",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -1683,6 +1706,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-agent.quick-seeded-memory_forget",
+   "path": "agent.quick",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {

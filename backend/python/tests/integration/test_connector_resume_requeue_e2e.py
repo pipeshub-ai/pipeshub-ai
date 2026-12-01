@@ -16,7 +16,7 @@ AUTO_INDEX_OFF with no reason too, and must stay so.
 Arango enforces the records schema strictly, so its run also proves every field
 the resume writes is declared there.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_connector_resume_requeue_e2e.py -m integration
 

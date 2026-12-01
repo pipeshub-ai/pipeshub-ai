@@ -40,7 +40,8 @@ RECOVERS_WITHIN_S = 30
 
 
 @pytest.fixture(scope="session")
-def rig(broker: str, infrastructure: None, artifacts: Path) -> Iterator[Rig]:
+def rig(broker_session: str, artifacts: Path) -> Iterator[Rig]:
+    broker = broker_session
     out = artifacts / broker / "degraded"
     out.mkdir(parents=True, exist_ok=True)
     started = start_rig(broker, out)
@@ -164,10 +165,17 @@ def test_ix_dd_3a_redis_down_mid_run(rig: Rig) -> None:
 
 def test_ix_dd_3b_run_ready_degrades_to_polling_while_redis_is_down(rig: Rig) -> None:
     run_dir = rig.scenario("redis_down_admission")
+    mark = stack.log_mark(run_dir / "worker.log")
     worker = rig.start_worker(run_dir)
     try:
+        # The worker reads its credential from the key-value store on the first poll (slots.claim_answered: the journal answered it, whereas slots.poll_empty
+        # also follows a poll that could not read the credential) and keeps the last read through an outage (QA17-F2; a worker that
+        # has never read it and finds the store down refuses, test_qa17_w4). Cutting Redis before that first poll, as a loaded host can, tests a worker
+        # that started during the outage, not one that loses Redis while running: the run is then never claimed and fails not_started after 90 s.
+        stack.wait_for(lambda: bool(worker_events_at(run_dir, "slots.claim_answered", mark)), 120,
+                       "the journal's first answer to the worker, which read its credential for it")
         with rig.toxi.down("redis"):
-            stack.wait_for(lambda: bool(worker_events_at(run_dir, "slots.ready_unavailable")), 60,
+            stack.wait_for(lambda: bool(worker_events_at(run_dir, "slots.ready_unavailable", mark)), 60,
                            "the worker's run-ready listener saw Redis go")
             run = rig.admit(run_dir, "answer", worker)
             rig.wait_terminal(run)
@@ -180,9 +188,11 @@ def test_ix_dd_3b_run_ready_degrades_to_polling_while_redis_is_down(rig: Rig) ->
     assert claimed and "via=poll" in claimed[0].text, [c.text for c in claimed]
 
 
-def worker_events_at(run_dir: Path, event: str) -> list[stack.LogRecord]:
+def worker_events_at(run_dir: Path, event: str, mark: int = 0) -> list[stack.LogRecord]:
+    """The worker.log records of ``event`` written after byte ``mark`` (stack.log_mark): the file is appended to, so a reused artifacts directory
+    holds the records of earlier workers, which a wait for this worker's own must not take."""
     log = run_dir / "worker.log"
-    return [r for r in stack.log_records("worker", log.read_text(errors="replace")) if r.event == event] if log.exists() else []
+    return [r for r in stack.log_since("worker", log, mark) if r.event == event] if log.exists() else []
 
 
 def test_ix_dd_3c_stop_lands_within_the_slo_while_redis_is_down(rig: Rig) -> None:
@@ -310,15 +320,17 @@ def model_calls(run: Run) -> dict[int, int]:
 
 
 def test_ix_dd_11a_provider_rate_limits(rig: Rig) -> None:
-    """ERR-UX2: the provider's Retry-After (7 s) is the wait, not the default 20 s, and the stream shows it."""
-    rig.plan_llm([{"status": 429, "headers": {"Retry-After": "7"}}])
+    """ERR-UX2: the provider's Retry-After (25 s) is the wait, not the schedule's first 15 s, and the stream shows it.
+
+    FIX-429 (ADR-RUN-01) waits at least 15 s, so only a Retry-After above that shows it is honoured."""
+    rig.plan_llm([{"status": 429, "headers": {"Retry-After": "25"}}])
     with model_run(rig, "llm_429") as run:
         rig.wait_terminal(run)
     rig.assert_clean(run, COMPLETED)
     yielded = [e for e in events_of(rig, run) if e["type"] == "run.yielded"]
     assert [e["data"]["reason"] for e in yielded] == ["llm_backoff"], yielded
     wait_s = (datetime.fromisoformat(yielded[0]["data"]["notBefore"]) - datetime.fromisoformat(yielded[0]["ts"])).total_seconds()
-    assert 5 <= wait_s <= 9, f"the yield waits the provider's 7 s, not the default: {wait_s}"
+    assert 23 <= wait_s <= 27, f"the yield waits the provider's 25 s, not the schedule's 15 s: {wait_s}"
     waits = [f["snapshot"] for f in run.stream.frames
              if f.get("type") == "STATE_SNAPSHOT" and (f.get("snapshot") or {}).get("status") == "waiting_provider"]
     assert [bool(w.get("retry_at")) for w in waits] == [True], "QA17-O3: the owner's stream shows the provider wait"

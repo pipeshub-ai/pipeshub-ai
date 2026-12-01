@@ -141,7 +141,7 @@ class SalesforcePermissionsMixin:
                             yield rec_id, user_email, access_level
             except Exception as e:
                 self.logger.error(
-                    f"Error processing access batch {i} for user {user_email}: {e}",
+                    f"Error processing access batch {i} for user {user_id}: {e}",
                     exc_info=True
                 )
             if incomplete is not None and any(sub["referenceId"] not in answered for sub in batch):
@@ -399,7 +399,7 @@ class SalesforcePermissionsMixin:
             if isinstance(result, Exception):
                 self.logger.error(
                     "Failed to collect permissions for user %s: %s",
-                    sf_users[i].get("Email"), result,
+                    sf_users[i].get("Id"), result,
                 )
                 unknown_users.add(sf_users[i]["Email"].lower())
             else:
@@ -451,13 +451,13 @@ class SalesforcePermissionsMixin:
                 for email, ext_id, access_level, is_group in all_permission_tuples:
                     user_internal_id = email_to_user_id.get((email or "").lower())
                     if not user_internal_id:
-                        self.logger.debug("Skipping permission: no DB user for email %s", email)
+                        self.logger.debug("Skipping a permission: no DB user has its email")
                         continue
                     try:
                         perm_type = PermissionType(access_level)
                     except ValueError:
                         self.logger.warning(
-                            "Unknown access level %r for user %s, skipping", access_level, email
+                            "Unknown access level %r for user %s, skipping", access_level, user_internal_id
                         )
                         continue
 
@@ -618,7 +618,7 @@ class SalesforcePermissionsMixin:
         try:
             user = await self.data_entities_processor.get_user_by_email(users_email)
             if not user:
-                self.logger.warning(f"User with email {users_email} not found in database")
+                self.logger.warning(f"No user in the database has the email granted on record group {record_group_external_id}")
                 return
 
             record_group = await self.data_entities_processor.get_record_group_by_external_id(
@@ -666,7 +666,7 @@ class SalesforcePermissionsMixin:
         try:
             user = await self.data_entities_processor.get_user_by_email(users_email)
             if not user:
-                self.logger.warning(f"User with email {users_email} not found in database")
+                self.logger.warning(f"No user in the database has the email granted on record {record_external_id}")
                 return
 
             record = await self.data_entities_processor.get_record_by_external_id(
@@ -692,7 +692,7 @@ class SalesforcePermissionsMixin:
                 upgrade_only=True,
             )
             self.logger.info(
-                f"Created/updated permission for {users_email} on record {record_external_id} to {access_level.value}"
+                f"Created/updated permission for user {user.id} on record {record_external_id} to {access_level.value}"
             )
         except Exception as e:
             self.logger.error(f"Failed to sync permissions: {str(e)}", exc_info=True)

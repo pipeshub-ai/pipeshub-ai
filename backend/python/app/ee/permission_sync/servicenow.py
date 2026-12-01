@@ -174,7 +174,7 @@ class ServiceNowPermissionsMixin:
         if group_with_permissions:
             await self.data_entities_processor.on_new_user_groups(group_with_permissions)
 
-        self.logger.info(f"✅ Processed {len(group_with_permissions)} user groups")
+        self.logger.info(f"Processed {len(group_with_permissions)} user groups")
         return listing
 
     async def _fetch_all_groups(self, listing: _Listing | None = None) -> List[SysUserGroup]:
@@ -305,7 +305,7 @@ class ServiceNowPermissionsMixin:
         if roles_with_permissions:
             await self.data_entities_processor.on_new_user_groups(roles_with_permissions)
 
-        self.logger.info(f"✅ Processed {len(roles_with_permissions)} roles")
+        self.logger.info(f"Processed {len(roles_with_permissions)} roles")
         return {r.sys_id for r in roles_data}, listing
 
     async def _fetch_all_roles(self, listing: _Listing | None = None) -> List[SysUserRole]:
@@ -550,13 +550,13 @@ class ServiceNowPermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
-        self.logger.info("🏢 Starting organizational entities sync")
+        self.logger.info("Starting organizational entities sync")
 
         # Sync each entity type in order
         for entity_type, config in ORGANIZATIONAL_ENTITIES.items():
             await self._sync_single_organizational_entity(entity_type, config)
 
-        self.logger.info("✅ All organizational entities synced successfully")
+        self.logger.info("All organizational entities synced successfully")
 
     async def _sync_single_organizational_entity(
         self, entity_type: str, config: OrganizationalEntityConfig
@@ -576,17 +576,17 @@ class ServiceNowPermissionsMixin:
         # Get sync point for this entity type
         sync_point = self.org_entity_sync_points.get(entity_type)
 
-        self.logger.info(f"📊 Starting {entity_type} sync from table {table_name}")
+        self.logger.info(f"Starting {entity_type} sync from table {table_name}")
 
         last_sync_time = await self._read_checkpoint(sync_point, sync_point_key)
 
         query = None
         if last_sync_time:
             since = self._delta_since(last_sync_time)
-            self.logger.info(f"🔄 Delta sync: fetching {entity_type} updated after {since}")
+            self.logger.info(f"Delta sync: fetching {entity_type} updated after {since}")
             query = f"{ServiceNowFields.SYS_UPDATED_ON}>{since}"
         else:
-            self.logger.info(f"🆕 Full sync: fetching all {entity_type}")
+            self.logger.info(f"Full sync: fetching all {entity_type}")
 
         total_synced = 0
         latest_update_time = None
@@ -620,7 +620,7 @@ class ServiceNowPermissionsMixin:
             )
 
         self.logger.info(
-            f"✅ {entity_type.capitalize()} sync complete. Total synced: {total_synced}"
+            f"{entity_type.capitalize()} sync complete. Total synced: {total_synced}"
         )
 
     async def _fetch_kb_permissions_from_criteria(
