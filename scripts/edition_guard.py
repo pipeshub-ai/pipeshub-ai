@@ -600,6 +600,16 @@ def _script_escape(source: str, i: int) -> tuple[str, int]:
     return _SIMPLE_ESCAPES.get(nxt, nxt), i + 2
 
 
+# A JavaScript line ends at LF, CR (alone or before LF), U+2028 or U+2029. Lines git numbers end at LF only.
+_SCRIPT_LINE_BREAK = re.compile(r"\r\n|[\n\r\u2028\u2029]")
+
+
+def _script_line_start(source: str, i: int) -> int:
+    """Where the JavaScript line holding ``source[i]`` starts: just past the nearest line terminator before it."""
+    start = source.rfind("\n", 0, i) + 1  # bounds the other searches to this git line
+    return max(start, *(source.rfind(c, start, i) + 1 for c in "\r\u2028\u2029"))
+
+
 def _gap(source: str, i: int) -> int:
     return _SCRIPT_GAP.match(source, i).end()
 
@@ -954,7 +964,7 @@ def _declaration_start(source: str, at: int) -> int:
     The furthest keyword whose text up to ``from`` is a clause wins: one in a comment inside the clause fails or is
     covered by the real one, and one on a ``//`` line before the declaration is skipped."""
     for keyword in _DECLARATION_KEYWORD.finditer(source, max(at - _CLAUSE_LIMIT, 0), at):
-        before = source[source.rfind("\n", 0, keyword.start()) + 1 : keyword.start()]
+        before = source[_script_line_start(source, keyword.start()) : keyword.start()]
         if not before.lstrip().startswith("//") and _CLAUSE.fullmatch(source, keyword.end(), at):
             return keyword.start()
     return at
@@ -971,11 +981,11 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         found = _script_constant(source, match.end())
         if found is None:
             call = _gap(source, match.end())
-            before = source[source.rfind("\n", 0, match.start()) + 1 : match.start()].rstrip()  # this line, before it
             if (
                 match.group() in ("require", "import")
                 and source.startswith("(", call)
-                and not before.endswith(".")
+                # Not a method call: this line, before the keyword, does not end with ".".
+                and not source[_script_line_start(source, match.start()) : match.start()].rstrip().endswith(".")
                 and not (judged := _script_has_runtime_part(source, call + 1))[0]
             ):
                 line = source.count("\n", 0, match.start()) + 1
@@ -1035,6 +1045,8 @@ LICENCE_MARKER = "LicenseRef-" + "PipesHub-Proprietary"
 ENTERPRISE_HEADER = "Licensed under the PipesHub Enterprise License."
 HEADER_LINES = 8
 # The header as a file declares it: a comment line that starts with the sentence, not a quote of it in prose or a string.
+# Other files' lines (Python's, and any text's) end at LF, CR or CRLF; a form feed or U+2028 is not a line break there.
+_LINE_BREAK = re.compile(r"\r\n|[\n\r]")
 _HEADER_LINE = re.compile(r"^\s*(?:#|//|/\*+|\*|<!--)\s*" + re.escape(ENTERPRISE_HEADER))
 
 # Built from parts so this file does not carry the name it looks for.
@@ -1156,7 +1168,8 @@ def check(
         source = read(path)
         if source is None:
             continue
-        headed = any(_HEADER_LINE.match(line) for line in source.splitlines()[:HEADER_LINES])
+        breaks = _SCRIPT_LINE_BREAK if path.endswith(SCRIPT_SOURCES) else _LINE_BREAK
+        headed = any(_HEADER_LINE.match(line) for line in breaks.split(source)[:HEADER_LINES])
         if _open_ee_path(path) and not headed:
             report.errors.append(
                 f"{path}: a file in an ee/ directory needs the PipesHub Enterprise License header in its first"
@@ -1337,10 +1350,10 @@ def _untracked_diff(paths: list[str]) -> str:
     parts: list[str] = []
     for path in paths:
         try:
-            text = (REPO / path).read_text(encoding="utf-8")
+            text = (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
         except (UnicodeDecodeError, OSError):
             continue
-        lines = text.splitlines()
+        lines = text.removesuffix("\n").split("\n") if text else []
         parts.append(f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines))
     return "".join(parts)
 
@@ -1366,7 +1379,7 @@ def tree(worktree: bool) -> tuple[list[str], Callable[[str], str | None]]:
 
         def read_file(path: str) -> str | None:
             try:
-                return (REPO / path).read_text(encoding="utf-8")
+                return (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
             except (OSError, UnicodeDecodeError):
                 return None
 

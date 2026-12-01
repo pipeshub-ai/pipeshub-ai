@@ -676,6 +676,22 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                 (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
                 self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
 
+    def test_a_comment_line_ends_at_any_line_terminator_before_a_keyword(self) -> None:
+        """A ``//`` comment and a ``.`` in it end at CR, U+2028 or U+2029 too, so the ``import`` or ``require`` after
+        them on the same git line is neither skipped as part of a comment nor taken for a method call."""
+        path = "backend/nodejs/apps/src/x.ts"
+        for end in ("\r", "\u2028", "\u2029"):
+            with self.subTest(end=repr(end)):
+                source = f"// c{end}import {{\n  keep,\n  other,\n}} from '@/ee/billing';\nrun(keep);\n"
+                lines = source.count("\n")
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+                line = f"// .{end}require('@/ee/billing'.toLocaleLowerCase());"
+                for read in (None, lambda _p: line + "\n"):
+                    (error,) = edition_guard.check([], diff(path, line), read=read).errors
+                    self.assertIn(edition_guard.UNJUDGEABLE_ERROR, error)
+
     def test_a_deletion_above_a_re_export_comment_is_judged(self) -> None:
         path = "backend/nodejs/apps/src/x.ts"
         source = "export {\n  // re-export: keep the public name\n  secret as name,\n} from '@/ee/billing';\n"
@@ -883,6 +899,20 @@ class AgainstGit(unittest.TestCase):
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
 
+    def test_a_file_is_read_with_its_lines_as_git_numbers_them(self) -> None:
+        """A bare CR is not a line break to git; reading the file with newline translation would put the import a line
+        below the one the diff adds."""
+        (self.repo / "backend/nodejs/apps/src").mkdir(parents=True)
+        target = self.repo / "backend/nodejs/apps/src/x.ts"
+        target.write_bytes(b"const a = 1;\rconst b = 2;\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        target.write_bytes(b"const a = 1;\rconst b = 2;\nimport { y } from '@/ee/billing';\n")
+        added, changed, _ = edition_guard.collect(None, worktree=True)
+        _files, read = edition_guard.tree(worktree=True)
+        self.assertEqual(edition_guard.check(added, changed, read=read).errors,
+                         ["backend/nodejs/apps/src/x.ts:2: imports an edition directory; use an extension point instead"])
+
     def test_a_new_binary_file_under_an_open_root_is_not_read_as_text(self) -> None:
         self.git("checkout", "-q", "-b", "change")
         target = self.repo / "backend/python/app/ee/permission_sync/logo.png"
@@ -1037,7 +1067,9 @@ class EnterpriseHeader(unittest.TestCase):
                        f"<!-- {HEADER[2:]} -->"):
             with self.subTest(header=header):
                 self.assertEqual(edition_guard.check([], diff(self.ROOT_FILE, header, "x = 1", header=False)).errors, [])
-        for quoted in (f'NOTE = "{HEADER[2:]}"', f"# Files say: {HEADER[2:]}", HEADER[2:]):
+        # A form feed or U+2028 inside a Python string does not start a line there.
+        for quoted in (f'NOTE = "{HEADER[2:]}"', f"# Files say: {HEADER[2:]}", HEADER[2:], f'NOTE = "\x0c{HEADER}"',
+                       f'NOTE = "\u2028{HEADER}"'):
             with self.subTest(quoted=quoted):
                 (error,) = edition_guard.check([], diff(self.ROOT_FILE, quoted, header=False)).errors
                 self.assertIn("needs the PipesHub Enterprise License header", error)
