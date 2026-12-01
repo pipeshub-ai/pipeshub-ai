@@ -644,7 +644,8 @@ jobs:
         working-directory: frontend
         run: |
           npm ci --ignore-scripts
-          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null   # --with-deps runs apt-get: retry a package fetch that fails once
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/zzz-ci-retries >/dev/null
+          apt-config dump | grep -i 'Acquire::Retries'      # the runner image's own setting sorts before this file: show which one won
           npx playwright install chromium --with-deps
 
       # Spot runners share addresses, so anonymous pulls run into Docker Hub's

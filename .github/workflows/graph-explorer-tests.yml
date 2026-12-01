@@ -58,7 +58,8 @@ jobs:
       - name: Install the browser and its system packages
         run: |
           # --with-deps runs apt-get itself: have it retry a package fetch that fails once
-          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/zzz-ci-retries >/dev/null
+          apt-config dump | grep -i 'Acquire::Retries'      # the runner image's own setting sorts before this file: show which one won
           npx playwright install chromium --with-deps
       - name: Browser tests
         run: npm run test:graph-e2e
