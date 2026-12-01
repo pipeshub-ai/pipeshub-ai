@@ -494,7 +494,8 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("backend/nodejs/apps/src/config.ts", ("const m = require('./'.concat('ee/modules/billing/secret'));",)),
         ):
             with self.subTest(lines=lines):
-                self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
+                (error,) = edition_guard.check([], diff(path, *lines)).errors
+                self.assertIn("imports an edition directory", error)
 
     def test_open_imports_pass_however_they_are_written(self) -> None:
         for lines in (
@@ -550,7 +551,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                      "eval(\"'../billing/secret'\")", "Function('return \"../billing/secret\"')()",
                      "'x' in {} || '../billing/secret'", "[] instanceof Array && '../billing/secret'",
                      "this && '../billing/secret'", "null ?? '../billing/secret'", "undefined || '../billing/secret'",
-                     "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'"):
+                     "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'",
+                     # A number too large for a float reads as infinity: not an integer.
+                     "'.'.repeat(1e999) + '/billing/secret'", "['../billing/secret'][1e999]"):
             for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
@@ -592,6 +595,36 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             self.assertEqual(edition_guard.check([], diff(self.BRIDGE, line)).errors, [])
             other = "import { x } from '../auth/routes/other.routes';"
             self.assertEqual(len(edition_guard.check([], diff(self.BRIDGE, other)).errors), 1)
+
+    def test_an_unreadable_number_does_not_stop_the_scan(self) -> None:
+        lines = ("const a = require('.'.repeat(1e999) + '/billing/secret');", "const b = require('../billing/other');")
+        unjudgeable, closed = edition_guard.check([], diff(self.BRIDGE, *lines)).errors
+        self.assertIn(edition_guard.UNJUDGEABLE_ERROR, unjudgeable)
+        self.assertIn("imports an edition directory", closed)
+
+    def test_a_deletion_that_changes_an_import_fails(self) -> None:
+        """Deleting ``'./nested/' +`` turns an import of the open root into one of a closed sibling, adding no line."""
+        source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\nrun(m);\n"
+        deleted = f"+++ b/{self.BRIDGE}\n@@ -3 +2,0 @@\n-  './nested/' +\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{self.BRIDGE}:2: imports an edition directory"), error)
+        python = "backend/python/app/ee/permission_sync/x.py"
+        source = f"{HEADER}\nfrom app.ee.billing import (\n    secret,\n)\n"
+        deleted = f"+++ b/{python}\n@@ -2 +1,0 @@\n-from app.ee.permission_sync import (\n-    x,\n-)\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertIn("imports an edition package", error)
+
+    def test_a_deletion_away_from_an_import_leaves_it_alone(self) -> None:
+        source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\nrun(m);\n\nfinish();\n"
+        deleted = f"+++ b/{self.BRIDGE}\n@@ -7 +6,0 @@\n-cleanup();\n"
+        self.assertEqual(edition_guard.check([], deleted, read=lambda _p: source).errors, [])
+
+    def test_an_import_without_a_semicolon_ends_at_its_specifier(self) -> None:
+        source = f"// {HEADER[2:]}\nimport {{ x }} from '../billing/secret'\n\n// the next statement\nrun(x);\n"
+        for added, errors in ((5, 0), (4, 0), (2, 1)):
+            with self.subTest(line=added):
+                changed = f"+++ b/{self.BRIDGE}\n@@ -{added - 1},0 +{added},1 @@\n+{source.splitlines()[added - 1]}\n"
+                self.assertEqual(len(edition_guard.check([], changed, read=lambda _p: source).errors), errors)
 
     def test_the_error_is_at_the_first_added_line_of_the_import(self) -> None:
         changed = f"+++ b/{self.BRIDGE}\n@@ -2,0 +3,1 @@\n+  '../billing/secret'\n"
@@ -747,6 +780,15 @@ class AgainstGit(unittest.TestCase):
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
 
+    def test_a_new_binary_file_under_an_open_root_is_not_read_as_text(self) -> None:
+        self.git("checkout", "-q", "-b", "change")
+        target = self.repo / "backend/python/app/ee/permission_sync/logo.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\x89PNG\x00\xff\xfe")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a logo")
+        self.assertEqual(edition_guard.main(["--base", "main"]), 0)
+
 
 OPENAPI_KEPT = textwrap.dedent("""\
     openapi: 3.0.0
@@ -846,9 +888,6 @@ class AdminSurfaces(unittest.TestCase):
         self.assertEqual(edition_guard.check_admin_surfaces(*edition_guard.tree(worktree=True)).errors, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class EnterpriseHeader(unittest.TestCase):
     """A file in an open ee/ root is under the Enterprise License because its header says so."""
@@ -883,7 +922,30 @@ class EnterpriseHeader(unittest.TestCase):
         (error,) = edition_guard.check([], changed, read=lambda _p: "x = 1\n").errors
         self.assertIn("Enterprise License header", error)
 
+    def test_an_empty_new_file_needs_the_header(self) -> None:
+        """An empty new file has no lines in the diff; git still lists it as added."""
+        (error,) = edition_guard.check([self.ROOT_FILE], "", read=lambda _p: "").errors
+        self.assertIn("Enterprise License header", error)
+        licence = "backend/python/app/ee/LICENSE"
+        self.assertEqual(edition_guard.check([licence], "", read=lambda _p: "").errors, [])
+
+    def test_the_header_is_a_comment_line_that_starts_with_it(self) -> None:
+        for header in (HEADER, f"// {HEADER[2:]}", f"/* {HEADER[2:]} */", f" * {HEADER[2:]} See the LICENSE file.",
+                       f"<!-- {HEADER[2:]} -->"):
+            with self.subTest(header=header):
+                self.assertEqual(edition_guard.check([], diff(self.ROOT_FILE, header, "x = 1", header=False)).errors, [])
+        for quoted in (f'NOTE = "{HEADER[2:]}"', f"# Files say: {HEADER[2:]}", HEADER[2:]):
+            with self.subTest(quoted=quoted):
+                (error,) = edition_guard.check([], diff(self.ROOT_FILE, quoted, header=False)).errors
+                self.assertIn("needs the PipesHub Enterprise License header", error)
+                guide = "docs/contributing/editions.md"
+                self.assertEqual(edition_guard.check([], diff(guide, "# Editions", quoted)).errors, [])
+
     def test_a_shared_file_cannot_claim_the_header(self) -> None:
         path = "backend/python/app/edition.py"
         (error,) = edition_guard.check([], diff(path, HEADER, "x = 1")).errors
         self.assertIn("belongs only to files in the ee/ directories", error)
+
+
+if __name__ == "__main__":
+    unittest.main()
