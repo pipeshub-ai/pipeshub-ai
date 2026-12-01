@@ -2124,3 +2124,66 @@ def test_the_name_search_reads_by_the_trigram_index_where_the_plain_statement_ca
         assert not any(_uses(p, "nodes_record_name_trgm") for p in plain), plain[0]
         as_role(c, "pipeshub_query", A)
         assert _ids(c, BY_NAME, "c1", "%tem%12345%", 10001) == [("records", "r12345")]
+
+
+GEN_EDGE = ("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) "
+            "VALUES (%s, 'recordLinks', 'blocks', %s, 'blocks', 'q', %s, %s::jsonb)")
+GEN_CALL = "SELECT generation FROM graph.edges_max_generation(ARRAY['recordLinks'], 0, 'g1', ARRAY[]::text[], ARRAY[]::jsonb[])"
+
+
+def test_the_build_counters_vetted_read_answers_only_the_bound_organisation(rdb):
+    """Called as the app role: the bound organisation gets its own highest generation (a plain integer of any length), an organisation with
+    no edges, an unset organisation and an empty one get no rows, and the other organisation's larger value is never read."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        for org, rows in ((A, [("p1", "a1", 7), ("p2", "a2", 12), ("p3", "a3", 3)]), (B, [("p1", "b1", 900)])):
+            as_role(c, "pipeshub_connectors", org)
+            for pid, ekey, gen in rows:
+                c.execute(GEN_EDGE, (org, pid, ekey, json.dumps({"recordGroupId": "g1", "buildGeneration": gen})))
+        c.execute(GEN_EDGE, (B, "p9", "b9", json.dumps({"recordGroupId": "g1", "buildGeneration": 10 ** 25})))   # more than 18 digits
+        c.execute(GEN_EDGE, (B, "p8", "b8", json.dumps({"recordGroupId": "g1", "buildGeneration": "007"})))      # not a canonical integer
+        as_role(c, "pipeshub_connectors", A)
+        assert [r[0] for r in c.execute(GEN_CALL)] == ["12"], "numeric, not alphabetical (12 > 7)"
+        as_role(c, "pipeshub_connectors", B)
+        assert [r[0] for r in c.execute(GEN_CALL)] == [str(10 ** 25)]
+        for org in ("c" * 24, "", None):
+            as_role(c, "pipeshub_connectors", org)
+            assert [r[0] for r in c.execute(GEN_CALL)] == [], f"org {org!r} read a generation"
+        as_role(c, "pipeshub_indexing", A)
+        assert [r[0] for r in c.execute(GEN_CALL)] == ["12"]
+
+
+def test_the_build_counters_vetted_read_refuses_mismatched_filters_with_no_organisation_bound_too(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        for org in (A, ""):
+            as_role(c, "pipeshub_connectors", org)
+            with pytest.raises(psycopg.errors.InvalidParameterValue):
+                c.execute("SELECT * FROM graph.edges_max_generation(ARRAY['recordLinks'], 0, 'g1', ARRAY['source'], ARRAY[]::jsonb[])")
+            c.execute("ROLLBACK")
+
+
+def test_the_query_service_cannot_call_the_build_counters_vetted_read(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_query", A)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(GEN_CALL)
+
+
+def test_downgrading_graph_0027_gives_back_the_vetted_opt_in_of_the_edges(rdb):
+    """The upgrade opts graph.edges into vetted reads (a policy on every partition and a SELECT for the vetted role); the downgrade undoes
+    both, so the database is as graph_0026 left it and migrates again."""
+    from .conftest import run_migrate
+    from .test_integration import MIGRATE
+    cluster, name = rdb
+    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "graph_0026", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM pg_policy p JOIN pg_class k ON k.oid = p.polrelid JOIN pg_namespace n ON n.oid = k.relnamespace "
+                         "WHERE n.nspname = 'graph' AND k.relname LIKE 'edges%%' AND p.polname = 'vetted_read'").fetchone()[0] == 0
+        assert c.execute("SELECT has_table_privilege('pipeshub_vetted_graph', 'graph.edges', 'SELECT')").fetchone()[0] is False
+        assert c.execute("SELECT vetted_read FROM kernel.rls_registry WHERE rel = 'graph.edges'::regclass").fetchone()[0] is False
+        assert c.execute("SELECT to_regprocedure('graph.edges_max_generation(text[],int,text,text[],jsonb[])')").fetchone()[0] is None
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0

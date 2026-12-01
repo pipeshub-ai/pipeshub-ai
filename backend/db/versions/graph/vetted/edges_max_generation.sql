@@ -26,11 +26,12 @@ BEGIN
   IF p_vals IS NULL THEN RAISE EXCEPTION 'edges_max_generation: p_vals is required' USING ERRCODE = '22023'; END IF;
   IF cardinality(p_vals) > 32 THEN RAISE EXCEPTION 'edges_max_generation: p_vals takes at most 32 items' USING ERRCODE = '22023'; END IF;
   IF EXISTS (SELECT 1 FROM unnest(p_vals) e WHERE e IS NULL) THEN RAISE EXCEPTION 'edges_max_generation: p_vals has a NULL item' USING ERRCODE = '22023'; END IF;
+  IF cardinality(p_vals) <> cardinality(p_keys) THEN RAISE EXCEPTION 'edges_max_generation: p_vals must have as many items as p_keys' USING ERRCODE = '22023'; END IF;
   IF v_org IS NULL THEN RETURN; END IF;       -- no org (or someone else's): no rows, the same answer
-  IF cardinality(p_keys) <> cardinality(p_vals) THEN RAISE EXCEPTION 'p_keys and p_vals differ in length' USING ERRCODE = '22023'; END IF;
-  -- the highest as text (the longest digit string, then the greatest: no cast in a vetted body); the caller reads it as an integer
+  -- the highest as text (the longest digit string, then the greatest: no cast in a vetted body), right for any canonical integer of up to
+  -- 30 digits; the build writes its counter as a plain integer, so anything else is not a generation. The caller reads it as an integer.
   RETURN QUERY SELECT e.doc->>'buildGeneration' FROM graph.edges e
-    WHERE e.org_id = v_org AND e.coll = ANY(p_colls) AND e.doc->>'recordGroupId' = p_group AND e.doc->>'buildGeneration' ~ '^[0-9]{1,18}$'
+    WHERE e.org_id = v_org AND e.coll = ANY(p_colls) AND e.doc->>'recordGroupId' = p_group AND e.doc->>'buildGeneration' ~ '^(0|[1-9][0-9]{0,29})$'
       AND (p_kind = 0 OR (p_kind = 1 AND e.ekey = '') OR (p_kind = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
       AND NOT EXISTS (SELECT 1 FROM unnest(p_keys, p_vals) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v)
     ORDER BY length(e.doc->>'buildGeneration') DESC, e.doc->>'buildGeneration' DESC LIMIT 1;
@@ -38,7 +39,6 @@ END $fn$;
 REVOKE ALL ON FUNCTION graph.edges_max_generation(text[], int, text, text[], jsonb[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION graph.edges_max_generation(text[], int, text, text[], jsonb[]) TO pipeshub_connectors;
 GRANT EXECUTE ON FUNCTION graph.edges_max_generation(text[], int, text, text[], jsonb[]) TO pipeshub_indexing;
-GRANT EXECUTE ON FUNCTION graph.edges_max_generation(text[], int, text, text[], jsonb[]) TO pipeshub_query;
 SET LOCAL ROLE pipeshub_owner;
 REVOKE CREATE ON SCHEMA graph FROM pipeshub_vetted_graph;
 REVOKE pipeshub_vetted_graph FROM pipeshub_owner;

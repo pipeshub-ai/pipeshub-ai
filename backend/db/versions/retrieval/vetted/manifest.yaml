@@ -48,6 +48,7 @@ functions:
     scope: org
     returns: "TABLE (space_id smallint, space_role text, model text, dim int, metric text)"
     reads: [retrieval.org_spaces, retrieval.embedding_spaces]
+    global_reads: [retrieval.embedding_spaces]
     body: |
       RETURN QUERY SELECT o.space_id, o.role, s.model, s.dim, s.metric
         FROM retrieval.org_spaces o JOIN retrieval.embedding_spaces s ON s.space_id = o.space_id

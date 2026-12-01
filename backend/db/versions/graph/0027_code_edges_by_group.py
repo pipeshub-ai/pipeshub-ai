@@ -29,6 +29,9 @@ def upgrade():
 
 def downgrade():
     op.execute("DROP FUNCTION IF EXISTS graph.edges_max_generation(text[], int, text, text[], jsonb[])")
+    # undo the opt-in of upgrade(): the vetted_read policy of every partition and the vetted role's SELECT on the root
+    op.execute("SELECT kernel.apply_rls('graph.edges', 'org', p_jobs => true, p_vetted => false)")
+    op.execute("REVOKE SELECT ON graph.edges FROM pipeshub_vetted_graph")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")
     for ix in ONLINE_INDEXES:
         op.execute(f"DROP INDEX IF EXISTS graph.{ix['name']}")

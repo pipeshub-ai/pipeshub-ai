@@ -1062,3 +1062,53 @@ def test_an_allowlist_can_remove_a_line_of_the_base_state(tmp_path):
     base = tmp_path / "surface.txt"
     base.write_text("old line\nkept line\n")
     assert surface.expected_lines([base, f]) == {"new line", "kept line"}
+
+
+GOOD_READ = "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title = p_x LIMIT 5;"
+
+
+def test_an_org_read_that_filters_what_it_reads_by_the_organisation_and_declares_it_is_accepted():
+    vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ))
+    # a catalog joined on its key is declared global and needs no organisation filter
+    vetted.parse(entry(reads=["kt.notes", "kt.tokens"], global_reads=["kt.tokens"],
+                       body="RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.tokens t ON t.user_id = n.id WHERE n.org_id = v_org LIMIT 5;"))
+
+
+@pytest.mark.parametrize("kw, message", [
+    # the body reads kt.notes with no org predicate: the prologue returns no rows for no organisation, but nothing confines a bound one
+    ({"reads": ["kt.notes"], "body": "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.title = p_x LIMIT 5;"}, "filters 0 by org_id = v_org"),
+    # one of two reads is unfiltered
+    ({"reads": ["kt.notes", "kt.secrets"],
+      "body": "RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.secrets s ON s.id = n.id WHERE n.org_id = v_org LIMIT 5;"}, "reads 2 table(s)"),
+    # the body reads a table of its schema that reads does not list
+    ({"reads": ["kt.notes"],
+      "body": "RETURN QUERY SELECT s.id FROM kt.secrets s WHERE s.org_id = v_org LIMIT 5;"}, "which reads/writes/fanout/audit does not list"),
+    ({"reads": ["kt.notes"], "global_reads": ["kt.tokens"], "body": GOOD_READ}, "global_reads names a table that reads does not"),
+])
+def test_an_org_read_that_skips_the_organisation_filter_or_a_table_it_declares_is_refused(kw, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(**kw))
+
+
+def test_the_pair_of_arrays_of_a_vetted_read_is_checked_before_any_organisation_is_looked_at():
+    fn = vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ, args=[
+        {"name": "p_keys", "type": "text[]", "max_items": 4, "item_not_null": True},
+        {"name": "p_vals", "type": "jsonb[]", "max_items": 4, "item_not_null": True, "same_length_as": "p_keys"}]))
+    sql = vetted.render(fn)
+    assert sql.index("cardinality(p_vals) <> cardinality(p_keys)") < sql.index("v_org IS NULL THEN RETURN")
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("WHERE e.org_id = v_org AND e.coll = ANY(p_colls)", "WHERE e.coll = ANY(p_colls)", "filters 0 by org_id = v_org"),
+    ("    reads: [graph.edges]\n    custom_plan: true\n    body: |\n      -- the highest", "    reads: [graph.nodes]\n    custom_plan: true\n    body: |\n      -- the highest",
+     "graph.edges, which reads/writes/fanout/audit does not list"),
+])
+def test_the_graph_build_counters_read_cannot_lose_its_organisation_filter_or_its_declared_table(tmp_path, old, new, message):
+    """Graph functions are not in the generated foreign-organisation suite (their tables are not in its fixture schema), so the manifest itself
+    refuses a body that reads a table with no ``org_id = v_org``, or one that reads a table it does not declare."""
+    text = GRAPH.read_text(encoding="utf-8")
+    assert old in text
+    bad = tmp_path / "manifest.yaml"
+    bad.write_text(text.replace(old, new, 1), encoding="utf-8")
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.load(bad)
