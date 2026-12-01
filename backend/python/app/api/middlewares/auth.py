@@ -15,10 +15,17 @@ from app.api.middlewares.caller_role import (
     fetch_caller_role,
     normalize_auth_role,
 )
+from app.api.middlewares.principal_kind import (
+    PRINCIPAL_APP,
+    PRINCIPAL_HUMAN,
+    PRINCIPAL_SERVICE,
+    PRINCIPAL_UNKNOWN,
+    oauth_principal_kind,
+)
 from app.api.middlewares.token_policy import (
-    ACCEPTED_SERVICE_SCOPES,
     AuthTokenType,
     ScopeLike,
+    accepted_service_scopes,
     has_service_scope,
     is_service_token,
     scope_value,
@@ -30,6 +37,7 @@ from app.core.org_context import OrgContext, set_request_context
 from app.utils.logging_fields import log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
+from app.utils.user_lookup import raise_if_unavailable
 
 # Marks the dependency that states which token classes a route accepts; the route
 # inventory test requires one on every route so no route admits service tokens by omission.
@@ -43,7 +51,16 @@ _OAUTH_DERIVED_CLAIMS = (
     "oauthClientId",
     "knowledgeLimit",
     "actsAsServiceAccount",
+    "principalKind",
+    "appId",
 )
+
+#: Who is behind a request, set here and never read from a claim (see
+#: `principal_kind`): `human` (a session, a PAT, an authorization-code token, or
+#: a delegated token acting as its person), `app` (a client_credentials token),
+#: `service_account` (a service account's own token), `service` (a
+#: service-to-service token). A run that must answer as a person refuses
+#: everything but `human`.
 
 #: What the user let a connected app see (``apps`` / ``recordGroups`` /
 #: ``records``), signed into the app's OAuth or personal access token by Node.
@@ -149,6 +166,9 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
     """Add metadata and normalize OAuth tokens for scope enforcement."""
     payload["user"] = token
     payload["token_type"] = AuthTokenType.REGULAR.value
+    for claim in ("principalKind", "appId"):
+        payload.pop(claim, None)
+    payload["principalKind"] = PRINCIPAL_HUMAN
     limit = payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
     # Dropped unless the client_credentials branch below puts it back, so the
     # claim on a session or a user grant is never honoured.
@@ -165,6 +185,13 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         payload["oauthClientId"] = payload.get("client_id")
         if isinstance(limit, dict):
             payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
+        kind = oauth_principal_kind(payload)
+        if kind == PRINCIPAL_UNKNOWN:
+            raise _invalid_credentials("unknown_principal")
+        # A service account's own token keeps its `userId` (the account), so
+        # the routes that read as the account still do; the kind tells a route
+        # that needs a person that none is present.
+        payload["principalKind"] = kind
         # A client_credentials token has no caller of its own: its userId is
         # the client id. The `createdBy` claim carries the identity it acts
         # as, which Node resolves when minting the token — the application's
@@ -174,9 +201,15 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         #
         # Pointing an application at a different identity revokes the tokens
         # it has already issued, so a claim reaching here is never stale.
-        if payload.get("userId") == payload.get("client_id") and payload.get("createdBy"):
-            payload["userId"] = payload["createdBy"]
-            payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
+        #
+        # `userId` keeps carrying that identity so every route that reads it
+        # behaves as before, but the request is marked as an app so that a
+        # route which needs a person can tell.
+        if kind == PRINCIPAL_APP:
+            payload["appId"] = payload["client_id"]
+            if payload.get("createdBy"):
+                payload["userId"] = payload["createdBy"]
+                payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
 
     payload["role"] = normalize_auth_role(payload.get("role"))
     return payload
@@ -194,6 +227,8 @@ def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, 
         payload.pop(claim, None)
     payload["user"] = token
     payload["token_type"] = AuthTokenType.SCOPED.value
+    payload["principalKind"] = PRINCIPAL_SERVICE
+    payload.pop("appId", None)
     # A service token never carries org-admin rights, whatever its claims say.
     payload["role"] = "member"
     return payload
@@ -207,7 +242,7 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Regular tokens (``jwtSecret``) are user sessions and OAuth/PAT access tokens.
     Service tokens (``scopedJwtSecret``) are accepted only when they carry one of
-    ``ACCEPTED_SERVICE_SCOPES``; see ``token_policy`` for why the signature alone
+    ``accepted_service_scopes()``; see ``token_policy`` for why the signature alone
     is not enough.
 
     Args:
@@ -221,14 +256,20 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Raises:
         HTTPException: 401 if the token is invalid or its class is not accepted,
-            500 if the secrets are not configured
+            500 if the secrets are not configured or cannot be read,
+            503 (with Retry-After) if the store could not answer just now
     """
     logger = request.app.container.logger()
     try:
         config_service = await get_config_service(request)
-        secret_keys = await config_service.get_config(
-            config_node_constants.SECRET_KEYS.value, use_cache=True,
-        )
+        try:
+            secret_keys = await config_service.get_config(
+                config_node_constants.SECRET_KEYS.value, use_cache=True, raise_on_error=True,
+            )
+        except Exception as e:
+            # An outage is retried; any other failed read is a config fault, never the token's.
+            raise_if_unavailable(e)
+            raise ValueError("Secret keys configuration could not be read") from e
 
         if not secret_keys:
             raise ValueError("Secret keys configuration not found")
@@ -269,7 +310,7 @@ async def isJwtTokenValid(request: Request) -> dict:
             raise _invalid_credentials(regular_reason) from None
 
         scopes = token_scopes(payload)
-        if not scopes & ACCEPTED_SERVICE_SCOPES:
+        if not scopes & accepted_service_scopes():
             logger.warning(
                 "Rejected service token: scopes %s are not accepted by this service",
                 sorted(scopes),
@@ -322,6 +363,7 @@ async def authMiddleware(request: Request) -> Request:
         # Re-raise HTTP exceptions as-is to preserve status codes and details
         raise e
     except Exception as e:
+        raise_if_unavailable(e)
         logger.error(f"Unexpected error in authentication middleware: {e}", exc_info=True)
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
 

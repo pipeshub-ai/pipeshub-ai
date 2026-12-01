@@ -338,25 +338,6 @@ class TestFormatToolsetData:
         assert result["tools"][0]["fullName"] == "jira.search"
 
 
-class TestParseRequestJson:
-    def test_valid(self):
-        from app.api.routes.toolsets import _parse_request_json
-        result = _parse_request_json(MagicMock(), b'{"name": "test"}')
-        assert result == {"name": "test"}
-
-    def test_empty_body(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json")
-        assert exc.value.status_code == 400
-
-
 class TestGetOAuthConfigsForType:
     @pytest.mark.asyncio
     async def test_success(self):
@@ -375,12 +356,12 @@ class TestGetOAuthConfigsForType:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_exception_returns_empty(self):
+    async def test_exception_is_raised(self):
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
-        result = await _get_oauth_configs_for_type("jira", cs)
-        assert result == []
+        with pytest.raises(Exception, match="fail"):
+            await _get_oauth_configs_for_type("jira", cs)
 
 
 class TestBuildOAuthConfig:

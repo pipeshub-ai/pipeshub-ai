@@ -203,7 +203,8 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
         try {
           const [groupsRes, agentsRes] = await Promise.all([
             ArchivedChatsApi.fetchAllAgentsArchivedConversations({ agentPage: 1, agentLimit: AGENT_GROUPS_PAGE_SIZE }),
-            ArchivedChatsApi.getAgents({ limit: 200 }),
+            // Names only: if the agent list fails, the groups still list under their agent key.
+            ArchivedChatsApi.getAgents({ limit: 200 }, { suppressErrorToast: true }).catch(() => ({ agents: [] })),
           ]);
 
           // Build and cache a name lookup map for the lifetime of this session.
