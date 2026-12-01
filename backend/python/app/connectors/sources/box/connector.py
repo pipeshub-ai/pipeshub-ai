@@ -117,7 +117,6 @@ from app.connectors.sources.box.acl import (
 from app.connectors.sources.box.common.apps import BoxApp
 from app.connectors.sources.box.events import EventReconciler, Mark
 from app.connectors.sources.box.governor import (
-    SYNC_FIELDS,
     BudgetExhausted,
     BudgetLedger,
     CallClass,
@@ -606,11 +605,6 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
         .with_agent_support(False)
         .with_sync_support(True)
         .add_sync_custom_field(CommonFields.batch_size_field())
-        .add_sync_custom_field(SYNC_FIELDS["perIdentityRatePerMin"])
-        .add_sync_custom_field(SYNC_FIELDS["globalRatePerMin"])
-        .add_sync_custom_field(SYNC_FIELDS["monthlyBulkCallCap"])
-        .add_sync_custom_field(SYNC_FIELDS["monthlyTotalCallNotice"])
-        .add_sync_custom_field(SYNC_FIELDS["maxConcurrency"])
     )\
     .build_decorator()
 

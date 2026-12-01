@@ -364,7 +364,7 @@ class TestClasses:
         # The sweep asks about f-1-1, which no walk reached.
         assert "incremental" in classes["files_get_file_by_id"]
 
-    async def test_a_reindex_is_bulk_and_the_default_cap_is_on(self, box_api, db, checkpoints) -> None:
+    async def test_a_reindex_is_bulk_and_there_is_no_cap_by_default(self, box_api, db, checkpoints) -> None:
         world(box_api, db, folders=1, files=2)
         connector = await connector_with(db, checkpoints)
         await connector.run_sync()
@@ -373,7 +373,7 @@ class TestClasses:
         await connector.reindex_records([db.records["f-0-0"], db.records["f-0-1"]])
 
         assert connector.governor.snapshot()["by_class"]["bulk"] == before + 2
-        assert connector.governor._cap == 40_000
+        assert connector.governor._cap is None
 
     async def test_in_process_the_connector_takes_the_whole_rate(self, box_api, db, checkpoints) -> None:
         """In-process mode, one connector worker: the whole per-identity rate."""

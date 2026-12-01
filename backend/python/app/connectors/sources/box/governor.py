@@ -22,7 +22,8 @@ What it does, for one connector in one process:
   kept in the config store (``BudgetLedger``) under one key per process per month. The month's totals are the sum of
   every process's key, read again at most once a minute. At ``monthlyBulkCallCap`` BULK and BULK_INDEX are refused
   (``BudgetExhausted``) and everything else goes on; notices go out at 80 % and 100 % of that cap and of
-  ``monthlyTotalCallNotice``, once each a month.
+  ``monthlyTotalCallNotice``, once each a month. Neither is set by default, so calls are counted and nothing is
+  refused or noticed.
 
 Why it is not ``ResiliencePolicy`` (``app/sources/client/resilience.py``): the policy keys one bucket and one backoff
 gate on a connector, queues FIFO, wakes every waiter when its gate lifts, and retries only httpx errors. Taking identity
@@ -246,8 +247,9 @@ class GovernorSettings:
 
     per_identity_rate_per_min: float = 600.0
     global_rate_per_min: float = 3000.0
-    monthly_bulk_call_cap: int = 40_000
-    monthly_total_call_notice: int = 100_000
+    # No monthly cap or notice unless the sync config sets one: the rate limits alone pace the connector.
+    monthly_bulk_call_cap: Optional[int] = None
+    monthly_total_call_notice: Optional[int] = None
     max_concurrency: int = 8
 
     FIELDS = {
@@ -261,7 +263,7 @@ class GovernorSettings:
     @classmethod
     def from_sync_config(cls, sync: object) -> "GovernorSettings":
         """From ``config["sync"]``: flat keys, or under ``values`` or ``customValues``. A value that is missing, not a
-        number or out of range keeps its default, so the cap is on unless an admin sets another one."""
+        number or out of range keeps its default, so there is no cap unless the sync config sets one."""
         values: dict[str, Any] = {}
         for name, attr in cls.FIELDS.items():
             low, high = SYNC_FIELDS[name].min_value, SYNC_FIELDS[name].max_value
@@ -276,7 +278,7 @@ class GovernorSettings:
         return cls(**values)
 
 
-# The builder's sync fields, with what an admin reads about each (``BoxConnector``).
+# The settings the sync config may carry, with their bounds. The connector's form does not show them: the defaults hold.
 SYNC_FIELDS: dict[str, CustomField] = {
     "perIdentityRatePerMin": CustomField(
         name="perIdentityRatePerMin", display_name="Calls a minute per Box user", field_type="NUMBER",

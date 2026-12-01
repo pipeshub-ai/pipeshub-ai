@@ -791,10 +791,11 @@ class TestShares:
 # ---- settings ----------------------------------------------------------------------------------------------------
 
 class TestSettings:
-    def test_the_cap_is_on_by_default(self) -> None:
+    def test_there_is_no_cap_or_notice_by_default(self) -> None:
         settings = GovernorSettings.from_sync_config(None)
         assert settings == GovernorSettings()
-        assert settings.monthly_bulk_call_cap == 40_000 and settings.per_identity_rate_per_min == 600
+        assert settings.monthly_bulk_call_cap is None and settings.monthly_total_call_notice is None
+        assert settings.per_identity_rate_per_min == 600
 
     @pytest.mark.parametrize("sync", [
         {"monthlyBulkCallCap": "90000"}, {"values": {"monthlyBulkCallCap": 90000}},
@@ -805,7 +806,7 @@ class TestSettings:
 
     @pytest.mark.parametrize("value", ["", "0", "-5", "abc", "nan", "1e12", None])
     def test_a_value_that_is_no_cap_keeps_the_default(self, value: Any) -> None:  # noqa: ANN401
-        assert GovernorSettings.from_sync_config({"monthlyBulkCallCap": value}).monthly_bulk_call_cap == 40_000
+        assert GovernorSettings.from_sync_config({"monthlyBulkCallCap": value}).monthly_bulk_call_cap is None
 
     def test_rates_out_of_range_keep_their_defaults(self) -> None:
         settings = GovernorSettings.from_sync_config({"perIdentityRatePerMin": "5000", "maxConcurrency": "0"})
@@ -916,3 +917,11 @@ class TestWakeups:
             return preview.future is not None and preview.future.done()
 
         assert vrun(main()) is True
+
+
+def test_the_sync_form_shows_only_the_batch_size() -> None:
+    """Like the other file connectors, Box shows no rate or budget settings: the defaults hold."""
+    from app.connectors.sources.box.connector import BoxConnector
+
+    fields = BoxConnector._connector_metadata["config"]["sync"]["customFields"]
+    assert [f["name"] for f in fields] == ["batchSize"]
