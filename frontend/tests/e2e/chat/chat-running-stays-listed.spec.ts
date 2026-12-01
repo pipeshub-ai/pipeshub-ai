@@ -41,7 +41,10 @@ test('FIX-RAIL1: classic: a running chat stays in the sidebar after New chat, an
   // announced with an "Open chat" link to the same conversation.
   const row = page.locator(`a[href*="conversationId=${firstId}"]:not([data-ph-toast-region] a)`);
   // A rail that folds its list under "Recents" is opened first; the current rail lists the chats ("Your chats") without a fold.
-  if (!(await row.isVisible())) await page.getByText('Recents', { exact: true }).first().click();
+  // The list is drawn a moment after the held call: wait for the row or, on a rail that folds, the fold, then open the fold only when it is there.
+  const fold = page.getByRole('button', { name: 'Recents', exact: true });
+  await row.or(fold).first().waitFor({ timeout: 30_000 });
+  if (!(await row.isVisible())) await fold.click();
   await expect(row, 'the running chat is listed while it answers').toBeVisible({ timeout: 30_000 });
 
   await page.keyboard.press('Control+Shift+K');

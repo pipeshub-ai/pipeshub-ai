@@ -101,7 +101,7 @@ async function mockBackend(page: Page, frames: Array<Record<string, unknown>>): 
       ? route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
       : route.fallback(),
   );
-  await page.route('**/api/v1/conversations/stream', (route) =>
+  await page.route('**/api/v1/conversations/stream**', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: body(task, frames) })
       : route.fallback(),

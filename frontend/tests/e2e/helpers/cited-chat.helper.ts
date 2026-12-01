@@ -82,7 +82,7 @@ export async function askCitedQuestion(page: Page, cites: Cite[]): Promise<Locat
   await page.route('**/api/v1/configurationManager/ai-models/available/llm', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', message: 'Success', models: [{ modelType: 'chat', provider: 'openAI', modelName: 'GPT-4o mini', modelKey: 'gpt-4o-mini', isMultimodal: false, isReasoning: false, isDefault: true, modelFriendlyName: 'GPT-4o mini' }] }) }),
   );
-  await page.route('**/api/v1/conversations/stream', (route) =>
+  await page.route('**/api/v1/conversations/stream**', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }, body })
       : route.continue(),
