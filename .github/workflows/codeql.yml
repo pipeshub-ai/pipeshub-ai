@@ -115,7 +115,7 @@ jobs:
 
     # Initializes the CodeQL tools for scanning.
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v3
+      uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v3
       env:
         # A push to main saves no overlay-base database. One per push (about 1.7 GB: python 1.05,
         # javascript 0.65) filled the repository's 10 GB Actions cache and evicted every other cache.
@@ -153,6 +153,6 @@ jobs:
         exit 1
 
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v3
+      uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v3
       with:
         category: "/language:${{matrix.language}}"
