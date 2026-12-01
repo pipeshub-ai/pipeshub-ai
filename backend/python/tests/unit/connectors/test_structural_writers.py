@@ -601,6 +601,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
     # hard-deletes records that are already in the trash: the soft delete moved the generation and removed their points
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
+    # the indexing status of the record a run just indexed, written only while the record is live: no scope field
+    ("app/modules/transformers/sink_orchestrator.py", "update_node_fields_if"): "the run's own status fields on a live record, no scope field",
+    ("app/modules/transformers/swap_commit.py", "update_node_fields_if"): "a record's switch to its finished replacement copy, no scope field",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;
     # that record was never indexed, so no point or stamp exists for it
     ("app/connectors/sources/localKB/push/service.py", "delete_nodes_and_edges"): "removes a record created in this request, never indexed: no stamp",
@@ -615,7 +618,6 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # rolls back / deletes conversation attachments: records created by the chat upload, which have no connector and are never stamped
     ("app/api/routes/chatbot.py", "delete_nodes_and_edges"): "conversation attachments: records with no connector and no stamp",
     # teams: a user-to-team permission edge, and a team node
-    ("app/api/routes/entity.py", "batch_create_edges"): "user-to-team permission edges: a team is not a record or group",
     ("app/api/routes/entity.py", "delete_nodes_and_edges"): "a team node and its edges: a team is not a record or group",
     # agent templates, tools, toolsets, knowledge links: the collection is a variable holding agent resources, never records or groups
     ("app/api/routes/agent.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",

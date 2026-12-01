@@ -397,16 +397,16 @@ async def test_local_repo_org_dir_removed_off_the_event_loop(tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_intents_of_org_cleared_others_kept(tmp_path) -> None:
     keys = {
-        "/services/storageRelease/pending/c1": {"orgId": "o1", "connectorId": "c1"},
-        "/services/entityCleanup/pending/c2": {"orgId": "o1", "connectorId": "c2"},
-        "/services/lateWriteSweep/pending/c3": {"orgId": "o2", "connectorId": "c3"},
+        "/services/storageRelease/pending/o1/c1/r": {"orgId": "o1", "connectorId": "c1"},
+        "/services/entityCleanup/pending/o1/c2/r": {"orgId": "o1", "connectorId": "c2"},
+        "/services/lateWriteSweep/pending/o2/c3/r": {"orgId": "o2", "connectorId": "c3"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1", "isActive": False}), tmp_path, config)
     result = await purge_org(deps, "o1", dry_run=False)
     assert result["intentsCleared"] == 1
     # The entity cleanup stays for the indexing service; another org's intent stays.
-    assert sorted(config.keys) == ["/services/entityCleanup/pending/c2", "/services/lateWriteSweep/pending/c3"]
+    assert sorted(config.keys) == ["/services/entityCleanup/pending/o1/c2/r", "/services/lateWriteSweep/pending/o2/c3/r"]
 
 
 @pytest.mark.asyncio
@@ -499,9 +499,9 @@ async def test_result_written_under_the_global_prefix() -> None:
 
 @pytest.mark.asyncio
 async def test_clear_for_org_keeps_other_orgs() -> None:
-    config = Config({"/d/c1": {"orgId": "o1", "connectorId": "c1"}, "/d/c2": {"orgId": "o2", "connectorId": "c2"}})
+    config = Config({"/d/o1/c1/r": {"orgId": "o1", "connectorId": "c1"}, "/d/o2/c2/r": {"orgId": "o2", "connectorId": "c2"}})
     assert await ConnectorIntentStore("/d/", RuntimeError, "x").clear_for_org(config, "o1") == 1
-    assert list(config.keys) == ["/d/c2"]
+    assert list(config.keys) == ["/d/o2/c2/r"]
 
 
 def test_remove_org_dir_validates_the_segment(tmp_path) -> None:

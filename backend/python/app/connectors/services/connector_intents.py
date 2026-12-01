@@ -138,7 +138,7 @@ class ConnectorIntentStore:
         for ever once the org's graph and settings are gone. Returns how many were dropped."""
         dropped = 0
         for intent in await self.list(config_service):
-            if intent.get("orgId") == org_id and await self.clear(config_service, str(intent["connectorId"])):
+            if owner_of(intent) == org_id and await self.clear(config_service, intent):
                 dropped += 1
         return dropped
 
