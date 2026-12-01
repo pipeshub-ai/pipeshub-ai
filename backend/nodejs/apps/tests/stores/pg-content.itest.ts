@@ -201,6 +201,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             listWithLinkedKbForMember: 0,
             removeUserFromAll: 0,
             listAccessibleIds: 0,
+            listPurgeable: 0,
+            dateUndatedDeletes: 0,
+            purge: 0,
           }),
           connectors: scoped(new PgConnectorsConfigRepository(), ledger, {
             find: 0,
@@ -208,6 +211,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             createEnabled: 0,
           }),
           slack: scoped(new PgSlackThreadRepository(), ledger),
+          // a link is saved for the organisation the ledger last bound
+          installOrg: async () => ledger.lastOrg() ?? null,
           newId,
         } as unknown as RestFixture),
       );

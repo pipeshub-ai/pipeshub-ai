@@ -42,6 +42,8 @@ export interface RestFixture extends OrgFixture {
   connectors: ConnectorsConfigRepository;
   slack: SlackThreadRepository;
   delegation: DelegationRepository;
+  /** The organisation a Slack link is saved for, where the store does not take it from the bound one (default: the identity port's). */
+  installOrg?: () => Promise<string | null>;
 }
 
 let n = 0;
@@ -72,7 +74,7 @@ export function describeRestContract(fx: RestFixture): void {
   describeOrgContract(fx);
   describeMetricsContract(fx);
   describeLookupContract(fx);
-  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups });
+  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, installOrg: fx.installOrg });
 }
 
 const orgInput = (extra: Record<string, unknown> = {}): Omit<NewOrgWithAdmin, 'ids'> => ({
@@ -240,7 +242,7 @@ export function describeOrgContract(fx: OrgFixture): void {
 
 export function describeRemainingContract(
   fx: OrgFixture,
-  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository },
+  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; installOrg?: () => Promise<string | null> },
 ): void {
   const { projects, connectors, slack, delegation } = r;
 
@@ -523,7 +525,7 @@ export function describeRemainingContract(
       const kept = uniq('c');
       await slack.saveConversationId({ threadId: t, botId: 'b1', email: 'a@x.io', conversationId: gone });
       await slack.saveConversationId({ threadId: t, botId: 'b2', email: 'a@x.io', conversationId: kept });
-      const org = (await getIdentityPort().oldestOrgId()) ?? '';
+      const org = (await (r.installOrg ?? (() => getIdentityPort().oldestOrgId()))()) ?? '';
       expect(await slack.deleteByConversationIds(org, [gone])).to.equal(1);
       expect(await slack.deleteByConversationIds(org, [gone])).to.equal(0);
       expect(await slack.getConversationId(t, 'b1', 'a@x.io')).to.equal(null);

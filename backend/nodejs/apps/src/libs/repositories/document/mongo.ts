@@ -1032,13 +1032,13 @@ export class MongoDocumentRepository implements DocumentRepository {
     if (versions.length === 0) return true;
     const entry = storedAt
       ? {
-          $or: versions.map((n) => ({
-            'v.version': n,
-            $or: ['s3', 'azureBlob', 'local'].flatMap((key) => [
-              { [`v.${key}.localPath`]: storedAt[n] },
-              { [`v.${key}.url`]: storedAt[n] },
-            ]),
-          })),
+          // One level of $or, on paths the schema has: Mongoose's array-filter cast loses a nested $or, and strictQuery an
+          // unknown path; either leaves a clause that matches every entry, so a moved file's version would be pruned.
+          $or: versions.flatMap((n) =>
+            ['v.s3.url', 'v.azureBlob.url', 'v.local.localPath', 'v.local.url'].map(
+              (path) => ({ 'v.version': n, [path]: storedAt[n] }),
+            ),
+          ),
         }
       : { 'v.version': { $in: versions } };
     const result = await DocumentModel.updateOne(
