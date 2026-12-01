@@ -17,7 +17,7 @@ from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.config.constants.arangodb import OriginTypes
-from app.models.entities import ArtifactType, LifecycleStatus
+from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
@@ -320,6 +320,7 @@ def _record_graph(
     graph.get_record_by_id = AsyncMock(return_value=record)
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey-1"})
     graph.get_edge = AsyncMock(return_value={"role": "READER"} if has_edge else None)
+    graph.get_document = AsyncMock(return_value={"_key": "conn-1", "name": "Bucket", "type": "S3", "isActive": True})
     access = (access or InMemoryRecordAccess()).user("user-1", "org-1")
     if record is not None:
         access.record(record.id, record.org_id, isDeleted=getattr(record, "is_deleted", False))
@@ -334,6 +335,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
         "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
+        "record_type": RecordType.FILE, "is_placeholder": False, "connector_id": "conn-1",
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -567,6 +569,59 @@ class TestRecordDownloadLinksAreRemembered:
         success, payload = _unpack(await manager.get_record_download_url(record_id="rec-1"))
 
         assert success is True and "source_url" not in json.loads(payload)
+
+    async def _connector_refusal(self, record: SimpleNamespace, app_doc: object = None) -> ToolOutput:
+        graph = _record_graph(record=record, acl_access=True)
+        if app_doc is not None:
+            graph.get_document = app_doc
+        blob = _connector_blob()
+        manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
+        out = await manager.get_record_download_url(record_id="rec-1")
+        assert isinstance(out, ToolOutput) and out.success is False
+        blob.get_record_stream_url.assert_not_awaited()
+        assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+        return out
+
+    async def test_a_connector_record_that_is_not_a_file_gets_no_download_link(self) -> None:
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, record_type=RecordType.TICKET))
+        body = json.loads(out.error)
+        assert (out.error_code, dict(out.end_fields)) == ("invalid_call", {"reason": "not_a_file", "error_class": "bad_request"})
+        assert body["source_url"] == "https://drive.example/x"
+
+    async def test_a_hidden_link_stays_out_of_a_refusal(self) -> None:
+        record = _upload_record(origin=OriginTypes.CONNECTOR, record_type=RecordType.TICKET, hide_weburl=True)
+        out = await self._connector_refusal(record)
+        assert "drive.example" not in out.error and "source_url" not in json.loads(out.error)
+
+    async def test_a_placeholder_gets_no_download_link(self) -> None:
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, is_placeholder=True))
+        assert (out.error_code, dict(out.end_fields)) == ("not_found", {"reason": "placeholder", "error_class": "not_found"})
+
+    async def test_a_record_of_a_disabled_connector_gets_no_download_link(self) -> None:
+        disabled = AsyncMock(return_value={"_key": "conn-1", "name": "Bucket", "type": "S3", "isActive": False})
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), disabled)
+        assert (out.error_code, dict(out.end_fields)) == ("unavailable", {"reason": "connector_disabled", "error_class": "conflict"})
+        assert "disabled" in json.loads(out.error)["error"]
+
+    async def test_a_record_of_a_removed_connector_gets_no_download_link(self) -> None:
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), AsyncMock(return_value=None))
+        assert (out.error_code, dict(out.end_fields)) == ("not_found", {"reason": "connector_missing", "error_class": "not_found"})
+
+    async def test_a_failed_connector_read_is_refused_as_unavailable(self) -> None:
+        down = AsyncMock(side_effect=TimeoutError("graph down"))
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), down)
+        assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "connector_check_failed")
+
+    async def test_a_failed_stream_link_is_refused_as_unavailable(self) -> None:
+        blob = _connector_blob()
+        blob.get_record_stream_url = AsyncMock(side_effect=TimeoutError("config down"))
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
+
+        out = await manager.get_record_download_url(record_id="rec-1")
+
+        assert isinstance(out, ToolOutput) and out.success is False
+        assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "stream_url_failed")
 
     async def test_a_missing_record_is_refused_as_not_found(self) -> None:
         manager, _ = _make_manager(graph_provider=_record_graph(record=None))
