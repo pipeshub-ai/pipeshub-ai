@@ -9,6 +9,7 @@ type AvailableFlag = {
   key: string;
   label: string;
   description: string;
+  descriptionKey?: string;
   defaultEnabled: boolean;
   advanced?: boolean;
 };
@@ -56,6 +57,7 @@ vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean; isProfileInitialized: boolean }) => unknown) =>
     selector({ isAdmin: true, isProfileInitialized: true }),
   selectIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
+  selectRefreshedIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
@@ -115,6 +117,12 @@ vi.mock('react-i18next', async () => {
   };
 });
 
+// The edition slot the page renders after the feature flags; a stand-in shows whether the page renders it at all.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  LabsExtras: () => <div data-testid="labs-extras-slot" />,
+}));
+
 vi.mock('../api', () => ({
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
@@ -171,6 +179,15 @@ function renderPage() {
   );
 }
 
+describe('LabsPage edition slot', () => {
+  it('renders the edition sections after the feature flags', async () => {
+    renderPage();
+    const slot = await screen.findByTestId('labs-extras-slot');
+    const flags = await screen.findByTestId('labs-flags-section');
+    expect(flags.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
 describe('LabsPage feature flags', () => {
   it('shows regular flags and keeps advanced flags behind the accordion', async () => {
     renderPage();
@@ -207,5 +224,29 @@ describe('LabsPage feature flags', () => {
       expect(screen.getByRole('switch', { name: label })).toBeTruthy();
     }
     expect(accordion.getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+describe('LabsPage flag descriptions', () => {
+  it("shows the server's description, or the translation a flag names instead", async () => {
+    vi.mocked(LabsApi.getAvailableFlags).mockResolvedValue([
+      ...FLAGS,
+      {
+        key: 'ENABLE_TRANSLATED',
+        label: 'Enable Translated',
+        description: 'English text from the server',
+        descriptionKey: 'workspace.labs.errors.fileSizeMax',
+        defaultEnabled: false,
+      },
+    ]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Enable Translated')).toBeTruthy();
+    });
+
+    expect(screen.getByText(en.workspace.labs.errors.fileSizeMax)).toBeTruthy();
+    expect(screen.queryByText('English text from the server')).toBeNull();
+    expect(screen.getByText('mcp')).toBeTruthy();
   });
 });

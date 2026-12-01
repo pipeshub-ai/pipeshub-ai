@@ -54,6 +54,7 @@ from app.services.record_content.models import (
 )
 from app.services.record_content.resolver import RecordContentResolver
 from app.utils import error_class
+from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import (
@@ -280,7 +281,8 @@ async def _fetch_contents(
         config_service=context.config_service,
         artifact_registry=context.artifact_registry,
     )
-    actor = Actor(org_id=context.org_id, user_id=context.user_id)
+    # Repository files are knowledge: read as the identity the run's knowledge is read as.
+    actor = Actor(org_id=context.org_id, user_id=knowledge_reader_of(context))
     sem = asyncio.Semaphore(_MAX_CONCURRENT_FETCHES)
 
     async def _one(record_id: str, session: aiohttp.ClientSession) -> str | None:
