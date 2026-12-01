@@ -58,6 +58,7 @@ export function ReplaceFileDialog({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [replacementFile, setReplacementFile] = useState<File | null>(null);
+  const [rejection, setRejection] = useState<{ reason: 'type' | 'size'; name: string } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isCurrentFileHovered, setIsCurrentFileHovered] = useState(false);
   const [isReplacementFileHovered, setIsReplacementFileHovered] = useState(false);
@@ -82,9 +83,24 @@ export function ReplaceFileDialog({
   useEffect(() => {
     if (!open) {
       setReplacementFile(null);
+      setRejection(null);
       setIsDragOver(false);
     }
   }, [open]);
+
+  const pickFile = useCallback(
+    (file: File) => {
+      if (!isAcceptedFile(file)) {
+        setRejection({ reason: 'type', name: file.name });
+      } else if (file.size > maxFileSizeBytes) {
+        setRejection({ reason: 'size', name: file.name });
+      } else {
+        setRejection(null);
+        setReplacementFile(file);
+      }
+    },
+    [isAcceptedFile, maxFileSizeBytes]
+  );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -106,13 +122,10 @@ export function ReplaceFileDialog({
 
       const files = e.dataTransfer.files;
       if (files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleClick = useCallback(() => {
@@ -123,14 +136,11 @@ export function ReplaceFileDialog({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (files && files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
       e.target.value = '';
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleSave = useCallback(() => {
@@ -143,6 +153,7 @@ export function ReplaceFileDialog({
     (isOpen: boolean) => {
       if (!isOpen) {
         setReplacementFile(null);
+        setRejection(null);
         setIsDragOver(false);
       }
       onOpenChange(isOpen);
@@ -326,6 +337,13 @@ export function ReplaceFileDialog({
                 <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   You can upload files up to the limit of {maxFileSizeMB} MB
                 </Text>
+                {rejection && (
+                  <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                    {rejection.reason === 'size'
+                      ? t('chat.attachments.fileTooLarge', { names: rejection.name, maxMb: maxFileSizeMB })
+                      : t('kb.replaceFileWrongType', { extension: fileType.toLowerCase() })}
+                  </Text>
+                )}
               </Flex>
               <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
 

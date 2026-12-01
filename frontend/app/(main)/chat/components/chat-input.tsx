@@ -2096,9 +2096,7 @@ export function ChatInput({
     // produce duplicate chips and duplicate upload calls.
     const currentCount = uploadedFiles.length;
     const remaining = CHAT_ATTACHMENT_MAX_FILES - currentCount;
-    if (remaining <= 0) return;
-
-    const toAdd = sizeValid.slice(0, remaining);
+    const toAdd = sizeValid.slice(0, Math.max(0, remaining));
     if (toAdd.length < sizeValid.length) {
       toast.error(
         t('chat.attachments.tooManyFiles', {
@@ -2106,6 +2104,7 @@ export function ChatInput({
         })
       );
     }
+    if (toAdd.length === 0) return;
 
     const newFiles: UploadedFile[] = toAdd.map((file) => ({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,

@@ -1,0 +1,89 @@
+import React from 'react';
+import { Theme } from '@radix-ui/themes';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, screen, waitFor } from '@testing-library/react';
+import testI18n from '@/lib/__tests__/test-i18n';
+import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
+
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
+vi.mock('@/app/components/team', () => ({ CreateTeamForm: () => null }));
+vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/config', async () => ({ useAuthStore: (sel: (s: unknown) => unknown) => sel({ user: { id: 'me' } }) }));
+const listUserTeams = vi.hoisted(() => vi.fn());
+vi.mock('../api', () => ({ ShareCommonApi: { listUserTeams, getAllUsers: vi.fn(async () => []) } }));
+
+import { ShareSidebar } from '../share-sidebar';
+import type { ShareAdapter, SharedMember } from '../types';
+
+const MEMBERS: SharedMember[] = [
+  { id: 'u1', type: 'user', name: 'Walter Writer', role: 'WRITER', isOwner: false, isCurrentUser: false },
+];
+
+function adapter(overrides: Partial<ShareAdapter> = {}): ShareAdapter {
+  return {
+    entityType: 'collection',
+    entityId: 'kb1',
+    sidebarTitle: 'Share Collection',
+    supportsRoles: true,
+    supportsTeams: true,
+    getSharedMembers: vi.fn().mockResolvedValue(MEMBERS),
+    share: vi.fn(),
+    removeMember: vi.fn(),
+    getSharingUsersPaginated: vi.fn().mockResolvedValue({ users: [], totalCount: 0 }),
+    ...overrides,
+  };
+}
+
+const failed = () => screen.queryByText(testI18n.t('shareSidebar.membersLoadError'));
+const sidebar = (a: ShareAdapter, open = true) => (
+  <ShareSidebar open={open} onOpenChange={() => undefined} adapter={a} />
+);
+
+beforeEach(() => {
+  installBrowserShims();
+  listUserTeams.mockReset().mockResolvedValue([]);
+});
+afterEach(cleanup);
+
+describe('share sidebar members load', () => {
+  it('says so when the members cannot be loaded, instead of looking empty', async () => {
+    renderInTheme(sidebar(adapter({ getSharedMembers: vi.fn().mockRejectedValue({ message: 'boom' }) })));
+
+    await waitFor(() => expect(failed()).toBeTruthy());
+    expect(screen.queryByText(testI18n.t('shareSidebar.noResults'))).toBeNull();
+  });
+
+  it('lists the members with no error when they load', async () => {
+    renderInTheme(sidebar(adapter()));
+
+    expect(await screen.findByText('Walter Writer')).toBeTruthy();
+    expect(failed()).toBeNull();
+  });
+
+  it('does not blame the members when only the teams call fails', async () => {
+    listUserTeams.mockRejectedValue({ message: 'boom' });
+    renderInTheme(sidebar(adapter()));
+
+    expect(await screen.findByText('Walter Writer')).toBeTruthy();
+    expect(failed()).toBeNull();
+  });
+
+  it('clears the error and any earlier list when reopened', async () => {
+    const getSharedMembers = vi.fn().mockResolvedValueOnce(MEMBERS).mockRejectedValueOnce({ message: 'boom' }).mockResolvedValue(MEMBERS);
+    const a = adapter({ getSharedMembers });
+    const view = renderInTheme(sidebar(a));
+    await screen.findByText('Walter Writer');
+    const reopen = (open: boolean) => view.rerender(<Theme>{sidebar(a, open)}</Theme>);
+
+    reopen(false);
+    reopen(true);
+    await waitFor(() => expect(failed()).toBeTruthy());
+    expect(screen.queryByText('Walter Writer')).toBeNull();
+
+    reopen(false);
+    reopen(true);
+    expect(await screen.findByText('Walter Writer')).toBeTruthy();
+    expect(failed()).toBeNull();
+  });
+});

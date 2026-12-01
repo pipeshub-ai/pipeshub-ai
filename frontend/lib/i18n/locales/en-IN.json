@@ -902,7 +902,8 @@
     "selectionActionsNotice": "Index first",
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
     "uploadExtrasNotice": "Index these files first",
-    "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition."
+    "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
+    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1623,7 +1624,8 @@
       "loadingPreview": "Loading…",
       "pasteMeta_one": "{{count}} line · {{chars}} chars",
       "pasteMeta_other": "{{count}} lines · {{chars}} chars",
-      "pasteChipLabel": "{{label}}, {{meta}}. Open to read."
+      "pasteChipLabel": "{{label}}, {{meta}}. Open to read.",
+      "notUsedInSearch": "Search doesn't use attachments, so your files weren't included."
     },
     "voiceSttNotConfigured": "Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.",
     "voiceSttLoading": "Checking speech capabilities…",
@@ -2168,7 +2170,8 @@
       "show": "Show the tools picked from {{name}}",
       "remove": "Remove the tools picked from {{name}}",
       "unknown": "Tools"
-    }
+    },
+    "copyFailed": "Couldn't copy. Select the text and copy it manually."
   },
   "workspaceMenu": {
     "appearance": "Appearance",
@@ -3323,7 +3326,9 @@
         "openPersonalActionsCta": "Open My Actions"
       },
       "errors": {
-        "instanceNameRequired": "Enter an instance name."
+        "instanceNameRequired": "Enter an instance name.",
+        "schemaLoadFailed": "Couldn't load the setup fields for {{name}}. Close and try again.",
+        "savedSettingsLoadFailed": "Couldn't load this action's saved settings. Close and try again."
       },
       "validation": {
         "fieldRequired": "{{field}} is required",
@@ -3699,7 +3704,8 @@
       "conflict": {
         "message": "Someone else changed Labs while you were editing. The page now shows what they saved, with your unsaved changes kept on top. Review and save again.",
         "badge": "Changed by someone else"
-      }
+      },
+      "loadError": "Could not load Labs settings. Try again."
     },
     "authentication": {
       "loading": "Loading authentication settings…",
@@ -5291,7 +5297,8 @@
       "notSetUp": {
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."
-      }
+      },
+      "loadError": "Couldn't load web search settings."
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -7798,7 +7805,8 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} person can see this chat",
     "peopleCanSee_other": "{{count}} people can see this chat",
-    "loadingPeople": "Loading people…"
+    "loadingPeople": "Loading people…",
+    "membersLoadError": "We could not load who has access. Close and try again."
   },
   "graph": {
     "status": {

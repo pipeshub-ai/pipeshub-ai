@@ -90,6 +90,7 @@ export function ShareSidebar({
   const [suggestedTeams, setSuggestedTeams] = useState<ShareTeam[]>([]);
   const [nonPaginatedUsers, setNonPaginatedUsers] = useState<ShareUser[]>([]);
   const [existingMembers, setExistingMembers] = useState<SharedMember[]>([]);
+  const [membersLoadFailed, setMembersLoadFailed] = useState(false);
   const membersScrollRef = useRef<HTMLDivElement>(null);
 
   // Paginated mode: hook owns search, page, items. Idle when the sidebar is
@@ -176,11 +177,26 @@ export function ShareSidebar({
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
     if (!open) return;
+    let stale = false;
 
     const fetchData = async () => {
       setIsLoading(true);
+      setMembersLoadFailed(false);
+      setExistingMembers([]);
       try {
-        const promises: Promise<unknown>[] = [adapter.getSharedMembers()];
+        // Some adapters silence the global toast for this call, so the list itself has to say it failed.
+        // Stored as soon as they arrive, so a failed users or teams read does not hide them.
+        const members = adapter.getSharedMembers().then(
+          (list) => {
+            if (!stale) setExistingMembers(list);
+            return list;
+          },
+          (error) => {
+            if (!stale) setMembersLoadFailed(true);
+            throw error;
+          },
+        );
+        const promises: Promise<unknown>[] = [members];
         if (!isPaginatedMode) {
           promises.push(adapter.getSharingUsers ? adapter.getSharingUsers() : ShareCommonApi.getAllUsers());
         }
@@ -199,13 +215,16 @@ export function ShareSidebar({
           setSuggestedTeams(results[idx] as ShareTeam[]);
         }
       } catch {
-        // Error handling via global interceptor
+        // Users and teams errors are toasted by the global interceptor
       } finally {
         setIsLoading(false);
       }
     };
 
     fetchData();
+    return () => {
+      stale = true;
+    };
   }, [open, adapter, isPaginatedMode]);
 
   // Infinite scroll handler — hook's loadMore is a no-op when not paginated
@@ -310,6 +329,7 @@ export function ShareSidebar({
       // Refresh members
       const updatedMembers = await adapter.getSharedMembers();
       setExistingMembers(updatedMembers);
+      setMembersLoadFailed(false);
 
       const names = selectedItems.map((s) => s.name).join(', ');
       toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
@@ -785,6 +805,12 @@ export function ShareSidebar({
                     </>
                   )}
 
+                  {membersLoadFailed && (
+                    <Text size="2" role="alert" style={{ color: 'var(--red-11)', marginTop: 16, display: 'block' }}>
+                      {t('shareSidebar.membersLoadError')}
+                    </Text>
+                  )}
+
                   {/* Existing members */}
                   {existingMembers.length > 0 && (
                     <>
@@ -846,7 +872,8 @@ export function ShareSidebar({
                   )}
 
                   {/* Empty state */}
-                  {filteredTeams.length === 0 &&
+                  {!membersLoadFailed &&
+                    filteredTeams.length === 0 &&
                     filteredMembers.length === 0 &&
                     existingMembers.length === 0 && (
                       <Flex

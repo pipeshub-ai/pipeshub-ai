@@ -873,6 +873,19 @@ describe('ChatInput — attachments', () => {
     expect(screen.queryByText('doc-10.pdf')).toBeNull();
   });
 
+  it('says why an eleventh attachment is not added', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    pick(...Array.from({ length: 10 }, (_, i) => pdf(`doc-${i}.pdf`)));
+    expect(toastTitles()).toEqual([]);
+
+    pick(pdf('extra.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(10);
+    expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
+    expect(screen.queryByText('extra.pdf')).toBeNull();
+  });
+
   it('shows why an upload failed, and a retry that uploads again', async () => {
     const onUploadFile = vi
       .fn<(file: File, signal: AbortSignal) => Promise<AttachmentRef>>()

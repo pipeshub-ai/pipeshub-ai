@@ -988,7 +988,8 @@
     "selectionActionsNotice": "優先索引",
     "selectionActionsNoticeEnterprise": "選擇先為哪些已選項目建立索引屬於企業版。",
     "uploadExtrasNotice": "優先索引這些檔案",
-    "uploadExtrasNoticeEnterprise": "選擇先為哪些上傳檔案建立索引屬於企業版。"
+    "uploadExtrasNoticeEnterprise": "選擇先為哪些上傳檔案建立索引屬於企業版。",
+    "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1708,7 +1709,8 @@
       "closePreview": "關閉",
       "loadingPreview": "載入中…",
       "pasteMeta_other": "{{count}} 行 · {{chars}} 個字元",
-      "pasteChipLabel": "{{label}}，{{meta}}。開啟閱讀。"
+      "pasteChipLabel": "{{label}}，{{meta}}。開啟閱讀。",
+      "notUsedInSearch": "搜尋不使用附件，因此未包含您的檔案。"
     },
     "voiceSttNotConfigured": "請在「AI 模型」設定中設定語音轉文字（STT）模型，以啟用語音輸入。",
     "voiceSttLoading": "正在檢查語音功能…",
@@ -2242,7 +2244,8 @@
       "show": "查看從 {{name}} 選擇的工具",
       "remove": "移除從 {{name}} 選擇的工具",
       "unknown": "工具"
-    }
+    },
+    "copyFailed": "無法複製。請選取文字後手動複製。"
   },
   "workspaceMenu": {
     "appearance": "外觀",
@@ -3484,7 +3487,9 @@
         "openPersonalActionsCta": "開啟我的動作"
       },
       "errors": {
-        "instanceNameRequired": "請輸入執行個體名稱。"
+        "instanceNameRequired": "請輸入執行個體名稱。",
+        "schemaLoadFailed": "無法載入 {{name}} 的設定欄位。請關閉後再試一次。",
+        "savedSettingsLoadFailed": "無法載入此動作已儲存的設定。請關閉後再試一次。"
       },
       "validation": {
         "fieldRequired": "{{field}} 為必填",
@@ -3864,7 +3869,8 @@
       "conflict": {
         "message": "在您編輯期間，其他人變更了 Labs。頁面現在顯示他們儲存的內容，並保留了您未儲存的變更。請檢查後再次儲存。",
         "badge": "已被他人變更"
-      }
+      },
+      "loadError": "無法載入 Labs 設定。請再試一次。"
     },
     "authentication": {
       "loading": "正在載入驗證設定…",
@@ -5658,7 +5664,8 @@
       "notSetUp": {
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"
-      }
+      },
+      "loadError": "無法載入網頁搜尋設定。"
     },
     "profile": {
       "subtitle": "在此管理您所有的個人資料詳細內容",
@@ -7656,7 +7663,8 @@
     "removeSelection": "移除 {{name}}",
     "roleOf": "{{role}}，{{name}}",
     "peopleCanSee_other": "{{count}} 人可以查看此對話",
-    "loadingPeople": "正在載入人員…"
+    "loadingPeople": "正在載入人員…",
+    "membersLoadError": "無法載入具有存取權的成員。請關閉後再試一次。"
   },
   "demoData": {
     "badge": {

@@ -902,7 +902,8 @@
     "selectionActionsNotice": "Zuerst indexieren",
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",
     "uploadExtrasNotice": "Diese Dateien zuerst indexieren",
-    "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition."
+    "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition.",
+    "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1580,7 +1581,8 @@
       "loadingPreview": "Wird geladen…",
       "pasteMeta_one": "{{count}} Zeile · {{chars}} Zeichen",
       "pasteMeta_other": "{{count}} Zeilen · {{chars}} Zeichen",
-      "pasteChipLabel": "{{label}}, {{meta}}. Zum Lesen öffnen."
+      "pasteChipLabel": "{{label}}, {{meta}}. Zum Lesen öffnen.",
+      "notUsedInSearch": "Die Suche verwendet keine Anhänge, daher wurden Ihre Dateien nicht einbezogen."
     },
     "voiceSttNotConfigured": "Konfigurieren Sie in den KI-Modelleinstellungen ein Speech-to-Text-Modell (STT), um die Spracheingabe zu aktivieren.",
     "voiceSttLoading": "Sprachfunktionen werden geprüft…",
@@ -2168,7 +2170,8 @@
       "show": "Ausgewählte Tools von {{name}} anzeigen",
       "remove": "Ausgewählte Tools von {{name}} entfernen",
       "unknown": "Tools"
-    }
+    },
+    "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell."
   },
   "workspaceMenu": {
     "appearance": "Darstellung",
@@ -3333,7 +3336,9 @@
         "openPersonalActionsCta": "Ihre Aktionen öffnen"
       },
       "errors": {
-        "instanceNameRequired": "Geben Sie einen Instanznamen ein."
+        "instanceNameRequired": "Geben Sie einen Instanznamen ein.",
+        "schemaLoadFailed": "Die Einrichtungsfelder für {{name}} konnten nicht geladen werden. Schließen Sie das Fenster und versuchen Sie es erneut.",
+        "savedSettingsLoadFailed": "Die gespeicherten Einstellungen dieser Aktion konnten nicht geladen werden. Schließen Sie das Fenster und versuchen Sie es erneut."
       },
       "validation": {
         "fieldRequired": "{{field}} ist erforderlich",
@@ -3713,7 +3718,8 @@
       "conflict": {
         "message": "Jemand anderes hat Labs geändert, während Sie bearbeitet haben. Die Seite zeigt jetzt den gespeicherten Stand, Ihre ungespeicherten Änderungen bleiben erhalten. Prüfen Sie und speichern Sie erneut.",
         "badge": "Von jemand anderem geändert"
-      }
+      },
+      "loadError": "Die Labs-Einstellungen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
     "authentication": {
       "loading": "Authentifizierungseinstellungen werden geladen…",
@@ -5305,7 +5311,8 @@
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
-      }
+      },
+      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden."
     },
     "profile": {
       "subtitle": "Verwalten Sie hier alle Ihre persönlichen Profildaten",
@@ -7709,7 +7716,8 @@
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_one": "{{count}} Person kann diesen Chat sehen",
     "peopleCanSee_other": "{{count}} Personen können diesen Chat sehen",
-    "loadingPeople": "Personen werden geladen…"
+    "loadingPeople": "Personen werden geladen…",
+    "membersLoadError": "Wir konnten nicht laden, wer Zugriff hat. Schließen Sie das Fenster und versuchen Sie es erneut."
   },
   "demoData": {
     "badge": {
