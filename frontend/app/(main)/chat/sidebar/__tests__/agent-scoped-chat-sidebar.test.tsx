@@ -92,7 +92,7 @@ vi.mock('../chat-section', () => ({
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useChatStore } from '@/chat/store';
 import { AgentScopedChatSidebar } from '../agent-scoped-chat-sidebar';
-import { refreshJobLists, WORKING_REFRESH_MS } from '@/lib/harness-jobs/swr-keys';
+import { refreshJobLists, useJobListsRefresh, WORKING_REFRESH_MS } from '@/lib/harness-jobs/swr-keys';
 
 const conv = (id: string, title: string, isOwner: boolean) =>
   ({ id, title, isOwner, createdAt: 1, updatedAt: 1, isShared: !isOwner }) as never;
@@ -522,5 +522,34 @@ describe('agent sidebar: a working chat is read again on the bounded clock', () 
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+
+const working = (id: string) => ({ ...(conv(id, 'Summarise', true) as object), harnessState: { runState: 'working', activeRun: null } }) as never;
+
+describe('agent sidebar: a tab coming into view reads the list once', () => {
+  it('beside the main rail\'s always-mounted hook, one visibilitychange is one read of the agent list', async () => {
+    h.fetchAgentConversations.mockResolvedValue({ conversations: [working('c1')], sharedConversations: [], pagination });
+    const Beside = () => {
+      useJobListsRefresh(false);
+      return null;
+    };
+    render(
+      <Theme>
+        <Beside />
+        <AgentScopedChatSidebar agentId="agent-7" />
+      </Theme>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.fetchAgentConversations).toHaveBeenCalled());
+    h.fetchAgentConversations.mockClear();
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(h.fetchAgentConversations).toHaveBeenCalledTimes(1);
   });
 });
