@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Optional
 
 from app.agents.constants.mcp_server_constants import (
@@ -47,7 +46,7 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from contextlib import AbstractAsyncContextManager
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from app.agents.mcp.models import OAuthTokens
 

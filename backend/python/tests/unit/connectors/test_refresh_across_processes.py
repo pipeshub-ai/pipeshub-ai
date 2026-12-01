@@ -10,13 +10,16 @@ from __future__ import annotations
 import asyncio
 import copy
 import multiprocessing
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from app.agents.mcp.models import OAuthTokens
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # Forked, not spawned: the refreshers run with this module's patches and need no fresh import of the app. The children
 # touch only asyncio, logging (reset at fork) and the manager's proxies, none of which a parent thread holds a lock on.
@@ -85,7 +88,7 @@ def _race(world: _World, refresh: Callable[[_World, int], Any]) -> None:
             world.start.wait(10)
             try:
                 world.results[index] = await refresh(world, index)
-            except Exception as e:  # noqa: BLE001 - reported to the parent, which fails the test
+            except Exception as e:  # reported to the parent, which fails the test
                 world.results[index] = f"error: {type(e).__name__}: {e}"
 
         asyncio.run(main())
@@ -127,8 +130,13 @@ def _expired_credentials() -> dict[str, Any]:
 
 
 async def _refresh_connector(world: _World, _index: int) -> str:
-    from app.connectors.core.base.token_service import oauth_service, token_refresh_service
-    from app.connectors.core.base.token_service.token_refresh_service import TokenRefreshService
+    from app.connectors.core.base.token_service import (
+        oauth_service,
+        token_refresh_service,
+    )
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        TokenRefreshService,
+    )
 
     _Provider.world = world
     service = TokenRefreshService(world.config(), MagicMock())
@@ -142,8 +150,13 @@ async def _refresh_connector(world: _World, _index: int) -> str:
 
 
 async def _refresh_toolset(world: _World, _index: int) -> str:
-    from app.connectors.core.base.token_service import oauth_service, toolset_token_refresh_service
-    from app.connectors.core.base.token_service.toolset_token_refresh_service import ToolsetTokenRefreshService
+    from app.connectors.core.base.token_service import (
+        oauth_service,
+        toolset_token_refresh_service,
+    )
+    from app.connectors.core.base.token_service.toolset_token_refresh_service import (
+        ToolsetTokenRefreshService,
+    )
 
     _Provider.world = world
     service = ToolsetTokenRefreshService(world.config())
