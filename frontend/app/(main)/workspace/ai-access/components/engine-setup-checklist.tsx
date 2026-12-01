@@ -158,11 +158,14 @@ function CheckRow({ check }: { check: SetupCheck }) {
   const line =
     check.state === 'ok'
       ? null
-      : check.reasonCode !== undefined
-        ? REASONS[check.reasonCode]()
-        : check.state === 'action_needed'
-          ? MISSING[check.id](engineList(enginesNotOk(check)))
-          : t('aiAccounts.codingEngine.setup.unknown');
+      : check.reasonCode === 'broker_unreachable' && check.id !== 'engine_sandbox'
+        ? // The install hint once, on the engine sandbox row; the rows it also leaves unknown only say so.
+          t('aiAccounts.codingEngine.setup.reason.broker_unreachable_short')
+        : check.reasonCode !== undefined
+          ? REASONS[check.reasonCode]()
+          : check.state === 'action_needed'
+            ? MISSING[check.id](engineList(enginesNotOk(check)))
+            : t('aiAccounts.codingEngine.setup.unknown');
   return (
     <Flex gap="2" align="start" data-testid={`engine-setup-check-${check.id}`} data-state={check.state}>
       <Box style={{ paddingTop: 2 }}>

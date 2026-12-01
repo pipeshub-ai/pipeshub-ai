@@ -8329,10 +8329,11 @@
         },
         "unknown": "No se ha podido comprobar ahora. Vuelve a comprobar para intentarlo de nuevo.",
         "reason": {
-          "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Quien gestiona tu servidor la activa.",
+          "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Actívala con el comando de abajo o pídeselo a quien gestiona tu servidor.",
           "no_sandbox_broker": "Este servidor ejecuta código sin el broker de sandbox, y los motores de código lo necesitan.",
           "needs_engine_sandbox": "Primero necesita el sandbox de motores.",
-          "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines."
+          "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines.",
+          "broker_unreachable_short": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo."
         },
         "copyCommand": "Copiar comando",
         "copied": "Comando copiado",

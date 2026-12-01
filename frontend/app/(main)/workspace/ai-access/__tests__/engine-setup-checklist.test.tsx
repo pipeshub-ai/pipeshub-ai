@@ -300,7 +300,8 @@ describe('ES-UI: the setup checklist (admins)', () => {
     expect(sandbox.textContent).toContain("Couldn't reach the sandbox broker. Re-check to try again.");
     expect(sandbox.textContent).toContain('./install.sh --enable-engines');
     expect(within(sandbox).queryByRole('button')).toBeNull();
-    expect(row('isolation').textContent).toContain("Couldn't reach the sandbox broker.");
+    expect(row('isolation').textContent).toContain("Couldn't reach the sandbox broker. Re-check to try again.");
+    expect(row('isolation').textContent, 'the install hint once').not.toContain('./install.sh');
   });
 });
 

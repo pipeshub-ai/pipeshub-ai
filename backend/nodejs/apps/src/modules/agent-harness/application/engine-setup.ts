@@ -77,16 +77,19 @@ export type SandboxModeGap = 'code_execution_off' | 'no_sandbox_broker';
 
 /**
  * What SANDBOX_MODE says of the engine sandbox, as the installer reads it (install.sh `engines_unsupported_reason`):
- * blank turns code execution off; `broker` and `docker` (a docker install may run the broker, and does while it
- * migrates to it) leave the answer to the broker; any other mode runs code without it. Unset: the broker answers.
+ * `broker` and `docker` (a docker install may run the broker, and does while it migrates to it) leave the answer to
+ * the broker; `e2b` and `local` run code without it; blank, or a value no service knows (code execution then refuses
+ * to start, app/agent_loop_lib/sandbox/coding/settings.py), turns code execution off. Unset: the broker answers.
  */
 export function sandboxModeGap(
   mode: string | undefined,
 ): SandboxModeGap | null {
   if (mode === undefined) return null;
   const value = mode.trim().toLowerCase();
-  if (value === '') return 'code_execution_off';
-  return value === 'broker' || value === 'docker' ? null : 'no_sandbox_broker';
+  if (value === 'broker' || value === 'docker') return null;
+  return value === 'e2b' || value === 'local'
+    ? 'no_sandbox_broker'
+    : 'code_execution_off';
 }
 
 /** What each source answered; `null` where it could not be read or did not say. */
@@ -282,7 +285,7 @@ const LABELS: Readonly<Record<SetupCheckId, string>> = {
 /** The installer's own sentences (install.sh `engines_unsupported_reason`), for the CLI. */
 const REASON_LINES: Readonly<Partial<Record<SetupReasonCode, string>>> = {
   code_execution_off:
-    'code execution is off on this install (SANDBOX_MODE is blank); coding engines need the sandbox broker (./install.sh --reconfigure, slim or full)',
+    'code execution is off on this install (SANDBOX_MODE is blank, or not a mode the app knows); coding engines need the sandbox broker (./install.sh --reconfigure, slim or full)',
   no_sandbox_broker:
     'this install runs code without the sandbox broker; coding engines need it (set SANDBOX_MODE=broker in .env and re-run)',
   needs_engine_sandbox: 'waits on the engine sandbox',

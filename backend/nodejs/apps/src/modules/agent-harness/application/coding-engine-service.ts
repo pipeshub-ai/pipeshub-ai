@@ -193,9 +193,6 @@ export class CodingEngineService {
 
   private readonly withoutGvisor: boolean;
 
-  /** The broker failure last logged (its code), so one outage logs once; null while the broker answers. */
-  private brokerFailure: string | null = null;
-
   /** WP-111: whether a chosen engine is on for this person, as admission and a child's spec pin ask it. */
   private readonly eligibility: EngineEligibility;
 
@@ -343,7 +340,7 @@ export class CodingEngineService {
 
   /**
    * One read of the broker for the setup checks; `broker` null when it is not configured or could not be asked,
-   * and `unreachable` when the question got no answer at all. A failure is logged once per outage.
+   * and `unreachable` when the question got no answer at all (the broker client logs the outage).
    */
   private async brokerReadings(): Promise<{
     broker: BrokerReadings | null;
@@ -360,7 +357,6 @@ export class CodingEngineService {
           availability.modes?.() ?? Promise.resolve(null),
         ],
       );
-      this.brokerAnswered();
       // A broker that said nothing about engines (no endpoint configured) has not shown an engine sandbox either.
       const said = unavailable !== null || modes !== null;
       return {
@@ -374,38 +370,12 @@ export class CodingEngineService {
         unreachable: false,
       };
     } catch (error) {
-      return { broker: null, unreachable: this.brokerFailed(error) };
+      // The client logs the outage once, whoever asked; here it only marks the checks it leaves unknown.
+      return {
+        broker: null,
+        unreachable: error instanceof BrokerHealthError && error.unreachable,
+      };
     }
-  }
-
-  /** Logs a broker failure once per outage (and again when its code changes); true when it was unreachable. */
-  private brokerFailed(error: unknown): boolean {
-    const known = error instanceof BrokerHealthError ? error : null;
-    const code = known?.code ?? 'unknown';
-    const unreachable = known?.unreachable === true;
-    if (this.brokerFailure !== code) {
-      this.brokerFailure = code;
-      const event = unreachable
-        ? 'engine.broker_unreachable'
-        : 'engine.broker_unreadable';
-      this.options.logger?.warn(
-        event,
-        harnessLogMeta(event, {
-          errorCode: code,
-          errorType: error instanceof Error ? error.name : typeof error,
-        }),
-      );
-    }
-    return unreachable;
-  }
-
-  private brokerAnswered(): void {
-    if (this.brokerFailure === null) return;
-    this.brokerFailure = null;
-    this.options.logger?.info(
-      'engine.broker_reachable',
-      harnessLogMeta('engine.broker_reachable', {}),
-    );
   }
 
   /** Whether a live worker runs engines; unknown before any worker is seen or while the sightings cannot be read. */

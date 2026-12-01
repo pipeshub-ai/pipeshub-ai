@@ -31,10 +31,7 @@ import {
   RELEASE_ENGINE_PROFILES,
 } from '../../../src/modules/agent-harness/domain/engine-profiles';
 import { HarnessModelAccessRefusedError } from '../../../src/modules/agent-harness/domain/errors';
-import {
-  BrokerHealthError,
-  type EngineAvailability,
-} from '../../../src/modules/agent-harness/ports/engine-availability';
+import type { EngineAvailability } from '../../../src/modules/agent-harness/ports/engine-availability';
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { testControlPlane } from '../control-plane/support/in-memory';
 import { FakeEngineCeilings } from './support/org-policy-fakes';
@@ -650,7 +647,17 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(sandboxModeGap(' Docker ')).to.equal(null);
       expect(sandboxModeGap('')).to.equal('code_execution_off');
       expect(sandboxModeGap('e2b')).to.equal('no_sandbox_broker');
-      for (const sandboxMode of ['broker', 'docker', undefined]) {
+      expect(sandboxModeGap('Broker '), 'case and spaces').to.equal(null);
+      expect(sandboxModeGap('LOCAL')).to.equal('no_sandbox_broker');
+      expect(
+        sandboxModeGap('docekr'),
+        'a value no service knows: code execution refuses to start',
+      ).to.equal('code_execution_off');
+      expect(
+        check(await setupOf({ sandboxMode: 'docekr' }), 'engine_sandbox')
+          .reasonCode,
+      ).to.equal('code_execution_off');
+      for (const sandboxMode of ['broker', 'docker', 'Broker ', undefined]) {
         const { availability, calls } = counting();
         const setup = await setupOf({ sandboxMode, availability });
         expect(calls(), String(sandboxMode)).to.be.greaterThan(0);
@@ -706,7 +713,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
           ),
         ).join('\n');
       expect(lines('code_execution_off')).to.contain(
-        'code execution is off on this install (SANDBOX_MODE is blank); coding engines need the sandbox broker',
+        'code execution is off on this install (SANDBOX_MODE is blank, or not a mode the app knows); coding engines need the sandbox broker',
       );
       expect(lines('no_sandbox_broker')).to.contain(
         'this install runs code without the sandbox broker; coding engines need it (set SANDBOX_MODE=broker in .env and re-run)',
@@ -740,15 +747,16 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       sinon
         .stub()
         .rejects(Object.assign(new TypeError('fetch failed'), { cause }));
-    const viaHttp = (
-      fetchImpl: sinon.SinonStub,
-      credential = 'worker-credential',
-    ) =>
+    const viaHttp = (fetchImpl: sinon.SinonStub, logger?: HarnessLogger) =>
       new HttpEngineAvailability(
         async () => 'http://sandbox-broker:8095',
-        async () => credential,
+        async () => 'worker-credential',
         fetchImpl as unknown as typeof fetch,
-        { ttlMs: 0 },
+        {
+          ttlMs: 0,
+          reader: 'test',
+          ...(logger !== undefined ? { logger } : {}),
+        },
       );
 
     it('ES-25: no such host is broker_unreachable on the three broker checks; the rest read as before', async () => {
@@ -765,7 +773,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
     it('ES-26: one warning per outage with the error code and no address; recovery says so once', async () => {
       const { logger, lines } = recording();
       const fetchImpl = fetchFailing({ code: 'ENOTFOUND' });
-      const engines = service({ availability: viaHttp(fetchImpl), logger });
+      const engines = service({ availability: viaHttp(fetchImpl, logger) });
       for (let i = 0; i < 3; i += 1) await engines.setup('org-1', ADMIN);
       const warned = lines.filter(
         (l) => l.message === 'engine.broker_unreachable',
@@ -774,7 +782,9 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(warned[0]?.level).to.equal('warn');
       expect(warned[0]?.meta).to.include({
         event: 'engine.broker_unreachable',
+        reader: 'test',
         errorCode: 'ENOTFOUND',
+        errorType: 'TypeError',
       });
       expect(JSON.stringify(lines)).to.not.contain('sandbox-broker:8095');
       fetchImpl.callsFake(
@@ -805,37 +815,44 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
     });
 
     it('ES-27: a missing credential, a malformed reply or an HTTP error is logged with its own code and never called unreachable', async () => {
-      const cases: Array<[string, HttpEngineAvailability]> = [
+      const cases: Array<
+        [string, (logger: HarnessLogger) => HttpEngineAvailability]
+      > = [
         [
           'credential_missing',
-          new HttpEngineAvailability(
-            async () => 'http://sandbox-broker:8095',
-            async () => null,
-            sinon.stub() as unknown as typeof fetch,
-            { ttlMs: 0 },
-          ),
+          (logger) =>
+            new HttpEngineAvailability(
+              async () => 'http://sandbox-broker:8095',
+              async () => null,
+              sinon.stub() as unknown as typeof fetch,
+              { ttlMs: 0, logger },
+            ),
         ],
         [
           'malformed',
-          viaHttp(
-            sinon
-              .stub()
-              .callsFake(async () => new Response('[]', { status: 200 })),
-          ),
+          (logger) =>
+            viaHttp(
+              sinon
+                .stub()
+                .callsFake(async () => new Response('[]', { status: 200 })),
+              logger,
+            ),
         ],
         [
           'http_503',
-          viaHttp(
-            sinon
-              .stub()
-              .callsFake(async () => new Response('', { status: 503 })),
-          ),
+          (logger) =>
+            viaHttp(
+              sinon
+                .stub()
+                .callsFake(async () => new Response('', { status: 503 })),
+              logger,
+            ),
         ],
       ];
-      for (const [code, availability] of cases) {
+      for (const [code, client] of cases) {
         const { logger, lines } = recording();
         const setup = valid(
-          await service({ availability, logger }).setup('org-1', ADMIN),
+          await service({ availability: client(logger) }).setup('org-1', ADMIN),
         );
         expect(check(setup, 'engine_sandbox').state, code).to.equal('unknown');
         expect(
@@ -849,16 +866,32 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       }
     });
 
-    it('ES-28: the port error keeps the messages other callers read', async () => {
-      const error = new BrokerHealthError(
-        'credential_missing',
-        false,
-        'worker credential not provisioned',
+    it('ES-28: a run-time reader (the picker, admission) logs the outage too, once; with no broker address nothing is logged', async () => {
+      const { logger, lines } = recording();
+      const fetchImpl = fetchFailing({ code: 'ECONNREFUSED' });
+      const engines = service({ availability: viaHttp(fetchImpl, logger) });
+      for (let i = 0; i < 3; i += 1) await engines.engines('org-1');
+      expect(
+        lines.filter((l) => l.message === 'engine.broker_unreachable'),
+      ).to.have.length(1);
+      expect(lines[0]?.meta?.errorCode).to.equal('ECONNREFUSED');
+
+      const quiet = recording();
+      let endpoint: string | null = 'http://sandbox-broker:8095';
+      const fetchDown = fetchFailing({ code: 'ENOTFOUND' });
+      const removed = new HttpEngineAvailability(
+        async () => endpoint,
+        async () => 'worker-credential',
+        fetchDown as unknown as typeof fetch,
+        { ttlMs: 0, logger: quiet.logger },
       );
-      expect(error).to.be.instanceOf(Error);
-      expect(error.message).to.equal('worker credential not provisioned');
-      expect(error.code).to.equal('credential_missing');
-      expect(error.unreachable).to.equal(false);
+      await removed.unavailable().catch(() => undefined);
+      endpoint = null;
+      expect(await removed.unavailable()).to.equal(null);
+      expect(
+        quiet.lines.map((l) => l.message),
+        'no address configured is not a recovery',
+      ).to.deep.equal(['engine.broker_unreachable']);
     });
   });
 });

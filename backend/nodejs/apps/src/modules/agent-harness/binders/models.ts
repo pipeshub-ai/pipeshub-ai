@@ -157,10 +157,17 @@ export const bindCodingEngines: HarnessBinder = ({
           transaction: controlPlane,
           ...(brokerEndpoint !== undefined
             ? {
-                availability: new HttpEngineAvailability(brokerEndpoint, () =>
-                  container
-                    .get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY)
-                    .workerCredential(),
+                availability: new HttpEngineAvailability(
+                  brokerEndpoint,
+                  () =>
+                    container
+                      .get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY)
+                      .workerCredential(),
+                  fetch,
+                  {
+                    reader: 'coding_engines',
+                    ...(logger !== undefined ? { logger } : {}),
+                  },
                 ),
               }
             : {}),
