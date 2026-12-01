@@ -19,7 +19,7 @@ def _small_page_count() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _named_entity_flag_is_off_unless_a_test_sets_it() -> Iterator[None]:
-    """The attach reads the named-entity flag with ``raise_on_error`` (a failed read must not write a copy without its entity marker), and these
+    """The attach reads the named-entity flag (a failed read means the copy owes its mentions), and these
     tests hand it a ``MagicMock`` config service whose settings cannot be read: the flag is off here, and a test that needs it on patches it."""
     with patch("app.services.featureflag.platform_settings._platform_flag", new_callable=AsyncMock, return_value=False):
         yield

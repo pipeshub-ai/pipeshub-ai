@@ -202,6 +202,20 @@ class TestTwinStillEnriching:
         assert copy[ENTITIES_OWED_DUE_AT_FIELD] > get_epoch_timestamp_in_ms()
         assert "lastExtractionTimestamp" not in copy, "the settle stamps the outcome, not the attach"
 
+    async def test_an_unreadable_named_entity_flag_writes_the_copy_owing_its_mentions(self, store, processor, monkeypatch) -> None:
+        async def unreadable(_config_service: object, *, raise_on_error: bool = False) -> bool:
+            if raise_on_error:
+                raise ConnectionError("the settings store went away")
+            return False  # what a failed read answers when the caller does not ask for the error
+
+        monkeypatch.setattr("app.services.featureflag.platform_settings.is_named_entity_extraction_enabled", unreadable)
+        add_twin(store, processor, QUEUED)
+
+        await dedup(store, processor)
+
+        copy = store.records["dup"]
+        assert copy["indexingStatus"] == COMPLETED and copy[ENTITIES_OWED_FIELD] is True
+
     async def test_status_and_markers_are_one_write(self, store, processor) -> None:
         add_twin(store, processor, QUEUED)
 

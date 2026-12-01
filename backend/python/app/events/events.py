@@ -2144,7 +2144,9 @@ class EventProcessor:
                 doc,
             )
             await self._clear_pending(doc)
-            entities_owed = await self._named_entities_enabled()
+            from app.services.featureflag.platform_settings import named_entities_owed
+
+            entities_owed = await named_entities_owed(self.config_service)
             if vrid:
                 # Set first: a sync that raises or is cancelled may already
                 # have written some of the points.
@@ -2202,13 +2204,6 @@ class EventProcessor:
             )
             raise
         await self._settle_owed_inline(doc)
-
-    async def _named_entities_enabled(self) -> bool:
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
-
-        return await is_named_entity_extraction_enabled(self.config_service, raise_on_error=True)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
         """Settle what the copy owes right after its COMPLETED write. Best effort: the markers and their

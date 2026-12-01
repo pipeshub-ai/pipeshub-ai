@@ -232,6 +232,15 @@ async def is_named_entity_extraction_enabled(
     return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, raise_on_error=raise_on_error)
 
 
+async def named_entities_owed(config_service: ConfigurationService | None) -> bool:
+    """Whether a duplicate copy written now owes named-entity mentions. A settings read that fails answers yes: a marker that was not
+    needed is settled SKIPPED, and a copy written without one never gets its mentions."""
+    try:
+        return await is_named_entity_extraction_enabled(config_service, raise_on_error=True)
+    except Exception:
+        return True
+
+
 async def is_artifact_write_enabled(config_service: ConfigurationService | None = None) -> bool:
     """Whether indexing writes each content revision's artifact set beside the stored
     record. Read once per indexed record, through the config cache; a save in Labs

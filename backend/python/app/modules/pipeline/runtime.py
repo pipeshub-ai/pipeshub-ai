@@ -151,11 +151,9 @@ def build_pipeline_runtime(
     queued_copies = QueuedCopies(graph, sink, logger)
 
     async def _named_entities_enabled() -> bool:
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
+        from app.services.featureflag.platform_settings import named_entities_owed
 
-        return await is_named_entity_extraction_enabled(config_service)
+        return await named_entities_owed(config_service)
 
     queued_copies.bind_named_entities_enabled(_named_entities_enabled)
     # The pause budget lives in the fleet Redis the indexing service binds at start-up (lazily read).

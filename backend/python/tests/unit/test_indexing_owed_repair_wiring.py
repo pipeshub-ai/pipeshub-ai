@@ -28,15 +28,16 @@ async def test_a_failed_repair_is_logged_and_does_not_end_the_pass(monkeypatch: 
 
 
 @pytest.mark.asyncio
-async def test_the_repair_is_off_for_a_pass_when_the_entity_setting_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_unreadable_entity_setting_repairs_the_copies_as_owing_their_mentions(monkeypatch: pytest.MonkeyPatch) -> None:
     import app.modules.pipeline.owed_repair as owed_repair
     import app.services.featureflag.platform_settings as settings
 
-    repair = AsyncMock()
+    repair = AsyncMock(return_value=RepairResult())
     monkeypatch.setattr(owed_repair, "repair_unmarked_copies", repair)
     monkeypatch.setattr(settings, "is_named_entity_extraction_enabled", AsyncMock(side_effect=ConnectionError("config down")))
-    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-a"])
-    repair.assert_not_awaited()
+    await indexing_main._repair_unmarked_copies(_container(), MagicMock(), logging.getLogger("t"), ["org-1"])
+    repair.assert_awaited_once()
+    assert repair.await_args.kwargs["entities_owed"] is True
 
 
 def test_the_recovery_pass_calls_the_repair() -> None:

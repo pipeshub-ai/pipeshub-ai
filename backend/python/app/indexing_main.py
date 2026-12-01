@@ -2066,18 +2066,12 @@ async def _repair_unmarked_copies(
         ConfigPlaceStore,
         repair_unmarked_copies,
     )
-    from app.services.featureflag.platform_settings import (
-        is_named_entity_extraction_enabled,
-    )
+    from app.services.featureflag.platform_settings import named_entities_owed
 
     if not graph_provider.has_owed_copy_schema_gate():
         return
     places = ConfigPlaceStore(app_container.config_service(), logger)
-    try:
-        entities_owed = await is_named_entity_extraction_enabled(app_container.config_service())
-    except Exception as exc:
-        logger.warning("The owed-copy repair is off this pass (%s)", type(exc).__name__)
-        return
+    entities_owed = await named_entities_owed(app_container.config_service())
     seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
     for org_id in org_ids:
         try:

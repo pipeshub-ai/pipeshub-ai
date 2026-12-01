@@ -1318,12 +1318,10 @@ class RecordEventHandler(BaseEventService):
         return False
 
     async def _entities_owed(self) -> bool:
-        """Whether promoted copies owe named-entity mentions. A flag that cannot be read is taken as on: a
-        copy that owes nothing it is given is settled and its marker removed, one that was not marked is lost."""
-        try:
-            return bool(await self.event_processor._named_entities_enabled())
-        except Exception:
-            return True
+        """Whether promoted copies owe named-entity mentions (``named_entities_owed``)."""
+        from app.services.featureflag.platform_settings import named_entities_owed
+
+        return await named_entities_owed(self.event_processor.config_service)
 
     async def _release_queued_copies(self, record_id: str) -> None:
         """Promote the QUEUED copies of a record that has just finished.
