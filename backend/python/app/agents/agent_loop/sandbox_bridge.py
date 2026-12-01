@@ -173,7 +173,8 @@ _IMAGE_NODE_MODULES = "/home/sandbox/node_modules"
 # lists (Node): the model is told, so it neither asks to install them nor avoids them.
 IMAGE_PYTHON_PACKAGES: tuple[str, ...] = (
     "pandas", "matplotlib", "seaborn", "plotly", "kaleido", "openpyxl", "python-docx", "python-pptx",
-    "Pillow", "reportlab", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate", "xlsxwriter", "jinja2",
+    "Pillow", "reportlab", "pypdfium2", "pdfplumber", "weasyprint", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate",
+    "xlsxwriter", "jinja2",
 )
 IMAGE_NODE_PACKAGES: tuple[str, ...] = (
     "csv-stringify", "docx", "exceljs", "fs-extra", "json2csv", "papaparse", "pdf-lib", "pdfkit",
