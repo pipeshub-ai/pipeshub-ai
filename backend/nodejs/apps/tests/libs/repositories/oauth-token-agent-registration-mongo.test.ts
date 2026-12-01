@@ -71,7 +71,7 @@ describe('MongoOAuthTokenRepository: grants and agent registrations', () => {
     it('creates a registration', async () => {
       sinon.stub(OAuthAgentRegistration, 'create').resolves(row as never);
       const created = await repo.createAgentRegistration({} as never);
-      expect(String(created._id)).to.equal(String(row._id));
+      expect(created._id).to.equal(String(row._id));
     });
 
     it('starts an attempt, decides and consumes only from the expected status', async () => {
