@@ -735,7 +735,8 @@ async def test_a_stopped_full_sync_whose_reset_failed_owes_one_and_unlinks_nothi
 
 @pytest.mark.asyncio
 async def test_the_connector_is_told_once_its_full_sync_ran_and_unlinked_what_it_did_not_see() -> None:
-    """Only then is every node still linked one the run wrote; a connector may keep that as evidence."""
+    """Only then is every node still linked one the run wrote or kept as stored; a connector that knows what it kept may
+    keep that as evidence."""
     gp = _graph_provider()
     connector = _connector(None)
     connector.run_sync = _writes_one_record(connector)

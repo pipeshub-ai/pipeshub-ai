@@ -2009,6 +2009,34 @@ class TestInactiveOwnersContent:
         assert db.readable(EMAIL[BOB]) == set()
         assert over_shares(box_api, db, everyone) == {} and under_shares(box_api, db, everyone) == {}
 
+    async def test_a_platform_run_that_spares_a_record_unread_notes_nothing(self, box_api, db, checkpoints) -> None:
+        """A record the sweep spares is not written by the run, so its stored owner is not vouched for: the run does not
+        note the marker, and a later run that hides an owner still asks for a full sync."""
+        add(box_api, db, ALICE)
+        add(box_api, db, BOB)
+        add(box_api, db, CAROL, pipeshub=False)
+        box_api.add_folder("fold-c", "Carol's", CAROL)
+        box_api.add_file("file-c", "c.txt", CAROL, parent="fold-c")
+        box_api.add_file("file-x", "x.txt", CAROL, parent="fold-c")
+        box_api.collaborate("fold-c", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.items.pop("file-x")                                      # gone with no event; every ask of it fails
+        box_api.fail("GET", "/2.0/files/file-x", 503, times=100_000)
+        asked = count_asks(checkpoints)
+
+        _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
+
+        assert "file-x" in db.records and "file-x" not in unlinked      # spared, unread
+        assert MARKER not in checkpoints.kv
+        box_api.set_status(CAROL, "inactive")
+        await connector.run_sync()
+        assert asked == [CONNECTOR_ID], "hiding an owner with a record spared unread asks for a full sync"
+        box_api.set_status(CAROL, "active")
+        box_api.faults.clear()
+        await platform_full_sync_unlinking(connector, checkpoints, db)   # nothing spared: noted
+        assert checkpoints.kv.get(MARKER, {}).get("complete") is True
+
     async def test_an_incomplete_platform_run_notes_nothing_and_asks_nothing(self, box_api, db, checkpoints) -> None:
         add(box_api, db, ALICE)
         add(box_api, db, "u-gone", status="inactive", pipeshub=False)

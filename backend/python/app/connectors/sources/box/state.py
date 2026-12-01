@@ -8,7 +8,8 @@
   anchor, and the event stream replays them once the walk is done. A reason this build does not know (a newer build's)
   is taken as a walk reason: it walks once, then drops it.
 - ``box/walk`` (KV, which a platform full sync's prep does not delete, as it deletes every sync point): the walk's
-  generation, its anchor, the filters it reads under (``scope_key``) and the roots it finished. Only an unfinished
+  generation, its anchor, the filters it reads under (``scope_key``), the roots it finished and the items whose write
+  at the top failed (``arrivals``: the walk is then done again, sweep included, to place them). Only an unfinished
   walk (``walk-incomplete``) under the same filters resumes its generation, skipping those roots; anything else starts
   a new one, which walks every root itself, so a root a widened filter now takes in is not skipped.
 - ``walk_scope`` (a sync point): the Box ids of the users the last walk or run read for, so a user newly in scope is
@@ -184,6 +185,9 @@ class WalkCheckpoint:
     after_gap: bool = False
     # The folder and owner filters the walk reads under (BoxScope.key); '' for none.
     scope_key: str = ""
+    # Items the walk wrote anew under a stored folder whose grants the run could not vouch for, and then failed to
+    # write at the top (``BoxWalk.owed_arrivals``).
+    arrivals: list[str] = field(default_factory=list)
     # Roots finished since the last save (not stored).
     unsaved: int = field(default=0, compare=False)
 
@@ -204,6 +208,7 @@ class WalkCheckpoint:
             int(value.get("started_at") or 0),
             value.get("after_gap") is True,
             scope_key=str(value.get("scope_key") or ""),
+            arrivals=[str(i) for i in value.get("arrivals") or []],
         )
 
     def as_value(self) -> dict[str, Any]:
@@ -216,6 +221,7 @@ class WalkCheckpoint:
             "started_at": self.started_at,
             "after_gap": self.after_gap,
             "scope_key": self.scope_key,
+            "arrivals": self.arrivals,
         }
 
 

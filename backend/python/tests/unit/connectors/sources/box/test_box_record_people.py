@@ -92,3 +92,30 @@ async def test_folder_listing_requests_people_fields(box_connector) -> None:
 
     fields = data_source.folders_get_folder_items.call_args.kwargs["fields"].split(",")
     assert {"created_by", "modified_by", "owned_by"} <= set(fields)
+
+
+async def test_a_whole_collaborator_read_names_the_people_the_item_is_shared_with(box_connector) -> None:
+    """Users collaborating on the item itself are its SHARED_WITH people; groups and the owner are not."""
+    from app.connectors.sources.box.acl import AclRead, AclStatus
+    from app.models.permission import EntityType, Permission, PermissionType
+
+    box_connector._read_entry_acl = AsyncMock(return_value=AclRead(AclStatus.FULL, (
+        Permission(external_id="444", email="sam@acme.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
+        Permission(external_id="555", email=None, type=PermissionType.READ, entity_type=EntityType.GROUP),
+        Permission(external_id="333", email="olga@acme.com", type=PermissionType.OWNER, entity_type=EntityType.USER),
+    )))
+
+    record = (await box_connector._process_box_entry(FILE_ENTRY, "333", "olga@acme.com", "rg-1", ds=box_connector.data_source)).record
+
+    assert record.shared_with == [SourcePerson(source_id="444", email="sam@acme.com")]
+
+
+@pytest.mark.parametrize("status", ["partial", "refused"])
+async def test_a_collaborator_read_that_was_not_whole_keeps_the_stored_shares(box_connector, status) -> None:
+    from app.connectors.sources.box.acl import AclRead, AclStatus
+
+    box_connector._read_entry_acl = AsyncMock(return_value=AclRead(AclStatus(status)))
+
+    record = (await box_connector._process_box_entry(FILE_ENTRY, "333", "olga@acme.com", "rg-1", ds=box_connector.data_source)).record
+
+    assert record.shared_with is None

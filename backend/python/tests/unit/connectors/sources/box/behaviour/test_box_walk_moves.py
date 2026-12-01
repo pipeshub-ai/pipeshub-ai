@@ -1344,7 +1344,8 @@ class TestMovesDuringTheWalk:
         listing is read, so the root is listed as another who sees it, read again and written as its new owner has it.
         When the walk read Team's place before the move, it never learns Box's new owner: Box, which nobody in PipesHub
         sees now, stays for ann and bob until the next walk, which reads Team's place as cat and asks cat about Box. A
-        platform full sync's unlink takes it at once."""
+        platform full sync's unlink takes it at once. At Team's owner read, ann's plain 404 does not drop Team: dee,
+        who found it, still reads it, so it is walked with its place unknown and read again as its new owner has it."""
         team_world(box_api, db)
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
@@ -1355,7 +1356,7 @@ class TestMovesDuringTheWalk:
 
         await walk_again(connector, checkpoints, db, run)
 
-        stale = run == "ordinary walk" and when != "at dee's root"
+        stale = run == "ordinary walk" and when == "at Outer's listing"
         assert missing(box_api, db, PEOPLE) == {}
         assert extra(box_api, db, PEOPLE) == (BOX_FOR_ITS_READERS if stale else {})
         await walk_again(connector, checkpoints, db, run)
@@ -1398,6 +1399,43 @@ class TestMovesDuringTheWalk:
         assert extra(box_api, db, PEOPLE) == {} and missing(box_api, db, PEOPLE) == {}
         assert await complete_full_sync(connector, checkpoints, db) == [True]
         assert differences(box_api, db, PEOPLE) == {}
+
+
+class TestTheOwnersPlainNotFound:
+    """Box answers a plain 404 both for a deleted item and for one the user cannot reach. zed (a Box account outside
+    PipesHub) owns Shared, shared with bob, who finds it at his root. zed's read of Shared answers a plain 404."""
+
+    @pytest.mark.parametrize("item", ["folder", "file"])
+    async def test_a_root_its_seer_still_reads_is_walked(self, box_api, db, checkpoints, item) -> None:
+        add(box_api, db, "u-bob")
+        add(box_api, db, "u-zed", pipeshub=False)
+        if item == "folder":
+            box_api.add_folder("shared", "Shared", "u-zed")
+            box_api.add_file("file-in", "in.txt", "u-zed", parent="shared")
+            expected = {"shared", "file-in"}
+        else:
+            box_api.add_file("shared", "shared.txt", "u-zed")
+            expected = {"shared"}
+        box_api.collaborate("shared", "u-bob")
+        box_api.fail("GET", f"/2.0/{item}s/shared", 404, as_user="u-zed")
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert expected <= db.readable(mail("u-bob")), sorted(db.readable(mail("u-bob")))
+
+    async def test_a_root_nobody_reads_any_more_is_not_written(self, box_api, db, checkpoints) -> None:
+        add(box_api, db, "u-bob")
+        add(box_api, db, "u-zed", pipeshub=False)
+        box_api.add_file("shared", "shared.txt", "u-zed")
+        box_api.collaborate("shared", "u-bob")
+        box_api.fail("GET", "/2.0/files/shared", 404, as_user="u-zed")
+        box_api.fail("GET", "/2.0/files/shared", 404, as_user="u-bob")
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert "shared" not in db.records
 
 
 def gone_file_world(api: FakeBoxApi, db: FakeBoxRecordsDb) -> None:
@@ -1807,6 +1845,38 @@ class TestWhatTheRunCannotVouchFor:
 
         assert db.records["file-new"].parent_external_record_id is None
         assert "file-new" not in db.readable(mail("u-bob"))
+
+    async def test_a_failed_write_at_the_top_keeps_the_walk_owed_until_a_later_run_places_it(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """The write that takes new.txt to the top fails. The walk must not settle: settled, the next run would be an
+        incremental one that never reads new.txt again, and bob would keep reading it through Bob's stale grant. It
+        stays owed, and the next run walks again, counts new.txt as arrived and takes it to the top."""
+        kept_folder_world(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await zed_away_and_back(box_api, db, connector, "new file")
+        box_api.fail("GET", "/2.0/folders/fold-bob", 503, times=100_000, as_user="u-zed")
+        write, failed = db.on_new_records, []
+
+        async def on_new_records(records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
+            if not failed and any(r.external_record_id == "file-new" and r.parent_external_record_id is None
+                                  for r, _ in records_with_permissions):
+                failed.append(True)
+                raise RuntimeError("database unavailable")
+            await write(records_with_permissions)
+
+        monkeypatch.setattr(db, "on_new_records", on_new_records)
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+
+        assert failed and db.records["file-new"].parent_external_record_id == "fold-nest"
+        assert checkpoints.cursor() is None
+
+        await connector.run_sync()
+
+        assert db.records["file-new"].parent_external_record_id is None
+        assert "file-new" not in db.readable(mail("u-bob")), sorted(db.readable(mail("u-bob")))
 
     async def test_a_failed_ask_of_a_returning_accounts_restore_vouches_for_nothing_under_it(
         self, box_api, db, checkpoints,

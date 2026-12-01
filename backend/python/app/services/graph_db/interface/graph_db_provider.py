@@ -6257,8 +6257,10 @@ class IGraphDBProvider(ABC):
         emails: list[str],
         org_id: str,
         transaction: str | None = None,
-    ) -> dict[str, str]:
-        """The people (``person`` nodes) of ``org_id`` with one of these emails, as ``{email: person id}``. People's emails are
+    ) -> dict[str, list[str]]:
+        """The people (``person`` nodes) of ``org_id`` with one of these emails, as ``{email: [person id, ...]}`` with every
+        match in id order: PostgreSQL has no unique (org, email) key for people, so two can share an address, and a
+        caller acting on a person's content must reach both. An email with no person is left out. People's emails are
         stored lowercased, so ``emails`` must be too. Each email is looked up by the (org, email) business key, never by a
         scan of every org's people. An empty ``org_id`` raises; another org than the bound one reads nothing. A failed read
         raises."""

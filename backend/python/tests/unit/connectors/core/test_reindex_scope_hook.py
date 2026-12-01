@@ -18,6 +18,9 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     connector_sync_lock,
 )
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    _REINDEX_STAMP,
+)
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterSettingsUnavailableError,
@@ -197,7 +200,7 @@ async def test_saved_filters_that_exclude_nothing_reindex_every_record() -> None
 
 @pytest.mark.parametrize("app_status", [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value])
 async def test_while_a_sync_runs_records_outside_are_left_to_it(app_status: str) -> None:
-    """A delete is not refused like the batch's writes: the sync may be writing the record where it now finds it."""
+    """The sync may be writing the record where it now finds it, so no delete is tried."""
     world = _world()
     connector = ScopedConnector(world, config_service({CONFIG_PATH: saved_config("not_in", ["x"])}))
     service = reindex_service(app_status=app_status)
@@ -355,6 +358,40 @@ async def test_the_in_process_sync_lock_alone_keeps_everything_back() -> None:
         lock.release()
 
     assert world.deleted == []
+    assert _queued(service, connector, world, "status") == ["rec-k1"]
+
+
+async def test_a_sync_started_after_the_check_keeps_everything_back() -> None:
+    """The sync may move a record back into scope after the batch was classified: each delete is refused as the
+    processor refuses a reindex's write once its stamp trips (test_reindex_sync_ordering)."""
+    world = _world()
+    connector = ScopedConnector(world, config_service({CONFIG_PATH: saved_config("not_in", ["x"])}))
+    service = reindex_service()
+    serve_batches(service, "status", [_batch(world)])
+    check = connector.records_outside_sync_filters
+    sync_started = False
+
+    async def sync_starts_during_check(records: list, sync_filters: FilterCollection) -> SyncFilterCheck:
+        nonlocal sync_started
+        result = await check(records, sync_filters)
+        sync_started = True
+        return result
+
+    connector.records_outside_sync_filters = sync_starts_during_check
+    delete = world.processor.on_record_deleted.side_effect
+
+    async def fenced_delete(record_id: str) -> bool:
+        stamp = _REINDEX_STAMP.get()
+        if stamp is not None:
+            await stamp.check(AsyncMock(lock_app_if_unchanged=AsyncMock(return_value=not sync_started)))
+        return await delete(record_id)
+
+    world.processor.on_record_deleted.side_effect = fenced_delete
+
+    await _reindex(service, connector, "status")
+
+    assert world.deleted == []
+    assert "rec-x1" in world.records
     assert _queued(service, connector, world, "status") == ["rec-k1"]
 
 

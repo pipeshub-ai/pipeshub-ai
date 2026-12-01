@@ -368,9 +368,9 @@ class BaseDataStore(ABC):
         finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
         raise NotImplementedError
 
-    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, str]:
-        """``{email: person id}`` of the org's people with these lowercased emails, each by the (org, email) key. A failed
-        read raises."""
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}`` of the org's people with these lowercased emails, every match, each by the (org,
+        email) key. A failed read raises."""
         raise NotImplementedError
 
     async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:

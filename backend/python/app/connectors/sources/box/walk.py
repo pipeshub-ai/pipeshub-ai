@@ -172,6 +172,7 @@ class BoxWalk:
         completed_roots: Iterable[str] = (),
         budget: Optional[Callable[[], bool]] = None,
         on_root_done: Optional[Callable[["BoxWalk", str], Awaitable[None]]] = None,
+        owed_arrivals: Iterable[str] = (),
     ) -> None:
         self.c = connector
         self.in_scope = sorted(in_scope, key=lambda u: box_order(u.source_user_id))
@@ -199,6 +200,11 @@ class BoxWalk:
         # Items written in a new place (new, or moved) under a stored folder this walk did not write: entry, lister and
         # that folder.
         self.arrivals: dict[str, tuple[dict, str, str]] = {}
+        # Arrivals an earlier run of this walk could not write at the top: stored under that folder now, they count as
+        # arrived wherever this walk writes them, so its placement decides them again.
+        self.owed_arrivals = set(owed_arrivals)
+        # What ``unplace_under`` meant to write at the top and could not.
+        self.unplace_failed: set[str] = set()
         self.batch: list[tuple[Any, list[Any]]] = []
         self.report = WalkReport()
         self._owner_of: dict[str, str] = {}
@@ -354,9 +360,11 @@ class BoxWalk:
 
     # ---- 2. roots --------------------------------------------------------------------------------------------
 
-    async def _owner_read(self, owner: str, entry: dict) -> tuple[Optional[dict], Optional[list[str]], bool]:
+    async def _owner_read(
+        self, owner: str, entry: dict, seers: Sequence[str] = (),
+    ) -> tuple[Optional[dict], Optional[list[str]], bool]:
         """The item as its owner sees it: (entry, the folders above it, gone). A failed read leaves its place
-        unknown."""
+        unknown. ``seers``: who found it, asked when the owner's answer is a plain 404."""
         item_id = str(entry.get("id"))
         # One read a run per item and owner: a run makes several walks (a seer walk for each new grantee of a share),
         # and each would read the same shared item as its owner again. A failed read is not made again either.
@@ -365,21 +373,30 @@ class BoxWalk:
             got, path, gone = memo[(owner, item_id)]
             return (dict(got) if got is not None else None), (list(path) if path is not None else None), gone
         result = await self._owner_read_once(owner, entry, item_id)
+        if result is None:
+            # Box answers a plain 404 alike for a deleted item and for one the owner no longer reaches (re-owned, say):
+            # gone only when no seer that found it reads it either. Not kept, since a later walk's seers may differ.
+            return None, None, not await self._readable_by_seer(owner, entry, item_id, seers)
         memo[(owner, item_id)] = result
         return result
 
-    async def _owner_read_once(self, owner: str, entry: dict, item_id: str) -> tuple[Optional[dict], Optional[list[str]], bool]:
-        view = self.view(owner)
-        self.report.owner_reads += 1
+    async def _get_item(self, box_id: str, entry: dict, item_id: str) -> BoxResponse:
+        view = self.view(box_id)
         if entry.get("type") == "folder":
-            response = await view.folders_get_folder_by_id(item_id, fields=self.c.listing_fields())
-        else:
-            response = await view.files_get_file_by_id(item_id, fields=self.c.listing_fields())
+            return await view.folders_get_folder_by_id(item_id, fields=self.c.listing_fields())
+        return await view.files_get_file_by_id(item_id, fields=self.c.listing_fields())
+
+    async def _owner_read_once(
+        self, owner: str, entry: dict, item_id: str,
+    ) -> Optional[tuple[Optional[dict], Optional[list[str]], bool]]:
+        """None: the owner's answer was a 404 that does not name the trash."""
+        self.report.owner_reads += 1
+        response = await self._get_item(owner, entry, item_id)
         if not response.success:
             if self.c._refused_as_user(response):
                 await self._settle(owner)
             elif isinstance(response, BoxResponse) and response.status == 404:
-                return None, None, True
+                return (None, None, True) if response.code == "trashed" else None
             else:
                 self.c._mark_read_incomplete(response)
             return None, None, False
@@ -390,6 +407,27 @@ class BoxWalk:
             return None, None, True
         path = [str(p.get("id")) for p in ((got.get("path_collection") or {}).get("entries") or []) if p.get("id")]
         return got, [p for p in path if p != ROOT_ID], False
+
+    async def _readable_by_seer(self, owner: str, entry: dict, item_id: str, seers: Sequence[str]) -> bool:
+        """Whether one of ``seers`` still reads the item outside the trash. A read that failed with an answer that is
+        not Box's settled one counts as readable: the item stays, with its place unknown, and the run is incomplete."""
+        for seer in seers:
+            if seer == owner or not self.can_act_as(seer):
+                continue
+            if not self._budget_left():
+                return True
+            response = await self._get_item(seer, entry, item_id)
+            if response.success:
+                self.c._item_reads[(seer, item_id)] = response
+                return self.c._to_dict(response.data).get("item_status") != "trashed"
+            if isinstance(response, BoxResponse) and response.code == "trashed":
+                return False
+            if self.c._refused_as_user(response):
+                await self._settle(seer)
+            elif not self.c._is_final_answer(response):
+                self.c._mark_read_incomplete(response)
+                return True
+        return False
 
     async def plan(self) -> list[Root]:
         scope = self.c._scope
@@ -418,7 +456,7 @@ class BoxWalk:
                 continue
             if not self._budget_left():
                 break
-            got, path, gone = await self._owner_read(owner, entry)
+            got, path, gone = await self._owner_read(owner, entry, seers)
             if gone:
                 continue
             if got is None or path is None:
@@ -616,7 +654,7 @@ class BoxWalk:
         self._owner_of[item_id] = owner
         parent: Parent = None
         if self.can_act_as(owner):
-            placed, path, gone = await self._owner_read(owner, got)
+            placed, path, gone = await self._owner_read(owner, got, [lister])
             if gone:
                 return
             if placed is not None and path is not None:
@@ -777,7 +815,7 @@ class BoxWalk:
             ds=self.view(lister),
             listing=Listing(parent, self._seer_logins(item_id, owner_of(entry)), acl, place),
         )
-        arrived = item_id in self.c._arrived_at_write
+        arrived = item_id in self.c._arrived_at_write or item_id in self.owed_arrivals
         self.c._arrived_at_write.discard(item_id)
         if update is None:
             return False
@@ -826,14 +864,21 @@ class BoxWalk:
             return False
 
         moved: list[str] = []
+        self.unplace_failed = set()
         # Taken before any write: an arrival written at the top is no longer one, and what is under it must still see it.
         arrivals = dict(self.arrivals)
         for item_id, (entry, lister, anchor) in arrivals.items():
             if item_id not in self.placed or self.placed[item_id] in arrivals or not await under_unvouched(anchor):
                 continue
+            self.unplace_failed.add(item_id)
             if await self._write(entry, None, lister, acl=None):
                 moved.append(item_id)
+            else:
+                self.unplace_failed.discard(item_id)
         await self._flush()
+        # A failed flush takes what it held out of ``placed``.
+        moved = [i for i in moved if i in self.placed]
+        self.unplace_failed.difference_update(moved)
         return moved
 
     def _anchor(self, parent_id: Optional[str]) -> Optional[str]:

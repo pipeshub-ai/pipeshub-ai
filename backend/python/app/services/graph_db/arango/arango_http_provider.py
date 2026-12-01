@@ -13023,8 +13023,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         emails: list[str],
         org_id: str,
         transaction: str | None = None,
-    ) -> dict[str, str]:
-        """The org's people with these emails, found by the persistent index on (orgId, email)."""
+    ) -> dict[str, list[str]]:
+        """The org's people with these emails, every match, found by the persistent index on (orgId, email)."""
         if not org_id:
             raise MissingOrgContext("the org argument is required")
         wanted = sorted({e for e in emails if e})
@@ -13040,7 +13040,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             bind_vars={"@people": CollectionNames.PEOPLE.value, "org_id": org_id, "emails": wanted},
             txn_id=transaction,
         )
-        return {row["email"]: row["id"] for row in result or []}
+        found: dict[str, list[str]] = {}
+        for row in result or []:
+            found.setdefault(row["email"], []).append(row["id"])
+        return {email: sorted(ids) for email, ids in found.items()}
 
     async def get_record_group_grantees(
         self,

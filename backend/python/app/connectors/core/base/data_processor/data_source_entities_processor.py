@@ -665,6 +665,21 @@ class DataSourceEntitiesProcessor:
             if run is not None:
                 run.add(collection, node_id)
 
+    @contextlib.asynccontextmanager
+    async def _delete_transaction(self, **options: object) -> AsyncIterator[TransactionStore]:
+        """``data_store_provider.transaction()``, refused like ``_sync_transaction`` inside :func:`unless_synced_since`.
+
+        A record a reindex classified as out of scope may have been moved back into scope by a sync started since, so
+        its delete commits only while the stamp holds. Not ``_sync_transaction`` itself: a delete counts its own outcome.
+        """
+        stamp = _REINDEX_STAMP.get()
+        if stamp is not None:
+            options = {**options, "explicit": True}
+        async with self.data_store_provider.transaction(**options) as tx_store:
+            yield tx_store
+            if stamp is not None:
+                await stamp.check(tx_store)
+
     def _log_failure(self, message: str, error: Exception, *, exc_info: bool = False) -> None:
         """Log a failure a retried method is about to raise: as a warning when
         retry_on_deadlock will run the method again, which it reports itself, and
@@ -4679,7 +4694,7 @@ class DataSourceEntitiesProcessor:
         # record live and searchable but in no folder.
         result: dict | None = None
         trashed = published = False
-        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+        async with self._delete_transaction(explicit=True) as tx_store:
             # A failed read must raise: None would read as "already gone", and
             # the caller does not deliver this delete again. The value is the
             # stored document; Record attributes have no virtualRecordId.
@@ -5114,7 +5129,7 @@ class DataSourceEntitiesProcessor:
         (chunked) ask indexing to remove the vectors, and only the vectors.
         """
         batch_id = str(uuid.uuid4())
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._delete_transaction() as tx_store:
             result = await tx_store.soft_delete_records(
                 record_ids,
                 connector_id,
@@ -7966,8 +7981,10 @@ class DataSourceEntitiesProcessor:
         owner_ids = {u.id for u in members.values() if u.id}
         unmatched = [e for e in emails if e not in members]
         if unmatched:
-            # People's emails are stored lowercased; each is read by the org's (org, email) key.
-            owner_ids.update((await tx_store.get_people_by_emails(unmatched, self.org_id)).values())
+            # People's emails are stored lowercased; each is read by the org's (org, email) key. Every person with the
+            # address counts: two can share one, and content linked to either must lose its grants.
+            for person_ids in (await tx_store.get_people_by_emails(unmatched, self.org_id)).values():
+                owner_ids.update(person_ids)
         return sorted(owner_ids)
 
     async def remove_grants_on_records_owned_by(

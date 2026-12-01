@@ -379,7 +379,9 @@ async def test_a_trashed_record_found_by_its_stored_owner_loses_its_grant_but_is
 async def test_people_are_read_by_email_in_the_bound_org(w: World) -> None:
     await w.nodes("person", {"_key": "p-ana", "email": "ana@x.test", "fullName": "Ana"}, {"_key": "p-bo", "email": "bo@x.test", "fullName": "Bo"})
 
-    assert await w.p.get_people_by_emails(["ana@x.test", "bo@x.test", "nobody@x.test"], w.org) == {"ana@x.test": "p-ana", "bo@x.test": "p-bo"}
+    assert await w.p.get_people_by_emails(["ana@x.test", "bo@x.test", "nobody@x.test"], w.org) == {"ana@x.test": ["p-ana"], "bo@x.test": ["p-bo"]}
+    await w.nodes("person", {"_key": "p-bo-2", "email": "bo@x.test", "fullName": "Bo"})       # two people can share an address
+    assert await w.p.get_people_by_emails(["bo@x.test"], w.org) == {"bo@x.test": ["p-bo", "p-bo-2"]}
     assert await w.p.get_people_by_emails(["ana@x.test"], "another-org") == {}                     # another org reads nothing
     assert await w.p.get_people_by_emails([], w.org) == {}
 

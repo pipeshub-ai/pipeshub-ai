@@ -12259,8 +12259,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         emails: list[str],
         org_id: str,
         transaction: str | None = None,
-    ) -> dict[str, str]:
-        """The org's people with these emails, each found by the (orgId, email) unique constraint's index."""
+    ) -> dict[str, list[str]]:
+        """The org's people with these emails, every match, each found by the (orgId, email) index."""
         if not org_id:
             raise MissingOrgContext("the org argument is required")
         wanted = sorted({e for e in emails if e})
@@ -12274,7 +12274,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         results = await self.client.execute_query(
             query, parameters={"emails": wanted, "org_id": org_id}, txn_id=transaction,
         )
-        return {row["email"]: row["id"] for row in results or []}
+        found: dict[str, list[str]] = {}
+        for row in results or []:
+            found.setdefault(row["email"], []).append(row["id"])
+        return {email: sorted(ids) for email, ids in found.items()}
 
     async def get_record_group_grantees(
         self,

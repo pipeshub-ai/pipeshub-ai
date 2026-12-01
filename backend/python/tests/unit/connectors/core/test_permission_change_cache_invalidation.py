@@ -284,7 +284,7 @@ class TestRemovalsDropTheConnector:
     async def test_every_grant_on_an_owners_records_goes_for_a_member_or_a_person(self, notify, events) -> None:
         tx = AsyncMock()
         tx.get_users_by_emails = AsyncMock(return_value={"ana@example.com": _user()})
-        tx.get_people_by_emails = AsyncMock(return_value={"bo@example.com": "person-key"})
+        tx.get_people_by_emails = AsyncMock(return_value={"bo@example.com": ["person-key"]})
         tx.remove_grants_on_records_owned_by = AsyncMock(return_value=3)
         proc = _processor(tx, events)
 
@@ -296,6 +296,18 @@ class TestRemovalsDropTheConnector:
         tx.remove_grants_on_records_owned_by.assert_awaited_once_with(CONNECTOR, ["person-key", "user-key"], ["box-ana"])
         # A record names a person only while no member holds the email: every unmatched one in one read, by the org's key.
         tx.get_people_by_emails.assert_awaited_once_with(["bo@example.com", "cy@example.com"], ORG)
+        _dropped_after_commit(events)
+
+    async def test_every_person_sharing_an_owners_address_loses_the_grants(self, notify, events) -> None:
+        """Two people can hold one address; content linked to either is the owner's."""
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={})
+        tx.get_people_by_emails = AsyncMock(return_value={"bo@example.com": ["person-1", "person-2"]})
+        tx.remove_grants_on_records_owned_by = AsyncMock(return_value=2)
+        proc = _processor(tx, events)
+
+        assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["bo@example.com"]) == 2
+        tx.remove_grants_on_records_owned_by.assert_awaited_once_with(CONNECTOR, ["person-1", "person-2"], [])
         _dropped_after_commit(events)
 
     async def test_an_owners_drive_alone_is_enough_to_take_the_grants(self, notify, events) -> None:

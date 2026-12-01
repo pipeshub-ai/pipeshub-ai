@@ -810,7 +810,7 @@ class GraphTransactionStore(TransactionStore):
     ) -> list[dict[str, Any]]:
         return await self.graph_provider.get_records_owned_by(connector_id, owner_ids, owned_group_ids, transaction=self.txn)
 
-    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, str]:
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
         return await self.graph_provider.get_people_by_emails(emails, org_id, transaction=self.txn)
 
     async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:

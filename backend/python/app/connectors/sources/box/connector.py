@@ -729,6 +729,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._asks_new: set[str] = set()
         # Whether this run's own sweep ran (``_sweep_unreached``): only such a run counts or drops the ask counts.
         self._swept_this_run = False
+        # Whether this run kept stored records from the unlink unread (``_keep_records``): their owner is not vouched for.
+        self._kept_unread_this_run = False
 
         self.data_source: Optional[BoxDataSource] = None
         self._executor: Optional[ThreadPoolExecutor] = None
@@ -1052,6 +1054,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._unvouched, self._walks_this_run, self._arrived_at_write, self._moved_left_to_unlink = set(), [], set(), []
         self._asks, self._asks_answered, self._asks_failed, self._asks_new = None, set(), set(), set()
         self._swept_this_run = False
+        self._kept_unread_this_run = False
         # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
         self._stream_gap = False
         # An event owed a user's root a read (a group joined, a share of something not stored): read in this run.
@@ -1264,6 +1267,13 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 final_permissions_map.update({p.external_id: p for p in links})
                 permissions = list(final_permissions_map.values())
                 file_record.rewrite_permissions = True
+                # The listed collaborations are the ones created on this item, so they are its direct shares. Left
+                # None when the read was not whole, which keeps the stored SHARED_WITH people.
+                file_record.shared_with = [
+                    person for p in acl.permissions
+                    if p.entity_type == EntityType.USER and p.type != PermissionType.OWNER
+                    and (person := box_person({"id": p.external_id, "login": p.email}))
+                ]
             else:
                 file_record.adds_permissions = True
                 permissions = links or None
@@ -2271,8 +2281,13 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         return isinstance(marker, dict) and marker.get("complete") is True
 
     async def full_sync_unlinked(self) -> None:
-        """The platform's full sync ran to the end and unlinked every node it did not see: each stored record was written
-        by that run, with its stored owner, or is gone. Noted once, for ``_settle_owner_edges``."""
+        """The platform's full sync ran to the end and unlinked every node it did not see. Each stored record was written
+        by that run, with its stored owner, or is gone, unless the run kept some unread (``_keep_records``): one of those
+        may name no owner, or one Box has since changed, so hiding that owner would not find it. Only a run that kept
+        none is noted, once, for ``_settle_owner_edges``; until then a run that hides owners still asks for a full sync."""
+        if self._kept_unread_this_run:
+            self.logger.info("box.owner_edges.not_noted_records_kept")
+            return
         try:
             saved = await self.config_service.set_config(
                 self._owner_edges_path(), {"complete": True, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
@@ -2818,8 +2833,14 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 self.logger, "box.owned_records.keep_failed", e, include_error_text=False, source_user_id=user.source_user_id,
             )
             return False
-        self.data_entities_processor.note_kept_records(self.connector_id, kept)
+        self._keep_records(kept)
         return True
+
+    def _keep_records(self, record_ids: list[str]) -> None:
+        """Keep stored records from the unlink of the full sync in progress without writing them."""
+        if record_ids and self.data_entities_processor.full_sync_running(self.connector_id) is True:
+            self._kept_unread_this_run = True
+        self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
 
     async def _write_rereads(self, writes: list[RecordUpdate], ungranted: list[str]) -> None:
         """Records read again, written parents first, then the grants Box no longer lists taken. The processor links a
@@ -2909,7 +2930,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if spare:
             self._unvouched |= spare
             kept = await self._record_ids(await self._spared_by_count(spare))
-            self.data_entities_processor.note_kept_records(self.connector_id, sorted(kept.values()))
+            self._keep_records(sorted(kept.values()))
         swept = self._read_complete and not self._sign_in_refused
         self._read_complete = run_complete and swept
         self.logger.info("box.sweep.done", extra={
@@ -3432,15 +3453,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
           of this run could not vouch for (``BoxWalk.unplace_under``);
         - a moved record left to a platform full run's unlink (``_reread_owned_records``) is written where it is now
           when the run ends without one: an error, or a read the unlink will not trust (``full_sync_coverage``).
-        A failed write is logged; the next run reads them again."""
-        walks, self._walks_this_run = self._walks_this_run, []
-        unvouched, self._unvouched = self._unvouched, set()
+        A failed write is logged; the next run reads them again. A full walk places its arrivals before it settles
+        (``_unplace_under_unvouched``), so here only the walks of a run that ended before that are left."""
+        await self._unplace_under_unvouched()
         # ``_unplaced`` holds what a platform run's re-read set aside when the run ended before ``_write_unplaced``.
         moved, self._moved_left_to_unlink, self._unplaced = [*self._moved_left_to_unlink, *self._unplaced], [], []
         try:
-            for walk in walks if unvouched else ():
-                if unplaced := await walk.unplace_under(unvouched):
-                    self.logger.info("box.walk.unplaced_under_unvouched", extra={"records": len(unplaced)})
             if moved and not (ended and self.full_sync_coverage().complete):
                 await self._write_rereads(moved, [])
         except Exception as e:
@@ -3450,6 +3468,25 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         except Exception as e:
             # The counts stay as they were; the next run counts again.
             error_class.log_failure(self.logger, "box.sweep.asks_settle_failed", e, include_error_text=False)
+
+    async def _unplace_under_unvouched(self) -> set[str]:
+        """Each walk of the run writes again at the top what it placed anew under a stored folder whose grants a re-read
+        or a sweep of this run could not vouch for (``BoxWalk.unplace_under``). The ids it could not write there: they
+        stay under that folder, and the read is incomplete."""
+        walks, self._walks_this_run = self._walks_this_run, []
+        unvouched, self._unvouched = self._unvouched, set()
+        failed: set[str] = set()
+        for walk in walks if unvouched else ():
+            try:
+                if unplaced := await walk.unplace_under(unvouched):
+                    self.logger.info("box.walk.unplaced_under_unvouched", extra={"records": len(unplaced)})
+                failed |= walk.unplace_failed
+            except Exception as e:
+                error_class.log_failure(self.logger, "box.placement_check.failed", e, include_error_text=False)
+                failed |= set(walk.arrivals)
+        if failed:
+            self._read_complete = False
+        return failed
 
     async def _run_sync(self) -> None:
         self._start_run()
@@ -3593,6 +3630,11 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             if await self._stopped_by_refused_sign_in():
                 return
             await self._settle_owner_edges(full_sync=True)
+            if failed := await self._unplace_under_unvouched():
+                # The walk does not settle, and a resumed one would skip the roots that hold these, and its sweep, which
+                # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
+                checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
+                checkpoint.completed_roots, checkpoint.swept = [], False
             await self._write_unplaced()
             await self._finish_walk(walk, checkpoint)
 
@@ -3787,6 +3829,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self, in_scope, {u.source_user_id: u for u in users if u.source_user_id}, service_account_id,
             completed_roots=checkpoint.completed_roots, budget=self._walk_budget,
             on_root_done=partial(self._root_done, checkpoint) if keeps_roots else None,
+            owed_arrivals=checkpoint.arrivals,
         )
         if not service_account_id:
             # Box refuses As-User with the app's own id, and that refusal reads as settled: without the id the service

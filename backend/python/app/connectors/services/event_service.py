@@ -21,7 +21,6 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
-    connector_sync_lock,
     dispose_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
@@ -137,13 +136,6 @@ def _checks_filters_on_reindex(connector: object) -> bool:
     return check is not None and check is not BaseConnector.records_outside_sync_filters
 
 
-async def _sync_running(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
-    if connector_sync_lock(connector_id).locked():
-        return True
-    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-    return not app or app.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
-
-
 async def _records_in_scope(
     graph_provider: IGraphDBProvider,
     connector: object,
@@ -160,29 +152,36 @@ async def _records_in_scope(
     """
     if not records or not _checks_filters_on_reindex(connector):
         return records
-    sync_filters, _ = await read_saved_filters(connector.config_service, connector_id, logger)
-    check = await connector.records_outside_sync_filters(records, sync_filters)
-    if check is None or not (check.outside or check.unsure):
-        return records
-    outside = [r for r in records if r.id in check.outside]
-    held_for_sync = 0
-    if outside and await _sync_running(graph_provider, connector_id):
-        # A delete is not refused like the batch's writes (unless_synced_since): a sync may be writing these records
-        # where it now finds them, so they are left for it.
-        held_for_sync = len(outside)
-        outside = []
-    if outside and (await read_saved_filters(connector.config_service, connector_id, logger))[0] != sync_filters:
-        # Saved again since they were classified: the save's own sync removes what the new filters leave out.
-        held_for_sync = len(outside)
-        outside = []
-    # The sync's removal deletes the same way: never a record with anything still stored under it, files first.
-    done = await remove_contents_first(
-        connector.data_entities_processor, connector_id, sorted(outside, key=_is_folder), logger,
-    )
+    # Begun before the classification, and each delete commits only while it holds: a sync started since may have
+    # moved a record back into scope.
+    async with unless_synced_since(graph_provider, connector_id) as stamp:
+        sync_filters, _ = await read_saved_filters(connector.config_service, connector_id, logger)
+        check = await connector.records_outside_sync_filters(records, sync_filters)
+        if check is None or not (check.outside or check.unsure):
+            return records
+        outside = [r for r in records if r.id in check.outside]
+        held_for_sync = 0
+        if outside and stamp.expected is None:
+            # A sync already running would refuse every delete: they are left for it.
+            held_for_sync = len(outside)
+            outside = []
+        if outside and (await read_saved_filters(connector.config_service, connector_id, logger))[0] != sync_filters:
+            # Saved again since they were classified: the save's own sync removes what the new filters leave out.
+            held_for_sync = len(outside)
+            outside = []
+        # The sync's removal deletes the same way: never a record with anything still stored under it, files first.
+        done = await remove_contents_first(
+            connector.data_entities_processor, connector_id, sorted(outside, key=_is_folder), logger,
+        )
+    failed = done.failed
+    if stamp.tripped:
+        # Every delete after the trip was refused, not failed: the sync that ran places those records.
+        held_for_sync += done.failed
+        failed = 0
     kept = [r for r in records if r.id not in check.outside and r.id not in check.unsure]
     log_event(
         logger, "reindex.filters_applied", connector_id=connector_id, removed=done.removed,
-        kept_back=held_for_sync + done.kept_back, failed=done.failed,
+        kept_back=held_for_sync + done.kept_back, failed=failed,
         unsure=sum(1 for r in records if r.id in check.unsure and r.id not in check.outside),
     )
     return kept

@@ -390,7 +390,7 @@ async def test_neo4j_people_are_read_by_email_in_their_org_only(neo4j_provider) 
     await q("CREATE (:Person {id: $id, orgId: $org, email: $e})", parameters={"id": i["own"], "org": i["org"], "e": address})
     await q("CREATE (:Person {id: $id, orgId: $org, email: $e})", parameters={"id": i["seer"], "org": f"other-{i['org']}", "e": address})
 
-    assert await neo4j_provider.get_people_by_emails([address, "nobody@x.test"], i["org"]) == {address: i["own"]}
+    assert await neo4j_provider.get_people_by_emails([address, "nobody@x.test"], i["org"]) == {address: [i["own"]]}
     assert await neo4j_provider.get_people_by_emails([], i["org"]) == {}
     with pytest.raises(MissingOrgContext):
         await neo4j_provider.get_people_by_emails([address], "")
@@ -504,7 +504,7 @@ async def test_arango_people_are_read_by_email_in_their_org_only(arango_provider
     await q("INSERT {_key: @k, orgId: @o, email: @e} INTO person", bind_vars={"k": i["own"], "o": i["org"], "e": address})
     await q("INSERT {_key: @k, orgId: @o, email: @e} INTO person", bind_vars={"k": i["seer"], "o": f"other-{i['org']}", "e": address})
 
-    assert await arango_provider.get_people_by_emails([address, "nobody@x.test"], i["org"]) == {address: i["own"]}
+    assert await arango_provider.get_people_by_emails([address, "nobody@x.test"], i["org"]) == {address: [i["own"]]}
     assert await arango_provider.get_people_by_emails([], i["org"]) == {}
     with pytest.raises(MissingOrgContext):
         await arango_provider.get_people_by_emails([address], "")
