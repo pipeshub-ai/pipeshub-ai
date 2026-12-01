@@ -1,16 +1,15 @@
 """Reads of a repository's manifest database: they never write, never wait behind a writer, and the schema is made once, by the write path."""
 
-# ruff: noqa: ANN201
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import sqlite3
-import threading
-import time
 
 import pytest
 
 from app.connectors.sources.local_repo import manifest_db
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.read_while_held import returns_while_held
 
 
 def forget():
@@ -32,19 +31,19 @@ def test_a_read_returns_while_another_connection_holds_the_write_lock(tmp_path):
     writer = sqlite3.connect(tmp_path / "manifest.db", isolation_level=None, timeout=60, check_same_thread=False)
     writer.execute("BEGIN IMMEDIATE")
     writer.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('held', '1')")
-    release = threading.Timer(3, lambda: writer.execute("COMMIT"))
-    release.start()
     try:
         for fresh in (True, False):  # the first read of a process, and a later one
             if fresh:
                 forget()
-            t = time.monotonic()
-            with db.read() as c:
-                assert ManifestDB.get_meta(c, "x") == "1"
-            assert time.monotonic() - t < 1.0, "a read waited for the write lock"
+
+            def read():
+                with db.read() as c:
+                    return ManifestDB.get_meta(c, "x")
+
+            assert returns_while_held(read, lambda: writer.execute("COMMIT")) == "1"  # the writer is still open when the read returns
     finally:
-        release.cancel()
-        writer.execute("COMMIT") if writer.in_transaction else None
+        if writer.in_transaction:
+            writer.execute("COMMIT")
         writer.close()
 
 

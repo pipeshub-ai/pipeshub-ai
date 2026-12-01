@@ -16,7 +16,7 @@ import pytest
 
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.manifest_db import ManifestDB
-from tests.support.old_release_e1 import store as old
+from tests.support.release_before_versioned_rows import store as old
 
 KEY = "repo-key-0001"
 ROOT = Path(__file__).resolve().parents[5]

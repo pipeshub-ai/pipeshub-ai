@@ -31,9 +31,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tests.support.old_release_e1 import scan
-from tests.support.old_release_e1 import budget, code_rule
-from tests.support.old_release_e1.manifest_db import COMMITTED, MISSING, STAGED, ManifestDB
+from tests.support.release_before_versioned_rows import scan
+from tests.support.release_before_versioned_rows import budget, code_rule
+from tests.support.release_before_versioned_rows.manifest_db import COMMITTED, MISSING, STAGED, ManifestDB
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
