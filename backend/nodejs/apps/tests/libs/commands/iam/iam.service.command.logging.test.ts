@@ -57,13 +57,26 @@ describe('IAMServiceCommand logging', () => {
     registerUpstreams({})
   })
 
-  const run = (path: string): Promise<unknown> =>
+  const run = (path: string, method: HttpMethod = HttpMethod.POST): Promise<unknown> =>
     new IAMServiceCommand({
       uri: `${origin}${path}`,
-      method: HttpMethod.POST,
+      method,
       headers: { authorization: `Bearer ${TOKEN}` },
-      body: { password: 'hunter2-do-not-log' },
+      body: method === HttpMethod.GET ? undefined : { password: 'hunter2-do-not-log' },
     }).execute()
+
+  const failedCallLines = async (method: HttpMethod): Promise<string[]> => {
+    let failure: unknown
+    try {
+      await run('/drop?access_token=query-token-value', method)
+    } catch (error) {
+      failure = error
+    }
+
+    expect(failure).to.be.instanceOf(Error)
+    expect(leaking(TOKEN, 'hunter2-do-not-log', 'query-token-value')).to.deep.equal([])
+    return logged.map((e) => e.label)
+  }
 
   it('logs a successful call as one call line, without the token, the body or the query', async () => {
     await run('/api/v1/users?token=query-token-value&page=1')
@@ -72,17 +85,12 @@ describe('IAMServiceCommand logging', () => {
     expect(leaking(TOKEN, 'hunter2-do-not-log', 'query-token-value', 'page=1')).to.deep.equal([])
   })
 
-  it('logs a failed call once per attempt, without the token, the body or the query', async () => {
-    let failure: unknown
-    try {
-      await run('/drop?access_token=query-token-value')
-    } catch (error) {
-      failure = error
-    }
+  // One line per attempt, at WARN: an outage of another service is not our bug.
+  it('logs a failed read once per attempt, without the token or the query', async () => {
+    expect(await failedCallLines(HttpMethod.GET)).to.deep.equal(Array(3).fill('warn: upstream.call.end'))
+  })
 
-    expect(failure).to.be.instanceOf(Error)
-    // One line per attempt, at WARN: an outage of another service is not our bug.
-    expect(logged.map((e) => e.label)).to.deep.equal(Array(3).fill('warn: upstream.call.end'))
-    expect(leaking(TOKEN, 'hunter2-do-not-log', 'query-token-value')).to.deep.equal([])
+  it('logs a failed write once: it is sent once, without the token, the body or the query', async () => {
+    expect(await failedCallLines(HttpMethod.POST)).to.deep.equal(['warn: upstream.call.end'])
   })
 })
