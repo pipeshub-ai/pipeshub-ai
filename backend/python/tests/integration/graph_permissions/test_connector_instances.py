@@ -8,7 +8,10 @@ import uuid
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.services.artifact_registry.access import AccessPolicy
+from app.services.artifact_registry.models import Actor
 from app.services.cache.interface import NoopAccessibleRecordsCache
+from app.utils.chat_helpers import accessible_node_ids
 
 from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
 from .loaders import arango_shape, load_into_arango, load_into_neo4j
@@ -314,6 +317,10 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
+    # Opening a record (the content route and chat context) and the artifact policy find the person the same way.
+    assert await accessible_node_ids(provider, {f"r-{ids[k]}" for k in ("mine", "company", "theirs")}, person, org) == {
+        f"r-{ids['mine']}", f"r-{ids['company']}"}
+    assert await AccessPolicy(provider).resolve_user_key(Actor(org_id=org, user_id=person)) == ids["here"]
 
 
 async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_membership_edge(
@@ -450,3 +457,51 @@ async def test_search_reads_the_collections_of_the_persons_node_in_the_request_o
     finally:
         provider.accessible_records_cache = kept
     assert set(found) == {f"v-u-here-{suffix}"}
+
+
+async def test_a_connector_without_an_org_id_is_the_org_s_that_links_it(provider, neo4j_settings, arango_settings) -> None:
+    """A connector from before Apps carried an orgId, which the backfill left blank (linked from two orgs), is still org A's
+    when org A links it: a member reaches it, directly or through a team, as the admin's connector list shows it. One that
+    only org B links is not org A's, and neither is one whose orgId names org B, whatever links it."""
+    suffix = uuid.uuid4().hex[:8]
+    org, other = f"org-n-{suffix}", f"org-o-{suffix}"
+    person = f"m-{suffix}"
+    ids = {name: f"{name}-{suffix}" for name in ("u", "t", "here", "viaTeam", "there", "foreign", "kbHere", "kbThere")}
+
+    def _legacy(key: str, connector: str = "DRIVE") -> dict:
+        return app(ids[key], ids[key], connector=connector, app_group="Test", with_org=False)
+
+    nodes = [
+        _node("User", ids["u"], orgId=org, userId=person, email=f"n-{suffix}@example.com", fullName="Member"),
+        _node("Teams", ids["t"], orgId=org, name="Team"),
+        _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
+        _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
+        _legacy("here"), _legacy("viaTeam"), _legacy("there"), _legacy("kbHere", "KB"), _legacy("kbThere", "KB"),
+        app(ids["foreign"], ids["foreign"], connector="DRIVE", app_group="Test", orgId=other),
+    ] + [rec(f"r-{ids[k]}", k, origin="UPLOAD", connector_id=ids[k], orgId=org, virtualRecordId=f"v-{ids[k]}",
+             indexingStatus="COMPLETED") for k in ("kbHere", "kbThere")]
+    edges = [
+        bt(ids["u"], org, entity_type="ORGANIZATION"), perm(ids["u"], ids["t"]),
+        user_app(ids["u"], ids["here"]), user_app(ids["t"], ids["viaTeam"]), user_app(ids["u"], ids["there"]),
+        user_app(ids["u"], ids["foreign"]),
+        perm(ids["u"], ids["kbHere"], role="OWNER"), perm(ids["u"], ids["kbThere"], role="OWNER"),
+        bt(f"r-{ids['kbHere']}", ids["kbHere"]), bt(f"r-{ids['kbThere']}", ids["kbThere"]),
+    ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
+         for o, k in ((org, "here"), (org, "viaTeam"), (org, "kbHere"), (org, "foreign"), (other, "there"), (other, "kbThere"))]
+    if provider.__class__.__name__.startswith("Arango"):
+        await load_into_arango(arango_settings, *arango_shape(nodes, edges))
+    else:
+        await load_into_neo4j(neo4j_settings, nodes, edges)
+    reached = {ids["here"], ids["viaTeam"]}
+
+    team_keys = getattr(provider, "_get_user_accessible_team_app_keys", None) or provider._get_user_accessible_team_app_ids
+    assert set(await team_keys(person, org)) == reached
+    docs, _ = await provider.get_filtered_connector_instances(
+        collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+        org_id=org, user_id=person, scope="team", search=suffix, limit=50, is_admin=False,
+    )
+    assert {d.get("_key") or d.get("id") for d in docs} == reached
+    context = await provider.get_entity_access_context(person, org)
+    assert {a["id"] for a in context["apps"]} & {ids[k] for k in ("here", "viaTeam", "there", "foreign")} == reached
+    mapped = await provider._get_kb_virtual_ids(person, org, raise_on_error=True)
+    assert set(mapped) == {f"v-{ids['kbHere']}"}

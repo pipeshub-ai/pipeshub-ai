@@ -178,12 +178,14 @@ class Conversation:
         self.artifact_ids: list[str] = []
 
     async def artifact(self, name: str, *, versions: int = 1, artifact_type: ArtifactType = ArtifactType.DOCUMENT) -> str:
-        made = await self.registry.register(
-            actor=self.actor, name=name, artifact_type=artifact_type, mime_type="text/plain",
-            content=f"{self.canary} v1".encode(), conversation_id=self.id,
-        )
-        for version in range(2, versions + 1):
-            await self.registry.add_version(actor=self.actor, artifact_id=made.artifact_id, content=f"{self.canary} v{version}".encode())
+        # As in a request: the actor's org is bound, and the registry reads the actor's user node in it.
+        with for_org(self.actor.org_id, job="it"):
+            made = await self.registry.register(
+                actor=self.actor, name=name, artifact_type=artifact_type, mime_type="text/plain",
+                content=f"{self.canary} v1".encode(), conversation_id=self.id,
+            )
+            for version in range(2, versions + 1):
+                await self.registry.add_version(actor=self.actor, artifact_id=made.artifact_id, content=f"{self.canary} v{version}".encode())
         self.artifact_ids.append(made.artifact_id)
         return made.artifact_id
 
@@ -232,9 +234,10 @@ async def test_qa15_9_an_erased_conversation_leaves_no_node_edge_or_blob(graph: 
         provenance=ArtifactProvenance(version=2, run_id="run-1", task_id="task-1", source_record_ids=["rec-source-1"]),
     )
     await kept.artifact("theirs.md")
-    copies = await ArtifactCopier(registry, graph).copy(
-        actor=actor, from_conversation_id=erased.id, to_conversation_id=kept.id, refs=[CopyRequest(report, 2)]
-    )
+    with for_org(org_id, job="it"):
+        copies = await ArtifactCopier(registry, graph).copy(
+            actor=actor, from_conversation_id=erased.id, to_conversation_id=kept.id, refs=[CopyRequest(report, 2)]
+        )
     assert copies[0].copy_id is not None
     assert {kind for kind, _, _ in await census(graph, blobs, erased.needles())} == {"node", "edge", "blob"}
 
@@ -245,7 +248,8 @@ async def test_qa15_9_an_erased_conversation_leaves_no_node_edge_or_blob(graph: 
     assert await census(graph, blobs, erased.needles()) == [("blob", copies[0].document_id, erased.canary)]
     kept_after = await census(graph, blobs, [kept.id, kept.canary])
     assert kept_after, "the other conversation's artifacts and its copy are gone"
-    assert await registry.get_content(actor=actor, artifact_id=copies[0].copy_id) == f"{erased.canary} v2".encode()
+    with for_org(org_id, job="it"):
+        assert await registry.get_content(actor=actor, artifact_id=copies[0].copy_id) == f"{erased.canary} v2".encode()
 
 
 async def test_qa15_9_erasing_another_org_s_conversation_of_the_same_id_touches_nothing(graph: Any, blobs: FakeBlobStore) -> None:  # noqa: ANN401
