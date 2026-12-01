@@ -629,7 +629,11 @@ async def test_no_org_is_an_error_not_an_empty_answer(pg_provider) -> None:
     token = org_context.push(None)
     try:
         for call in (pg_provider.create_named_entities_if_absent([{"id": "x"}]), pg_provider.find_orphan_named_entities("o"), pg_provider.mark_orphan_named_entities("o", 1),
-                     pg_provider.resolve_named_entity_redirects("o", ["a"]), pg_provider.schedule_named_entity_reproject("o", "r"), pg_provider.copy_named_entity_mentions("a", "b")):
+                     pg_provider.resolve_named_entity_redirects("o", ["a"]), pg_provider.schedule_named_entity_reproject("o", "r"), pg_provider.copy_named_entity_mentions("a", "b"),
+                     pg_provider.page_named_entities_for_consolidation("o", [], 10), pg_provider.get_named_entity_pair_evidence("o", []),
+                     pg_provider.move_named_entity_mentions("o", "a", "b", set_merged_from="a"), pg_provider.flatten_named_entity_redirects("o", "a", "b"),
+                     pg_provider.get_named_entity_membership("o", ["a"]), pg_provider.sync_named_entity_org_links("o", []),
+                     pg_provider.get_linked_organizations_for_named_entities("o", ["a"]), pg_provider.get_named_entities_for_organizations("o", ["o1"])):
             with pytest.raises(org_context.MissingOrgContext):
                 await call
     finally:
@@ -654,3 +658,98 @@ async def test_the_stale_values_are_found_and_deleted_in_one_statement(w: Org, m
     await w.p.replace_named_entity_values("src", [w.vm("src", "a")])
     assert "replace_named_entity_values_stale_vetted" in sent and "value_mentions_by_records" not in sent, sent
     assert await w.values("src") == {w.vm("src", "a")["id"]}
+
+
+async def test_consolidation_page_evidence_move_flatten_and_same_as_links(w: Org, orgs: tuple[Org, Org]) -> None:
+    await w.record("r1")
+    await w.record("r2")
+    await w.record("r3")
+    await w.p.update_node("r3", "records", {"isDeleted": True})
+    await w.p.create_named_entities_if_absent([
+        w.ne("a", name="Acme", normKey="acme", aliases=["Acme"], normalizedAliases=["acme"]),
+        w.ne("b", name="Acme Traders", normKey="acme traders", aliases=["Acme Traders"], normalizedAliases=["acme traders"]),
+        w.ne("c", name="Beta Corp", normKey="beta corp", aliases=["Beta Corp"], normalizedAliases=["beta corp"]),
+        w.ne("legacy", name="Acme Legacy", normKey="acme legacy", mergedInto="b"),
+        w.ne("orphan", name="Orphan Org", normKey="orphan org"),
+    ])
+    def mention_edge(names: list[str], cnt: int = 1) -> dict:
+        return {
+            "orgId": w.org,
+            "mentionCount": cnt,
+            "extractors": ["llm"],
+            "extractedNames": names,
+            "blockIndexes": [0],
+            "blockIds": ["blk-0"],
+            "maxEvidence": 0.9,
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        }
+
+    await w.p.batch_create_edges([
+        {"_from": "records/r1", "_to": "namedEntities/a", **mention_edge(["Acme"])},
+        {"_from": "records/r1", "_to": "namedEntities/b", **mention_edge(["Acme Traders"], cnt=2)},
+        {"_from": "records/r1", "_to": "namedEntities/c", **mention_edge(["Beta Corp"])},
+        {"_from": "records/r2", "_to": "namedEntities/b", **mention_edge(["Acme Traders"])},
+        {"_from": "records/r3", "_to": "namedEntities/a", **mention_edge(["Acme"])},
+        {"_from": "records/r3", "_to": "namedEntities/b", **mention_edge(["Acme Traders"])},
+    ], "mentionsEntity")
+
+    paged = await w.p.page_named_entities_for_consolidation(w.org, [], 10)
+    assert [r["id"] for r in paged] == ["a", "b", "c", "orphan"]
+    evidence = await w.p.get_named_entity_pair_evidence(w.org, [("a", "b")])
+    assert [r["recordId"] for r in evidence[0]["sharedRecords"]] == ["r1"]
+    assert [c["id"] for c in evidence[0]["sharedCoMentions"]] == ["c"]
+
+    assert await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b", dry_run=True) == 3
+    assert await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b") == 3
+    await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
+    assert await w.p.flatten_named_entity_redirects(w.org, "b", "a") == 1
+    assert await w.p.resolve_named_entity_redirects(w.org, ["legacy"]) == {"legacy": "a"}
+    r1_edge = await w.p.get_edge("records/r1", "namedEntities/a", "mentionsEntity")
+    assert r1_edge is not None and r1_edge["mentionCount"] == 3
+    assert set(r1_edge["extractedNames"]) == {"Acme", "Acme Traders"}
+
+    # Reversible unmerge repoints non-colliding records back without touching r1 collision fold.
+    assert await w.p.move_named_entity_mentions(w.org, "a", "b", set_merged_from=None, only_merged_from="b") == 2
+    assert await w.p.get_edge("records/r2", "namedEntities/b", "mentionsEntity") is not None
+
+    # Membership + sameAs org links + orphan cleanup + cross-org guard.
+    await w.p.batch_upsert_nodes([
+        {
+            "id": "crm-acme",
+            "name": "Acme Inc",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": w.org,
+            "normalizedName": "acme",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+        {
+            "id": "crm-other",
+            "name": "Other Acme",
+            "accountType": "enterprise",
+            "isActive": True,
+            "isExternal": True,
+            "parentOrgId": orgs[1].org,
+            "normalizedName": "acme",
+            "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1,
+        },
+    ], "organizations")
+    assert await w.p.sync_named_entity_org_links(w.org, [
+        {"entityId": "b", "organizationId": "crm-acme", "normalizedName": "acme", "linkSource": "normalized_name"},
+        {"entityId": "a", "organizationId": "crm-other", "normalizedName": "acme", "linkSource": "normalized_name"},
+        {"entityId": "orphan", "organizationId": "crm-acme", "normalizedName": "orphan", "linkSource": "normalized_name"},
+    ]) == 2
+    await w.p.delete_orphan_named_entities(w.org, entity_ids=["orphan"])
+    await w.p.update_node("b", "namedEntities", {"mergedInto": None})
+    await w.p.move_named_entity_mentions(w.org, "b", "a", set_merged_from="b")
+    await w.p.update_node("b", "namedEntities", {"mergedInto": "a"})
+    assert [r["organizationId"] for r in await w.p.get_linked_organizations_for_named_entities(w.org, ["a", "orphan"])] == ["crm-acme"]
+    assert [r["entityId"] for r in await w.p.get_named_entities_for_organizations(w.org, ["crm-acme"])] == ["a"]
+    await w.p.sync_named_entity_org_links(w.org, [], prune_entity_ids=["a"])
+    assert await w.p.get_linked_organizations_for_named_entities(w.org, ["a"]) == []
+    with in_org(orgs[1].org), pytest.raises(OrgMismatch):
+        await w.p.sync_named_entity_org_links(w.org, [])

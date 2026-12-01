@@ -1,0 +1,537 @@
+"""Query and contract tests for named-entity consolidation and org-linking across Arango, Neo4j and Postgres."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.config.constants.neo4j import (
+    EDGE_COLLECTION_TO_RELATIONSHIP,
+    Neo4jRelationshipType,
+)
+from app.core.org_context import MissingOrgContext, OrgContext, OrgMismatch, bind
+from app.modules.named_entities.graph_ops import (
+    DANGLING_SAME_AS_AQL,
+    DEDUPE_MOVE_SAME_AS_AQL,
+    DEDUPE_SAME_AS_AQL,
+    FLATTEN_REDIRECTS_AQL,
+    FLATTEN_REDIRECTS_CYPHER,
+    LINKED_NAMED_ENTITIES_AQL,
+    LINKED_NAMED_ENTITIES_CYPHER,
+    LINKED_ORGS_AQL,
+    LINKED_ORGS_CYPHER,
+    MEMBERSHIP_AQL,
+    MEMBERSHIP_CYPHER,
+    MOVE_MENTIONS_COUNT_AQL,
+    MOVE_MENTIONS_COUNT_CYPHER,
+    MOVE_MENTIONS_CYPHER,
+    MOVE_MENTIONS_FIND_AQL,
+    MOVE_MENTIONS_FIND_CYPHER,
+    MOVE_MENTIONS_FOLD_AQL,
+    MOVE_MENTIONS_REPOINT_AQL,
+    MOVE_SAME_AS_CYPHER,
+    PAGE_CONSOLIDATION_AQL,
+    PAGE_CONSOLIDATION_CYPHER,
+    PRUNE_SAME_AS_AQL,
+    PRUNE_SAME_AS_CYPHER,
+    REPOINT_MOVE_SAME_AS_AQL,
+    SYNC_SAME_AS_AQL,
+    SYNC_SAME_AS_CYPHER,
+    assemble_pair_evidence,
+    ensure_named_entity_indexes,
+    ensure_unique_same_as,
+    named_entity_neo4j_indexes,
+)
+from app.schema.arango.edges import same_as_schema
+from app.schema.arango.graph import EDGE_DEFINITIONS
+from app.schema.node_schema_registry import EDGE_SCHEMA_REGISTRY
+from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.arango.arango_http_provider import (
+    EDGE_COLLECTIONS as ARANGO_EDGE_COLLECTIONS,
+)
+from app.services.graph_db.arango.arango_http_provider import (
+    ArangoHTTPProvider,
+)
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+ORG = "org-1"
+SAME_AS = CollectionNames.SAME_AS.value
+NAMED_ENTITIES = CollectionNames.NAMED_ENTITIES.value
+ORGS = CollectionNames.ORGS.value
+
+
+def _neo4j(rows: list[dict[str, Any]] | None = None) -> Neo4jProvider:
+    p = Neo4jProvider(logger=logging.getLogger("test"), config_service=MagicMock())
+    p.client = AsyncMock()
+    p.client.execute_query = AsyncMock(return_value=rows or [])
+    p.execute_query = AsyncMock(return_value=rows or [])
+    return p
+
+
+def _arango(rows: list[Any] | None = None) -> ArangoHTTPProvider:
+    p = ArangoHTTPProvider(logger=logging.getLogger("test"), config_service=MagicMock())
+    p.http_client = AsyncMock()
+    p.http_client.execute_aql = AsyncMock(return_value=rows or [])
+    p.execute_query = AsyncMock(return_value=rows or [])
+    return p
+
+
+class _PgTx:
+    def __init__(self, handler: Callable[[str, str, tuple[object, ...]], Awaitable[Any]]) -> None:
+        self.calls: list[tuple[str, str, tuple[object, ...]]] = []
+        self._handler = handler
+
+    async def fetch(self, sql: str, *args: object) -> list[dict[str, Any]]:
+        self.calls.append(("fetch", sql, args))
+        return await self._handler("fetch", sql, args)
+
+    async def fetchrow(self, sql: str, *args: object) -> dict[str, Any] | None:
+        self.calls.append(("fetchrow", sql, args))
+        return await self._handler("fetchrow", sql, args)
+
+    async def fetchval(self, sql: str, *args: object) -> Any:  # noqa: ANN401
+        self.calls.append(("fetchval", sql, args))
+        return await self._handler("fetchval", sql, args)
+
+    async def execute(self, sql: str, *args: object) -> str:
+        self.calls.append(("execute", sql, args))
+        return await self._handler("execute", sql, args)
+
+
+def _pg(
+    handler: Callable[[str, str, tuple[object, ...]], Awaitable[Any]] | None = None,
+) -> tuple[PostgresGraphProvider, _PgTx]:
+    async def default_handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+        if kind == "fetchval":
+            return 0
+        if kind == "fetchrow":
+            return None
+        if kind == "fetch":
+            return []
+        return "OK"
+
+    tx = _PgTx(handler or default_handler)
+    p = PostgresGraphProvider(logging.getLogger("pg-test"), MagicMock())
+
+    async def _q(fn: Callable[[_PgTx], Awaitable[Any]], transaction: str | None = None, *, write: bool = False) -> Any:  # noqa: ANN401
+        return await fn(tx)
+
+    p._q = _q
+    return p, tx
+
+
+@contextmanager
+def _in_org(org_id: str = ORG) -> Iterator[None]:
+    with bind(OrgContext(org_id, "user-1", "job", "job:test", "t")):
+        yield
+
+
+class TestSameAsSchemaAndIndexes:
+    def test_same_as_constants_and_schema_wiring(self) -> None:
+        assert SAME_AS == "sameAs"
+        assert Neo4jRelationshipType.SAME_AS.value == "SAME_AS"
+        assert EDGE_COLLECTION_TO_RELATIONSHIP[SAME_AS] == "SAME_AS"
+        assert SAME_AS in EDGE_SCHEMA_REGISTRY
+        assert same_as_schema["rule"]["required"] == ["orgId", "createdAtTimestamp"]
+        assert same_as_schema["level"] == "strict"
+
+        edge_def = next(d for d in EDGE_DEFINITIONS if d["edge_collection"] == SAME_AS)
+        assert edge_def["from_vertex_collections"] == [NAMED_ENTITIES]
+        assert edge_def["to_vertex_collections"] == [ORGS]
+
+        edge_colls = dict(ARANGO_EDGE_COLLECTIONS)
+        assert SAME_AS in edge_colls
+
+    def test_neo4j_index_includes_same_as_org(self) -> None:
+        stmts = named_entity_neo4j_indexes()
+        assert any("same_as_org" in s and "SAME_AS" in s and "r.orgId" in s for s in stmts)
+
+    async def test_ensure_unique_same_as_dedupes_then_retries(self) -> None:
+        http_client = MagicMock(
+            ensure_persistent_index=AsyncMock(side_effect=[False, True]),
+            execute_aql=AsyncMock(return_value=[]),
+        )
+        assert await ensure_unique_same_as(http_client) is True
+        assert http_client.ensure_persistent_index.await_count == 2
+        http_client.execute_aql.assert_awaited_once_with(DEDUPE_SAME_AS_AQL)
+
+    async def test_ensure_named_entity_indexes_includes_same_as(self) -> None:
+        http_client = MagicMock(
+            ensure_persistent_index=AsyncMock(return_value=True),
+            execute_aql=AsyncMock(return_value=[]),
+        )
+        await ensure_named_entity_indexes(http_client)
+        calls = [(c.args[0], c.args[1]) for c in http_client.ensure_persistent_index.await_args_list]
+        assert (SAME_AS, ["orgId", "_to"]) in calls
+        assert (SAME_AS, ["_from", "_to"]) in calls
+
+
+class TestPageNamedEntitiesForConsolidation:
+    async def test_arango_and_neo4j_pagination(self) -> None:
+        row = {
+            "id": "e1",
+            "kind": "organization",
+            "name": "Acme",
+            "normKey": "acme",
+            "aliases": ["Acme", "Acme Corp"],
+            "normalizedAliases": ["acme", "acme corp"],
+            "createdAtTimestamp": 123,
+        }
+        arango = _arango([row])
+        got_a = await arango.page_named_entities_for_consolidation(ORG, ["organization"], 50, after_key="e0")
+        assert got_a == [row]
+        stmt_a, binds_a, *_ = arango.execute_query.await_args.args
+        assert stmt_a == PAGE_CONSOLIDATION_AQL
+        assert binds_a == {"orgId": ORG, "kinds": ["organization"], "afterKey": "e0", "limit": 50}
+        assert "mergedInto == null" in stmt_a and "SORT n._key" in stmt_a
+
+        neo = _neo4j([row])
+        got_n = await neo.page_named_entities_for_consolidation(ORG, [], 50)
+        assert got_n == [row]
+        stmt_n, binds_n, *_ = neo.execute_query.await_args.args
+        assert stmt_n == PAGE_CONSOLIDATION_CYPHER
+        assert binds_n == {"orgId": ORG, "kinds": [], "afterKey": "", "limit": 50}
+        assert "mergedInto IS NULL" in stmt_n and "ORDER BY n.id" in stmt_n
+
+        assert await arango.page_named_entities_for_consolidation("", ["organization"], 10) == []
+
+    async def test_postgres_pagination_and_org_context(self) -> None:
+        pg, _ = _pg()
+        with pytest.raises(MissingOrgContext):
+            await pg.page_named_entities_for_consolidation("", ["organization"], 10)
+
+        async def handler(kind: str, sql: str, args: tuple[object, ...]) -> list[dict[str, Any]]:
+            return [{
+                "id": "e1",
+                "v": {
+                    "kind": "organization",
+                    "name": "Acme",
+                    "normKey": "acme",
+                    "aliases": ["Acme"],
+                    "normalizedAliases": ["acme"],
+                    "createdAtTimestamp": 42,
+                },
+            }]
+
+        pg, tx = _pg(handler)
+        with _in_org():
+            got = await pg.page_named_entities_for_consolidation(ORG, ["organization"], 25, after_key="a")
+        assert got == [{
+            "id": "e1",
+            "kind": "organization",
+            "name": "Acme",
+            "normKey": "acme",
+            "aliases": ["Acme"],
+            "normalizedAliases": ["acme"],
+            "createdAtTimestamp": 42,
+        }]
+        sql = tx.calls[0][1]
+        assert "pipeshub:graph.page_named_entities_for_consolidation" in sql
+        assert 'COLLATE "C"' in sql
+        assert "mergedInto' IS NULL" in sql
+        assert tx.calls[0][2] == (ORG, ORG, ["organization"], "a", 25)
+
+
+class TestPairEvidence:
+    def test_assemble_pair_evidence_ranks_comentions_and_drops_empty_pairs(self) -> None:
+        shared = [
+            {"leftId": "a", "rightId": "b", "recordId": "r1", "recordName": "Contract", "leftNames": ["Acme"], "rightNames": ["Acme Traders"]},
+            {"leftId": "a", "rightId": "b", "recordId": "r2", "recordName": "Note", "leftNames": ["Acme"], "rightNames": ["Acme Traders"]},
+        ]
+        samples = [
+            {"entityId": "a", "recordId": "r1", "recordName": "Contract", "names": ["Acme"]},
+            {"entityId": "a", "recordId": "r3", "recordName": "Memo", "names": ["Acme"]},
+            {"entityId": "b", "recordId": "r1", "recordName": "Contract", "names": ["Acme Traders"]},
+            {"entityId": "b", "recordId": "r4", "recordName": "Email", "names": ["Acme Traders"]},
+        ]
+        comentions = [
+            {"recordId": "r1", "id": "p1", "kind": "person", "name": "Jane Doe"},
+            {"recordId": "r3", "id": "p1", "kind": "person", "name": "Jane Doe"},
+            {"recordId": "r4", "id": "p1", "kind": "person", "name": "Jane Doe"},
+            {"recordId": "r1", "id": "p2", "kind": "organization", "name": "Beta LLC"},
+            {"recordId": "r1", "id": "a", "kind": "organization", "name": "Acme"},
+        ]
+        out = assemble_pair_evidence(
+            [("a", "b"), ("c", "d")],
+            shared,
+            samples,
+            comentions,
+            max_shared_records=1,
+            max_shared_comentions=2,
+        )
+        assert len(out) == 1
+        pair = out[0]
+        assert pair["leftId"] == "a" and pair["rightId"] == "b"
+        assert len(pair["sharedRecords"]) == 1
+        assert pair["sharedRecords"][0]["recordId"] == "r1"
+        assert [c["id"] for c in pair["sharedCoMentions"]] == ["p1", "p2"]
+
+    async def test_pair_evidence_executes_bridge_cap_and_live_record_filters(self) -> None:
+        async def answer(statement: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
+            if "SHARED_RECORDS" in statement or "e2" in statement:
+                return [{"leftId": "a", "rightId": "b", "recordId": "r1", "recordName": "Doc", "leftNames": ["Acme"], "rightNames": ["Acme Corp"]}]
+            if "entityId" in statement or "names" in statement:
+                return [
+                    {"entityId": "a", "recordId": "r1", "recordName": "Doc", "names": ["Acme"]},
+                    {"entityId": "b", "recordId": "r1", "recordName": "Doc", "names": ["Acme Corp"]},
+                ]
+            return [{"recordId": "r1", "id": "p1", "kind": "person", "name": "Ada"}]
+
+        for make in (_arango, _neo4j):
+            p = make()
+            p.execute_query = AsyncMock(side_effect=answer)
+            out = await p.get_named_entity_pair_evidence(ORG, [("a", "b"), ("a", "a")], max_bridge_degree=250)
+            assert len(out) == 1
+            comention_call = p.execute_query.await_args_list[-1]
+            assert comention_call.args[1]["maxBridgeDegree"] == 250
+            assert comention_call.args[1]["bridgeLimit"] == 251
+            assert await p.get_named_entity_pair_evidence(ORG, []) == []
+            assert p.execute_query.await_count == 3
+
+    async def test_postgres_pair_evidence_checks_org_context_and_queries(self) -> None:
+        pg, _ = _pg()
+        with pytest.raises(MissingOrgContext):
+            await pg.get_named_entity_pair_evidence(ORG, [])
+
+        async def handler(kind: str, sql: str, args: tuple[object, ...]) -> list[dict[str, Any]]:
+            if "pair_evidence_shared" in sql:
+                return [{"left_id": "a", "right_id": "b", "record_id": "r1", "v": {"recordName": "R1", "leftNames": ["Acme"], "rightNames": ["Acme Traders"]}}]
+            if "pair_evidence_sample" in sql:
+                return [
+                    {"entity_id": "a", "record_id": "r1", "v": {"recordName": "R1", "names": ["Acme"]}},
+                    {"entity_id": "b", "record_id": "r1", "v": {"recordName": "R1", "names": ["Acme Traders"]}},
+                ]
+            return [{"record_id": "r1", "id": "p1", "v": {"kind": "person", "name": "Ada"}}]
+
+        pg, tx = _pg(handler)
+        with _in_org():
+            out = await pg.get_named_entity_pair_evidence(ORG, [("a", "b")], max_bridge_degree=300)
+        assert len(out) == 1
+        assert [c["id"] for c in out[0]["sharedCoMentions"]] == ["p1"]
+        assert "deg.to_id = c.id" in tx.calls[-1][1]
+        assert tx.calls[-1][2][3:] == (301, 300)
+
+
+class TestMoveNamedEntityMentions:
+    @pytest.mark.parametrize("make", [_arango, _neo4j], ids=["arango", "neo4j"])
+    async def test_move_validation_guards(self, make: Callable[[], IGraphDBProvider]) -> None:
+        p = make()
+        for kwargs in (
+            {"org_id": "", "from_key": "a", "to_key": "b", "set_merged_from": "a"},
+            {"org_id": ORG, "from_key": "", "to_key": "b", "set_merged_from": "a"},
+            {"org_id": ORG, "from_key": "a", "to_key": "a", "set_merged_from": "a"},
+            {"org_id": ORG, "from_key": "a", "to_key": "b"},
+        ):
+            with pytest.raises(ValueError):
+                await p.move_named_entity_mentions(**kwargs)
+
+    async def test_dry_run_counts_without_writing_on_all_backends(self) -> None:
+        arango = _arango([4])
+        assert await arango.move_named_entity_mentions(ORG, "a", "b", set_merged_from="a", dry_run=True) == 4
+        assert arango.execute_query.await_args.args[0] == MOVE_MENTIONS_COUNT_AQL
+
+        neo = _neo4j([{"moved": 3}])
+        assert await neo.move_named_entity_mentions(ORG, "a", "b", set_merged_from="a", dry_run=True) == 3
+        assert neo.execute_query.await_args.args[0] == MOVE_MENTIONS_COUNT_CYPHER
+
+        pg, tx = _pg(AsyncMock(return_value=5))
+        with _in_org():
+            assert await pg.move_named_entity_mentions(ORG, "a", "b", set_merged_from="a", dry_run=True) == 5
+        assert "pipeshub:graph.move_named_entity_mentions_count" in tx.calls[0][1]
+
+    async def test_arango_move_folds_repoints_and_transfers_same_as(self) -> None:
+        left = ["k1", "k2"]
+
+        async def answer(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[Any]:
+            if "LET t = DOCUMENT(@toId)" in stmt:
+                return [{"orgId": ORG, "mergedInto": None}]
+            if stmt == MOVE_MENTIONS_FIND_AQL:
+                return list(left[: binds["batch"]])
+            if stmt == MOVE_MENTIONS_FOLD_AQL:
+                left.remove("k1")
+                return [1]
+            if stmt == MOVE_MENTIONS_REPOINT_AQL:
+                left.remove("k2")
+                return [1]
+            return []
+
+        p = _arango()
+        p.execute_query = AsyncMock(side_effect=answer)
+        moved = await p.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+        assert moved == 2
+        stmts = [c.args[0] for c in p.execute_query.await_args_list]
+        assert DEDUPE_MOVE_SAME_AS_AQL in stmts and REPOINT_MOVE_SAME_AS_AQL in stmts
+        assert "existing.maxEvidence != null OR e.maxEvidence != null" in MOVE_MENTIONS_FOLD_AQL
+
+    async def test_neo4j_move_and_unmerge_skip_same_as_on_only_merged_from(self) -> None:
+        batches = [[{"id": "e1"}], []]
+
+        async def answer(stmt: str, binds: dict[str, Any], transaction: str | None = None) -> list[dict[str, Any]]:
+            if "RETURN count(t) AS n" in stmt:
+                return [{"n": 1, "orgId": ORG, "mergedInto": None}]
+            if stmt == MOVE_MENTIONS_FIND_CYPHER:
+                return batches.pop(0)
+            if stmt == MOVE_MENTIONS_CYPHER:
+                return [{"moved": 1}]
+            return []
+
+        p = _neo4j()
+        p.execute_query = AsyncMock(side_effect=answer)
+        moved = await p.move_named_entity_mentions(ORG, "winner", "loser", set_merged_from=None, only_merged_from="loser")
+        assert moved == 1
+        stmts = [c.args[0] for c in p.execute_query.await_args_list]
+        assert MOVE_SAME_AS_CYPHER not in stmts
+
+    async def test_target_validation_refuses_missing_wrong_org_or_already_merged(self) -> None:
+        for target in (None, {"orgId": "other", "mergedInto": None}, {"orgId": ORG, "mergedInto": "x"}):
+            arango = _arango([target] if target is not None else [])
+            with pytest.raises(ValueError):
+                await arango.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+            assert arango.execute_query.await_count == 1
+
+            neo = _neo4j([{"n": 0 if target is None else 1, **(target or {})}])
+            with pytest.raises(ValueError):
+                await neo.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+            assert neo.execute_query.await_count == 1
+
+    async def test_postgres_move_folds_transfers_same_as_and_enforces_org(self) -> None:
+        counts = [3, 0]
+
+        async def handler(kind: str, sql: str, args: tuple[object, ...]) -> Any:  # noqa: ANN401
+            if "move_named_entity_mentions_target" in sql:
+                return {"v": {"orgId": ORG, "mergedInto": None}}
+            if "pipeshub:graph.move_named_entity_mentions */" in sql:
+                return counts.pop(0)
+            return "OK"
+
+        pg, tx = _pg(handler)
+        with pytest.raises(MissingOrgContext):
+            await pg.move_named_entity_mentions(ORG, "a", "b", set_merged_from="a")
+        with _in_org("other-org"), pytest.raises(OrgMismatch):
+            await pg.move_named_entity_mentions(ORG, "a", "b", set_merged_from="a")
+
+        with _in_org():
+            moved = await pg.move_named_entity_mentions(ORG, "loser", "winner", set_merged_from="loser")
+        assert moved == 3
+        sqls = [c[1] for c in tx.calls]
+        assert any("move_named_entity_mentions_target" in s and "FOR SHARE" in s for s in sqls)
+        assert any("fold_update" in s and "fold_delete" in s and "repoint_rows" in s for s in sqls)
+        assert any("move_named_entity_same_as" in s for s in sqls)
+
+
+class TestFlattenRedirectsAndMembership:
+    async def test_flatten_redirects_validates_schema_and_updates_all_backends(self) -> None:
+        arango = _arango([1, 1])
+        with pytest.raises(SchemaValidationError):
+            await arango.flatten_named_entity_redirects(ORG, "loser", 12345)  # type: ignore[arg-type]
+        assert arango.execute_query.await_count == 0
+        assert await arango.flatten_named_entity_redirects(ORG, "a", "a") == 0
+        assert await arango.flatten_named_entity_redirects(ORG, "loser", "winner") == 2
+        assert arango.execute_query.await_args.args[0] == FLATTEN_REDIRECTS_AQL
+
+        neo = _neo4j([{"updated": 3}])
+        assert await neo.flatten_named_entity_redirects(ORG, "loser", "winner") == 3
+        assert neo.execute_query.await_args.args[0] == FLATTEN_REDIRECTS_CYPHER
+
+        pg, tx = _pg(AsyncMock(return_value=4))
+        with _in_org():
+            assert await pg.flatten_named_entity_redirects(ORG, "loser", "winner") == 4
+        assert "pipeshub:graph.flatten_named_entity_redirects" in tx.calls[0][1]
+
+    async def test_membership_preserves_missing_entities_and_sorts_ids(self) -> None:
+        rows = [{"id": "e1", "connectorIds": ["c2", "c1", ""], "recordGroupIds": ["g1"]}]
+        for make, expected_stmt in ((_arango, MEMBERSHIP_AQL), (_neo4j, MEMBERSHIP_CYPHER)):
+            p = make(rows)
+            got = await p.get_named_entity_membership(ORG, ["e1", "e2", "e1"])
+            assert got == {
+                "e1": {"connectorIds": ["c1", "c2"], "recordGroupIds": ["g1"]},
+                "e2": {"connectorIds": [], "recordGroupIds": []},
+            }
+            assert p.execute_query.await_args.args[0] == expected_stmt
+
+        pg, tx = _pg(AsyncMock(return_value=[{"id": "e1", "v": {"connectorIds": ["c2", "c1"], "recordGroupIds": ["g1"]}}]))
+        with _in_org():
+            got_pg = await pg.get_named_entity_membership(ORG, ["e1", "e2"])
+        assert got_pg == {
+            "e1": {"connectorIds": ["c1", "c2"], "recordGroupIds": ["g1"]},
+            "e2": {"connectorIds": [], "recordGroupIds": []},
+        }
+        assert "pipeshub:graph.get_named_entity_membership" in tx.calls[0][1]
+
+
+class TestOrgLinksAndOrphanCleanup:
+    async def test_sync_named_entity_org_links_validates_dedupes_and_prunes(self) -> None:
+        links = [
+            {"entityId": "e1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"},
+            {"entityId": "e1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"},
+        ]
+
+        arango = _arango([1])
+        assert await arango.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1", "e2"]) == 1
+        assert [c.args[0] for c in arango.execute_query.await_args_list] == [SYNC_SAME_AS_AQL, PRUNE_SAME_AS_AQL]
+
+        neo = _neo4j([{"linked": 1}])
+        assert await neo.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 1
+        assert [c.args[0] for c in neo.execute_query.await_args_list] == [SYNC_SAME_AS_CYPHER, PRUNE_SAME_AS_CYPHER]
+
+        pg, tx = _pg(AsyncMock(return_value=1))
+        with pytest.raises(MissingOrgContext):
+            await pg.sync_named_entity_org_links(ORG, links)
+        with _in_org():
+            assert await pg.sync_named_entity_org_links(ORG, links, prune_entity_ids=["e1"]) == 1
+        assert [c[0] for c in tx.calls] == ["fetchval", "execute"]
+        assert "pipeshub:graph.sync_named_entity_org_links" in tx.calls[0][1]
+        assert "pipeshub:graph.prune_named_entity_org_links" in tx.calls[1][1]
+
+    async def test_read_linked_organizations_and_named_entities(self) -> None:
+        org_row = {"entityId": "e1", "organizationId": "o1", "name": "Acme", "normalizedName": "acme"}
+        ne_row = {"organizationId": "o1", "entityId": "e1", "kind": "organization", "name": "Acme", "normKey": "acme"}
+
+        arango = _arango([org_row])
+        assert await arango.get_linked_organizations_for_named_entities(ORG, ["e1"]) == [org_row]
+        assert arango.execute_query.await_args.args[0] == LINKED_ORGS_AQL
+        arango.execute_query.return_value = [ne_row]
+        assert await arango.get_named_entities_for_organizations(ORG, ["o1"]) == [ne_row]
+        assert arango.execute_query.await_args.args[0] == LINKED_NAMED_ENTITIES_AQL
+
+        neo = _neo4j([org_row])
+        assert await neo.get_linked_organizations_for_named_entities(ORG, ["e1"]) == [org_row]
+        assert neo.execute_query.await_args.args[0] == LINKED_ORGS_CYPHER
+        neo.execute_query.return_value = [ne_row]
+        assert await neo.get_named_entities_for_organizations(ORG, ["o1"]) == [ne_row]
+        assert neo.execute_query.await_args.args[0] == LINKED_NAMED_ENTITIES_CYPHER
+
+        async def pg_handler(kind: str, sql: str, args: tuple[object, ...]) -> list[dict[str, Any]]:
+            if "get_linked_organizations_for_named_entities" in sql:
+                return [{"entity_id": "e1", "organization_id": "o1", "v": {"name": "Acme", "normalizedName": "acme"}}]
+            return [{"organization_id": "o1", "entity_id": "e1", "v": {"kind": "organization", "name": "Acme", "normKey": "acme"}}]
+
+        pg, tx = _pg(pg_handler)
+        with _in_org():
+            assert await pg.get_linked_organizations_for_named_entities(ORG, ["e1"]) == [org_row]
+            assert await pg.get_named_entities_for_organizations(ORG, ["o1"]) == [ne_row]
+        assert "isExternal' = 'true'::jsonb" in tx.calls[0][1]
+        assert "isExternal' = 'true'::jsonb" in tx.calls[1][1]
+
+    async def test_orphan_cleanup_removes_dangling_same_as_edges(self) -> None:
+        arango = _arango(["e1"])
+        deleted = await arango.delete_orphan_named_entities(ORG)
+        assert deleted == ["e1"]
+        stmts = [c.args[0] for c in arango.execute_query.await_args_list]
+        assert DANGLING_SAME_AS_AQL in stmts
+
+        pg, tx = _pg(AsyncMock(return_value=[{"id": "e1"}]))
+        with _in_org():
+            assert await pg.delete_orphan_named_entities(ORG) == ["e1"]
+        assert "del_same_as" in tx.calls[0][1] and "s.coll = 'sameAs'" in tx.calls[0][1]

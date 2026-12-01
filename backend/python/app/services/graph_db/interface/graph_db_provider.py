@@ -9881,6 +9881,99 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def page_named_entities_for_consolidation(
+        self,
+        org_id: str,
+        kinds: list[str],
+        limit: int,
+        after_key: str | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Live (non-merged) named entities of ``org_id`` and ``kinds`` ordered by id after ``after_key``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_named_entity_pair_evidence(
+        self,
+        org_id: str,
+        pairs: list[tuple[str, str]],
+        max_shared_records: int = 5,
+        max_shared_comentions: int = 5,
+        max_record_sample: int = 100,
+        max_bridge_degree: int = 500,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Shared live records and bounded shared co-mentions connecting candidate ``(left_id, right_id)`` entity pairs."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def move_named_entity_mentions(
+        self,
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        """Move ``mentionsEntity`` edges of ``org_id``'s records from ``from_key`` to ``to_key``, folding collisions."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def flatten_named_entity_redirects(
+        self,
+        org_id: str,
+        loser_key: str,
+        winner_key: str,
+        transaction: str | None = None,
+    ) -> int:
+        """Rewrite ``org_id`` named entities pointing to ``loser_key`` so they redirect straight to ``winner_key``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_named_entity_membership(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, dict[str, list[str]]]:
+        """Connector and record-group ids of live ``org_id`` records mentioning each entity in ``entity_ids``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def sync_named_entity_org_links(
+        self,
+        org_id: str,
+        links: list[dict[str, str]],
+        prune_entity_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_linked_organizations_for_named_entities(
+        self,
+        org_id: str,
+        entity_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """External organisations linked by ``sameAs`` from live named entities in ``entity_ids`` (not access-checked)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_named_entities_for_organizations(
+        self,
+        org_id: str,
+        organization_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Live named entities linked by ``sameAs`` to external organisations in ``organization_ids`` (not access-checked)."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def replace_named_entity_values(
         self, record_id: str, docs: list[dict], transaction: str | None = None,
     ) -> None:

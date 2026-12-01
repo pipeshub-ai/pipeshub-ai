@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import OrgMismatch, current_org_id
+from app.modules.named_entities import graph_ops as _ne_graph_ops
 from app.modules.named_entities.graph_ops import (
     PERSIST_RETRY_BASE_MS,
     PERSIST_RETRY_MAX_MS,
@@ -27,6 +28,11 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+_MOVE_MENTIONS_BATCH = 5000
+_NE_COLL = CollectionNames.NAMED_ENTITIES.value
+_ORGS_COLL = CollectionNames.ORGS.value
+_SAME_AS_COLL = CollectionNames.SAME_AS.value
 
 if TYPE_CHECKING:
     from app.core.db import Tx
@@ -202,10 +208,376 @@ class EntityMixin(PgBase):
               AND ($3::text[] IS NULL OR n.id = ANY($3::text[]))
               AND ($4::bigint IS NULL OR (n.doc->>'orphanedAt' IS NOT NULL AND n.doc->'orphanedAt' <= to_jsonb($4::bigint)))
               AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = 'mentionsEntity' AND e.to_coll = 'namedEntities' AND e.to_id = n.id)
-            ORDER BY n.id LIMIT $5 FOR UPDATE OF n SKIP LOCKED)
+            ORDER BY n.id LIMIT $5 FOR UPDATE OF n SKIP LOCKED),
+          del_same_as AS (
+            DELETE FROM graph.edges s USING b WHERE s.org_id = $1 AND s.coll = 'sameAs' AND s.from_coll = 'namedEntities' AND s.from_id = b.id)
           DELETE FROM graph.nodes d USING b WHERE d.org_id = $1 AND d.coll = 'namedEntities' AND d.id = b.id RETURNING d.id""",
                                                org, org_id, entity_ids, marked_before_ms, max(1, batch_size)), None, write=True)
         return sorted(r["id"] for r in rows)
+
+    async def move_named_entity_mentions(
+        self,
+        org_id: str,
+        from_key: str,
+        to_key: str,
+        *,
+        set_merged_from: str | None = None,
+        only_merged_from: str | None = None,
+        dry_run: bool = False,
+        transaction: str | None = None,
+    ) -> int:
+        """Move ``mentionsEntity`` edges of ``org_id``'s records from ``from_key`` to ``to_key``, folding collisions."""
+        org = current_org_id()
+        _ne_graph_ops.check_named_entity_move(org_id, from_key, to_key, set_merged_from, only_merged_from)
+        if dry_run:
+            count = await self._q(
+                lambda tx: tx.fetchval(
+                    """/* pipeshub:graph.move_named_entity_mentions_count */
+                    SELECT count(*) FROM graph.edges e
+                    JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id AND r.doc->>'orgId' = $2
+                    JOIN graph.nodes f ON f.org_id = e.org_id AND f.coll = 'namedEntities' AND f.id = e.to_id AND f.doc->>'orgId' = $2
+                    WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                      AND e.from_coll = 'records' AND e.to_coll = 'namedEntities'
+                      AND e.to_id = $3 AND e.doc->>'orgId' = $2
+                      AND ($4::text IS NULL OR e.doc->>'mergedFrom' = $4::text)""",
+                    org, org_id, from_key, only_merged_from,
+                ),
+                transaction,
+            )
+            return int(count or 0)
+
+        if org != org_id:
+            raise OrgMismatch("cannot move named-entity mentions for another org")
+
+        async def _run(tx: Tx) -> int:
+            row = await tx.fetchrow(
+                """/* pipeshub:graph.move_named_entity_mentions_target */
+                SELECT jsonb_build_object('orgId', n.doc->'orgId', 'mergedInto', n.doc->'mergedInto') AS v
+                FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.id = $2
+                FOR SHARE""",
+                org, to_key,
+            )
+            target = _doc(row["v"]) if row is not None else None
+            _ne_graph_ops.check_named_entity_move_target(
+                to_key,
+                org_id,
+                found=target is not None,
+                target_org=(target or {}).get("orgId"),
+                target_merged_into=(target or {}).get(_ne_graph_ops.MERGED_INTO_FIELD),
+                only_merged_from=only_merged_from,
+            )
+
+            total = 0
+            while True:
+                moved = await tx.fetchval(
+                    """/* pipeshub:graph.move_named_entity_mentions */
+                    WITH batch AS (
+                        SELECT e.org_id, e.coll, e.from_id, e.from_coll, e.to_id, e.to_coll, e.ekey, e.doc
+                        FROM graph.edges e
+                        JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id AND r.doc->>'orgId' = $2
+                        WHERE e.org_id = $1 AND e.coll = 'mentionsEntity'
+                          AND e.from_coll = 'records' AND e.to_coll = 'namedEntities'
+                          AND e.to_id = $3 AND e.doc->>'orgId' = $2
+                          AND ($5::text IS NULL OR e.doc->>'mergedFrom' = $5::text)
+                        ORDER BY e.from_id COLLATE "C", e.ekey COLLATE "C"
+                        LIMIT $6
+                        FOR UPDATE OF e
+                    ),
+                    existing_targets AS (
+                        SELECT DISTINCT ON (d.from_coll, d.from_id)
+                               d.org_id, d.coll, d.from_id, d.from_coll, d.to_id, d.to_coll, d.ekey, d.doc
+                        FROM graph.edges d
+                        JOIN batch b ON b.org_id = d.org_id AND b.coll = d.coll AND b.from_coll = d.from_coll AND b.from_id = d.from_id
+                        WHERE d.to_coll = 'namedEntities' AND d.to_id = $4
+                        ORDER BY d.from_coll COLLATE "C", d.from_id COLLATE "C", d.ekey COLLATE "C"
+                        FOR UPDATE OF d
+                    ),
+                    fold_inputs AS (
+                        SELECT DISTINCT ON (b.from_coll, b.from_id, t.ekey)
+                               b.org_id, b.coll, b.from_id, b.from_coll, b.ekey AS src_ekey, b.doc AS src_doc,
+                               t.ekey AS dst_ekey, t.doc AS dst_doc
+                        FROM batch b
+                        JOIN existing_targets t ON t.from_coll = b.from_coll AND t.from_id = b.from_id
+                        ORDER BY b.from_coll COLLATE "C", b.from_id COLLATE "C", t.ekey COLLATE "C", b.ekey COLLATE "C"
+                    ),
+                    fold_update AS (
+                        UPDATE graph.edges d
+                        SET doc = (d.doc || jsonb_build_object(
+                            'mentionCount',
+                            (CASE WHEN jsonb_typeof(d.doc->'mentionCount') = 'number' THEN (d.doc->>'mentionCount')::bigint ELSE 0 END)
+                            + (CASE WHEN jsonb_typeof(f.src_doc->'mentionCount') = 'number' THEN (f.src_doc->>'mentionCount')::bigint ELSE 0 END),
+                            'extractors', (
+                                SELECT coalesce(jsonb_agg(x.v ORDER BY x.o), '[]'::jsonb) FROM (
+                                    SELECT val AS v, min(ord) AS o FROM (
+                                        SELECT value AS val, ordinality AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.doc->'extractors') = 'array' THEN d.doc->'extractors' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                        UNION ALL
+                                        SELECT value AS val, ordinality + 1000000 AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(f.src_doc->'extractors') = 'array' THEN f.src_doc->'extractors' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                    ) u GROUP BY val
+                                ) x
+                            ),
+                            'extractedNames', (
+                                SELECT coalesce(jsonb_agg(x.v ORDER BY x.o), '[]'::jsonb) FROM (
+                                    SELECT val AS v, min(ord) AS o FROM (
+                                        SELECT value AS val, ordinality AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.doc->'extractedNames') = 'array' THEN d.doc->'extractedNames' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                        UNION ALL
+                                        SELECT value AS val, ordinality + 1000000 AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(f.src_doc->'extractedNames') = 'array' THEN f.src_doc->'extractedNames' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                    ) u GROUP BY val
+                                ) x
+                            ),
+                            'blockIndexes', (
+                                SELECT coalesce(jsonb_agg(to_jsonb(x.v) ORDER BY x.v), '[]'::jsonb) FROM (
+                                    SELECT DISTINCT (value::text)::bigint AS v FROM (
+                                        SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.doc->'blockIndexes') = 'array' THEN d.doc->'blockIndexes' ELSE '[]'::jsonb END)
+                                        UNION ALL
+                                        SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(f.src_doc->'blockIndexes') = 'array' THEN f.src_doc->'blockIndexes' ELSE '[]'::jsonb END)
+                                    ) u
+                                ) x
+                            ),
+                            'blockIds', (
+                                SELECT coalesce(jsonb_agg(x.v ORDER BY x.o), '[]'::jsonb) FROM (
+                                    SELECT val AS v, min(ord) AS o FROM (
+                                        SELECT value AS val, ordinality AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.doc->'blockIds') = 'array' THEN d.doc->'blockIds' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                        UNION ALL
+                                        SELECT value AS val, ordinality + 1000000 AS ord
+                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(f.src_doc->'blockIds') = 'array' THEN f.src_doc->'blockIds' ELSE '[]'::jsonb END) WITH ORDINALITY
+                                    ) u GROUP BY val
+                                ) x
+                            ),
+                            'updatedAtTimestamp', GREATEST(
+                                CASE WHEN jsonb_typeof(d.doc->'updatedAtTimestamp') = 'number' THEN (d.doc->>'updatedAtTimestamp')::bigint ELSE 0 END,
+                                CASE WHEN jsonb_typeof(f.src_doc->'updatedAtTimestamp') = 'number' THEN (f.src_doc->>'updatedAtTimestamp')::bigint ELSE 0 END
+                            )
+                        )) || CASE
+                            WHEN jsonb_typeof(d.doc->'maxEvidence') = 'number' OR jsonb_typeof(f.src_doc->'maxEvidence') = 'number'
+                            THEN jsonb_build_object(
+                                'maxEvidence',
+                                GREATEST(
+                                    CASE WHEN jsonb_typeof(d.doc->'maxEvidence') = 'number' THEN (d.doc->>'maxEvidence')::double precision END,
+                                    CASE WHEN jsonb_typeof(f.src_doc->'maxEvidence') = 'number' THEN (f.src_doc->>'maxEvidence')::double precision END
+                                )
+                            )
+                            ELSE '{}'::jsonb
+                        END
+                        FROM fold_inputs f
+                        WHERE d.org_id = f.org_id AND d.coll = f.coll AND d.from_id = f.from_id
+                          AND d.from_coll = f.from_coll AND d.to_id = $4 AND d.to_coll = 'namedEntities' AND d.ekey = f.dst_ekey
+                        RETURNING f.org_id, f.coll, f.from_id, f.from_coll, f.src_ekey
+                    ),
+                    fold_delete AS (
+                        DELETE FROM graph.edges e USING fold_update f
+                        WHERE e.org_id = f.org_id AND e.coll = f.coll AND e.from_id = f.from_id
+                          AND e.from_coll = f.from_coll AND e.to_id = $3 AND e.to_coll = 'namedEntities' AND e.ekey = f.src_ekey
+                        RETURNING 1
+                    ),
+                    repoint_rows AS (
+                        UPDATE graph.edges e
+                        SET to_id = $4,
+                            doc = CASE
+                                WHEN ($5::text IS NULL AND coalesce(e.doc->>'mergedFrom', $7::text) IS NULL)
+                                  OR ($5::text IS NOT NULL AND $7::text IS NULL)
+                                THEN e.doc - 'mergedFrom'
+                                ELSE e.doc || jsonb_build_object(
+                                    'mergedFrom',
+                                    CASE WHEN $5::text IS NULL THEN coalesce(e.doc->>'mergedFrom', $7::text) ELSE $7::text END
+                                )
+                            END
+                        FROM batch b
+                        WHERE e.org_id = b.org_id AND e.coll = b.coll AND e.from_id = b.from_id
+                          AND e.from_coll = b.from_coll AND e.to_id = b.to_id AND e.to_coll = b.to_coll AND e.ekey = b.ekey
+                          AND NOT EXISTS (
+                              SELECT 1 FROM existing_targets t WHERE t.from_coll = b.from_coll AND t.from_id = b.from_id
+                          )
+                        RETURNING 1
+                    )
+                    SELECT (SELECT count(*) FROM fold_delete) + (SELECT count(*) FROM repoint_rows)""",
+                    org, org_id, from_key, to_key, only_merged_from, _MOVE_MENTIONS_BATCH, set_merged_from,
+                )
+                step = int(moved or 0)
+                total += step
+                if step == 0:
+                    break
+
+            if only_merged_from is None:
+                now = get_epoch_timestamp_in_ms()
+                await tx.execute(
+                    """/* pipeshub:graph.move_named_entity_same_as */
+                    WITH src AS (
+                        SELECT s.org_id, s.coll, s.from_id, s.from_coll, s.to_id, s.to_coll, s.ekey
+                        FROM graph.edges s
+                        WHERE s.org_id = $1 AND s.coll = 'sameAs'
+                          AND s.from_coll = 'namedEntities' AND s.from_id = $3
+                          AND s.to_coll = 'organizations' AND s.doc->>'orgId' = $2
+                        FOR UPDATE OF s
+                    ),
+                    dedupe AS (
+                        DELETE FROM graph.edges e USING src s
+                        WHERE e.org_id = s.org_id AND e.coll = s.coll AND e.from_id = s.from_id
+                          AND e.from_coll = s.from_coll AND e.to_id = s.to_id AND e.to_coll = s.to_coll AND e.ekey = s.ekey
+                          AND EXISTS (
+                              SELECT 1 FROM graph.edges d
+                              WHERE d.org_id = s.org_id AND d.coll = 'sameAs'
+                                AND d.from_coll = 'namedEntities' AND d.from_id = $4
+                                AND d.to_coll = 'organizations' AND d.to_id = s.to_id
+                          )
+                    )
+                    UPDATE graph.edges e
+                    SET from_id = $4,
+                        doc = e.doc || jsonb_build_object('updatedAtTimestamp', to_jsonb($5::bigint))
+                    FROM src s
+                    WHERE e.org_id = s.org_id AND e.coll = s.coll AND e.from_id = s.from_id
+                      AND e.from_coll = s.from_coll AND e.to_id = s.to_id AND e.to_coll = s.to_coll AND e.ekey = s.ekey
+                      AND NOT EXISTS (
+                          SELECT 1 FROM graph.edges d
+                          WHERE d.org_id = s.org_id AND d.coll = 'sameAs'
+                            AND d.from_coll = 'namedEntities' AND d.from_id = $4
+                            AND d.to_coll = 'organizations' AND d.to_id = s.to_id
+                      )""",
+                    org, org_id, from_key, to_key, now,
+                )
+            return total
+
+        return int(await self._q(_run, transaction, write=True))
+
+    async def flatten_named_entity_redirects(
+        self,
+        org_id: str,
+        loser_key: str,
+        winner_key: str,
+        transaction: str | None = None,
+    ) -> int:
+        """Rewrite ``org_id`` named entities pointing to ``loser_key`` so they redirect straight to ``winner_key``."""
+        org = current_org_id()
+        if not org_id or not loser_key or not winner_key or loser_key == winner_key:
+            return 0
+        if org != org_id:
+            raise OrgMismatch("cannot flatten named-entity redirects for another org")
+        now = get_epoch_timestamp_in_ms()
+        _VALIDATOR.validate_node_update(_NE_COLL, {_ne_graph_ops.MERGED_INTO_FIELD: winner_key, "updatedAtTimestamp": now})
+        updated = await self._q(
+            lambda tx: tx.fetchval(
+                """/* pipeshub:graph.flatten_named_entity_redirects */
+                WITH updated AS (
+                    UPDATE graph.nodes n
+                    SET doc = n.doc || jsonb_build_object('mergedInto', $4::text, 'updatedAtTimestamp', to_jsonb($5::bigint))
+                    WHERE n.org_id = $1 AND n.coll = 'namedEntities'
+                      AND n.doc->>'orgId' = $2 AND n.doc->>'mergedInto' = $3 AND n.id <> $4
+                    RETURNING 1
+                )
+                SELECT count(*) FROM updated""",
+                org, org_id, loser_key, winner_key, now,
+            ),
+            transaction,
+            write=True,
+        )
+        return int(updated or 0)
+
+    async def sync_named_entity_org_links(
+        self,
+        org_id: str,
+        links: list[dict[str, str]],
+        prune_entity_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Upsert ``sameAs`` edges from live named entities to external organisations of ``org_id`` and prune stale ones."""
+        org = current_org_id()
+        if not org_id:
+            return 0
+        if org != org_id:
+            raise OrgMismatch("cannot sync named-entity org links for another org")
+        now = get_epoch_timestamp_in_ms()
+        clean_links: list[dict[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for link in links or []:
+            entity_id = str(link.get("entityId") or "").strip()
+            organization_id = str(link.get("organizationId") or "").strip()
+            if not entity_id or not organization_id or (entity_id, organization_id) in seen_pairs:
+                continue
+            seen_pairs.add((entity_id, organization_id))
+            normalized_name = str(link.get("normalizedName") or "")
+            link_source = str(link.get("linkSource") or "normalized_name")
+            edge_doc = {
+                "_from": f"{_NE_COLL}/{entity_id}",
+                "_to": f"{_ORGS_COLL}/{organization_id}",
+                "orgId": org_id,
+                "normalizedName": normalized_name,
+                "linkSource": link_source,
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            }
+            _VALIDATOR.validate_edge(_SAME_AS_COLL, edge_doc)
+            clean_links.append({
+                "entityId": entity_id,
+                "organizationId": organization_id,
+                "normalizedName": normalized_name,
+                "linkSource": link_source,
+            })
+
+        prune_ids = list(dict.fromkeys(str(i) for i in prune_entity_ids or [] if i))
+        if not clean_links and not prune_ids:
+            return 0
+
+        async def _run(tx: Tx) -> int:
+            written = 0
+            if clean_links:
+                eids = [link["entityId"] for link in clean_links]
+                oids = [link["organizationId"] for link in clean_links]
+                norms = [link["normalizedName"] for link in clean_links]
+                srcs = [link["linkSource"] for link in clean_links]
+                cnt = await tx.fetchval(
+                    """/* pipeshub:graph.sync_named_entity_org_links */
+                    WITH upserted AS (
+                        INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                        SELECT $1, 'sameAs', 'namedEntities', ne.id, 'organizations', o.id, '',
+                               jsonb_build_object(
+                                   'orgId', $2::text,
+                                   'normalizedName', l.norm,
+                                   'linkSource', l.src,
+                                   'createdAtTimestamp', to_jsonb($7::bigint),
+                                   'updatedAtTimestamp', to_jsonb($7::bigint)
+                               )
+                        FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) AS l(eid, oid, norm, src)
+                        JOIN graph.nodes ne
+                          ON ne.org_id = $1 AND ne.coll = 'namedEntities' AND ne.id = l.eid
+                         AND ne.doc->>'orgId' = $2 AND ne.doc->>'mergedInto' IS NULL
+                        JOIN graph.nodes o
+                          ON o.org_id = $1 AND o.coll = 'organizations' AND o.id = l.oid
+                         AND o.doc->'isExternal' = 'true'::jsonb AND o.doc->>'parentOrgId' = $2
+                        ON CONFLICT (org_id, coll, from_id, from_coll, to_id, to_coll, ekey)
+                        DO UPDATE SET doc = graph.edges.doc || jsonb_build_object(
+                            'normalizedName', EXCLUDED.doc->'normalizedName',
+                            'linkSource', EXCLUDED.doc->'linkSource',
+                            'updatedAtTimestamp', EXCLUDED.doc->'updatedAtTimestamp'
+                        )
+                        RETURNING 1
+                    )
+                    SELECT count(*) FROM upserted""",
+                    org, org_id, eids, oids, norms, srcs, now,
+                )
+                written = int(cnt or 0)
+            if prune_ids:
+                keep_eids = [link["entityId"] for link in clean_links]
+                keep_oids = [link["organizationId"] for link in clean_links]
+                await tx.execute(
+                    """/* pipeshub:graph.prune_named_entity_org_links */
+                    DELETE FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'sameAs'
+                      AND e.from_coll = 'namedEntities' AND e.from_id = ANY($3::text[])
+                      AND e.to_coll = 'organizations' AND e.doc->>'orgId' = $2
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest($4::text[], $5::text[]) AS k(eid, oid)
+                          WHERE k.eid = e.from_id AND k.oid = e.to_id
+                      )""",
+                    org, org_id, prune_ids, keep_eids, keep_oids,
+                )
+            return written
+
+        return int(await self._q(_run, transaction, write=True))
 
     async def mark_orphan_named_entities(self, org_id: str, now_ms: int, batch_size: int = 200) -> int:
         """Mark up to ``batch_size`` unmarked, unmerged nodes that no record mentions as orphaned at ``now_ms``."""

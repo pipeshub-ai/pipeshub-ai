@@ -1,0 +1,154 @@
+"""CLI tests for app.scripts.kg_named_entities."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
+
+from app.modules.named_entities.consolidation import (
+    NamedEntityMergeResult,
+    NamedEntityNode,
+    OrgConsolidationResult,
+    PairEvidence,
+)
+from app.modules.named_entities.org_linking import OrgLinkResult
+from app.scripts.kg_named_entities import (
+    EXIT_FAILED,
+    EXIT_INVALID,
+    EXIT_PARTIAL,
+    build_parser,
+    execute,
+    run,
+)
+
+if TYPE_CHECKING:
+    import pytest
+
+ORG = "org-1"
+
+
+def _consolidator() -> MagicMock:
+    c = MagicMock()
+    c.graph = MagicMock()
+    left = NamedEntityNode(key="k1", org_id=ORG, kind="organization", name="Acme", norm_key="acme")
+    right = NamedEntityNode(key="k2", org_id=ORG, kind="organization", name="Acme Traders", norm_key="acme traders")
+    c.find_candidate_pairs = AsyncMock(return_value=[(left, right)])
+    c.gather_evidence = AsyncMock(return_value=[
+        PairEvidence(
+            left=left,
+            right=right,
+            winner=right,
+            loser=left,
+            shared_records=({"recordId": "r1", "recordName": "Contract"},),
+            shared_comentions=(),
+        ),
+    ])
+    c.consolidate_org = AsyncMock(side_effect=lambda *a, dry_run, **kw: OrgConsolidationResult(
+        candidates_checked=1,
+        pairs_confirmed=1,
+        merges_applied=0 if dry_run else 1,
+        edges_moved=2,
+        dry_run=dry_run,
+        merges=(NamedEntityMergeResult("k2", "k1", 2, dry_run=dry_run),),
+    ))
+    c.merge = AsyncMock(side_effect=lambda org, winner, loser, dry_run: NamedEntityMergeResult(winner, loser, 3, dry_run=dry_run))
+    c.unmerge = AsyncMock(side_effect=lambda org, loser, dry_run: NamedEntityMergeResult("k2", loser, 2, dry_run=dry_run))
+    c.sweep_stray = AsyncMock(side_effect=lambda org, loser, dry_run: NamedEntityMergeResult("k2", loser, 1, dry_run=dry_run))
+    return c
+
+
+async def _run(argv: list[str], consolidator: MagicMock | None = None) -> tuple[int, list[dict], MagicMock]:
+    c = consolidator or _consolidator()
+    out = io.StringIO()
+    code = await run(build_parser().parse_args(argv), c, out)
+    return code, [json.loads(line) for line in out.getvalue().splitlines()], c
+
+
+async def test_candidates_is_read_only() -> None:
+    code, lines, c = await _run(["candidates", "--org", ORG])
+    assert code == 0
+    assert lines == [{
+        "kind": "organization",
+        "winner": "k2",
+        "winner_name": "Acme Traders",
+        "loser": "k1",
+        "loser_name": "Acme",
+        "shared_records": 1,
+        "shared_comentions": 0,
+    }]
+    c.merge.assert_not_awaited()
+
+
+async def test_consolidate_defaults_to_dry_run_and_apply_writes() -> None:
+    code, lines, c = await _run(["consolidate", "--org", ORG])
+    assert code == 0 and lines[0]["dry_run"] is True
+    assert c.consolidate_org.await_args.kwargs["dry_run"] is True
+
+    code, lines, c = await _run(["consolidate", "--org", ORG, "--apply"])
+    assert code == 0 and lines[0]["dry_run"] is False
+    assert c.consolidate_org.await_args.kwargs["dry_run"] is False
+
+
+async def test_merge_unmerge_and_sweep_stray_commands() -> None:
+    code, lines, _ = await _run(["merge", "--org", ORG, "--winner", "w", "--loser", "l", "--apply"])
+    assert code == 0 and lines[0] == {
+        "action": "merge", "winner": "w", "loser": "l", "edges": 3, "dry_run": False, "index_refreshed": True,
+    }
+    code, lines, _ = await _run(["unmerge", "--org", ORG, "--loser", "l"])
+    assert code == 0 and lines[0]["action"] == "unmerge" and lines[0]["dry_run"] is True
+    code, lines, _ = await _run(["sweep-stray", "--org", ORG, "--loser", "l", "--apply"])
+    assert code == 0 and lines[0]["action"] == "sweep-stray" and lines[0]["dry_run"] is False
+
+
+async def test_link_orgs_invokes_reconcile(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_reconcile = AsyncMock(return_value=OrgLinkResult(entities_checked=4, links_written=2, dry_run=True))
+    monkeypatch.setattr("app.scripts.kg_named_entities.reconcile_named_entity_org_links", mock_reconcile)
+    code, lines, _ = await _run(["link-orgs", "--org", ORG])
+    assert code == 0
+    assert lines == [{"action": "link-orgs", "entities_checked": 4, "links": 2, "dry_run": True}]
+
+
+async def test_execute_returns_exit_codes_and_disconnects() -> None:
+    graph = MagicMock(ensure_schema=AsyncMock(return_value=False), disconnect=AsyncMock())
+    out, err = io.StringIO(), io.StringIO()
+    code = await execute(
+        build_parser().parse_args(["consolidate", "--org", ORG, "--apply"]),
+        graph,
+        lambda store: _consolidator(),
+        AsyncMock(return_value=None),
+        logging.getLogger("cli-test"),
+        out,
+        err,
+    )
+    assert code == EXIT_FAILED
+    graph.disconnect.assert_awaited_once()
+
+    c = _consolidator()
+    c.merge = AsyncMock(side_effect=ValueError("invalid pair"))
+    graph.ensure_schema = AsyncMock(return_value=True)
+    code_invalid = await execute(
+        build_parser().parse_args(["merge", "--org", ORG, "--winner", "w", "--loser", "l"]),
+        graph,
+        lambda store: c,
+        AsyncMock(return_value=None),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        io.StringIO(),
+    )
+    assert code_invalid == EXIT_INVALID
+
+    c_partial = _consolidator()
+    c_partial.merge = AsyncMock(return_value=NamedEntityMergeResult("w", "l", 1, dry_run=False, index_refreshed=False))
+    code_partial = await execute(
+        build_parser().parse_args(["merge", "--org", ORG, "--winner", "w", "--loser", "l", "--apply"]),
+        graph,
+        lambda store: c_partial,
+        AsyncMock(return_value=None),
+        logging.getLogger("cli-test"),
+        io.StringIO(),
+        io.StringIO(),
+    )
+    assert code_partial == EXIT_PARTIAL

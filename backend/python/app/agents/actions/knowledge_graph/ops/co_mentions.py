@@ -13,6 +13,7 @@ read (its names, or that it exists) reaches the reply.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from app.modules.named_entities.domain.kinds import (
 )
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
+    ORGANIZATION_ENTITY_TYPE,
     SEARCH_SCOPE_MAX_ENTITIES,
     SEARCH_SCOPE_MAX_RECORDS,
     SEARCH_SCOPE_MAX_SCAN,
@@ -56,6 +58,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     first_readable_offsets,
     list_accessible_entity_records,
+    readable_linked_named_entities,
     spellings_on,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
@@ -185,10 +188,30 @@ async def execute_find_co_mentioned_entities(
         return False, LOOKUP_FAILED_MSG
     names = {i: n for i in ids if (n := (remembered.get(i) or {}).get("name"))}
     names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))
+    linked_self_ids = await _linked_subject_ids(graph, context, ids, readable)
     return True, await _render(
         state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
         [names[i] for i in ids if i in names],
+        linked_self_ids=linked_self_ids,
     )
+
+
+async def _linked_subject_ids(
+    graph: IGraphDBProvider,
+    context: EntityAccessContext,
+    ids: list[str],
+    readable: _Readable,
+) -> set[str]:
+    """Permitted ``sameAs`` named-entity ids of any organisation subject, so it does not appear as its own co-mention."""
+    org_ids = [i for i in ids if readable.types.get(i) == ORGANIZATION_ENTITY_TYPE]
+    if not org_ids or not inspect.iscoroutinefunction(getattr(graph, "get_named_entities_for_organizations", None)):
+        return set()
+    try:
+        linked = await readable_linked_named_entities(graph, context, org_ids, verify_sources=False)
+    except EntityAccessError:
+        logger.warning("co_mentions linked named-entity lookup failed", exc_info=True)
+        return set()
+    return {row["entityId"] for items in linked.values() for row in items if row.get("entityId")}
 
 
 async def _organization_names(
@@ -237,13 +260,15 @@ async def _render(
     limit: int,
     shortener: object,
     subject_names: list[str] | None = None,
+    linked_self_ids: set[str] | None = None,
 ) -> str:
     by_key = {r["_key"]: r for r in readable.records}
     # Only the readable records' own mentions count, whatever the read returned.
     rows = [row for row in rows if row.get("recordId") in by_key]
     own = set(ids)
+    excluded = own | (linked_self_ids or set())
     named = spellings_on(row for row in rows if row.get("entityId") in own)
-    others = [row for row in rows if row.get("entityId") not in own and str(row.get("kind")) in wanted_kinds]
+    others = [row for row in rows if row.get("entityId") not in excluded and str(row.get("kind")) in wanted_kinds]
     spelled = spellings_on(others)
     linked_subject = any(readable.types.get(i, NAMED_ENTITY_TYPE) != NAMED_ENTITY_TYPE for i in ids)
     if linked_subject and subject_names:

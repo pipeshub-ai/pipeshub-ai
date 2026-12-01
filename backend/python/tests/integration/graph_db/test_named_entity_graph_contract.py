@@ -97,8 +97,13 @@ async def _cleanup(provider: IGraphDBProvider, org_id: str, backend: str) -> Non
             "MATCH (n) WHERE n.orgId = $org DETACH DELETE n", {"org": org_id},
         )
         return
+    for edge_coll in (EDGES, CollectionNames.SAME_AS.value):
+        await provider.execute_query(
+            f"FOR e IN {edge_coll} FILTER e.orgId == @org REMOVE e IN {edge_coll}", {"org": org_id},
+        )
     await provider.execute_query(
-        f"FOR e IN {EDGES} FILTER e.orgId == @org REMOVE e IN {EDGES}", {"org": org_id},
+        f"FOR d IN {CollectionNames.ORGS.value} FILTER STARTS_WITH(d.parentOrgId, @org) REMOVE d IN {CollectionNames.ORGS.value}",
+        {"org": org_id},
     )
     for collection in (NODES, VALUES, RETRIES, RECORDS):
         await provider.execute_query(
@@ -1391,3 +1396,154 @@ async def test_a_duration_is_a_quantity_of_time_in_seconds(graph) -> None:
         org_id, NamedEntityQuery(quantity_min=0.1, quantity_max=1e18, dimension="time"), [fast, slow],
     )
     assert shown == {fast: ["200 ms"], slow: ["4 hours"]}
+
+
+async def test_consolidation_page_and_pair_evidence_find_shared_records_and_comentions(graph) -> None:
+    provider, org_id, _ = graph
+    r_shared, r_left, r_right, r_trashed = await _records(provider, org_id, 4)
+    await provider.batch_upsert_nodes([{"id": r_trashed, "isDeleted": True}], RECORDS)
+    acme, acme_traders, beta = (
+        _org(org_id, "Acme"),
+        _org(org_id, "Acme Traders"),
+        _org(org_id, "Beta Partner"),
+    )
+    writer = _writer(provider)
+    await writer.write(org_id, r_shared, [acme, acme_traders])
+    await writer.write(org_id, r_left, [acme, beta])
+    await writer.write(org_id, r_right, [acme_traders, beta])
+    await writer.write(org_id, r_trashed, [acme, acme_traders])
+
+    paged = []
+    after: str | None = None
+    while True:
+        chunk = await provider.page_named_entities_for_consolidation(org_id, ["organization"], limit=2, after_key=after)
+        if not chunk:
+            break
+        paged.extend(chunk)
+        after = chunk[-1]["id"]
+    assert [row["id"] for row in paged] == sorted([acme.graph_key, acme_traders.graph_key, beta.graph_key])
+
+    evidence = await provider.get_named_entity_pair_evidence(
+        org_id, [(acme.graph_key, acme_traders.graph_key)], max_shared_records=5, max_shared_comentions=5,
+    )
+    assert len(evidence) == 1
+    assert [r["recordId"] for r in evidence[0]["sharedRecords"]] == [r_shared]
+    assert [c["id"] for c in evidence[0]["sharedCoMentions"]] == [beta.graph_key]
+    membership = await provider.get_named_entity_membership(
+        org_id, [acme.graph_key, f"{org_id}-missing"],
+    )
+    assert membership[acme.graph_key]["connectorIds"] == [f"{org_id}-conn"]
+    assert membership[f"{org_id}-missing"] == {"connectorIds": [], "recordGroupIds": []}
+
+
+async def test_move_named_entity_mentions_folds_collisions_reverses_safely_and_flattens(graph) -> None:
+    provider, org_id, _ = graph
+    r_both, r_only_loser, r_only_winner = await _records(provider, org_id, 3)
+    acme, acme_traders, acme_old = (
+        _org(org_id, "Acme"),
+        _org(org_id, "Acme Traders"),
+        _org(org_id, "Acme Legacy"),
+    )
+    writer = _writer(provider)
+    await writer.write(org_id, r_both, [acme, acme_traders])
+    await writer.write(org_id, r_only_loser, [acme_traders])
+    await writer.write(org_id, r_only_winner, [acme])
+    await writer.write(org_id, r_only_winner, [acme_old])
+    await provider.batch_upsert_nodes(
+        [{"id": acme_old.graph_key, "mergedInto": acme_traders.graph_key}], NODES,
+    )
+
+    assert await provider.move_named_entity_mentions(
+        org_id, acme_traders.graph_key, acme.graph_key, set_merged_from=acme_traders.graph_key, dry_run=True,
+    ) == 2
+    moved = await provider.move_named_entity_mentions(
+        org_id, acme_traders.graph_key, acme.graph_key, set_merged_from=acme_traders.graph_key,
+    )
+    assert moved == 2
+    await provider.batch_upsert_nodes(
+        [{"id": acme_traders.graph_key, "mergedInto": acme.graph_key}], NODES,
+    )
+    flattened = await provider.flatten_named_entity_redirects(org_id, acme_traders.graph_key, acme.graph_key)
+    assert flattened == 1
+    assert await provider.resolve_named_entity_redirects(org_id, [acme_old.graph_key]) == {acme_old.graph_key: acme.graph_key}
+
+    # Unmerge repoints only non-colliding provenance-tagged edges back to the restored entity.
+    restored = await provider.move_named_entity_mentions(
+        org_id,
+        acme.graph_key,
+        acme_traders.graph_key,
+        set_merged_from=None,
+        only_merged_from=acme_traders.graph_key,
+    )
+    assert restored == 1
+    loser_mentions = await provider.get_named_entity_mentions_in_records(
+        org_id, [acme_traders.graph_key], [r_only_loser, r_both],
+    )
+    assert [row["recordId"] for row in loser_mentions] == [r_only_loser]
+
+
+async def test_same_as_org_links_transfer_prune_and_clean_up_with_orphans(graph) -> None:
+    provider, org_id, _ = graph
+    (rec_id,) = await _records(provider, org_id, 1)
+    acme, acme_corp, unused = (
+        _org(org_id, "Acme"),
+        _org(org_id, "Acme Corp"),
+        _org(org_id, "Unused Org"),
+    )
+    writer = _writer(provider)
+    await writer.write(org_id, rec_id, [acme, acme_corp])
+    await provider.create_named_entities_if_absent([node_document(org_id, unused, get_epoch_timestamp_in_ms())])
+
+    now = get_epoch_timestamp_in_ms()
+    ext_org_id = f"{org_id}-crm-acme"
+    other_org_node = f"{org_id}-crm-other"
+    await provider.batch_upsert_nodes(
+        [
+            {
+                "id": ext_org_id,
+                "name": "Acme Inc.",
+                "accountType": "enterprise",
+                "isActive": True,
+                "isExternal": True,
+                "parentOrgId": org_id,
+                "normalizedName": "acme",
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            },
+            {
+                "id": other_org_node,
+                "name": "Wrong Parent",
+                "accountType": "enterprise",
+                "isActive": True,
+                "isExternal": True,
+                "parentOrgId": f"{org_id}-other",
+                "normalizedName": "acme",
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            },
+        ],
+        CollectionNames.ORGS.value,
+    )
+
+    linked = await provider.sync_named_entity_org_links(
+        org_id,
+        [
+            {"entityId": acme_corp.graph_key, "organizationId": ext_org_id, "normalizedName": "acme", "linkSource": "normalized_name"},
+            {"entityId": acme.graph_key, "organizationId": other_org_node, "normalizedName": "acme", "linkSource": "normalized_name"},
+            {"entityId": unused.graph_key, "organizationId": ext_org_id, "normalizedName": "unused", "linkSource": "normalized_name"},
+        ],
+    )
+    assert linked == 2
+    await provider.move_named_entity_mentions(org_id, acme_corp.graph_key, acme.graph_key, set_merged_from=acme_corp.graph_key)
+    await provider.batch_upsert_nodes([{"id": acme_corp.graph_key, "mergedInto": acme.graph_key}], NODES)
+
+    by_ne = await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key, acme_corp.graph_key])
+    assert [(r["entityId"], r["organizationId"]) for r in by_ne] == [(acme.graph_key, ext_org_id)]
+
+    # Prune stale link on acme, delete orphan unused (cleaning its sameAs link too).
+    await provider.delete_orphan_named_entities(org_id, entity_ids=[unused.graph_key])
+    by_org = await provider.get_named_entities_for_organizations(org_id, [ext_org_id])
+    assert [r["entityId"] for r in by_org] == [acme.graph_key]
+
+    await provider.sync_named_entity_org_links(org_id, [], prune_entity_ids=[acme.graph_key])
+    assert await provider.get_linked_organizations_for_named_entities(org_id, [acme.graph_key]) == []

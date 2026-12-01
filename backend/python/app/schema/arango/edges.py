@@ -630,6 +630,26 @@ mcp_server_has_tool_schema = {
 }
 
 
+# Named entity (e.g. named organisation) -> structured node (CRM/extracted org).
+same_as_schema = {
+    "rule": {
+        "type": "object",
+        "properties": {
+            "_from": {"type": "string", "minLength": 1},
+            "_to": {"type": "string", "minLength": 1},
+            "orgId": {"type": "string"},
+            "normalizedName": {"type": ["string", "null"]},
+            "linkSource": {"type": ["string", "null"]},
+            "createdAtTimestamp": {"type": "number"},
+            "updatedAtTimestamp": {"type": "number"},
+        },
+        "required": ["orgId", "createdAtTimestamp"],
+        "additionalProperties": True,
+    },
+    "level": "strict",
+    "message": "Document does not match the sameAs schema.",
+}
+
 # future schema
 
 # task_action_edge_schema = {

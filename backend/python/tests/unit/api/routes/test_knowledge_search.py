@@ -412,7 +412,8 @@ async def test_the_neighbors_answer_matches_the_published_schema_and_dates_a_rec
 
 
 async def _search_answer(
-    hits: list, *, named: bool = False, wider: list | None = None, matching: set[str] | None = None, **body,
+    hits: list, *, named: bool = False, wider: list | None = None, matching: set[str] | None = None,
+    graph: MagicMock | None = None, **body,
 ) -> tuple[dict, AsyncMock]:
     """What the route answers for ``hits`` (as the access check kept them), with named-entity extraction ``named``, and the search it ran.
 
@@ -434,19 +435,44 @@ async def _search_answer(
          patch(f"{ep}._row_scopes", AsyncMock(return_value=(SelectionScope(),))), \
          patch(f"{ed}.search_entities_for_user", search), \
          patch(f"{ed}._named_entities_enabled", AsyncMock(return_value=named)):
-        response = await ks.search_entities(_request(), ks.EntitySearchQuery(query="acme", **body), MagicMock())
+        response = await ks.search_entities(_request(), ks.EntitySearchQuery(query="acme", **body), graph or MagicMock())
     return json.loads(response.body), search
 
 
 async def test_the_search_answer_is_exactly_what_the_published_schema_documents() -> None:
-    from app.modules.retrieval.entity_permissions import EntityHit, EntitySearchHits
+    from app.modules.retrieval.entity_permissions import (
+        EntityHit,
+        EntityProbe,
+        EntitySearchHits,
+        PermittedEntity,
+    )
 
     row = {"_key": RID, "recordName": "Doc", "recordType": "FILE", "connectorId": "c1"}
-    found, _ = await _search_answer([
-        EntityHit("u1", "person", "Ada", 0.9, [row], True),
-        EntityHit("o1", "organization", "Acme", 0.8, [row], False),
-        EntityHit(RID, "record", "Acme plan", 0.7, [row], False, indexing_status="QUEUED", indexed=False),
+    linked_graph = MagicMock()
+    linked_graph.get_linked_organizations_for_named_entities = AsyncMock(return_value=[
+        {"entityId": "ne1", "organizationId": "o1", "name": "Acme", "normalizedName": "acme"},
     ])
+    linked_graph.get_named_entities_for_organizations = AsyncMock(return_value=[
+        {"organizationId": "o1", "entityId": "ne1", "kind": "organization", "name": "Acme", "normKey": "name:organization:acme"},
+    ])
+    ep = "app.modules.retrieval.entity_permissions"
+
+    async def _allow_all(_graph: object, _ctx: object, entities: list[tuple[str, str]], **_kwargs: object) -> EntityProbe:
+        return EntityProbe(
+            permitted={
+                eid: PermittedEntity(entity_id=eid, entity_type=etype, records=[row], more_records=False)
+                for eid, etype in entities
+            },
+            timed_out=False,
+        )
+
+    with patch(f"{ep}.probe_permitted_entities", _allow_all):
+        found, _ = await _search_answer([
+            EntityHit("u1", "person", "Ada", 0.9, [row], True),
+            EntityHit("o1", "organization", "Acme", 0.8, [row], False),
+            EntityHit("ne1", "named_entity", "Acme", 0.75, [row], False, kind="organization"),
+            EntityHit(RID, "record", "Acme plan", 0.7, [row], False, indexing_status="QUEUED", indexed=False),
+        ], named=True, graph=linked_graph)
     empty, _ = await _search_answer([])
     cut_short, _ = await _search_answer(EntitySearchHits([EntityHit("o1", "organization", "Acme", 0.8, [row], False)],
                                                          incomplete=True))

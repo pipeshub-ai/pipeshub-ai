@@ -42,7 +42,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.taxonomy import taxonomy_links
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Coroutine, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -1138,6 +1138,164 @@ async def readable_person_offsets(
     return [found.get((PERSON_ENTITY_TYPE, ref["id"])) for ref in refs]
 
 
+def _build_linked_org_item(row: dict[str, Any], target_id: str) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "entityId": target_id,
+        "entityType": ORGANIZATION_ENTITY_TYPE,
+        "name": str(row.get("name") or ""),
+    }
+    if row.get("normalizedName"):
+        item["normalizedName"] = str(row["normalizedName"])
+    return item
+
+
+def _build_linked_named_entity_item(row: dict[str, Any], target_id: str) -> dict[str, Any]:
+    return {
+        "entityId": target_id,
+        "entityType": NAMED_ENTITY_TYPE,
+        "kind": str(row.get("kind") or ""),
+        "name": str(row.get("name") or ""),
+    }
+
+
+async def _readable_same_as_links(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    ids: Iterable[str],
+    *,
+    fetch_rows: Callable[[str, list[str]], Awaitable[list[dict[str, Any]] | None]],
+    error_message: str,
+    source_key: str,
+    source_type: str,
+    target_key: str,
+    target_type: str,
+    build_item: Callable[[dict[str, Any], str], dict[str, Any]],
+    verify_sources: bool = True,
+    probe: Callable[
+        ["IGraphDBProvider", EntityAccessContext, list[tuple[str, str]]],
+        Awaitable[EntityProbe],
+    ] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    probe_fn = probe or probe_permitted_entities
+    clean_ids = list(dict.fromkeys(str(value) for value in ids if value))
+    if not context.org_id or not clean_ids:
+        return {}
+    try:
+        rows = await fetch_rows(context.org_id, clean_ids) or []
+    except Exception as exc:
+        raise EntityAccessError(error_message) from exc
+    if not rows:
+        return {}
+
+    source_ids = list(dict.fromkeys(str(r.get(source_key) or "") for r in rows if r.get(source_key)))
+    target_ids = list(dict.fromkeys(str(r.get(target_key) or "") for r in rows if r.get(target_key)))
+    if not source_ids or not target_ids:
+        return {}
+
+    if verify_sources:
+        src_probe = await probe_fn(
+            graph_provider, context, [(sid, source_type) for sid in source_ids],
+        )
+        permitted_sources = {
+            sid for sid, hit in src_probe.permitted.items()
+            if hit.entity_type == source_type
+        }
+    else:
+        permitted_sources = set(source_ids)
+
+    filtered_targets = list(dict.fromkeys(
+        str(r.get(target_key) or "")
+        for r in rows
+        if r.get(source_key) in permitted_sources and r.get(target_key)
+    ))
+    if not filtered_targets:
+        return {}
+
+    tgt_probe = await probe_fn(
+        graph_provider, context, [(tid, target_type) for tid in filtered_targets],
+    )
+    permitted_targets = {
+        tid for tid, hit in tgt_probe.permitted.items()
+        if hit.entity_type == target_type
+    }
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        sid = str(row.get(source_key) or "")
+        tid = str(row.get(target_key) or "")
+        if sid not in permitted_sources or tid not in permitted_targets or (sid, tid) in seen:
+            continue
+        seen.add((sid, tid))
+        out.setdefault(sid, []).append(build_item(row, tid))
+    return out
+
+
+async def readable_linked_organizations(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    entity_ids: Iterable[str],
+    *,
+    verify_sources: bool = True,
+    probe: Callable[
+        ["IGraphDBProvider", EntityAccessContext, list[tuple[str, str]]],
+        Awaitable[EntityProbe],
+    ] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """External organisations linked by ``sameAs`` from ``entity_ids`` that the caller can read.
+
+    Every linked organisation (and every source named entity when ``verify_sources``
+    is set) must be confirmed via a readable record; links without a readable
+    record on both sides are withheld. Raises ``EntityAccessError`` on lookup failure.
+    """
+    return await _readable_same_as_links(
+        graph_provider,
+        context,
+        entity_ids,
+        fetch_rows=graph_provider.get_linked_organizations_for_named_entities,
+        error_message="Could not read linked organizations",
+        source_key="entityId",
+        source_type=NAMED_ENTITY_TYPE,
+        target_key="organizationId",
+        target_type=ORGANIZATION_ENTITY_TYPE,
+        build_item=_build_linked_org_item,
+        verify_sources=verify_sources,
+        probe=probe,
+    )
+
+
+async def readable_linked_named_entities(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    organization_ids: Iterable[str],
+    *,
+    verify_sources: bool = True,
+    probe: Callable[
+        ["IGraphDBProvider", EntityAccessContext, list[tuple[str, str]]],
+        Awaitable[EntityProbe],
+    ] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Named entities linked by ``sameAs`` to ``organization_ids`` that the caller can read.
+
+    A ``sameAs`` link never grants visibility on its own: every returned named
+    entity must have at least one readable mentioning record verified by ``probe``.
+    """
+    return await _readable_same_as_links(
+        graph_provider,
+        context,
+        organization_ids,
+        fetch_rows=graph_provider.get_named_entities_for_organizations,
+        error_message="Could not read linked named entities",
+        source_key="organizationId",
+        source_type=ORGANIZATION_ENTITY_TYPE,
+        target_key="entityId",
+        target_type=NAMED_ENTITY_TYPE,
+        build_item=_build_linked_named_entity_item,
+        verify_sources=verify_sources,
+        probe=probe,
+    )
+
+
 async def _list_ref_records(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
@@ -1248,6 +1406,8 @@ __all__ = [
     "get_entity_access_context",
     "list_accessible_entity_records",
     "list_accessible_person_records",
+    "readable_linked_named_entities",
+    "readable_linked_organizations",
     "readable_person_offsets",
     "search_entities_for_user",
 ]

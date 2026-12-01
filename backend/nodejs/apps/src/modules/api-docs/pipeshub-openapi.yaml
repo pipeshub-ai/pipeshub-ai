@@ -30133,6 +30133,34 @@ components:
                     type: string
         moreRecords:
           type: boolean
+        linkedOrganizations:
+          type: array
+          description: >-
+            Structured external organisations linked by `sameAs` whose records the
+            caller can read (on a `named_entity` result).
+          items:
+            type: object
+            required: [entityId, name]
+            properties:
+              entityId:
+                type: string
+              name:
+                type: string
+        linkedNamedEntities:
+          type: array
+          description: >-
+            Named entities linked by `sameAs` whose mentioning records the caller
+            can read (on an `organization` result).
+          items:
+            type: object
+            required: [entityId, kind, name]
+            properties:
+              entityId:
+                type: string
+              kind:
+                type: string
+              name:
+                type: string
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.

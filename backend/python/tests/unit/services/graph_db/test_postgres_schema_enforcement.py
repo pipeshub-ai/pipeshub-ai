@@ -253,11 +253,11 @@ CLASSIFICATION: dict[str, str] = {
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
-                     "batch_create_entity_relations", "replace_record_entity_relations"], "edge"),
+                     "batch_create_entity_relations", "replace_record_entity_relations", "sync_named_entity_org_links"], "edge"),
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
-    **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
-    **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
+    **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities", "flatten_named_entity_redirects"], "targeted"),
+    **dict.fromkeys(["copy_named_entity_mentions", "move_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
     "create_taxonomy_node_if_absent": "create", "add_taxonomy_aliases": "targeted", "ensure_taxonomy_hierarchy_edge": "edge", "move_taxonomy_edges": "none",
@@ -360,6 +360,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("create_named_entities missing required", "create_named_entities_if_absent", ([without(ne("n1"), "normKey")],), {}),
     ("replace_named_entity_values bad row", "replace_named_entity_values", ("r1", [vm("v1"), vm("v2", startMs="soon")]), {}),
     ("add_named_entity_aliases bad alias", "add_named_entity_aliases", (ORG, "org", "n1", [12], ["a"]), {}),
+    ("flatten_named_entity_redirects bad winner", "flatten_named_entity_redirects", (ORG, "n1", 12345), {}),
     ("mark_orphan_named_entities bad time", "mark_orphan_named_entities", (ORG, "soon"), {}),
     ("schedule retry bad record id", "schedule_named_entity_persist_retry", (ORG, 12345, "boom"), {}),
     ("schedule reextract bad record id", "schedule_named_entity_reextract", (ORG, 12345), {}),
@@ -414,6 +415,8 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("create_named_entities", "create_named_entities_if_absent", ([ne("n1"), ne("n2")],), {}),
     ("replace_named_entity_values", "replace_named_entity_values", ("r1", [vm("v1"), vm("v2")]), {}),
     ("add_named_entity_aliases", "add_named_entity_aliases", (ORG, "org", "n1", ["Acme"], ["acme"]), {"_existing": ("n1",)}),
+    ("flatten_named_entity_redirects", "flatten_named_entity_redirects", (ORG, "n1", "n2"), {}),
+    ("sync_named_entity_org_links", "sync_named_entity_org_links", (ORG, [{"entityId": "n1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"}]), {}),
     ("mark_orphan_named_entities", "mark_orphan_named_entities", (ORG, 1_700_000_000_000), {}),
     ("schedule retry", "schedule_named_entity_persist_retry", (ORG, "r1", "boom", 2), {}),
     ("schedule reextract", "schedule_named_entity_reextract", (ORG, "r1"), {}),
@@ -448,7 +451,8 @@ def test_every_payload_writer_has_an_invalid_and_a_valid_case() -> None:
     # can make them invalid (their edges are checked in test_edge_helpers_validate_the_edges_they_build_before_writing)
     exempt = {"batch_update_connector_status", "update_indexing_status_for_record_ids", "link_record_to_group", "ensure_team_app_edge",
               "ensure_taxonomy_hierarchy_edge",     # its edge too; and a taxonomy node has no schema to break
-              "create_taxonomy_node_if_absent"}
+              "create_taxonomy_node_if_absent",
+              "sync_named_entity_org_links"}        # builds string/timestamp edge props validated before the write
     assert needing - {m for _, m, _, _ in INVALID} - exempt == set(), "writers with no invalid-payload case"
     assert needing - {m for _, m, _, _ in VALID} == set(), "writers with no valid-payload case"
     assert {m for _, m, _, _ in INVALID} <= set(CLASSIFICATION)
@@ -488,7 +492,8 @@ async def test_validation_runs_before_the_first_statement(case: tuple) -> None:
     ("ensure_team_app_edge", ("c1", ORG), {}, {"userAppRelation"}),
     ("upsert_authenticated_as", ("u1", "u2", "c1", ORG), {}, {"authenticatedAs"}),
     ("link_record_to_group", ("r1", "g1"), {"inherit": True, "leaving_group_id": "g0", "browse_root": True}, {"belongsTo", "inheritPermissions", "nodeRelations"}),
-], ids=["ensure_app_membership", "ensure_team_app_edge", "upsert_authenticated_as", "link_record_to_group"])
+    ("sync_named_entity_org_links", (ORG, [{"entityId": "n1", "organizationId": "o1", "normalizedName": "acme", "linkSource": "normalized_name"}]), {}, {"sameAs"}),
+], ids=["ensure_app_membership", "ensure_team_app_edge", "upsert_authenticated_as", "link_record_to_group", "sync_named_entity_org_links"])
 async def test_edge_helpers_validate_the_edges_they_build_before_writing(method: str, args: tuple, kwargs: dict, collections: set) -> None:
     """RED until wired. These writers build their own edge properties, so the check that matters is that they are validated against the right
     edge collection, in full (an edge is created or replaced), and before any statement."""

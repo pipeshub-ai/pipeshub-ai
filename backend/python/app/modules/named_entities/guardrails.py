@@ -70,7 +70,15 @@ _LOWERCASE_PHRASE_KINDS = frozenset({
 })
 # Ticket keys and document numbers are never a person, company or place; a
 # product or event may be numbered ("F-150", "COP-2025").
-_IDENTIFIER_KINDS = frozenset({EntityKind.PERSON, EntityKind.ORGANIZATION, EntityKind.LOCATION})
+_IDENTIFIER_KINDS = frozenset({
+    EntityKind.PERSON,
+    EntityKind.ORGANIZATION,
+    EntityKind.LOCATION,
+    EntityKind.CITY,
+    EntityKind.STATE,
+    EntityKind.COUNTRY_REGION,
+    EntityKind.ADDRESS,
+})
 _DETERMINERS = frozenset({
     "the", "a", "an", "our", "their", "this", "that", "these", "those", "my", "your", "his", "her", "its",
 })
@@ -88,9 +96,10 @@ _FILE_NAME = re.compile(
     r"^[\w.-]+\.(?:py|md|txt|csv|json|ya?ml|toml|ini|cfg|log|sql|sh|html?|xml|"
     r"pdf|docx?|xlsx?|pptx?|go|rs|java|rb|php)$",
 )
-# Ticket keys and document numbers end in three or more digits ("PA-2404",
-# "LMS-MSA-2025-006"); model names such as "GPT-4" or "F-35" do not.
-_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3,}$")
+# Ticket keys and document numbers end in one or more digits ("ABC-16",
+# "PA-2404", "LMS-MSA-2025-006"); model names such as "GPT-4" or "F-35" stay
+# kept as products because product is outside _IDENTIFIER_KINDS.
+_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$")
 
 
 def _is_file_name(text: str) -> bool:
@@ -116,10 +125,10 @@ def name_rejection(kind: EntityKind, surface: str) -> str | None:
         return "too_long"
     if _URL.match(text) or is_email_shaped(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
         return "identifier"
-    if kind not in _PROPER_NAME_KINDS:
-        return None
     if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text):
         return "identifier"
+    if kind not in _PROPER_NAME_KINDS:
+        return None
     if len(tokens) > 1 and tokens[0].lower() in _DETERMINERS and _is_lowercase(" ".join(tokens[1:])):
         return "description"
     if len(tokens) > 1 and kind in _LOWERCASE_PHRASE_KINDS and _is_lowercase(text):
