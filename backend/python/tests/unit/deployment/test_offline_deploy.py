@@ -21,6 +21,8 @@ APP_COMPOSE = [
     "docker-compose.parsing.yml",
     "hot-reload/docker-compose.dev.arango.yml",
     "hot-reload/docker-compose.dev.neo4j.yml",
+    "beta/docker-compose.build.neo4j.slim.yml",
+    "beta/docker-compose.build.opensearch.neo4j.yml",
 ]
 
 

@@ -100,7 +100,8 @@ services:
       - ZAMMAD_FULL_TICKET_LISTING_INTERVAL_MS=${ZAMMAD_FULL_TICKET_LISTING_INTERVAL_MS:-0}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
-      # Air-gapped install: 1 turns telemetry and every model/price-list download off. Empty keeps the online behaviour.
+      # Air-gapped install: 1 turns telemetry and every model/price-list download off, except where .env sets the variable
+      # itself (the passthroughs below). Empty keeps the online behaviour.
       - PIPESHUB_OFFLINE=${PIPESHUB_OFFLINE:-}
       # Passed through so a value set in .env wins over the offline default.
       - HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-}

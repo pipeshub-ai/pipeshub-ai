@@ -1059,7 +1059,7 @@ every service, whichever of these you have not set yourself, and logs one line n
 | `HF_HUB_DISABLE_TELEMETRY`, `DO_NOT_TRACK` | `1` | Libraries do not report usage. |
 | `LITELLM_LOCAL_MODEL_COST_MAP` | `True` | LiteLLM uses its bundled price list instead of fetching one. |
 
-An explicit value always wins, including `HF_HUB_OFFLINE=0` (for a Hub mirror). In the main `docker-compose.yml` all seven variables are passed through from `.env`; the other Compose files pass only `PIPESHUB_OFFLINE` (set the rest in the container environment there). The default (`PIPESHUB_OFFLINE` empty) changes nothing.
+An explicit value always wins, including `HF_HUB_OFFLINE=0` (for a Hub mirror). Every Compose file that runs the app passes all seven variables through from `.env`. The default (`PIPESHUB_OFFLINE` empty) changes nothing.
 
 What the images already carry, in every mode: the Docling models, the OpenAI `cl100k_base`
 token table used to count tokens (`/opt/tiktoken`, found through `TIKTOKEN_CACHE_DIR`), the
