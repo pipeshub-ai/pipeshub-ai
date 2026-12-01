@@ -329,6 +329,8 @@ describe('OrgController', () => {
     });
 
     it('should soft delete org and publish event', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
         registeredName: 'Acme Corporation Ltd',
@@ -1750,6 +1752,8 @@ describe('OrgController - additional coverage', () => {
 
   describe('deleteOrganization - event publishing', () => {
     it('should publish OrgDeletedEvent with orgId', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       req.body = { confirmName: 'Acme' }
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
