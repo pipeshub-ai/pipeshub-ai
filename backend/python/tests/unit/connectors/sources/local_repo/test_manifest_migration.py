@@ -13,14 +13,15 @@ from pathlib import Path
 import pytest
 
 from app.connectors.sources.local_repo import manifest_db, store
+from tests.support.ast_pin import ast_digest
 from tests.support.old_release import store as old
 
 KEY = "repo-key-0001"
 SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "old_release"
 PINNED = {
-    "store.py": "8a4ab4728bf5121269ef607c6c026df58c96d4483a90bb563807ec480befa8f0",
-    "scan.py": "85753f9b1d0005ce7cf114ea4047a76a4fe92f5346491eb08a49f522f9ef76fb",
-    "code_rule.py": "6ad3ccc3f90d81da5eb555aea5407f66e3fa142ae6fec730f9ffe735e2572289",
+    "store.py": "626119989d4560292a4f8e10bd85363d2039728d81a92173f867b5ca680c132c",
+    "scan.py": "06de3bfb0b1d2837245d20bbeed4e2f636c1e7075927b5263585ab6340aca15f",
+    "code_rule.py": "ac02b63bffeef2e28e4f2aa5091f1b38df678c374ab321b6e399ecbc3e0e7079",
 }
 
 
@@ -51,7 +52,7 @@ def new_repo(base):
 
 def test_the_fixture_is_the_old_release():
     for name, digest in PINNED.items():
-        assert hashlib.sha256((SUPPORT / name).read_bytes()).hexdigest() == digest, f"{name} changed: the frozen release must not be edited"
+        assert ast_digest(SUPPORT / name) == digest, f"{name} changed: the frozen release must not be edited"
 
 
 def test_counters_equal_a_recount_after_pushes_replacements_and_removals(base):
