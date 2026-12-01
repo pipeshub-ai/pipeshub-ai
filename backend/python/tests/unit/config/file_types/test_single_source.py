@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.config import file_types
+from tests.support.app_tree import sources as app_sources
 
 _APP = Path(__file__).resolve().parents[4] / "app"
 _REGISTRY = _APP / "config" / "file_types.py"
@@ -108,10 +109,10 @@ def hand_kept_lists(source: str) -> list[tuple[int, list[str]]]:
 
 def _scan() -> Counter[str]:
     counts: Counter[str] = Counter()
-    for path in sorted(_APP.rglob("*.py")):
+    for path, source in app_sources(_APP):
         if path == _REGISTRY:
             continue
-        hits = hand_kept_lists(path.read_text(encoding="utf-8-sig"))
+        hits = hand_kept_lists(source)
         if hits:
             counts[path.relative_to(_APP).as_posix()] = len(hits)
     return counts

@@ -1,0 +1,228 @@
+"""The connector-stream download (path B) writes a large body to the spool as it arrives, as the signed-URL one does."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import aiohttp
+import pytest
+from aiohttp import web
+
+from app.utils import spool as sp
+from app.utils.api_call import ResponseTooLargeError, make_api_call
+from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+
+def body_handler(
+    total: int, *, cut_at: int | None = None, content_type: str = "application/octet-stream"
+) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": content_type})
+        response.content_length = total
+        await response.prepare(request)
+        sent = 0
+        while sent < (cut_at if cut_at is not None else total):
+            part = b"b" * min(MIB, (cut_at if cut_at is not None else total) - sent)
+            await response.write(part)
+            sent += len(part)
+        if cut_at is not None:
+            request.transport.close()
+            return response
+        await response.write_eof()
+        return response
+
+    return handler
+
+
+async def test_a_large_stream_goes_to_the_spool_and_a_small_one_stays_bytes(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    serve.add("/small", body_handler(10 * 1024))
+    base = await serve.up()
+    big = await make_api_call(f"{base}/big", "t", spool_body=True)
+    assert isinstance(big["data"], sp.SpoolHandle) and big["data"].read_bytes() == b"b" * (300 * 1024)
+    small = await make_api_call(f"{base}/small", "t", spool_body=True)
+    assert small["data"] == b"b" * (10 * 1024)
+    big["data"].release()
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_without_the_flag_the_call_is_unchanged(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    got = await make_api_call(f"{base}/big", "t")
+    assert got["data"] == b"b" * (300 * 1024) and spool_files(spool) == []
+
+
+async def test_a_json_body_is_read_as_before(serve, spool) -> None:  # noqa: F811
+    async def j(_r: web.Request) -> web.Response:
+        return web.json_response({"a": 1})
+
+    serve.add("/j", j)
+    base = await serve.up()
+    assert (await make_api_call(f"{base}/j", "t", spool_body=True)) == {"is_json": True, "data": {"a": 1}}
+
+
+async def test_truncated_stream_removes_the_spool_file(serve, spool) -> None:  # noqa: F811
+    """A body that ends short of its length: the partial file goes, and the error is the payload error the consumer
+    classifies as transient (the record is delivered again)."""
+    serve.add("/cut", body_handler(2 * MIB, cut_at=MIB + 100 * 1024))
+    base = await serve.up()
+    with pytest.raises(aiohttp.ClientPayloadError):
+        await make_api_call(f"{base}/cut", "t", spool_body=True)
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_cap_is_checked_against_content_length_before_a_file_is_opened(serve, spool) -> None:  # noqa: F811
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await make_api_call(f"{base}/big", "t", spool_body=True, max_bytes=100 * 1024)
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_413_from_the_connectors_service_is_a_size_refusal(serve, spool) -> None:  # noqa: F811
+    async def refuse(_r: web.Request) -> web.Response:
+        return web.Response(status=413, text="too large")
+
+    serve.add("/r", refuse)
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await make_api_call(f"{base}/r", "t", spool_body=True, max_bytes=1000)
+
+
+async def test_enospc_on_the_stream_is_spool_full_and_not_retried(serve, spool, monkeypatch) -> None:  # noqa: F811
+    import errno
+    import os
+
+    hits: list[int] = []
+    inner = body_handler(2 * MIB)
+
+    async def counted(request: web.Request) -> web.StreamResponse:
+        hits.append(1)
+        return await inner(request)
+
+    serve.add("/big", counted)
+    base = await serve.up()
+    real = os.write
+    calls = {"n": 0}
+
+    def full(fd: int, data: bytes) -> int:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise OSError(errno.ENOSPC, "x")
+        return real(fd, data)
+
+    monkeypatch.setattr(sp.os, "write", full)
+    with pytest.raises(sp.SpoolFull):
+        await make_api_call(f"{base}/big", "t", spool_body=True)
+    monkeypatch.undo()
+    assert len(hits) == 1 and spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_compressed_body_is_not_taken_for_a_truncated_one(serve, spool) -> None:  # noqa: F811
+    """With a Content-Encoding, Content-Length counts the encoded bytes and aiohttp hands over the decoded ones.
+    Kills: comparing the decoded length with the header (the relay and the spooled read both failed)."""
+    import gzip
+
+    from app.utils.api_call import relay_stored_file
+
+    payload = b"a" * 300_000
+    packed = gzip.compress(payload)
+
+    async def handler(_req: web.Request) -> web.Response:
+        return web.Response(body=packed, headers={"Content-Encoding": "gzip", "Content-Type": "application/octet-stream"})
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    assert "Content-Length" not in relayed.headers or relayed.headers["Content-Length"] == str(len(payload))
+    assert b"".join([chunk async for chunk in relayed.body_iterator]) == payload
+
+    spooled = (await make_api_call(base + "/f", "t", spool_body=True))["data"]
+    try:
+        got = spooled.read_bytes() if isinstance(spooled, sp.SpoolHandle) else spooled
+    finally:
+        if isinstance(spooled, sp.SpoolHandle):
+            spooled.release()
+    assert got == payload
+
+
+async def test_a_chunked_json_answer_is_held_to_the_cap(serve) -> None:  # noqa: F811
+    """The legacy JSON shape is read whole; with no Content-Length only the read itself can enforce the cap."""
+    import json
+
+    from app.utils.api_call import relay_stored_file
+
+    big = json.dumps({"data": list(b"q" * 2_000_000)}).encode()
+
+    async def handler(req: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "application/json"})
+        await resp.prepare(req)
+        await resp.write(big)
+        await resp.write_eof()
+        return resp
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await relay_stored_file(base + "/f", "t", media_type="text/plain", max_bytes=100_000)
+
+
+async def test_a_cancel_while_the_response_or_session_closes_releases_the_streamed_file(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """The body is complete when the contexts close. Kills: returning the handle from inside them (an exit that
+    raised lost it, and its file and reservation stayed)."""
+    import asyncio
+
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    opened: list[sp.SpoolHandle] = []
+    real_open = spool.open_handle
+    monkeypatch.setattr(spool, "open_handle", lambda size: opened.append(real_open(size)) or opened[-1])
+    for cls in (aiohttp.ClientResponse, aiohttp.ClientSession):
+        real = cls.__aexit__
+
+        async def exit_then_cancel(self, *args, real=real) -> None:
+            await real(self, *args)
+            raise asyncio.CancelledError
+
+        before = len(opened)
+        # A context per case: undo() would also drop the spool fixture's patches (its 64 KiB threshold among them).
+        with monkeypatch.context() as patched:
+            patched.setattr(cls, "__aexit__", exit_then_cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await make_api_call(f"{base}/big", "t", spool_body=True)
+        assert len(opened) == before + 1, cls       # the body did go to a spool file in this case
+        assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_upstream(serve, monkeypatch) -> None:  # noqa: F811
+    """The server sends the headers, then iterates the body: a client that is gone by then never starts it, so only
+    the response itself can close the upstream. Kills: closing only in the body generator's finally."""
+    from app.utils.api_call import relay_stored_file
+
+    serve.add("/f", body_handler(3 * MIB))
+    base = await serve.up()
+    closed: list[str] = []
+    for cls, name in ((aiohttp.ClientResponse, "close"), (aiohttp.ClientSession, "close")):
+        real = getattr(cls, name)
+
+        def spy(self, *a, real=real, label=cls.__name__, **k) -> object:
+            closed.append(label)
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(cls, name, spy)
+
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+
+    async def receive() -> dict:
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            raise OSError("client gone")
+
+    with pytest.raises((OSError, BaseExceptionGroup)):
+        await relayed({"type": "http"}, receive, send)
+    assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1

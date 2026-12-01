@@ -9,8 +9,8 @@ there left the event unacknowledged. The vector store is not asked anything now.
 A forced reindex of the same record still runs (it is not acknowledged as a replay) and takes no point out of the
 vector store ahead of its work, so the guard does not turn a real reindex into a no-op.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_replay_guard_e2e.py -m integration
 

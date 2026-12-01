@@ -28,22 +28,24 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
+from app.utils import spool as shared
+from app.utils.spool import (  # noqa: F401 - re-exported: the push code and its tests import these from here
+    ALIVE,
+    NEW_PREFIX,
+    RUN_PREFIX,
+    TRASH_PREFIX,
+    RunDirs,
+    fcntl,
+    spool_report,
+)
+
 from .contract import DISK_FULL, spool_full
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-try:
-    import fcntl
-except ImportError:  # no flock on this platform: runs then go by age only
-    fcntl = None  # type: ignore[assignment]
-
 logger = logging.getLogger(__name__)
 
-RUN_PREFIX = "run-"
-NEW_PREFIX = ".new-"
-TRASH_PREFIX = ".trash-"
-ALIVE = ".alive"
 #: A dead owner's directory younger than this stays (it may still be being created or read).
 FLOOR_S = 900.0
 #: A directory without a lock file (a crash between creating it and locking it).
@@ -61,131 +63,22 @@ def default_root() -> str:
     return os.environ.get("PUSH_SPOOL_DIR") or os.path.join(tempfile.gettempdir(), "pipeshub-push-spool")
 
 
-def _age(path: str, now: float) -> float | None:
-    try:
-        return now - os.stat(path, follow_symlinks=False).st_mtime
-    except OSError:
-        return None
-
-
-def _owner_state(path: str) -> str:
-    """``dead`` (lock taken and released), ``alive`` (held), ``none`` (no lock file), ``error`` (the probe failed)
-    or ``unknown`` (no flock on this platform)."""
-    if fcntl is None:
-        return "unknown"
-    try:
-        fd = os.open(os.path.join(path, ALIVE), os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
-    except FileNotFoundError:
-        return "none"
-    except OSError:
-        return "error"
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return "alive"
-        except OSError:
-            return "error"
-        return "dead"
-    finally:
-        os.close(fd)
+_age = shared._age
+_owner_state = shared.owner_state
 
 
 def sweep(root: str, floor_s: float = FLOOR_S, max_age_s: float = NO_LOCK_AGE_S, now: float | None = None,
           leftover_age_s: float = LEFTOVER_AGE_S) -> int:
     """Remove the directories of runs that ended; returns how many. Blocking: call it in a thread from the loop."""
-    now = time.time() if now is None else now
-    removed = unprobed = 0
-    if not os.path.isdir(root):
-        return 0
-    for entry in os.scandir(root):
-        if not entry.is_dir(follow_symlinks=False):
-            continue
-        age = _age(entry.path, now)
-        if age is None:
-            continue
-        name = entry.name
-        if name.startswith(RUN_PREFIX):
-            state = _owner_state(entry.path)
-            unprobed += state == "error"
-            doomed = (
-                (state == "dead" and age > floor_s)
-                or (state == "none" and age > max_age_s)
-                or (state == "unknown" and age > UNLOCKABLE_AGE_S)
-            )
-        elif name.startswith(NEW_PREFIX):
-            doomed = age > leftover_age_s and _owner_state(entry.path) in ("dead", "none")
-        elif name.startswith(TRASH_PREFIX):
-            doomed = age > leftover_age_s
-        else:
-            continue
-        if doomed:
-            shutil.rmtree(entry.path, ignore_errors=True)
-            removed += 1
-    if unprobed:
-        logger.warning("the push spool sweep skipped %d run directories whose lock could not be probed", unprobed)
-    return removed
+    return shared.sweep_runs(
+        root, floor_s=floor_s, no_lock_age_s=max_age_s, unlockable_age_s=UNLOCKABLE_AGE_S,
+        leftover_age_s=leftover_age_s, label="push spool", now=now,
+    )
 
 
-def spool_report(root: str, mountinfo: str = "/proc/self/mountinfo") -> dict[str, str]:
-    """The file system the spool lives on: ``{"fstype", "mount"}`` ("unknown" when it cannot be read)."""
-    unknown = {"fstype": "unknown", "mount": "unknown"}
-    try:
-        with open(mountinfo, encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return unknown
-    target = os.path.realpath(root)
-    best: tuple[int, dict[str, str]] | None = None
-    for line in lines:
-        left, sep, right = line.partition(" - ")
-        fields, rest = left.split(), right.split()
-        if not sep or len(fields) < 5 or not rest:
-            continue
-        mount = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
-        inside = target == mount or target.startswith(mount.rstrip("/") + "/")
-        if inside and (best is None or len(mount) >= best[0]):
-            best = (len(mount), {"fstype": rest[0], "mount": mount})
-    return best[1] if best else unknown
-
-
-class Spool:
+class Spool(RunDirs):
     def __init__(self, root: str | None = None) -> None:
-        self.root = root or default_root()
-        try:
-            os.makedirs(self.root, mode=0o700, exist_ok=True)
-        except OSError as e:
-            if e.errno in DISK_FULL:
-                raise spool_full() from e
-            raise
-        name = uuid.uuid4().hex
-        self.dir = os.path.join(self.root, f"{RUN_PREFIX}{name}")
-        self._lock_fd: int | None = None
-        try:
-            self._create_locked(os.path.join(self.root, f"{NEW_PREFIX}{name}"))
-        except OSError as e:
-            # A full disk here must not fail every push: run without the lock; the sweeper then keeps the
-            # directory for the long age and the push that cannot write answers SPOOL_FULL by itself.
-            logger.warning("the push spool could not take its lock file (errno %s); running without it", e.errno)
-            if self._lock_fd is not None:
-                os.close(self._lock_fd)
-                self._lock_fd = None
-            with contextlib.suppress(OSError):
-                os.makedirs(self.dir, mode=0o700, exist_ok=True)
-
-    def _create_locked(self, tmp: str) -> None:
-        os.makedirs(tmp, mode=0o700)
-        try:
-            fd = os.open(os.path.join(tmp, ALIVE), os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600)
-            if fcntl is not None:
-                self._lock_fd = fd
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            else:
-                os.close(fd)
-            os.rename(tmp, self.dir)
-        except BaseException:
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
+        super().__init__(root or default_root(), disk_full=spool_full)
 
     def new_path(self, suffix: str) -> str:
         return os.path.join(self.dir, f"{uuid.uuid4().hex}.{suffix}")
@@ -243,13 +136,6 @@ class Spool:
                     os.unlink(trash)
             removed += 1
         return removed
-
-    def close(self) -> None:
-        shutil.rmtree(self.dir, ignore_errors=True)
-        if self._lock_fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(self._lock_fd)
-            self._lock_fd = None
 
 
 async def sweep_loop(spool: Spool, interval_s: float = SWEEP_INTERVAL_S, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, **kwargs: float) -> None:

@@ -15,7 +15,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import ProgressStatus, RecordTypes
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
 from app.modules.indexing.class_units_backfill import FLAG_PREFIX
@@ -37,6 +36,7 @@ from .ops import (
     _unwrap,
     attach_file_paths,
     get_record_roles,
+    indexing_behind,
     name_repos_of_shared_paths,
     repo_names,
 )
@@ -94,11 +94,6 @@ _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecor
 _NEEDS_PATH = ("Text and regex search without `path` need the keyword index, which is not "
                "available here. Give `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
 _READ_IN_FULL = "Give `path` to read a directory in full."
-# Statuses whose record's text is meant for the index but may not be in it: on its way, or failed (its blob can be
-# stored without its chunks). Terminal ones that store no text to search (AUTO_INDEX_OFF on test and oversize
-# files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
-_NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
-                                        ProgressStatus.PAUSED, ProgressStatus.FAILED))
 _UNINDEXED_FILLER = ("Short spans outside function bodies (imports, short assignments and comments, class "
                      "header lines) of files indexed before they were added to the keyword index aren't in "
                      "it yet.")
@@ -327,7 +322,7 @@ async def _by_index(
     # Residue units put every line holding a word in the index, but files indexed before them gain theirs
     # only from the backfill: until it is done, a missing line in such a file proves nothing.
     reasons = [] if await _residue_backfilled(retrieval_service) else [_UNINDEXED_FILLER]
-    if await _indexing_behind(graph_provider, org_id, connector_id, groups):
+    if await indexing_behind(graph_provider, org_id, connector_id, groups):
         reasons.append("Some files here are synced but not indexed yet (or failed to index), so the keyword "
                        "index doesn't hold them.")
     if partial:
@@ -343,22 +338,6 @@ async def _by_index(
     if reasons:
         out["note"] = " ".join([*reasons, "A match may be missing.", _READ_IN_FULL])
     return out
-
-
-async def _indexing_behind(
-    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
-) -> bool:
-    """Whether a code record in scope (the connector, or ``repo``'s groups) is not indexed yet: one indexed
-    existence query. Its text is in no unit, so a miss proves nothing; any doubt is a yes."""
-    try:
-        return await graph_provider.has_nodes_by_filters(
-            collection=_RECORDS,
-            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value},
-            in_filters={"indexingStatus": _NOT_INDEXED, **({"recordGroupId": sorted(groups)} if groups else {})},
-        )
-    except Exception:
-        logger.warning("search_code: the indexing status check failed", exc_info=True)
-        return True
 
 
 async def _residue_backfilled(retrieval_service: Any) -> bool:  # noqa: ANN401 - RetrievalService

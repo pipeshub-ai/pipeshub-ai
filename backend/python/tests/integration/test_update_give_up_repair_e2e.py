@@ -7,8 +7,8 @@ marked stale, and one syncVectorMembership is queued; delivering that event heal
 the record had before. A repair that fails too is given up once, and a real update that lands in between is not
 overwritten.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_update_give_up_repair_e2e.py -m integration
 """

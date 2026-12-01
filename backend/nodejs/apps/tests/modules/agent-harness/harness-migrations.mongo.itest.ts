@@ -29,6 +29,7 @@ import * as budgetModels from '../../../src/libs/repositories/agent-harness/budg
 import * as sessionForkModels from '../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import * as scheduleModels from '../../../src/libs/repositories/agent-harness/schedules/schema/schedules.schema';
 import * as memoryModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
+import * as memoryTombstoneModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
 import * as backfillModels from '../../../src/libs/repositories/agent-harness/erasure-backfill/schema/erasure-backfill.schema';
 import * as sandboxSnapshotModels from '../../../src/libs/repositories/agent-harness/sandbox-snapshots/schema/sandbox-snapshots.schema';
 import * as inboxModels from '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
@@ -51,6 +52,7 @@ const harnessModels = (): Array<Model<unknown>> =>
     sessionForkModels,
     scheduleModels,
     memoryModels,
+    memoryTombstoneModels,
     backfillModels,
     sandboxSnapshotModels,
     inboxModels,
