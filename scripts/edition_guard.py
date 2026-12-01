@@ -932,8 +932,9 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
 
 
 # What may stand between an import or export declaration's keyword and its ``from``: names, ``*``, braces, commas and
-# comments. Read for at most _CLAUSE_LIMIT characters back.
-_CLAUSE = re.compile(r"(?:[\w$\s{},*]|//[^\n]*\n|/\*.*?\*/)*", re.S)
+# comments. Read for at most _CLAUSE_LIMIT characters back. A block comment ends at its first ``*/`` and a lone ``*``
+# never starts one, so each position has one reading and a failed match does not backtrack over every split.
+_CLAUSE = re.compile(r"(?:[\w$\s{},]|\*(?!/)|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*")
 _CLAUSE_LIMIT = 20000
 _DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
 
@@ -941,13 +942,13 @@ _DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
 def _declaration_start(source: str, at: int) -> int:
     """Where the declaration whose ``from`` is at ``source[at]`` starts: its ``import``/``export`` keyword, so a deletion
     inside a multi-line clause touches the import. ``at`` itself when the clause holds anything else (a string, ``=``).
-    Keywords are tried nearest first; each one further back counts while the text after it is still a clause."""
-    start = at
-    for keyword in reversed(list(_DECLARATION_KEYWORD.finditer(source, max(at - _CLAUSE_LIMIT, 0), at))):
-        if not _CLAUSE.fullmatch(source, keyword.end(), at):
-            break
-        start = keyword.start()
-    return start
+    The furthest keyword whose text up to ``from`` is a clause wins: one in a comment inside the clause fails or is
+    covered by the real one, and one on a ``//`` line before the declaration is skipped."""
+    for keyword in _DECLARATION_KEYWORD.finditer(source, max(at - _CLAUSE_LIMIT, 0), at):
+        before = source[source.rfind("\n", 0, keyword.start()) + 1 : keyword.start()]
+        if not before.lstrip().startswith("//") and _CLAUSE.fullmatch(source, keyword.end(), at):
+            return keyword.start()
+    return at
 
 
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:

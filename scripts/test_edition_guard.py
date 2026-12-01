@@ -631,13 +631,37 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
         self.assertEqual(edition_guard.check([], later, read=lambda _p: source + "\nfinish();\n").errors, [])
 
     def test_comments_inside_an_import_clause_are_part_of_it(self) -> None:
-        """Deleting the ``/*`` and ``*/`` around an import brings it to life; neither deletion is next to ``from``."""
+        """Deleting the ``/*`` and ``*/`` around an import brings it to life; neither deletion is next to ``from``. A
+        keyword inside one of the clause's comments does not hide the declaration's own."""
         path = "backend/nodejs/apps/src/x.ts"
-        source = ("import {\n  a,\n  // explanation\n  b, /* and c */ c,\n} from '@/ee/billing';\nrun(a);\n"
-                  "finish();\n")
         deleted = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -9 +7,0 @@\n-*/\n"
+        for comment in ("// explanation", "// import: explanation", "/* import(\"x\") */", "// export * from here"):
+            with self.subTest(comment=comment):
+                source = (f"import {{\n  a,\n  {comment}\n  b, /* and c */ c,\n}} from '@/ee/billing';\nrun(a);\n"
+                          "finish();\n")
+                (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_deletion_above_a_re_export_comment_is_judged(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "export {\n  // re-export: keep the public name\n  secret as name,\n} from '@/ee/billing';\n"
+        deleted = f"+++ b/{path}\n@@ -2 +1,0 @@\n-  other,\n"
         (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
         self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_namespace_import_and_a_comment_line_before_the_declaration(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "// we import the billing module below\nimport * as /* all */ ns\n  from '@/ee/billing';\n"
+        self.assertEqual(edition_guard._closed_script_imports(path, source), [(2, 3, False)])
+
+    def test_many_comments_in_a_clause_are_read_in_linear_time(self) -> None:
+        import time
+
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "import {\n  a, " + "/* c */ " * 200 + "b: 1,\n} from '@/ee/billing';\n"
+        began = time.monotonic()
+        self.assertEqual(edition_guard._closed_script_imports(path, source), [(3, 3, False)])
+        self.assertLess(time.monotonic() - began, 1.0)
 
     def test_a_clause_with_anything_else_after_a_comment_starts_at_from(self) -> None:
         path = "backend/nodejs/apps/src/x.ts"
