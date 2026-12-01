@@ -44,6 +44,18 @@ SLACK_OAUTH_CONFIG = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
 @pytest.fixture
 def mock_config_service() -> MagicMock:
     """Mock ConfigurationService with async get_config/set_config."""

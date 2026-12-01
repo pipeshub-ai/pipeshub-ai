@@ -651,16 +651,16 @@ class OAuthProvider:
         await self.configuration_service.set_config(self.credentials_path, config)
         return self._get_authorization_url(state=state, **extra)
 
-    async def handle_callback(self, code: str, state: str) -> OAuthToken:
-        """Exchange the code and store the new credentials, under the credential's refresh lock where it has one: a
-        refresh that read the old refresh token would otherwise write over the new sign-in."""
+    async def _save_sign_in(self, config: dict) -> bool:
+        """Store a sign-in's credentials under the credential's refresh lock where it has one, so a refresh that read the
+        old refresh token re-reads after this write and keeps the new sign-in, instead of writing over it."""
         key = refresh_lock_key(self.credentials_path)
         if key is None:
-            return await self._handle_callback(code, state)
+            return await self.configuration_service.set_config(self.credentials_path, config)
         async with cluster_refresh_lock(self.configuration_service, key):
-            return await self._handle_callback(code, state)
+            return await self.configuration_service.set_config(self.credentials_path, config)
 
-    async def _handle_callback(self, code: str, state: str) -> OAuthToken:
+    async def handle_callback(self, code: str, state: str) -> OAuthToken:
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
 
         oauth_data = config.get('oauth', {}) or {}
@@ -725,7 +725,7 @@ class OAuthProvider:
                 "used_codes": used_codes  # Keep used codes to prevent replay attacks
             }
 
-            saved = await self.configuration_service.set_config(self.credentials_path, config)
+            saved = await self._save_sign_in(config)
         except Exception:
             # If token exchange fails, still mark the code as used to prevent retry loops
             used_codes.append(code)
