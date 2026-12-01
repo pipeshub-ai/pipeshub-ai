@@ -4,7 +4,7 @@ import { useState, useRef, useMemo, useEffect } from 'react';
 import { Flex, Box, Text, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { UserAvatar } from '@/app/components/ui/user-avatar';
+import { UserAvatar, getInitials } from '@/app/components/ui/user-avatar';
 import { HEADER_ELEMENT_SIZE, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
 import { WorkspaceMenu } from '@/config';
@@ -41,9 +41,13 @@ export function ChatSidebarFooter() {
   );
 
   const orgName = org?.shortName || org?.registeredName;
-  const triggerLabel = orgName
-    ? t('workspaceMenu.triggerLabel', { name: orgName })
-    : t('workspaceMenu.triggerLabelNoName');
+  // The words drawn on the button (the avatar's initials, then the name) lead its accessible name, so a person who speaks what they see
+  // reaches it (WCAG 2.5.3 Label in Name; axe label-content-name-mismatch reads the visible text, aria-hidden or not).
+  const shownInitials = orgName ? getInitials({ fullName: orgName }) : '';
+  const triggerLabel = [
+    shownInitials,
+    orgName ? t('workspaceMenu.triggerLabel', { name: orgName }) : t('workspaceMenu.triggerLabelNoName'),
+  ].filter(Boolean).join(' ');
 
   return (
     <Box style={{ padding: 'var(--space-2)', position: 'relative' }}>
@@ -70,16 +74,13 @@ export function ChatSidebarFooter() {
               boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
             }}
           >
-            {/* Org avatar — logo if available, else initial. Hidden from assistive technology: its initials only repeat the name
-                beside it, and the button's visible text must be part of its accessible name. */}
-            <span aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}>
-              <UserAvatar
-                fullName={orgName}
-                src={orgLogoUrl}
-                size={HEADER_ELEMENT_SIZE}
-                radius="small"
-              />
-            </span>
+            {/* Org avatar — logo if available, else initial */}
+            <UserAvatar
+              fullName={orgName}
+              src={orgLogoUrl}
+              size={HEADER_ELEMENT_SIZE}
+              radius="small"
+            />
 
             {/* Org name */}
             <Text

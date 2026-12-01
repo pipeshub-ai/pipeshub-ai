@@ -1,6 +1,6 @@
 /**
  * The rail footer's button is named by its aria-label, and every word a person sees on it is part of that name
- * (WCAG 2.5.3, axe `label-content-name-mismatch`): the org's name is, and the avatar's initials, which only repeat it, are hidden.
+ * (WCAG 2.5.3, axe `label-content-name-mismatch`): the avatar's initials and the org's name lead the name.
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 // The real avatar draws the initials of the name as text when there is no logo.
-vi.mock('@/app/components/ui/user-avatar', () => ({ UserAvatar: ({ fullName }: { fullName?: string }) => <span>{(fullName ?? '').slice(0, 2)}</span> }));
+vi.mock('@/app/components/ui/user-avatar', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/app/components/ui/user-avatar')>();
+  return { ...real, UserAvatar: ({ fullName }: { fullName?: string }) => <span>{real.getInitials({ fullName })}</span> };
+});
 vi.mock('@/config', () => ({ WorkspaceMenu: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</> }));
 vi.mock('@/app/(main)/workspace/general/api', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -27,10 +30,10 @@ vi.mock('@/app/(main)/workspace/general/api', async (importOriginal) => ({
 
 const { ChatSidebarFooter } = await import('../footer');
 
-/** The text a person can see on the element: its text nodes outside any aria-hidden subtree, as axe reads them. */
+/** The text drawn on the element (aria-hidden or not), as axe's label-content-name-mismatch reads it. */
 function visibleText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-  if (!(node instanceof HTMLElement) || node.getAttribute('aria-hidden') === 'true') return '';
+  if (!(node instanceof HTMLElement)) return '';
   return Array.from(node.childNodes).map(visibleText).join(' ');
 }
 

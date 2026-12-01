@@ -99,7 +99,8 @@ export async function askCitedQuestion(page: Page, cites: Cite[]): Promise<Locat
 
 /** The numbered chip of citation `n` (1-based) in the answer. */
 export function chip(page: Page, n: number): Locator {
-  return page.getByRole('button', { name: String(n), exact: true }).first();
+  // Named by the citation's number and its record (`Citation 1: name`).
+  return page.getByRole('button', { name: new RegExp(`^Citation ${n}:`) }).first();
 }
 
 /**
