@@ -159,6 +159,8 @@ async def _touch_while_running(
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="heartbeat")
             continue
         if not touched:
+            if done.is_set():
+                return  # the run's own finalizer moved the status on: not another process taking over
             log_event(logger, "sync_run.superseded", level=logging.WARNING, outcome="failure")
             superseded()
             return

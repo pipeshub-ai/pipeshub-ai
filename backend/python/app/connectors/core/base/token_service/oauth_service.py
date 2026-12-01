@@ -20,7 +20,6 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
 from app.utils.cluster_refresh_lock import (
     TOKEN_REQUEST_TIMEOUT_SECONDS,
-    RefreshLockTimeoutError,
     cluster_refresh_lock,
     refresh_lock_key,
 )
@@ -764,8 +763,8 @@ class OAuthProvider:
         # Outside the exchange's handler: a save that fails writes nothing else, and the code's claim stops a replay.
         try:
             saved = await self._save_sign_in(config['credentials'], config['oauth'])
-        except RefreshLockTimeoutError as e:
-            # Nothing was written, and the code is spent: the user signs in again.
+        except Exception as e:
+            # A busy lock or a store error: the connector keeps its state, and the code is spent, so the user signs in again.
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         if not saved:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved")

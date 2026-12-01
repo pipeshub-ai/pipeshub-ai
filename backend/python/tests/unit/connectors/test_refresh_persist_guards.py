@@ -552,7 +552,8 @@ class TestSignIn:
 
 async def test_a_sign_in_whose_save_fails_writes_nothing_else() -> None:
     """The exchange worked but storing its credentials failed: nothing else is written, so a settings change made during
-    the callback is not reverted (the code's claim stops a replay)."""
+    the callback is not reverted (the code's claim stops a replay). The failure surfaces as the store being unavailable,
+    which the callback route answers without marking the connector signed out."""
     store = TestSignIn._store()
     set_config = store.set_config
     saves = 0
@@ -565,7 +566,7 @@ async def test_a_sign_in_whose_save_fails_writes_nothing_else() -> None:
         return await set_config(key, value, **kw)
 
     store.set_config = failing_save  # type: ignore[method-assign]
-    with pytest.raises(ConnectionError):
+    with pytest.raises(oauth_service.OAuthStoreUnavailableError):
         await TestSignIn._provider(store).handle_callback("code-1", "s1")
 
     assert saves == 1
