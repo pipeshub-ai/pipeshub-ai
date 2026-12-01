@@ -134,10 +134,19 @@ describe('Data Collection settings routes', function () {
   let served: Served | undefined
   const savedSecretKey = process.env.SECRET_KEY
 
+  // The cipher is a process-wide singleton; another suite in the same worker may
+  // have built it with other settings, so this suite builds its own and puts the
+  // earlier one back afterwards.
+  const cipherSlot = EncryptionService as unknown as { instance?: unknown }
+  let priorInstance: unknown
+
   before(() => {
     process.env.SECRET_KEY = process.env.SECRET_KEY || 'b38198beda1f029bb69bcae4b605266eaff37f11f4192377c2e4b1bda4627edb'
+    priorInstance = cipherSlot.instance
+    cipherSlot.instance = undefined
   })
   after(() => {
+    cipherSlot.instance = priorInstance
     if (savedSecretKey === undefined) delete process.env.SECRET_KEY
     else process.env.SECRET_KEY = savedSecretKey
   })
