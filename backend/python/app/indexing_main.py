@@ -158,6 +158,7 @@ from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import error_class
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.indexing_workers import indexing_worker_count
@@ -2065,6 +2066,11 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+# The fields of a waiting record a republish claim is made against: the status the scan read it in, its back-off state, and the time it was
+# last put back in line (a re-queue stamps that and leaves the others as they were).
+_CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount", "queuedAtTimestamp")
+
+
 def _parked_while_off_filters(connector_id: str) -> dict[str, str]:
     """The filters of the parked-records walk: the properties of the (connectorId, indexingStatus, reason, key) index and no other, so that on
     Neo4j the keyset's ORDER BY (the filters, then the key) names the index in sequence. Only the turn-off's reason: AUTO_INDEX_OFF from a
@@ -2272,14 +2278,25 @@ async def _republish_stranded_records(
             # Deliberately not updatedAtTimestamp: that field means
             # "when the record last changed" and connectors write it, so
             # a recovery sweep must not move it.
-            claimed = await graph_provider.update_node(
-                record_key, CollectionNames.RECORDS.value, claim
-            )
+            # The claim holds only while the row still has the status and the
+            # back-off fields the scan read (compare-and-set): a second sweeper,
+            # or a job that re-queues records, that claimed or moved the row
+            # since then wins, and this one sends nothing. A claim that only
+            # wrote the fields would let both of them send.
+            snapshot = {name: record.get(name) for name in _CLAIM_SNAPSHOT_FIELDS}
+            try:
+                claimed = await graph_provider.update_node_fields_if_match(
+                    record_key, CollectionNames.RECORDS.value, claim, snapshot
+                )
+            except Exception as claim_exc:
+                # Skipped this tick rather than risk re-sending it every tick. The class of the failure, not its text (a driver's can carry data).
+                error_class.log_failure(
+                    logger, "stranded_republish.claim_failed", claim_exc, include_error_text=False, record_id=record_key, op="claim",
+                )
+                return False
             if not claimed:
-                logger.error(
-                    "Could not record a republish claim for stranded "
-                    "record %s; skipping it this tick rather than risk "
-                    "re-sending it every tick",
+                logger.info(
+                    "Stranded record %s changed since the scan read it (claimed by another sweep, or moved); not sent by this one",
                     record_key,
                 )
                 return False
