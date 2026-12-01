@@ -71033,7 +71033,11 @@ paths:
         Delete a toolset instance: an organization one by an administrator, the caller's own personal
         one by its owner (whatever their role). Every credential record stored for it goes with it
         (those of users, those of agents, and pending OAuth flows), and so do its tool approval rules.
-        Refused while an agent uses the instance. A linked OAuth configuration is kept.
+        Refused while an agent uses the instance. A linked OAuth configuration is kept. The delete answers
+        success only once every credential record it listed for the instance is gone; with
+        `CONTROL_PLANE_CREDENTIALS` on, every credential binding on the instance is also revoked. For an
+        organization instance, a sign-in saved after that listing and before the instance list is saved can
+        remain.
       operationId: deleteToolsetInstance
       security:
         - bearerAuth: []
@@ -71111,7 +71115,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            The agent-usage check or the store could not be read or written.
+            The agent-usage check failed, or the store failed in a way that is not an outage; the instance
+            normally stays. For an organization instance, if the list save went through but was not confirmed
+            and another write changed the list before the confirming read, the instance may already be gone, and
+            the same delete then answers `404`.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -71120,9 +71127,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |-
-            Administrators only: the store holding the instance list did not answer while it was read or
-            re-read for the write, so the instance stays, with its users' sign-ins and its rules, and no other
-            instance is changed. Safe to retry after the `Retry-After` seconds.
+            The store did not answer, or did not confirm that a stored sign-in was deleted (with
+            `CONTROL_PLANE_CREDENTIALS` on: the credential service did not confirm the revoke). The instance
+            normally stays, listed, with its tool rules, and no other instance is changed; some of its sign-ins may
+            already be gone. Send the same delete again after the `Retry-After` seconds. A list save that went
+            through but was not confirmed is checked with a fresh read and answered as a success. When that read
+            also fails (503), or finds the list already changed by another write (500), the instance can already be
+            gone; the same delete then answers `404` and its tool rules may remain.
             Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
             instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
             is missing keeps its own answer.

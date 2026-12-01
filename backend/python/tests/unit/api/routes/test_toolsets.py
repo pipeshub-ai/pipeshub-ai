@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import HTTPException
 
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from tests.support.bound_org import bind_test_org
 
 OAUTH_APP_SAVE_FAILED = "Failed to save the OAuth app. Please try again."
@@ -5825,9 +5826,10 @@ class TestDeleteToolsetInstanceRoute:
             assert exc.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_delete_credential_failure_counted(self) -> None:
-        """Cover line 1786 (credential deletion exception)."""
+    async def test_delete_credential_failure_keeps_the_instance(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A sign-in delete that fails in a way that is not an outage answers 500 and saves no list."""
         from app.api.routes.toolsets import delete_toolset_instance
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
@@ -5845,9 +5847,11 @@ class TestDeleteToolsetInstanceRoute:
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True), \
              patch("app.api.routes.toolsets._load_instances_for_mutation", return_value=instances), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=mock_gp):
-            result = await delete_toolset_instance("i1", req, cs)
+            with pytest.raises(HTTPException) as exc:
+                await delete_toolset_instance("i1", req, cs)
 
-        assert result["deletedCredentialsCount"] == 0
+        assert exc.value.status_code == 500
+        cs.set_config.assert_not_awaited()
 
 
 class TestGetMyToolsetsRoute:
