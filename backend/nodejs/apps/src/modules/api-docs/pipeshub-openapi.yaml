@@ -60215,7 +60215,8 @@ paths:
         '400':
           description: |
             Validation failed for one or more query params (`VALIDATION_ERROR`), or
-            `search` carries markup (`HTTP_BAD_REQUEST`).
+            `search` carries markup (`HTTP_BAD_REQUEST`). A `400` from the query service
+            (for example "User email is missing") keeps its status and its words.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60229,23 +60230,53 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`).
+          description: |
+            The OAuth access token lacks the `agent:read` scope (`HTTP_FORBIDDEN`). A `403`
+            from the query service keeps its status and its words.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected gateway failure. When the AI backend
-            answers with an error, the route still answers `200` with an empty list.
+            Unexpected gateway failure. A person the query service does not hold yet
+            (it answers `404`, for example right after the first sign-in) is answered
+            `200` with an empty list, not an error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          description: |
+            The query service could not be reached, or it answered `503` because it or a store
+            behind it is busy or restarting; nothing is wrong with the request. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The query service did not answer in time, or it answered `504`. Try again
+            (`Retry-After` is passed on when the query service sent one).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent only when the query service sent one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /agents/create:
     post:
       tags:
