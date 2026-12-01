@@ -347,6 +347,23 @@ describe('Saving chat answers (enterprise search utils)', () => {
         expect(at(at(response.messages).citations).citationData?.metadata.orgId).to.equal(orgId)
       })
 
+      it('answers each citation in the shape it is stored in: schema defaults filled, unknown metadata dropped', async () => {
+        stubAppend(1)
+        stubSessionUpdate()
+        stubCitationSave()
+        const orgId = new mongoose.Types.ObjectId().toString()
+        const cited = [
+          { content: 'Q4 plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: 'r1', recordName: 'Plan', virtualRecordId: 'vr1', blockIndex: 2 } },
+        ] as unknown as IAIResponse['citations']
+        const response = (await save(asDoc(makeConversation()), answer({ citations: cited }), orgId)) as {
+          messages: Array<{ citations: Array<{ citationData?: { metadata: Record<string, unknown> } }> }>
+        }
+        const metadata = at(at(response.messages).citations).citationData!.metadata
+        expect(metadata).to.include({ orgId, recordId: 'r1', recordName: 'Plan', recordVersion: 0, previewRenderable: true })
+        expect(metadata).to.deep.include({ blockNum: [], pageNum: [], departments: [], topics: [], languages: [], bounding_box: [] })
+        expect(metadata).to.not.have.any.keys('virtualRecordId', 'blockIndex')
+      })
+
       it(`throws "${failText}" when no live session matches the write`, async () => {
         const conversation = makeConversation()
         stubAppend(1)

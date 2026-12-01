@@ -1269,6 +1269,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(c!._id).to.equal(id);
       expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
     });
+
+    it('createCitations keeps a live source\'s kind and id, an explicit null box, and drops unknown metadata', async () => {
+      const org = fx.newId(), id = fx.newId();
+      const meta = { orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o', sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null, virtualRecordId: 'vr' };
+      await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }]);
+      const [stored] = await repo.getCitations([id], org);
+      expect(stored!.metadata).to.include({ sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null });
+      expect(stored!.metadata).to.not.have.property('virtualRecordId');
+    });
   });
 
   describe('conversation lists and per-conversation reads and writes', () => {

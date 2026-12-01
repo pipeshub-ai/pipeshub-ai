@@ -168,6 +168,9 @@ const CITATION_METADATA = [
   'departments',
   'connector',
   'connectorId',
+  // A live source's kind and its id there, as the document schema keeps them.
+  'sourceKind',
+  'externalRecordId',
   'connectorInstanceName',
   'recordType',
   'orgId',
@@ -196,9 +199,13 @@ export function shapeCitationMetadata(v: unknown): Obj {
   m.previewRenderable ??= true;
   for (const k of ['blockNum', 'pageNum', 'departments', 'topics', 'languages'])
     m[k] ??= [];
-  m.bounding_box = list(isObj(v) ? v.bounding_box : undefined).map((b) => ({
-    ...pick(b, ['x', 'y']),
-    _id: newObjectId(),
-  }));
+  // An explicit null is kept, as the document schema keeps it; an absent list is empty.
+  m.bounding_box =
+    isObj(v) && v.bounding_box === null
+      ? null
+      : list(isObj(v) ? v.bounding_box : undefined).map((b) => ({
+          ...pick(b, ['x', 'y']),
+          _id: newObjectId(),
+        }));
   return m;
 }

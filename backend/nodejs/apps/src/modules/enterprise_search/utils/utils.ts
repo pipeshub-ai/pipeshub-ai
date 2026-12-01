@@ -123,6 +123,7 @@ import {
 } from './chat-error-messages';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { toPlain } from '../../../libs/repositories/plain';
+import { storedCitationMetadata } from '../../../libs/repositories/conversation/pg-rows';
 import { toDriverId } from '../../../libs/repositories/mongo';
 import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
@@ -2431,6 +2432,29 @@ export const buildMessageSortOptions = (
   };
 };
 
+/**
+ * A citation of an answer as it is stored: its metadata in the stored shape (schema defaults filled, unknown fields
+ * dropped) under the caller's org, so a streamed frame shows it as a later read does.
+ */
+const savedCitationOf = (citation: ICitation, orgId: string): CitationDto => {
+  const fields = {
+    content: citation.content,
+    chunkIndex: citation.chunkIndex ?? 0,
+    citationType: citation.citationType,
+  };
+  return {
+    _id: newObjectId(),
+    ...fields,
+    metadata: storedCitationMetadata({
+      ...fields,
+      metadata: {
+        ...(citation.metadata as unknown as Record<string, unknown>),
+        orgId,
+      },
+    }),
+  };
+};
+
 export const buildConversationResponse = (
   // `harnessVersion` is read beside the session row (harness-session-fields).
   conversation: TurnSession & { harnessVersion?: string },
@@ -2680,16 +2704,7 @@ export const saveCompletedTurn = async (
     // Built here, inserted inside the fenced write so a fenced-out run leaves none behind.
     const citations = (
       Array.isArray(completeData.citations) ? completeData.citations : []
-    ).map((citation: ICitation): CitationDto => ({
-      _id: newObjectId(),
-      content: citation.content,
-      chunkIndex: citation.chunkIndex,
-      citationType: citation.citationType,
-      metadata: {
-        ...(citation.metadata as unknown as Record<string, unknown>),
-        orgId,
-      },
-    }));
+    ).map((citation: ICitation) => savedCitationOf(citation, orgId));
 
     const built = stampTurnRow(
       buildAIResponseMessage(
@@ -3796,16 +3811,7 @@ export const handleRegenerationSuccess = async (
   // Built here, inserted inside the fenced write so a fenced-out run leaves none behind.
   const savedCitations: CitationDto[] =
     (completeData.citations as ICitation[] | undefined)?.map(
-      (citation: ICitation): CitationDto => ({
-        _id: newObjectId(),
-        content: citation.content,
-        chunkIndex: citation.chunkIndex ?? 0,
-        citationType: citation.citationType,
-        metadata: {
-          ...(citation.metadata as unknown as Record<string, unknown>),
-          orgId,
-        },
-      }),
+      (citation: ICitation) => savedCitationOf(citation, orgId),
     ) ?? [];
 
   // Build AI response message and replace the original message with it,
