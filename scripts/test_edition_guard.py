@@ -913,6 +913,31 @@ class AgainstGit(unittest.TestCase):
         self.assertEqual(edition_guard.check(added, changed, read=read).errors,
                          ["backend/nodejs/apps/src/x.ts:2: imports an edition directory; use an extension point instead"])
 
+    def test_a_python_import_after_a_bare_cr_is_on_gits_line(self) -> None:
+        """Python ends a line at a bare CR; git does not. The import after one is on the git line the diff adds."""
+        path = "backend/python/app/x.py"
+        (error,) = edition_guard.check([], diff(path, "x = 1\rfrom app.ee import y")).errors  # a new file, read whole
+        self.assertEqual(error, f"{path}:1: imports an edition package; use an extension point instead")
+        self.git("checkout", "-q", "-b", "change")
+        for added, failing in ((b"x = 1\rfrom app.ee import y\n", True), (b"x = 1\r\nfrom app.ee import y\n", True),
+                               (b"x = 1\nfrom app.ee import y\n", True), (b"z = 2\r\n", False)):
+            with self.subTest(added=added):
+                self.write(path, "x = 1\n")
+                self.git("add", "-A")
+                self.git("commit", "-q", "--allow-empty", "-m", "reset")
+                (self.repo / path).write_bytes(b"x = 1\n" + added)
+                lines = added.count(b"\n")
+                expected = [f"{path}:{lines + 1}: imports an edition package; use an extension point instead"] * failing
+                added_paths, changed, _ = edition_guard.collect(None, worktree=True)
+                self.assertEqual(edition_guard.check(added_paths, changed, read=edition_guard.tree(True)[1]).errors,
+                                 expected)
+                self.assertEqual(edition_guard.check(added_paths, changed).errors, expected)  # the diff alone
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "change")
+                added_paths, changed, _ = edition_guard.collect("main", worktree=False)
+                self.assertEqual(edition_guard.check(added_paths, changed, read=edition_guard.tree(False)[1]).errors,
+                                 expected)
+
     def test_a_new_binary_file_under_an_open_root_is_not_read_as_text(self) -> None:
         self.git("checkout", "-q", "-b", "change")
         target = self.repo / "backend/python/app/ee/permission_sync/logo.png"

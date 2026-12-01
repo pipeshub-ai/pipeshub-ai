@@ -505,13 +505,17 @@ def _closed_python_imports(path: str, source: str | None) -> list[tuple[int, int
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
+    # Python ends a line at LF, CR or CRLF; git at LF only. The git line each of Python's lines is on, by its number.
+    git_line = [0, 1]
+    for brk in _LINE_BREAK.finditer(source):
+        git_line.append(git_line[-1] + (brk.group() != "\r"))
     spans = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call)):
             targets = _python_import_targets(path, node)
             closed = any(_closed_ee_target(t) for t in targets)
             if closed or UNJUDGEABLE in targets:
-                spans.append((node.lineno, node.end_lineno or node.lineno, not closed))
+                spans.append((git_line[node.lineno], git_line[node.end_lineno or node.lineno], not closed))
     return spans
 
 
@@ -1006,7 +1010,7 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
 PYTHON_SOURCES = (".py", ".pyi")
 SCRIPT_SOURCES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 PYTHON_IMPORTS = (
-    re.compile(r"^\s*(?:from|import)\s+app\.ee(?:\.|\s|$)"),
+    re.compile(r"(?:^|\r)\s*(?:from|import)\s+app\.ee(?:\.|\s|$)"),  # a bare CR starts a line in Python
     re.compile(r"""import_module\(\s*["']app\.ee(?:\.|["'])"""),
 )
 _EE_SPECIFIER = r"""["'](?:@/ee/|(?:\.{1,2}/)+ee/)"""
@@ -1338,7 +1342,8 @@ def check_admin_surfaces(paths: Sequence[str], read: Callable[[str], str | None]
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True, text=True).stdout
+    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines.
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8")
 
 
 def _untracked() -> list[str]:
