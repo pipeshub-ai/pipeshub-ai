@@ -188,7 +188,15 @@ async def test_an_org_delete_removes_its_mcp_toolset_and_api_toolset_keys_and_no
     from app.agents.openapi.store import ApiToolsetStore
     from app.config.configuration_service import ConfigurationService
     from app.services.messaging.kafka.handlers.entity import EntityEventService
-    from tests.unit.agents.openapi.test_store import _instance as api_instance
+    from app.agents.openapi.models import ApiToolsetInstance, AuthScheme, AuthType, CompiledOperation
+
+    def api_instance(instance_id: str, org_id: str) -> ApiToolsetInstance:
+        return ApiToolsetInstance(
+            id=instance_id, org_id=org_id, created_by="a", name=instance_id, spec_title="T", openapi_version="3.1.0",
+            spec_hash="h", base_url="https://api.acme.test", timeout_seconds=10, created_at=1, updated_at=1,
+            auth_scheme=AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"),
+            operations=[CompiledOperation(tool_name="t", method="GET", path="/t", input_schema={})],
+        )
 
     log = logging.getLogger("kv-org-delete")
     config = ConfigurationService(log, make_store())
