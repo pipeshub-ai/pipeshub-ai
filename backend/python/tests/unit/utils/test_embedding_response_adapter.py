@@ -326,3 +326,14 @@ async def test_a_flat_token_array_gets_its_one_vector_through_the_adapted_client
     reply = await adapted.async_client.create(input=[101, 202], model="m")
     assert len(reply["data"]) == 1
     assert len(adapted.client.create(input=[101, 202], model="m")["data"]) == 1
+
+
+def test_the_fake_server_answers_one_vector_for_a_flat_token_array_by_content_too(server: FakeEmbeddingServer) -> None:
+    """The count and the vectors come from the same reading of the input, whether the answer is by content or not."""
+    server.by_content = True
+    assert len(server.input_items([101, 202])) == 1
+    assert len(server.input_items([[1, 2], [3]])) == 2 and len(server.input_items(["a", "b"])) == 2
+    reply = server.reply_bytes({"input": [101, 202], "model": "m"}, False)
+    import json as _json
+
+    assert len(_json.loads(reply)["data"]) == 1
