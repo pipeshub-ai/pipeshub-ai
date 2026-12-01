@@ -1378,6 +1378,7 @@ class IdentityMixin(PgBase):
               AND ((p.from_coll = 'users' AND p.from_id = $2 AND p.doc->>'type' = 'USER') OR (p.from_coll = 'organizations' AND p.from_id = $3 AND p.doc->>'type' = 'ORG'))
             JOIN graph.nodes g ON g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id
             WHERE a.org_id = $1 AND a.coll = 'agentInstances' AND coalesce(a.doc->>'isDeleted' = 'true', false) = $4
+              AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)
               AND ($5::text IS NULL OR strpos(lower(a.doc->>'name'), $5) > 0 OR strpos(lower(a.doc->>'description'), $5) > 0
                 OR (jsonb_typeof(a.doc->'tags') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.doc->'tags') t WHERE strpos(lower(t #>> '{}'), $5) > 0)))
             ORDER BY a.id, (p.doc->>'type' = 'USER') DESC""", [current_org_id(), user_id, org_id or None, bool(is_deleted), q], transaction)

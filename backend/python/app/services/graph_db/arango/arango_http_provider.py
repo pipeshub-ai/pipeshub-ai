@@ -29129,6 +29129,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FILTER agent != null
             FILTER agent.isDeleted != true
 
+            // With an organisation given, the agent must be of it (the organisation of the user who created it)
+            LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+            FILTER @org_id == null OR ({aql_has_org("@org_id")} AND kh_cdoc != null AND kh_cdoc.orgId == @org_id)
+
             // Get linked toolsets with their tools
             LET linked_toolsets = (
                 FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
@@ -29533,13 +29537,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET user_key = @user_id
             LET org_key = @org_id
 
-            LET all_permissions = (
+            // The caller must be a user of the request's organisation, and an agent counts only when the user who created it is too
+            LET kh_udoc = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key))
+            LET kh_user_ok = {aql_has_org("org_key")} AND kh_udoc != null AND kh_udoc.orgId == org_key
+
+            LET all_permissions = !kh_user_ok ? [] : (
                 FOR perm IN {CollectionNames.PERMISSION.value}
                     FILTER perm._from == CONCAT('{CollectionNames.USERS.value}/', user_key)
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.AGENT_INSTANCES.value}/')
                     LET agent = DOCUMENT(perm._to)
                     FILTER agent != null
+                    LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+                    FILTER kh_cdoc != null AND kh_cdoc.orgId == org_key
                     FILTER @is_deleted ? agent.isDeleted == true : agent.isDeleted != true
                     RETURN {{
                         agent_id: agent._id,
@@ -29550,13 +29560,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     }}
             )
 
-            LET org_permissions = org_key != null ? (
+            LET org_permissions = kh_user_ok ? (
                 FOR perm IN {CollectionNames.PERMISSION.value}
                     FILTER perm._from == CONCAT('{CollectionNames.ORGS.value}/', org_key)
                     FILTER perm.type == "ORG"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.AGENT_INSTANCES.value}/')
                     LET agent = DOCUMENT(perm._to)
                     FILTER agent != null
+                    LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+                    FILTER kh_cdoc != null AND kh_cdoc.orgId == org_key
                     FILTER @is_deleted ? agent.isDeleted == true : agent.isDeleted != true
                     RETURN {{
                         agent_id: agent._id,

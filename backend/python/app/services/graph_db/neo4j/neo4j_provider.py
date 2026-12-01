@@ -29007,16 +29007,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             org_label = collection_to_label(CollectionNames.ORGS.value)
             permission_rel = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
 
-            # Fetch agent document (no permission filtering)
+            # Fetch agent document (no permission filtering). With an organisation given, the agent must be of it.
+            org_clause = f"AND {cypher_agent_in_org('agent', '$org_id')}" if org_id is not None else ""
             agent_query = f"""
             MATCH (agent:{agent_label} {{id: $agent_id}})
             WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+            {org_clause}
             RETURN agent
             LIMIT 1
             """
             agent_result = await self.client.execute_query(
                 agent_query,
-                parameters={"agent_id": agent_id},
+                parameters={"agent_id": agent_id, "org_id": org_id} if org_id is not None else {"agent_id": agent_id},
                 txn_id=transaction
             )
 
@@ -29283,6 +29285,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             combined_query = f"""
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(agent:{agent_label})
             WHERE p.type = 'USER'
+            AND {cypher_user_in_org('u', '$org_key')}
+            AND {cypher_agent_in_org('agent', '$org_key')}
             {deleted_clause}{search_clause}
             RETURN agent, p.role AS role, 'INDIVIDUAL' AS access_type, 1 AS priority
 
@@ -29290,6 +29294,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             MATCH (o:{org_label} {{id: $org_key}})-[p:{permission_rel}]->(agent:{agent_label})
             WHERE p.type = 'ORG'
+            AND EXISTS {{ MATCH (ou:{user_label} {{id: $user_key}}) WHERE {cypher_user_in_org('ou', '$org_key')} }}
+            AND {cypher_agent_in_org('agent', '$org_key')}
             {deleted_clause}{search_clause}
             RETURN agent, p.role AS role, 'ORG' AS access_type, 2 AS priority
             """
