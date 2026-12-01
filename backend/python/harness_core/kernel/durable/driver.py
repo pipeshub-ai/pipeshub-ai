@@ -138,6 +138,7 @@ from harness_core.interactions.hold import APPROVAL_HOLD_S
 from harness_core.interactions.journal import POLL_S, JournalInteractionBridge, said_in
 from harness_core.interactions.ports import InteractionTicket, RunBinding
 from harness_core.invoker import InvocationScope, Invoker
+from harness_core.journal.bounds import COMMIT_EVENTS_MAX_BYTES
 from harness_core.journal.children import (
     ChildRefusal,
     ChildRefused,
@@ -145,7 +146,12 @@ from harness_core.journal.children import (
     child_result_document,
     run_workspace,
 )
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, CommitUnit, pack
+from harness_core.journal.commit_parts import (
+    MAX_COMMIT_EVENTS,
+    CommitUnit,
+    commit_bytes,
+    pack,
+)
 from harness_core.journal.ports import SealingContentStore
 from harness_core.journal.rejected import COMMIT_REJECTED, sealed_completion
 from harness_core.journal.types import (
@@ -661,8 +667,9 @@ class DurableKernel:
     lease_margin_s: float = 2.0
     renew_interval_s: float | None = None
     max_attempts: int = MAX_ATTEMPTS
-    # The journal's limit (the contract's); a step that journals more is committed in parts.
+    # The journal's limits (the contract's, and Node's body limit); a step that journals more is committed in parts.
     max_commit_events: int = MAX_COMMIT_EVENTS
+    max_commit_bytes: int = COMMIT_EVENTS_MAX_BYTES
     max_effect_retries: int = MAX_EFFECT_RETRIES
     inline_backoff_s: float = 0.0
     yield_before_effects: bool = False
@@ -1143,7 +1150,7 @@ class _ClaimedRun:
         the transition is the last one's."""
         async with self._lock:
             riding, self._riding = self._riding, []
-            parts = pack([*riding, *events], self.k.max_commit_events) or [[]]
+            parts = pack([*riding, *events], self.k.max_commit_events, self.k.max_commit_bytes) or [[]]
             if len(parts) > 1:
                 self.log.info(
                     "journal.commit_split",
@@ -1151,6 +1158,7 @@ class _ClaimedRun:
                     parts=len(parts),
                     events=sum(len(part) for part in parts),
                     maxEvents=self.k.max_commit_events,
+                    bytes=sum(commit_bytes(part) for part in parts),
                 )
             receipt: CommitReceipt | None = None
             for index, part in enumerate(parts):
@@ -3075,7 +3083,8 @@ class _ClaimedRun:
         """``events`` when one commit holds them with the run's ``ending``; otherwise they are committed
         first and the ending goes alone. A completion Node refuses (input was queued) is then never half
         journaled, so what follows it commits no outcome twice."""
-        if len(self._riding) + len(events) + len(ending) <= self.k.max_commit_events:
+        together = [*self._riding, *events, *ending]
+        if len(together) <= self.k.max_commit_events and commit_bytes(together) <= self.k.max_commit_bytes:
             return list(events)
         _ = await self._commit("reads", list(events))
         return []
@@ -3249,7 +3258,9 @@ class _ClaimedRun:
         # Reads that end the run leave room for its completion beside them.
         reserve = ENDING_RESERVE if any(read.ends for read in reads) else 0
         room = max(2, self.k.max_commit_events - len(self._riding) - reserve)
-        parts = pack([*outcomes, *(read.unit for read in reads)], room)
+        # Whichever part commits next carries what is queued for the next commit: its size is kept free too.
+        room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding)
+        parts = pack([*outcomes, *(read.unit for read in reads)], room, room_bytes)
         if len(parts) > 1:
             # That a read asked the user or gave the run's answer is known in full only to this
             # attempt: its outcome commits with the completion it leads to, or a crash before that
@@ -3261,6 +3272,7 @@ class _ClaimedRun:
                     *(read.unit for read in reads if read.ends),
                 ],
                 room,
+                room_bytes,
             )
         for part in parts[:-1]:
             _ = await self._commit("reads", part)
