@@ -77,7 +77,15 @@ function stubAclBumps(): { project: sinon.SinonStub; chat: sinon.SinonStub } {
     chat: sinon.stub(ChatSession, 'updateMany').callsFake(written as never),
   };
 }
-const BUMP = { $inc: { aclVersion: 1 } };
+/** The arguments of the repository's access-version update for these ids. */
+const BUMP = (...ids: Array<{ toString(): string }>) => [
+  {
+    orgId: new mongoose.Types.ObjectId(ORG_ID),
+    _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id.toString())) },
+  },
+  { $inc: { aclVersion: 1 } },
+  { strict: false },
+];
 
 describe('ProjectService', () => {
   beforeEach(() => useConversationExtensions({ acl: testAcl }));
@@ -488,7 +496,7 @@ describe('ProjectService', () => {
       });
 
       const match = (aggregateStub.firstCall.args[0][0] as any).$match;
-      const [visible, scoped] = match.$and;
+      const [visible, , scoped] = match.$and;
       expect(visible.$and[0].orgId).to.be.instanceOf(mongoose.Types.ObjectId);
       expect(visible.$and[0].$or[0].userId).to.be.instanceOf(mongoose.Types.ObjectId);
       expect(visible.$and[0].$or[0].userId.toString()).to.equal(OWNER_ID);
@@ -568,7 +576,7 @@ describe('ProjectService', () => {
       expect(bumps.project.called).to.equal(false);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'org' });
       expect(bumps.project.callCount).to.equal(1);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { name: 'x' });
       expect(bumps.project.callCount).to.equal(1);
     });
@@ -878,7 +886,7 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      sinon.stub(ChatSession, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([{ _id: chatId }]) }) } as never);
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
       const bumps = stubAclBumps();
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
@@ -889,10 +897,10 @@ describe('ProjectService', () => {
         { projectId: new mongoose.Types.ObjectId(project._id) },
         { $unset: { projectId: '', projectVisibility: '' } },
       ]);
-      // The access versions move after the change: the project's chats (read before the unlink), then the project.
-      expect(chatBump?.args).to.deep.equal([{ _id: { $in: [chatId] } }, BUMP]);
+      // The access versions move after the change: the chats the unlink took off the project, then the project.
+      expect(chatBump?.args).to.deep.equal(BUMP(chatId));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       expect(project.isDeleted).to.equal(true);
       expect(project.deletedBy?.toString()).to.equal(OWNER_ID);
     });
@@ -1075,7 +1083,7 @@ describe('ProjectService', () => {
         { principalId: MEMBER_ID, role: 'viewer' },
       ]);
       expect(bumps.project.calledOnce).to.equal(true);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
     });
 
@@ -1251,7 +1259,7 @@ describe('ProjectService', () => {
         MEMBER_ID,
       );
       expect(updated.members).to.have.lengthOf(0);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
     });
 
     it('only removes the team row when principalType="team" is given, leaving a same-id user row intact', async () => {
@@ -1306,7 +1314,7 @@ describe('ProjectService', () => {
   describe('removeUserFromAllProjects', () => {
     it('pulls the user from every project member list in the org', async () => {
       const memberOf = new mongoose.Types.ObjectId();
-      const find = sinon.stub(Project, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([{ _id: memberOf }]) }) } as never);
+      const find = sinon.stub(Project, 'find').returns({ lean: () => Promise.resolve([{ _id: memberOf }]) } as never);
       const bumps = stubAclBumps();
       await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
       const [pull, bump] = bumps.project.getCalls();
@@ -1315,11 +1323,11 @@ describe('ProjectService', () => {
       expect(update.$pull.members.principalId.toString()).to.equal(MEMBER_ID);
       // Only the projects the user was a member of (read before the pull) move their access version, after it.
       expect((find.firstCall.args[0] as any).members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
-      expect(bump?.args).to.deep.equal([{ _id: { $in: [memberOf] } }, BUMP]);
+      expect(bump?.args).to.deep.equal(BUMP(memberOf));
     });
 
     it('propagates DB failures so the caller can abort and retry', async () => {
-      sinon.stub(Project, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([]) }) } as never);
+      sinon.stub(Project, 'find').returns({ lean: () => Promise.resolve([]) } as never);
       sinon.stub(Project, 'updateMany').rejects(new Error('db down'));
       try {
         await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);

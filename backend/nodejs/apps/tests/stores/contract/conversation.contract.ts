@@ -19,6 +19,8 @@ export interface ConversationFixture {
   stripsNul?: boolean;
   /** False on a store that refuses the answer-share writes (PostgreSQL keeps no change stamps, which they take). */
   answerShares: boolean;
+  /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
+  aclVersions: boolean;
   newId(): string;
 }
 
@@ -419,15 +421,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
 
     it('countByProject and unlinkProject', async () => {
       const org = fx.newId(), user = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
-      await open(org, user, { projectId: p1 });
-      await open(org, user, { projectId: p1 });
+      const a = await open(org, user, { projectId: p1 });
+      const b = await open(org, user, { projectId: p1 });
       const gone = await open(org, user, { projectId: p1 });
       await repo.softDelete(gone._id, actor(org, user));
       await open(org, user, { projectId: p2 });
       const counts = await repo.countByProject(org, user, [p1, p2]);
       expect(counts.get(p1)).to.equal(2);
       expect(counts.get(p2)).to.equal(1);
-      await repo.unlinkProject(p1);
+      // The default list guard's filter counts the same chats.
+      const visible = { orgId: org, isDeleted: false, $or: [{ userId: user }, { projectVisibility: 'project', projectId: { $in: [p1, p2] } }] };
+      expect([...(await repo.countByProject(org, user, [p1, p2], visible))]).to.have.deep.members([...counts]);
+      expect(await repo.unlinkProject(p1)).to.have.members([a._id, b._id, gone._id]);
       expect((await repo.countByProject(org, user, [p1])).get(p1)).to.equal(undefined);
       expect((await repo.listByProject({ orgId: org, projectId: p2, userId: user, skip: 0, limit: 10 })).total).to.equal(1);
     });
@@ -440,6 +445,21 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.countByProject(org, owner, [project])).get(project)).to.equal(2);
       expect((await repo.countByProject(org, other, [project])).get(project)).to.equal(2);
       expect((await repo.countByProject(org, fx.newId(), [project])).get(project)).to.equal(1);
+    });
+
+    it('bumpAclVersion moves the access version of the named sessions of the org, or is refused', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const bump = repo.bumpAclVersion(org, [s._id]);
+      if (!fx.aclVersions) {
+        await bump.then(() => expect.fail('expected a refusal'), (e: Error) => expect(e.message).to.match(/not kept/));
+        return;
+      }
+      await bump;
+      await repo.bumpAclVersion(org, [s._id]);
+      await repo.bumpAclVersion(fx.newId(), [s._id]);
+      await repo.bumpAclVersion(org, []);
+      expect((await repo.findById(s._id) as { aclVersion?: number }).aclVersion).to.equal(2);
     });
 
     it('unlinkFromProject clears the link only while the chat still points at that project', async () => {

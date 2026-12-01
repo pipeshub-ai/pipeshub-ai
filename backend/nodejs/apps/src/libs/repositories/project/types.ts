@@ -115,8 +115,13 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
   ): Promise<ProjectDto[]>;
-  /** Removes the person from every project's members in the organisation. */
-  removeUserFromAll(orgId: string, userId: string): Promise<void>;
+  /** Removes the person from every project's members in the organisation; returns the ids of the projects that listed them. */
+  removeUserFromAll(orgId: string, userId: string): Promise<string[]>;
+  /**
+   * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
+   * access versions calls it.
+   */
+  bumpAclVersion(orgId: string, ids: string[]): Promise<void>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of
    * `teamIds`), or can see because they are organisation-wide.

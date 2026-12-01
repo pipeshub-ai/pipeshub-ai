@@ -688,11 +688,14 @@ export interface ConversationRepository {
   /**
    * Live chats per project that this person can open: their own, and the ones
    * shared to the project. Another member's private chat is not counted.
+   * `visible` is the list guard's filter, when the guard has one; MongoDB applies
+   * it in place of that rule, so the count matches the project's chat list.
    */
   countByProject(
     orgId: string,
     userId: string,
     projectIds: string[],
+    visible?: Record<string, unknown>,
   ): Promise<Map<string, number>>;
   /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
   listBranches(
@@ -714,8 +717,13 @@ export interface ConversationRepository {
     ids?: string[],
     tx?: Tx,
   ): Promise<void>;
-  /** Clears the project link of every session of a project. */
-  unlinkProject(projectId: string, tx?: Tx): Promise<void>;
+  /** Clears the project link of every session of a project; returns the ids of those sessions. */
+  unlinkProject(projectId: string, tx?: Tx): Promise<string[]>;
+  /**
+   * Moves the access version of the sessions, which cached access decisions are keyed on. Only an access policy that keeps
+   * access versions calls it.
+   */
+  bumpAclVersion(orgId: string, ids: string[]): Promise<void>;
   /** Clears one session's project link, only while it still points at `projectId`. */
   unlinkFromProject(
     orgId: string,

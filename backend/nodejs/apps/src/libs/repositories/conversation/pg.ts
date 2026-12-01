@@ -1073,6 +1073,8 @@ export class PgConversationRepository
     });
   }
 
+  // shortcut: applies the default policy's rule (own chats, and chats shared to the project) and ignores `visible`, whose
+  // extended clauses (share rows, per-user archive) have no columns here yet; a policy that builds them refuses this store.
   async countByProject(
     orgId: string,
     userId: string,
@@ -1106,15 +1108,24 @@ export class PgConversationRepository
     return Promise.resolve();
   }
 
-  async unlinkProject(projectId: string, tx?: Tx): Promise<void> {
+  async unlinkProject(projectId: string, tx?: Tx): Promise<string[]> {
     const project = oidOf(projectId);
-    if (!project) return;
-    await inUnit(tx, { write: true }, (k) =>
-      k.query(
+    if (!project) return [];
+    return inUnit(tx, { write: true }, async (k) => {
+      const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:conversation.unlink_project */ UPDATE conversation.chat_sessions SET project_id = NULL, project_visibility = NULL, updated_at = $3
-          WHERE org_id = $1 AND project_id = $2::text`,
+          WHERE org_id = $1 AND project_id = $2::text RETURNING id`,
         [k.orgId, project, new Date()],
-      ),
+      );
+      return rows.map((r) => r.id);
+    });
+  }
+
+  // This store keeps no access versions (only an extended access policy keeps them, and it runs on MongoDB). Refused,
+  // so a cached decision is never left keyed on a version that did not move.
+  bumpAclVersion(): Promise<void> {
+    return Promise.reject(
+      new Error('Access versions are not kept on this document store'),
     );
   }
 

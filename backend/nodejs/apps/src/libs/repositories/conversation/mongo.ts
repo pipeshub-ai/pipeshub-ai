@@ -853,6 +853,7 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     userId: string,
     projectIds: string[],
+    visible?: Record<string, unknown>,
   ): Promise<Map<string, number>> {
     if (projectIds.length === 0) return new Map();
     const counts = await ChatSession.aggregate<{
@@ -860,13 +861,19 @@ export class MongoConversationRepository implements ConversationRepository {
       count: number;
     }>([
       {
-        $match: {
-          orgId: oid(orgId),
-          projectId: { $in: oids(projectIds) },
-          isDeleted: false,
-          compareOf: { $exists: false },
-          $or: [{ userId: oid(userId) }, { projectVisibility: 'project' }],
-        },
+        // `$match` skips the casting `find` does, so the guard's filter is cast here.
+        $match: ChatSession.where({
+          $and: [
+            visible ?? {
+              isDeleted: false,
+              $or: [{ userId: oid(userId) }, { projectVisibility: 'project' }],
+            },
+            { orgId: oid(orgId) },
+            { projectId: { $in: oids(projectIds) } },
+            // A Compare models branch is opened by its id, never listed.
+            { compareOf: { $exists: false } },
+          ],
+        }).cast(),
       },
       { $group: { _id: '$projectId', count: { $sum: 1 } } },
     ]);
@@ -956,11 +963,26 @@ export class MongoConversationRepository implements ConversationRepository {
     }
   }
 
-  async unlinkProject(projectId: string, tx?: Tx): Promise<void> {
+  async unlinkProject(projectId: string, tx?: Tx): Promise<string[]> {
+    const rows = await ChatSession.find(
+      { projectId: oid(projectId) },
+      { _id: 1 },
+      opts(tx),
+    ).lean();
     await ChatSession.updateMany(
       { projectId: oid(projectId) },
       { $unset: { projectId: '', projectVisibility: '' } },
       opts(tx),
+    );
+    return rows.map((r) => String(r._id));
+  }
+
+  async bumpAclVersion(orgId: string, ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await ChatSession.updateMany(
+      { orgId: oid(orgId), _id: { $in: oids(ids) } },
+      { $inc: { aclVersion: 1 } },
+      { strict: false },
     );
   }
 

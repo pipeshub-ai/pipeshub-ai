@@ -78,6 +78,11 @@ describe('ProjectService.softDelete on a replica set', () => {
     }
   });
 
+  let chatIdsStub: sinon.SinonStub;
+  // The unlink reads the ids of the chats it takes off the project, in the same transaction.
+  beforeEach(() => {
+    chatIdsStub = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as never);
+  });
   afterEach(() => sinon.restore());
 
   it('unlinks sessions and marks the project deleted inside one committed transaction', async () => {
@@ -89,6 +94,7 @@ describe('ProjectService.softDelete on a replica set', () => {
 
     await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
+    expect(chatIdsStub.firstCall.args[2]).to.deep.equal({ session });
     expect(updateManyStub.firstCall.args[2]).to.deep.equal({ session });
     expect(project.save.firstCall.args[0]).to.deep.equal({ session });
     expect(project.isDeleted).to.equal(true);

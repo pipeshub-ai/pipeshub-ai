@@ -2,7 +2,6 @@
   "imports": [
     "libs/services/outbox/outbox.dispatcher.ts",
     "modules/artifacts/services/conversation-title.service.ts",
-    "modules/authz/loaders/project.loader.ts",
     "modules/enterprise_search/controller/es_controller.ts",
     "modules/enterprise_search/controller/non-streaming-chat.controller.ts",
     "modules/enterprise_search/services/conversation/conversation-extensions.ts",
@@ -25,8 +24,6 @@
     "modules/notification/service/notification-email.port.ts",
     "modules/notification/service/notification.consumer.ts",
     "modules/projects/controller/project.controller.ts",
-    "modules/projects/services/project-access.adapter.ts",
-    "modules/projects/services/project.service.ts",
     "modules/user_management/services/user-directory.service.ts"
   ],
   "saves": {

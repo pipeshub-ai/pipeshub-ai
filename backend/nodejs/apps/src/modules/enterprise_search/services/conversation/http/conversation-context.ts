@@ -2,7 +2,6 @@ import { QueryFilter } from 'mongoose';
 import { InternalServerError } from '../../../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { AccessPath } from '../../../../authz/domain/types';
-import type { IProjectDocument } from '../../../../projects/schema/project.schema';
 import type { ProjectDto } from '../../../../projects/types/project.interfaces';
 import { toPlain } from '../../../../../libs/repositories/plain';
 import { IChatSession } from '../../../types/conversation.interfaces';
@@ -35,7 +34,7 @@ export interface ConversationRequestContext {
    */
   readonly extended?: boolean;
   /** The conversation's project, loaded by `runLease()` when the conversation has one. */
-  readonly project?: IProjectDocument;
+  readonly project?: ProjectDto;
   /**
    * Set by a guard that authorized a conversation of another kind than the route's own; the
    * handlers that read their conversation by kind then read that kind instead.

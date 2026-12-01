@@ -258,17 +258,32 @@ export class MongoProjectRepository implements ProjectRepository {
     return rows.map(dto);
   }
 
-  async removeUserFromAll(orgId: string, userId: string): Promise<void> {
+  async removeUserFromAll(orgId: string, userId: string): Promise<string[]> {
+    const member = {
+      principalType: 'user',
+      principalId: new Types.ObjectId(userId),
+    };
+    // `principalId` is Mixed (a team's id is a string), so a user's id is not cast for us.
+    const rows = await Project.find(
+      { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
+      { _id: 1 },
+    ).lean();
     await Project.updateMany(
       { orgId: new Types.ObjectId(orgId) },
+      { $pull: { members: member } },
+    );
+    return rows.map((p) => String(p._id));
+  }
+
+  async bumpAclVersion(orgId: string, ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await Project.updateMany(
       {
-        $pull: {
-          members: {
-            principalType: 'user',
-            principalId: new Types.ObjectId(userId),
-          },
-        },
+        orgId: new Types.ObjectId(orgId),
+        _id: { $in: ids.map((id) => new Types.ObjectId(id)) },
       },
+      { $inc: { aclVersion: 1 } },
+      { strict: false },
     );
   }
 

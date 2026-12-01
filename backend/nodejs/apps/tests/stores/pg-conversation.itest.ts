@@ -34,12 +34,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           listMessageLabels: 0, listMessagesOfRuns: 0, listAnswerClosures: 0, saveAnswerClosures: 0, listShareMarks: 0,
           findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
           listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0,
-          listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0,
+          listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0, bumpAclVersion: 0,
         }),
         uow: scopedUow(),
         transactional: true,
         stripsNul: true,
         answerShares: false,
+        aclVersions: false,
         newId,
       });
     });
