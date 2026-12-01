@@ -61,7 +61,7 @@ from harness_core.journal.children import (
     forks_for,
     run_workspace,
 )
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, commit_bytes
+from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, event_wire, json_bytes
 from harness_core.journal.inline import inline_bytes, inline_ref
 from harness_core.journal.live_rate import LiveRateCap
 from harness_core.journal.open_calls import node_closing_outcomes
@@ -255,6 +255,22 @@ def _request_digest(request: ChildRequest) -> str:
     return canonical_digest(body)
 
 
+def _body_bytes(request: CommitRequest) -> int:
+    """The commit's body as the journal client sends it; the transition in its own form, whose size is the wire's to a
+    few bytes (it holds a reference to a child's result, never the result)."""
+    body: dict[str, object] = {
+        "commandId": request.command_id,
+        "attemptId": request.token.attempt_id,
+        "fence": request.token.fence,
+        "events": [event_wire(event) for event in request.events],
+        "legacyEvents": [],
+        "outbox": [],
+    }
+    if request.transition is not None:
+        body["transition"] = _COMMIT.dump_python(request, mode="json")["transition"]
+    return json_bytes(body)
+
+
 class InMemoryJournal:
     """Reference ``JournalPort`` and ``ChildRunPort`` plus the Node-side operations tests need."""
 
@@ -341,7 +357,7 @@ class InMemoryJournal:
         if len(request.events) > self._max_commit_events:
             # Node validates the body before it looks at the run: nothing is written, and no retry helps.
             raise CommitRejected("VALIDATION_ERROR")
-        if commit_bytes(request.events) > self._max_commit_bytes:
+        if _body_bytes(request) > self._max_commit_bytes:
             # Node's JSON parser refuses the body first (413), as the journal client reports it.
             raise CommitRejected("PAYLOAD_TOO_LARGE")
         now = self._now()

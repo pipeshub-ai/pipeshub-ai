@@ -138,7 +138,7 @@ from harness_core.interactions.hold import APPROVAL_HOLD_S
 from harness_core.interactions.journal import POLL_S, JournalInteractionBridge, said_in
 from harness_core.interactions.ports import InteractionTicket, RunBinding
 from harness_core.invoker import InvocationScope, Invoker
-from harness_core.journal.bounds import COMMIT_EVENTS_MAX_BYTES
+from harness_core.journal.bounds import ANSWER_MAX_BYTES, COMMIT_EVENTS_MAX_BYTES
 from harness_core.journal.children import (
     ChildRefusal,
     ChildRefused,
@@ -400,9 +400,10 @@ STALE_READ_RETRIES = 3
 BUDGET_STOPS = frozenset({"budget_exhausted", "budget_insufficient"})
 # What a completion adds to the outcomes it commits with: the turn's end, the answer, the finalizer's events.
 ENDING_RESERVE = 8
-# The most a response's commit holds before its presentation (the input, the turn's start, slots, the
-# request and the response): a presentation that leaves this much room was committed with it.
-HEAD_RESERVE = 16
+# The same in bytes: the answer's text is a reference and a final answer is bounded to ``ANSWER_MAX_BYTES``. A read
+# that asks or answers then commits with its completion; were they split, a crash between the two commits would resume
+# a turn whose question no slot records. An ending larger than this still commits after its reads.
+ENDING_RESERVE_BYTES = ANSWER_MAX_BYTES
 # The run's error type when the journal moved it to a route this worker cannot build (P4.7).
 MODEL_ROUTE_UNAVAILABLE = "model_route_unavailable"
 # Live deltas are coalesced into one frame per window (REPORT 6.2.4: 30-50 ms).
@@ -2311,12 +2312,13 @@ class _ClaimedRun:
     async def _present_rest(self, turn: int, message: AssistantMessage, *, synthetic: bool) -> None:
         """A response an earlier attempt journaled with more presentation than its commit held: the
         attempt may have died between the two commits. What the journal lacks of it is written now, so
-        every call of the turn is presented once."""
+        every call of the turn is presented once. A commit is cut by size as well as count, and the
+        response's size is not folded, so the journal is read whenever there is a presentation."""
         if self.k.presenter is None or turn in self._presented:
             return
         self._presented.add(turn)
         presented = self._present(message.model_copy(update={"content": ""}) if synthetic else message)
-        if len(presented) <= self.k.max_commit_events - HEAD_RESERVE:
+        if not presented:
             return
         have = [(e.type, e.data) for e in await self._this_run_events()]
         missing = [e for e in presented if (e.type, e.data) not in have]
@@ -3256,10 +3258,10 @@ class _ClaimedRun:
         is committed first. A read commits whole with the slots it set, so a crash between two
         commits leaves each read journaled once or not at all."""
         # Reads that end the run leave room for its completion beside them.
-        reserve = ENDING_RESERVE if any(read.ends for read in reads) else 0
-        room = max(2, self.k.max_commit_events - len(self._riding) - reserve)
+        ends = any(read.ends for read in reads)
+        room = max(2, self.k.max_commit_events - len(self._riding) - (ENDING_RESERVE if ends else 0))
         # Whichever part commits next carries what is queued for the next commit: its size is kept free too.
-        room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding)
+        room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding) - (ENDING_RESERVE_BYTES if ends else 0)
         parts = pack([*outcomes, *(read.unit for read in reads)], room, room_bytes)
         if len(parts) > 1:
             # That a read asked the user or gave the run's answer is known in full only to this

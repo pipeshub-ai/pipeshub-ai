@@ -32,6 +32,7 @@ from harness_core.journal.children import (
     ChildRefused,
     JoinReady,
 )
+from harness_core.journal.commit_parts import event_wire
 from harness_core.journal.types import (
     AttemptToken,
     Cancelled,
@@ -275,16 +276,8 @@ def _event(document: dict[str, Any]) -> JournalEvent:
 
 
 def _event_input(event: NewEvent) -> dict[str, JsonValue]:
-    wire: dict[str, JsonValue] = {
-        "type": event.type,
-        "schemaVersion": 1,
-        "critical": event.critical,
-        "visibility": event.visibility,
-        "data": event.data,
-    }
-    if event.labels is not None:
-        wire["labels"] = event.labels
-    return wire
+    # One form for what is sent and what ``pack`` measures against Node's body limit.
+    return event_wire(event)
 
 
 def transition_wire(transition: Transition) -> dict[str, JsonValue]:

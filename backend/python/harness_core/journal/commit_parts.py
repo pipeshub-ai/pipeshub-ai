@@ -48,10 +48,9 @@ class CommitUnit:
         return len(self.events)
 
 
-def event_bytes(event: NewEvent) -> int:
-    """``event``'s bytes in a commit's body as the journal client sends it: the client's wire form, encoded as httpx
-    encodes a JSON body (compact, UTF-8, ``ensure_ascii=False``)."""
-    wire: dict[str, object] = {
+def event_wire(event: NewEvent) -> dict[str, JsonValue]:
+    """``event`` as a commit's body carries it (the journal client sends this)."""
+    wire: dict[str, JsonValue] = {
         "type": event.type,
         "schemaVersion": 1,
         "critical": event.critical,
@@ -60,7 +59,17 @@ def event_bytes(event: NewEvent) -> int:
     }
     if event.labels is not None:
         wire["labels"] = event.labels
-    return len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return wire
+
+
+def json_bytes(value: object) -> int:
+    """``value``'s size as httpx encodes a JSON body (compact, UTF-8, ``ensure_ascii=False``)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def event_bytes(event: NewEvent) -> int:
+    """``event``'s bytes in a commit's body."""
+    return json_bytes(event_wire(event))
 
 
 def commit_bytes(events: Iterable[NewEvent]) -> int:
@@ -134,6 +143,8 @@ __all__ = [
     "CommitUnit",
     "commit_bytes",
     "event_bytes",
+    "event_wire",
+    "json_bytes",
     "pack",
     "units",
 ]

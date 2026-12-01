@@ -20,17 +20,24 @@ import pytest
 from app.harness.journal_node.client import _event_input  # pyright: ignore[reportPrivateUsage]
 from harness_core.context.user_compact import CONTEXT_COMPACTED_EVENT
 from harness_core.engines.durable.sink import JournalEngineEventSink
+from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.interactions.ports import RunBinding
-from harness_core.journal.commit_parts import CommitUnit, pack
+from harness_core.journal.commit_parts import (
+    CommitUnit,
+    commit_bytes,
+    event_bytes,
+    pack,
+)
 from harness_core.journal.types import CommitRequest, Fail, NewEvent
 from harness_core.kernel.durable import ToolExecution
+from harness_core.testing import armed
 from harness_core.testing.engines.durable import (
     PROGRESS,
     EngineWorld,
     RecordingPresenter,
 )
 from harness_core.workspace.types import build_manifest
-from tests.unit.harness_core.durable.support import RUN, World, reply, scripted
+from tests.unit.harness_core.durable.support import RUN, Crash, World, reply, scripted
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -39,13 +46,16 @@ if TYPE_CHECKING:
 
     from harness_core.engines.durable.ports import ProgressStamp
     from harness_core.journal.types import JournalEvent
+    from harness_core.kernel.core.messages import AssistantMessage
     from harness_core.kernel.durable import ToolContext
+    from harness_core.kernel.durable.ports import RunEnding
     from harness_core.workspace.changes import CommitReason
     from harness_core.workspace.types import WorkspaceManifest
 
 REPO = Path(__file__).resolve().parents[5]
 INTERNAL_AUTH_TS = REPO / "backend/nodejs/apps/src/modules/agent-harness/transport/internal-auth.ts"
 MIB = 1024 * 1024
+AFTER_COMMIT = "worker.commit.after_ack"
 
 
 def node_commit_body_limit() -> int:
@@ -87,8 +97,6 @@ def test_the_commit_limit_is_nodes_commit_route_body_limit() -> None:
 
 
 def test_an_events_size_is_its_size_in_the_clients_commit_body() -> None:
-    from harness_core.journal.commit_parts import event_bytes
-
     events = [
         NewEvent("t", {"text": "plain"}),
         NewEvent("t", {"text": "naïve — 日本語   \"quoted\" \\ \n"}, critical=False, visibility="org"),
@@ -151,18 +159,22 @@ CITATIONS = "x.test.citations.recorded"
 CITATION_BYTES = 3 * MIB
 
 
-def searching_world() -> World:
+def searching_world(citation_bytes: int = CITATION_BYTES) -> World:
     world = World(extension_writers={CONTEXT_COMPACTED_EVENT: frozenset({"worker"}), CITATIONS: frozenset({"worker"})})
 
     async def search(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
-        cited = NewEvent(CITATIONS, {"q": args["q"], "blocks": "b" * CITATION_BYTES}, critical=False)
+        cited = NewEvent(CITATIONS, {"q": args["q"], "blocks": "b" * citation_bytes}, critical=False)
         return ToolExecution(status="ok", content={"q": args["q"]}, events=[cited])
 
     async def final(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
         return ToolExecution(status="ok", content={"ok": True}, answer=str(args["answer"]))
 
+    async def ask(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
+        return ToolExecution(status="ok", content={"asked": args["question"]}, needs_input=True)
+
     world.tools.add("search", search, tags=[("category", "read")])
     world.tools.add("final", final, tags=[("effect", "read")])
+    world.tools.add("ask", ask, tags=[("effect", "read")])
     world.admit()
     return world
 
@@ -205,6 +217,31 @@ async def test_a_read_that_ends_the_run_commits_with_its_completion_when_the_bat
     assert len(world.events("tool.outcome")) == len(calls)
 
 
+async def test_a_question_commits_with_its_completion_when_its_reads_fill_a_commit() -> None:
+    """Were the question's read committed before its completion, a crash between the two would resume a turn whose
+    question nothing records: the completion keeps room for itself beside the reads that end the run."""
+    calls = [("search", {"q": f"q{i}"}) for i in range(3)] + [("ask", {"question": "Which quarter?"})]
+    settled = ("tool.intent", "tool.outcome", CITATIONS)
+
+    probe = searching_world(600 * 1024)
+    _, port = scripted(reply("", *calls), reply("never"))
+    _ = await probe.run(probe.kernel(port))
+    (completion,) = [events for command, events in probe.journal.commit_events(RUN) if ":complete:" in command]
+    reads = sum(event_bytes(as_new(e)) + 1 for e in completion if e.type in settled)
+    assert {e.data["invocationId"] for e in completion if e.type == "tool.outcome"} == {f"t1.{i}" for i in range(4)}
+
+    # The reads fill a commit to within a few bytes: the completion's own events no longer fit beside them.
+    world = searching_world(600 * 1024)
+    _, port = scripted(reply("", *calls), reply("never"))
+    done = await world.run(world.kernel(port, max_commit_bytes=reads + 16))
+    assert done.status == "completed"
+    (completion,) = [events for command, events in world.journal.commit_events(RUN) if ":complete:" in command]
+    assert "t1.3" in {e.data["invocationId"] for e in completion if e.type == "tool.outcome"}, (
+        "the question's outcome commits with the completion it leads to"
+    )
+    assert_reads_commit_whole(world, 3)
+
+
 # ---- the journal ----
 
 
@@ -218,6 +255,74 @@ async def test_the_in_memory_journal_refuses_a_commit_over_nodes_body_limit_as_n
     with pytest.raises(CommitRejected, match="PAYLOAD_TOO_LARGE"):
         _ = await world.journal.commit(request)
     assert world.journal.commits(RUN) == [], "nothing of a refused commit is written"
+
+
+async def test_the_in_memory_journal_measures_the_whole_body_as_node_does() -> None:
+    """Node refuses a body over its limit and takes one at it: the envelope counts, not the events alone."""
+    from harness_core.journal.types import CommitRejected
+
+    world = searching_world()
+    claim = await world.claim()
+
+    def body(command: str, blob: str) -> tuple[CommitRequest, int]:
+        request = CommitRequest(command, claim.token, (NewEvent(CITATIONS, {"blocks": blob}, critical=False),))
+        sent = {
+            "commandId": command,
+            "attemptId": claim.token.attempt_id,
+            "fence": claim.token.fence,
+            "events": [_event_input(e) for e in request.events],
+            "legacyEvents": [],
+            "outbox": [],
+        }
+        return request, len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    _, empty = body("c1", "")
+    over, size = body("c1", "b" * (NODE_LIMIT - empty + 1))
+    assert size == NODE_LIMIT + 1 and commit_bytes(over.events) < NODE_LIMIT, "only the envelope takes it over"
+    with pytest.raises(CommitRejected, match="PAYLOAD_TOO_LARGE"):
+        _ = await world.journal.commit(over)
+    at, size = body("c2", "b" * (NODE_LIMIT - empty))
+    assert size == NODE_LIMIT
+    _ = await world.journal.commit(at)
+    assert [command for command, _ in world.journal.commits(RUN)] == ["c2"]
+
+
+# ---- a response's presentation ----
+
+CALL_SHOWN = "x.test.call"
+
+
+class _ShowsCallsLarge:
+    """One 3 MiB event a call: a response's presentation larger than one commit, with few events."""
+
+    def pre_run(self, slots: Mapping[str, JsonValue]) -> list[NewEvent]:
+        return []
+
+    def response(self, message: AssistantMessage) -> list[NewEvent]:
+        return [
+            NewEvent(CALL_SHOWN, {"callId": c.id, "shown": "s" * (3 * MIB)}, critical=False)
+            for c in message.tool_calls or []
+        ]
+
+    async def finalize(self, ending: RunEnding) -> list[NewEvent]:
+        return []
+
+
+async def test_a_crash_between_a_responses_parts_cut_by_size_still_presents_every_call_once() -> None:
+    world = World(extension_writers={CONTEXT_COMPACTED_EVENT: frozenset({"worker"}), CALL_SHOWN: frozenset({"worker"})})
+    world.admit()
+    model, port = scripted(reply("", *[("lookup", {"q": f"q{i}"}) for i in range(4)]), reply("done"))
+    kernel = world.kernel(port, presenter=_ShowsCallsLarge())
+    with armed({AFTER_COMMIT: Arm(Raise(Crash), Nth(1))}):
+        await world.crash(kernel)
+    assert len(world.events("model.response")) == 1
+    assert len(world.events(CALL_SHOWN)) < 4, "the response's first commit could not hold its whole presentation"
+    done = await world.run(kernel)
+    assert (done.status, model.remaining) == ("completed", 0)
+    response = world.events("model.response")[0]
+    shown = [str(e.data["callId"]) for e in world.events(CALL_SHOWN)]
+    assert shown == [c["callId"] for c in response.data["toolCalls"]], "every call presented once, in order"  # type: ignore[index,union-attr]
+    assert all(size < NODE_LIMIT for _, size in committed(world.journal.commit_events(RUN)))
 
 
 # ---- the engine kernel ----
