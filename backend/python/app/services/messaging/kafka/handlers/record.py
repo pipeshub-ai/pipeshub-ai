@@ -140,6 +140,7 @@ from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
+    is_budget_refusal,
     is_record_deleted,
 )
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -405,6 +406,16 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
+
+    def _start_event(
+        self, event_data: dict, spool_handle: SpoolHandle | None
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """``EventProcessor.on_event`` for one record. The spool file, when the download was large, is an argument of its
+        own and never part of ``event_data`` (whose payload is serialised and republished); a record with no file
+        calls it exactly as before."""
+        if spool_handle is None:
+            return self.event_processor.on_event(event_data)
+        return self.event_processor.on_event(event_data, spool_handle=spool_handle)
 
     async def _refuse_too_large(self, record_id: str, extension: object) -> None:
         await self.__update_document_status(
@@ -1144,7 +1155,7 @@ class RecordEventHandler(BaseEventService):
         return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
 
     def _rate_limited_too_long(
-        self, record_id: str, record: dict | None, wait_s: float, *, refused: bool = False
+        self, record_id: str, record: dict | None, wait_s: float, *, budget: bool = False, refused: bool = False
     ) -> ProviderRateLimitedTooLongError | None:
         """The error that ends the record when one more hand-back for ``wait_s`` would carry it past ``RATE_LIMIT_MAX_WAIT_S`` of
         wall time since its first hand-back; None while it is within the limit (or has never been handed back)."""
@@ -1159,6 +1170,12 @@ class RecordEventHandler(BaseEventService):
             f"Record {record_id} has been rate-limited by its model provider for {elapsed_s / 3600.0:.1f} h "
             f"(limit {hours:g} h): failing it"
         )
+        if budget:
+            return ProviderRateLimitedTooLongError(
+                f"The model budget stayed spent for over {hours:g} hours, so PipesHub stopped trying. "
+                f"Raise the limit or wait for it to reset, then reindex the file.",
+                doc_id=record_id,
+            )
         return ProviderRateLimitedTooLongError(
             (
                 f"The model provider was not available for this file for over {hours:g} hours, so PipesHub stopped trying. "
@@ -3185,12 +3202,15 @@ class RecordEventHandler(BaseEventService):
                     )
                 else:
                     if isinstance(response, SpoolHandle):
+                        # The file stays on disk: the parse is given the handle, next to (not inside) the payload, which is
+                        # serialised and republished. A parser that cannot read a file reads it into bytes itself.
                         spool_handle = response
-                        # Until the parsers read a file, the parse holds one copy; the download itself held none.
-                        response = await asyncio.to_thread(spool_handle.read_bytes)
-                    payload["buffer"] = response
-                    note(size_bytes=len(response))
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                        response = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        payload["buffer"] = response
+                        note(size_bytes=len(response))
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -3259,15 +3279,18 @@ class RecordEventHandler(BaseEventService):
                         await self._end_rate_limit_wait(record_id)
 
                     if spool_handle is not None and response["data"] is spool_handle:
-                        response["data"] = await asyncio.to_thread(spool_handle.read_bytes)
-                    event_data_for_processor["payload"]["buffer"] = response["data"]
-                    if isinstance(response["data"], (bytes, bytearray)):
-                        note(size_bytes=len(response["data"]))
+                        # As on the signed-URL path: the handle goes to the parse, never into the payload.
+                        response["data"] = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        event_data_for_processor["payload"]["buffer"] = response["data"]
+                        if isinstance(response["data"], (bytes, bytearray)):
+                            note(size_bytes=len(response["data"]))
 
                     # Yield events from the event processor.
                     # Explicitly aclose() the generator so its frame (which holds the large
                     # file bytes) is released immediately — not deferred to async-GC.
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -3343,7 +3366,7 @@ class RecordEventHandler(BaseEventService):
             if (wait := provider_rate_limit_wait(ie)) is not None:
                 # One draw of the jitter, used for the limit check and the stored deadline alike.
                 delay = handback_delay_s(wait, self._rate_limited_since_ms(record), self._handback_clock_ms(record))
-                too_long = self._rate_limited_too_long(record_id, record, delay)
+                too_long = self._rate_limited_too_long(record_id, record, delay, budget=is_budget_refusal(ie))
                 if too_long is not None:
                     last_exception, error_msg = too_long, str(too_long)
                     raise too_long from ie
@@ -3401,7 +3424,7 @@ class RecordEventHandler(BaseEventService):
                 # time the record has spent rate-limited passes the limit.
                 # One draw of the jitter, used for the limit check and the stored deadline alike.
                 delay = handback_delay_s(wait, self._rate_limited_since_ms(record), self._handback_clock_ms(record))
-                too_long = self._rate_limited_too_long(record_id, record, delay)
+                too_long = self._rate_limited_too_long(record_id, record, delay, budget=is_budget_refusal(e))
                 if too_long is not None:
                     last_exception, error_msg = too_long, str(too_long)
                     raise too_long from e

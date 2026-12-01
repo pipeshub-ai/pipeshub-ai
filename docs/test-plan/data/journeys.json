@@ -3923,25 +3923,16 @@
    "waitsOn": "buildable now (the probe on the job and surface paths), then Docker lane"
   },
   {
-   "id": "MEM04-FU-1",
+   "id": "MEM04-FU-2",
    "features": [
     "memory.forget"
    ],
    "paths": [
-    "assistant.mode",
-    "agent.deep",
-    "job.opencode",
-    "job.codex",
-    "job.claude_code",
-    "job.acp-opencode",
-    "job.acp-gemini",
-    "job.acp-goose",
-    "job.acp-qwen",
-    "job.acp-dsh"
+    "agent.deep"
    ],
    "shapes": [],
-   "why": "ADR-MEM-04's forget probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick). On these paths the turn's own chat model is offered forget_memory too (an engine or a child never is), before any hand-off; the probe does not drive them yet.",
-   "waitsOn": "buildable now (the probe on these paths), then Docker lane"
+   "why": "Deep mode cannot forget a memory from chat. Its coordinator, the model the person talks to, is offered only its planning tools (create_plan, critique_plan, spawn_agent, …), so it is not offered forget_memory; the sub-agents that do the work are offered remember but never forget_memory (ADR-MEM-04: a child never is). The 2026-11-30 lane run showed it: no forget card, the memory kept.",
+   "waitsOn": "product decision: offer forget_memory to deep mode's coordinator (recommended: the forget is the person's request, not a step of the plan), then the probe on agent.deep and the Docker lane"
   }
  ],
  "mustRun": [
@@ -4216,7 +4207,6 @@
    "cells": [
     [
      "memory.session",
-     
      "assistant.agent",
      "owner"
     ]
@@ -4239,6 +4229,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "pins",
       "question",
@@ -4265,6 +4256,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "question",
       "steer",
