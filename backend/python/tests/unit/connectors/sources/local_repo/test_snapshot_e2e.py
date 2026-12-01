@@ -4,7 +4,7 @@ The connector side is the real LocalRepoConnector.stream_record behind the route
 mapping), a BaseHTTPMiddleware like the service's auth middleware, the service's request-log middleware, served by a real uvicorn on a free port.
 The indexing side is the real RecordEventHandler.process_event with its real ``make_api_call`` download to that port; only the graph, the event
 processor (parse/embed) and the JWT are doubles. Then the janitor's repair, the consumer's later deliveries, and the next sync."""
-# ruff: noqa: ANN001, ANN201, ANN202, S101
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +21,11 @@ from app.config.constants.arangodb import EventTypes, ProgressStatus
 from app.connectors.api import router as crouter
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.sources.local_repo import store
-from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+)
 from tests.support.record_handler import make_record_handler
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import KEY, connector
@@ -55,7 +59,7 @@ def free_port() -> int:
 
 
 class Served:
-    def __init__(self, c, graph, base_http_middleware=True):
+    def __init__(self, c, graph, base_http_middleware=True) -> None:
         app = FastAPI()
 
         if base_http_middleware:
@@ -69,18 +73,18 @@ class Served:
         async def stream(record_id: str):
             rec = next(r for r in graph.records.values() if r.id == record_id)
             with streaming_for_indexing():
-                return await crouter._invoke_connector_stream(c, rec, None)  # noqa: SLF001
+                return await crouter._invoke_connector_stream(c, rec, None)
 
         self.port = free_port()
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="info", access_log=False))
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Served:
         self.task = asyncio.create_task(self.server.serve())
-        while not self.server.started:
+        while not self.server.started:  # noqa: ASYNC110 - uvicorn offers the flag, no event
             await asyncio.sleep(0.02)
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc) -> None:
         self.server.should_exit = True
         await self.task
 
@@ -103,7 +107,7 @@ def handler_for(url, record_id, seen):
     doc = {"_key": record_id, "virtualRecordId": "vr1", "indexingStatus": ProgressStatus.QUEUED.value, "mimeType": "text/csv"}
     gp.get_document = AsyncMock(return_value=doc)
     gp.update_queued_duplicates_status = AsyncMock(return_value=0)
-    handler._trigger_next_queued_duplicate = AsyncMock()  # noqa: SLF001
+    handler._trigger_next_queued_duplicate = AsyncMock()
     handler.config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": url}})
 
     def on_event(data):
@@ -145,7 +149,7 @@ async def deliver(url, record_id, final, seen, rec=None):
         try:
             async for ev in handler.process_event(EventTypes.NEW_RECORD.value, payload):
                 print("  event", ev.event)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             err = exc
     return err, statuses(gp)
 
@@ -164,7 +168,7 @@ async def test_a_flipped_bit_in_a_multi_chunk_object_is_never_indexed_and_what_r
     c, graph = connector(extra_sync={"max_file_size_mb": 64})
     await c.run_sync()
     rec = graph.records["data.csv"]
-    obj = world._object(sha(data))  # noqa: SLF001
+    obj = world._object(sha(data))
     tree = world.current_tree() / "data.csv"
     print("object nlink", obj.stat().st_nlink, "same inode as tree", obj.stat().st_ino == tree.stat().st_ino)
     pos = {"first_chunk": 10, "middle": len(data) // 2, "last_chunk": len(data) - 5}[where]
@@ -188,7 +192,7 @@ async def test_a_flipped_bit_in_a_multi_chunk_object_is_never_indexed_and_what_r
         err3, st3 = await deliver(srv.url, rec.id, True, seen, rec)
         print("delivery 3 (final):", type(err3).__name__, str(err3)[:200], [x for x in st3 if "FAILED" in x or "failed" in x][:2])
         fixed = world.repair_objects()
-        with world._db().read() as conn:  # noqa: SLF001
+        with world._db().read() as conn:
             state = conn.execute("SELECT state FROM files WHERE path = 'data.csv'").fetchone()
         print("repair fixed", fixed, "row state", state, "object back", obj.exists(), "object intact", obj.exists() and sha(obj.read_bytes()) == sha(data))
         graph.new_calls.clear()
@@ -206,7 +210,7 @@ async def test_a_damaged_object_of_one_chunk_gets_an_error_status_not_a_200(worl
     world.commit()
     c, graph = connector()
     await c.run_sync()
-    obj = world._object(sha(data))  # noqa: SLF001
+    obj = world._object(sha(data))
     bad = bytearray(data)
     bad[100] ^= 1
     obj.unlink()
@@ -239,7 +243,7 @@ async def test_a_commit_between_the_open_and_the_check_neither_fails_the_read_no
     world.commit()
     c, graph = connector(extra_sync={"max_file_size_mb": 64})
     await c.run_sync()
-    real = c._open_for_reading  # noqa: SLF001
+    real = c._open_for_reading
 
     def open_then_commit(rel):
         fd = real(rel)
@@ -247,15 +251,15 @@ async def test_a_commit_between_the_open_and_the_check_neither_fails_the_read_no
         world.commit()
         return fd
 
-    c._open_for_reading = open_then_commit  # noqa: SLF001
+    c._open_for_reading = open_then_commit
     response = await c.stream_record(graph.records["a.csv"])
     got, err = [], None
     try:
         async for chunk in response.body_iterator:
-            got.append(chunk)
-    except Exception as exc:  # noqa: BLE001
+            got.append(chunk)  # noqa: PERF401 - what was served before the failure is kept
+    except Exception as exc:
         err = exc
-    new_obj = world._object(sha(new))  # noqa: SLF001
+    new_obj = world._object(sha(new))
     print("read error:", repr(err), "bytes served:", sum(map(len, got)), "new object still there:", new_obj.exists())
     assert new_obj.exists(), "an intact object of the new version was taken away"
     assert err is None and b"".join(got) == old, "a consistent read of the opened version failed"
@@ -272,7 +276,7 @@ async def test_the_download_of_a_read_that_fails_midway_through_the_services_mid
     c, graph = connector(extra_sync={"max_file_size_mb": 64})
     await c.run_sync()
     rec = graph.records["data.csv"]
-    obj = world._object(sha(data))  # noqa: SLF001
+    obj = world._object(sha(data))
     bad = bytearray(data)
     bad[len(data) // 2] ^= 1
     obj.unlink()
@@ -283,7 +287,7 @@ async def test_the_download_of_a_read_that_fails_midway_through_the_services_mid
             try:
                 got = await api_call.make_api_call(f"{srv.url}/api/v1/internal/stream/record/{rec.id}", "t", max_bytes=limit)
                 outcome[limit] = f"returned {len(got['data'])} of {len(data)} bytes as a success"
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 outcome[limit] = f"raised {type(exc).__name__}"
             obj.unlink(missing_ok=True)
             obj.write_bytes(bytes(bad))

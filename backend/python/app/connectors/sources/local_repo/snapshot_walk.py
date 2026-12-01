@@ -20,7 +20,7 @@ class _PlainLayer:
     layer. A rule that is not folder-only applies to a file or a folder named so (the last component), a folder-only rule to folders, and an anchored
     rule to the whole path below the layer's folder."""
 
-    def __init__(self, rules: list[scan._Rule]) -> None:  # noqa: SLF001
+    def __init__(self, rules: list[scan._Rule]) -> None:
         self.lit = {False: set(), True: set()}  # keyed by the rule's dir_only
         self.suf: dict[bool, list[str]] = {False: [], True: []}
         self.alit = {False: set(), True: set()}
@@ -48,8 +48,8 @@ class _Compiled:
     """``IgnoreStack.ignored`` for one folder's stack (its layers and the user's patterns last), the plain layers decided from sets and only the layers
     that hold a negation or a general glob (a pushed ``.gitignore``) by the matcher. Last match wins across layers, as in the stack."""
 
-    def __init__(self, layers: list[tuple[str, list[scan._Rule]]], plain_cache: dict[int, _PlainLayer | None]) -> None:  # noqa: SLF001
-        self.layers: list[tuple[str, list[scan._Rule], _PlainLayer | None]] = []  # noqa: SLF001
+    def __init__(self, layers: list[tuple[str, list[scan._Rule]]], plain_cache: dict[int, _PlainLayer | None]) -> None:
+        self.layers: list[tuple[str, list[scan._Rule], _PlainLayer | None]] = []
         for base, rules in layers:
             if id(rules) not in plain_cache:
                 plain_cache[id(rules)] = _PlainLayer(rules) if rules and all(r.simple is not None and not r.negate for r in rules) else None
@@ -112,11 +112,11 @@ def entries(rows: Iterator[tuple[str, str, int, int]], read_gitignore: Callable[
         skipped[folder] = verdict
         return verdict
 
-    root_rules = folder_rules("")
+    folder_rules("")
     if use_gitignore:  # the root's own .gitignore is read on entering the root, like any folder's
         text = read_gitignore("")
         if text is not None:
-            rules_of[""] = root_rules = base.extended("", scan.parse_ignore(text.splitlines()))
+            rules_of[""] = base.extended("", scan.parse_ignore(text.splitlines()))
     for path, sha, size, mtime_ns in rows:
         folder = path.rpartition("/")[0]
         if folder and ignored_folder(folder):
