@@ -214,7 +214,7 @@ class TestNavigateRemembers:
             _make_node_item("fold-1", "A folder", node_type="folder"),
         ]
 
-        async def nameable(_state, _gp, _uk, _org, *, ancestor_ids, row_ids, related_ids):
+        async def nameable(_state, _gp, _uk, _org, *, ancestor_ids, row_ids, related_ids) -> tuple[None, set[str], set[str]]:
             return None, {i for i in row_ids if i != "grp-hidden"}, set(related_ids)
 
         with patch(
