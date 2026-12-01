@@ -579,8 +579,10 @@ def _aql_limit_admits(app: str, user: str) -> str:
 
 
 def _aql_access_limit_user() -> str:
-    """The requesting user (``@user_id`` is the userId) as ``kh_lu``, for ``_aql_access_limit_filter``; null when unknown."""
-    return (f"LET kh_lu = FIRST(FOR u IN {CollectionNames.USERS.value} FILTER u.userId == @user_id LIMIT 1 RETURN u)\n")
+    """The requesting user (``@user_id`` is the userId) as ``kh_lu``, for ``_aql_access_limit_filter``: the person of the request's
+    org (``@org_id``, ``_aql_person_of_org``), as the team list binds it; null when unknown."""
+    return (f"LET kh_lu = FIRST(FOR u IN {CollectionNames.USERS.value} FILTER u.userId == @user_id"
+            f" {_aql_person_of_org('u', '@org_id')} RETURN u)\n")
 
 
 def _aql_access_limit_filter() -> str:
