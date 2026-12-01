@@ -1,4 +1,4 @@
-"""QA L2e E2 round 2: a flipped bit in a multi-chunk object, end to end through the real serving stack and the real indexing download.
+"""A flipped bit in a multi-chunk object, end to end through the real serving stack and the real indexing download.
 
 The connector side is the real LocalRepoConnector.stream_record behind the router's real ``_invoke_connector_stream`` (eager first chunk, error
 mapping), a BaseHTTPMiddleware like the service's auth middleware, the service's request-log middleware, served by a real uvicorn on a free port.

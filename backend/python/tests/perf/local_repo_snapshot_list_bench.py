@@ -1,5 +1,5 @@
-"""QA L2e E2: the sync's listing at N files, snapshot mode vs tree mode (scan.walk), per file, with a .gitignore in a share of the folders.
-Usage: python -I bench_e2_list.py <backend/python> <tmpfs dir> N"""
+"""The sync's listing at N files, snapshot mode vs tree mode (scan.walk), per file, with a .gitignore in a share of the folders.
+Usage: python -I local_repo_snapshot_list_bench.py <backend/python> <tmpfs dir> N"""
 import hashlib
 import json
 import os
