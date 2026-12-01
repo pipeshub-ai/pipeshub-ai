@@ -15,6 +15,7 @@ The arrow of a group or a folder is on exactly when the browse of it (``kh_brows
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -262,6 +263,35 @@ async def indexed_fetch(tx: Tx, sql: str, *values: Any) -> list[Any]:  # noqa: A
     return got
 
 
+class HeldProfile:
+    """``kgl.PAGE_PROFILE`` held over a page's consecutive window reads: set before the first, restored once after the last (``drop``), instead of around every window.
+    Any other read of the page's unit drops it first (``drop``), so the access check, its walk and a scope's keyed read run with the unit's own settings, as before."""
+
+    def __init__(self, kq: Callable[[Callable[[Tx], Awaitable[Any]], str | None], Awaitable[Any]], transaction: str | None) -> None:
+        self._kq, self._transaction = kq, transaction
+        self._was: Any = None
+
+    @property
+    def held(self) -> bool:
+        return self._was is not None
+
+    async def fetch(self, sql: str, values: tuple[Any, ...]) -> list[Any]:
+        if self._transaction is None:      # each read is a unit of its own: nothing to hold the settings in
+            return await self._kq(lambda tx: indexed_fetch(tx, sql, *values), None)
+
+        async def read(tx: Tx) -> list[Any]:
+            if self._was is None:
+                self._was = await tx.fetchrow(kgl.PAGE_PROFILE)
+            return list(await tx.fetch(sql, *values))
+        return await self._kq(read, self._transaction)
+
+    async def drop(self) -> None:
+        if self._was is None:
+            return
+        was, self._was = self._was, None
+        await self._kq(lambda tx: tx.fetchval(kgl.PAGE_RESTORE, was["o"], was["q"], was["b"], was["j"]), self._transaction)
+
+
 def capped_counts(rows: list[Any]) -> tuple[dict[str, int], bool]:
     """The counts by type of a count statement's rows (``count_sql``, ``browse_count_sql``: read up to COUNT_CAP + 1), and whether they reached past the cap. A count past it keeps
     COUNT_CAP: the row past the cap is dropped from its largest type, so the counts add up to what the total reports."""
@@ -389,38 +419,49 @@ class KhListingMixin(PgBase):
         # A bound too wide to carry has no count of its own (it would read the connector for its few rows): a first page reads on past its rows, up to COUNT_SCAN
         # candidates, to count the rest; its total is exact when the windows reach the end, else a lower bound.
         counting = within is not None and found is not None
-        while len(kept) < need or counting:
-            p = kgl.Params(list(pbase.values))
-            p.values[2] = window
-            branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
-            if scope is None:
-                got = await self._kq_page(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within), tuple(p.values), transaction)
-            else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
-                sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys))
-                got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
-            cand = got if within is None else [r for r in got if r["hit"]]
-            allowed = None if viewer is not None else await admit([r["id"] for r in cand]) if cand else set()
-            admitted = [r for r in cand if (r["ok"] if allowed is None else r["id"] in allowed)]
-            kept += admitted[:need - len(kept)]
-            if found is not None:
-                for r in admitted:
-                    found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
-            if len(got) < window:
-                whole = True
-                break
-            if len(kept) >= need and (not counting or scanned + len(got) >= COUNT_SCAN):
-                break
-            scanned += len(got)
-            last = got[-1]
-            value_col, order_col = kgl.SORTS[sort_field]
-            boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
-            if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
-                if len(kept) < need:
-                    resume = boundary
-                break
-            window = min(WINDOW_MAX, window * 8)
-            if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
-                window = min(window, COUNT_SCAN - scanned)
+        profile = HeldProfile(self._kq, transaction)
+
+        async def checked(ids: list[str]) -> set[str]:
+            await profile.drop()      # the access check reads with the unit's settings, not the window's
+            return await admit(ids)
+        try:
+            while len(kept) < need or counting:
+                p = kgl.Params(list(pbase.values))
+                p.values[2] = window
+                branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
+                if scope is None:
+                    got = await profile.fetch(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within), tuple(p.values))
+                else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
+                    sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys))
+                    got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
+                cand = got if within is None else [r for r in got if r["hit"]]
+                allowed = None if viewer is not None else await checked([r["id"] for r in cand]) if cand else set()
+                admitted = [r for r in cand if (r["ok"] if allowed is None else r["id"] in allowed)]
+                kept += admitted[:need - len(kept)]
+                if found is not None:
+                    for r in admitted:
+                        found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
+                if len(got) < window:
+                    whole = True
+                    break
+                if len(kept) >= need and (not counting or scanned + len(got) >= COUNT_SCAN):
+                    break
+                scanned += len(got)
+                last = got[-1]
+                value_col, order_col = kgl.SORTS[sort_field]
+                boundary = {"nullRank": 1 if last[order_col] is None else 0, "sortKey": last[value_col], "id": last["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
+                if scanned >= MAX_SCANNED or time.monotonic() - t0 > BUDGET_S:
+                    if len(kept) < need:
+                        resume = boundary
+                    break
+                window = min(WINDOW_MAX, window * 8)
+                if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
+                    window = min(window, COUNT_SCAN - scanned)
+        except BaseException:
+            with contextlib.suppress(Exception):      # a failed read aborted the unit: its own error is the one to raise
+                await profile.drop()
+            raise
+        await profile.drop()
         total = counts = None
         capped = False
         if whole and found is not None and (within is not None or sum(found.values()) <= COUNT_CAP):
