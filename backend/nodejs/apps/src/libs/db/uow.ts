@@ -28,6 +28,7 @@ import {
   mapPgError,
 } from './errors';
 import { kyselyOn } from './kysely';
+import { Logger } from '../services/logger.service';
 import { TAG_RE, lintSql } from './lint';
 import { LockKey, lockKeyArgs } from './lock-keys';
 import { metrics } from './metrics';
@@ -197,7 +198,7 @@ export class Tx {
     return this.active;
   }
 
-  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. `fn` must not throw. */
+  /** Run `fn` once this unit has committed, after its connection is released; never if it rolls back. A throw is logged, not raised. */
   afterCommit(fn: () => void): void {
     this.committedHooks.push(fn);
   }
@@ -509,7 +510,20 @@ export class PgRuntime {
       client.removeListener?.('error', onClientError);
       client.release(destroy || undefined);
     }
-    for (const hook of tx.committedHooks) hook();
+    // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
+    for (const hook of tx.committedHooks) {
+      try {
+        hook();
+      } catch (e) {
+        Logger.getInstance({ service: 'PgUow' }).warn(
+          'uow.after_commit_failed',
+          {
+            event: 'uow.after_commit_failed',
+            errorType: e instanceof Error ? e.name : typeof e,
+          },
+        );
+      }
+    }
     return out;
   }
 

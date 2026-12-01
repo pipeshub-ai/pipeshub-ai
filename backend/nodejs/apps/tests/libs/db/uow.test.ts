@@ -1,6 +1,8 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { Logger } from '../../../src/libs/services/logger.service'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { FakePool, pgError } from './fake-pool'
@@ -254,6 +256,41 @@ describe('libs/db unit of work', () => {
       const pool = new FakePool((t) => (t === 'COMMIT' ? { command: 'ROLLBACK' } : {}))
       const e = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async () => 'ok')).catch((x) => x)
       expect(e).to.be.instanceOf(FailedTransaction)
+    })
+
+    it('a throwing after-commit hook is logged without its text, later hooks still run, and the committed unit resolves once', async () => {
+      const pool = new FakePool()
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const ran: string[] = []
+      try {
+        const out = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
+          await tx.query('INSERT INTO t VALUES (1)')
+          tx.afterCommit(() => { ran.push('first'); throw new TypeError('secret-value') })
+          tx.afterCommit(() => { ran.push('second') })
+          expect(ran).to.deep.equal([])
+          return 'ok'
+        }))
+        expect(out).to.equal('ok')
+        expect(ran).to.deep.equal(['first', 'second'])
+        expect(pool.connects).to.equal(1)
+        expect(pool.calls.filter((c) => c.text === 'COMMIT')).to.have.length(1)
+        expect(pool.userCalls.map((c) => c.text)).to.deep.equal(['INSERT INTO t VALUES (1)'])
+        const logged = warn.getCalls().filter((c) => c.args[0] === 'uow.after_commit_failed')
+        expect(logged).to.have.length(1)
+        expect(logged[0]?.args[1]).to.deep.equal({ event: 'uow.after_commit_failed', errorType: 'TypeError' })
+      } finally {
+        warn.restore()
+      }
+    })
+
+    it('runs no after-commit hook when the unit rolls back', async () => {
+      const ran: string[] = []
+      const e = await inOrg('o', () => rtFor(new FakePool()).withUow({ write: true }, async (tx) => {
+        tx.afterCommit(() => { ran.push('hook') })
+        throw new Error('boom')
+      })).catch((x) => x)
+      expect((e as Error).message).to.equal('boom')
+      expect(ran).to.deep.equal([])
     })
 
     describe('a transaction that ended early (COMMIT smuggled past the text guard)', () => {
