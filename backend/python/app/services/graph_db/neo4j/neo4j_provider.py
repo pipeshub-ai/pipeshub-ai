@@ -2154,7 +2154,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if older and oldest != self._backfilled_at:
             self._parked_flag_ready = False          # new to us: the next read backfills every connector
             self._backfill_pending = None
-        elif older and gone and restart and self._parked_flag_ready and connector:
+        elif (
+            older and gone and restart and connector
+            and (self._parked_flag_ready or (self._backfill_pending is not None and connector not in self._backfill_pending))
+        ):
             # It may have parked since this connector's last walk began: that connector's rows are read again, no other's.
             await self._backfill_parked_flag(connector=connector)
         if not clean and not gone:

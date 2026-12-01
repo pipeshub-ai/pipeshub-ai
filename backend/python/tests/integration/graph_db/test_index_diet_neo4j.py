@@ -821,12 +821,21 @@ async def test_a_held_row_in_one_connector_costs_that_connector_not_a_pass_over_
         assert listings == 1 and neo._backfill_pending == {held}, (listings, neo._backfill_pending)
         reads.clear()
         for _ in range(3):
-            await walk(others[0])
-            await walk(others[1])
+            for walked in (others[0], others[1]):
+                reads.clear()
+                await walk(walked)
+                assert set(reads) <= {walked}, f"a walk of {walked} read another connector's rows: {reads}"
         assert listings == 1, "no later walk repeats the pass over every connector"
-        assert not [c for c in reads if c in others], f"the connectors that finished were read again: {reads}"
+        reads.clear()
         await walk(held)
         assert set(reads) == {held}, f"only the connector that failed is retried: {reads}"
+        # While one connector stays pending, what the older member parks on the others is still found by their own walks.
+        await real("CREATE (n:Record) SET n = $r", parameters={"r": record(f"{others[1]}-late", org, others[1], OFF, run, reason=CONNECTOR_OFF)})
+        with for_org(org, job="test"):
+            page = await neo.get_documents_paginated(
+                "records", limit=500, filters={"connectorId": others[1], "indexingStatus": OFF, "reason": CONNECTOR_OFF},
+                sort_field="_key", raise_on_error=True, after_key="")
+        assert f"{others[1]}-late" in [d["_key"] for d in page], "a row the older member parked on a connector that is not pending is invisible"
     finally:
         neo.client.execute_query = real
         neo.fleet_verdict = UnknownFleet()
