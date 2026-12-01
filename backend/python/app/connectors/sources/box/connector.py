@@ -718,6 +718,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         # re-read or a sweep could not vouch for, kept as stored; the run's walks; the items a walk is writing whose
         # stored place differs (``BoxWalk.arrivals``); and the moved records a platform full run's unlink is left to take.
         self._unvouched: set[str] = set()
+        # The checkpoint of the walk this run started or resumed, for a run that ends before ``_finish_walk``.
+        self._walk_checkpoint: Optional[WalkCheckpoint] = None
         self._walks_this_run: list[BoxWalk] = []
         self._arrived_at_write: set[str] = set()
         self._moved_left_to_unlink: list[RecordUpdate] = []
@@ -1054,6 +1056,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._unvouched, self._walks_this_run, self._arrived_at_write, self._moved_left_to_unlink = set(), [], set(), []
         self._asks, self._asks_answered, self._asks_failed, self._asks_new = None, set(), set(), set()
         self._swept_this_run = False
+        self._walk_checkpoint = None
         self._kept_unread_this_run = False
         # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
         self._stream_gap = False
@@ -3456,7 +3459,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         A failed write is logged; the next run reads them again. A full walk places its arrivals before it settles
         (``_unplace_under_unvouched``), so here only the walks of a run that ended before that are left."""
         if failed := await self._unplace_under_unvouched():
-            await self._owe_arrivals(failed)
+            await self._owe_arrivals(failed, self._walk_checkpoint, save=True)
         # ``_unplaced`` holds what a platform run's re-read set aside when the run ended before ``_write_unplaced``.
         moved, self._moved_left_to_unlink, self._unplaced = [*self._moved_left_to_unlink, *self._unplaced], [], []
         try:
@@ -3594,7 +3597,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             # The walk's anchor is taken when it starts (or kept from the run that started it): it reads Box as it is,
             # so the changes it may miss all come after the anchor, and the event stream replays them afterwards.
             self._walk_reasons = set(owed.reasons)
-            checkpoint = await self._start_walk(owed)
+            checkpoint = self._walk_checkpoint = await self._start_walk(owed)
             self._walk_after_gap = checkpoint.after_gap
             restored = await self._owed_a_restore(walked, checkpoint)
             unwalked = await self._sync_record_groups(users, walked=walked - restored)
@@ -3814,10 +3817,18 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             and set(owed.arrivals) <= set(checkpoint.arrivals)
         )
 
-    async def _owe_arrivals(self, failed: set[str], checkpoint: Optional[WalkCheckpoint] = None) -> None:
-        """Arrivals a walk could not write at the top, kept on the owed walk as well as on its checkpoint, whose save
-        can fail: the next walk then does not resume a checkpoint that lacks them (``_resumable``) and counts them as
-        arrived. Only while a walk is owed: an incremental run owes none, and owing one would drop its position."""
+    async def _owe_arrivals(
+        self, failed: set[str], checkpoint: Optional[WalkCheckpoint] = None, *, save: bool = False,
+    ) -> None:
+        """Arrivals a walk could not write at the top, kept on the owed walk as well as on its checkpoint, either of
+        whose writes can fail: the next walk then does not resume a checkpoint that lacks them (``_resumable``) and
+        counts them as arrived. Only while a walk is owed: an incremental run owes none, and owing one would drop its
+        position. ``save``: the run ends before ``_finish_walk``, which would save the checkpoint."""
+        if checkpoint is not None and save:
+            checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
+            checkpoint.completed_roots, checkpoint.swept = [], False
+            if checkpoint.anchor is not None:
+                await self._walk_state.save_checkpoint(checkpoint)
         try:
             if checkpoint is not None:
                 owed = OwedWalk({WALK_INCOMPLETE}, checkpoint.anchor, checkpoint.generation, arrivals=checkpoint.arrivals)

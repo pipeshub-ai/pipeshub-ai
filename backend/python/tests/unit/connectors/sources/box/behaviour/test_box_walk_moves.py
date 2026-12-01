@@ -37,7 +37,7 @@ from app.config.constants.arangodb import AppStatus
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box import connector as box_connector_module
-from app.connectors.sources.box.state import WalkCheckpoint, WalkState
+from app.connectors.sources.box.state import OwedWalk, WalkCheckpoint, WalkState
 
 PEOPLE = ["u-ann", "u-bob", "u-dee"]
 
@@ -1915,6 +1915,54 @@ class TestWhatTheRunCannotVouchFor:
 
         stored = await connector._walk_state.read_checkpoint()
         assert stored is not None and stored.completed_roots and not stored.arrivals
+        assert db.records["file-new"].parent_external_record_id == "fold-nest"
+        assert checkpoints.cursor() is None
+
+        await connector.run_sync()
+
+        assert db.records["file-new"].parent_external_record_id is None
+        assert "file-new" not in db.readable(mail("u-bob")), sorted(db.readable(mail("u-bob")))
+        assert checkpoints.cursor() is not None
+
+    async def test_a_failed_write_at_the_top_in_a_run_that_ends_early_is_kept_on_the_checkpoint(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """The run raises after its walk, so the write that takes new.txt to the top runs at its end and fails, and so
+        does the write of the owed walk that would name new.txt. The checkpoint stored before then has finished roots.
+        The checkpoint is saved naming new.txt, so the next run walks again rather than skip new.txt's root, and takes
+        it to the top before it settles."""
+        monkeypatch.setattr(box_connector_module, "CHECKPOINT_EVERY", 1)
+        kept_folder_world(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await zed_away_and_back(box_api, db, connector, "new file")
+        box_api.fail("GET", "/2.0/folders/fold-bob", 503, times=100_000, as_user="u-zed")
+        write, failed = db.on_new_records, []
+
+        async def on_new_records(records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
+            if not failed and any(r.external_record_id == "file-new" and r.parent_external_record_id is None
+                                  for r, _ in records_with_permissions):
+                failed.append(True)
+                raise RuntimeError("database unavailable")
+            await write(records_with_permissions)
+
+        owe = WalkState.owe
+
+        async def owe_failing(state: WalkState, owed: OwedWalk) -> None:
+            if owed.arrivals and len(failed) == 1:
+                raise RuntimeError("sync point store unavailable")
+            await owe(state, owed)
+
+        monkeypatch.setattr(db, "on_new_records", on_new_records)
+        monkeypatch.setattr(WalkState, "owe", owe_failing)
+        replay = connector._replay_share_history
+        connector._replay_share_history = AsyncMock(side_effect=RuntimeError("a later step failed"))
+        checkpoints.sync_points.clear()
+        with pytest.raises(RuntimeError, match="a later step failed"):
+            await connector.run_sync()
+        failed.append(True)
+        connector._replay_share_history = replay
+
         assert db.records["file-new"].parent_external_record_id == "fold-nest"
         assert checkpoints.cursor() is None
 
