@@ -33,6 +33,7 @@ import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
 import { KnowledgeBaseApi, KnowledgeHubApi, type FileMetadata } from './api';
 import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
+import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import type {
@@ -127,6 +128,7 @@ import { useDebouncedSearch } from './hooks/use-debounced-search';
 import { toPendingChatNode, useTickedRows } from './hooks/use-ticked-rows';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { MAX_SELECTED_NODES } from '@/chat/utils/tree-selection';
+import { chatContentColumnStyle } from '@/chat/constants';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError, isRequestCancelledError, parseRetryAfter } from '@/lib/api/api-error';
 import { isRejectedCursorError } from './utils/cursor-recovery';
 import { useUserPermission } from '@/config';
@@ -2106,19 +2108,13 @@ function KnowledgeBasePageContent() {
 
   const openCollectionStatsPanel = useKnowledgeBaseStore((s) => s.openCollectionStatsPanel);
 
-  const showCollectionIndexingStatus = !isAllRecordsMode && !!nodeId && !!selectedKbId;
-
-  const collectionStatsTarget = useMemo(() => {
-    if (!selectedKbId) return null;
-    const crumbs = tableData?.breadcrumbs;
-    const collectionCrumb =
-      crumbs?.find((b) => b.id === selectedKbId) ??
-      crumbs?.find((b) => b.nodeType === 'app' || b.nodeType === 'kb');
-    return {
-      id: selectedKbId,
-      name: collectionCrumb?.name ?? tableData?.currentNode?.name ?? 'Collection',
-    };
-  }, [selectedKbId, tableData?.breadcrumbs, tableData?.currentNode?.name]);
+  const collectionStatsTarget = useMemo(
+    () => collectionStatsTargetOf(tableData?.breadcrumbs, selectedKbId, tableData?.currentNode?.name),
+    [selectedKbId, tableData?.breadcrumbs, tableData?.currentNode?.name],
+  );
+  // The table keeps the last node's data while the next one loads: the target is the open node's only once the table is that node's.
+  const tableIsOpenNode = !!nodeId && tableData?.currentNode?.id === nodeId;
+  const showCollectionIndexingStatus = !isAllRecordsMode && tableIsOpenNode && !!collectionStatsTarget;
 
   const softDeleteEnabled = useFeatureFlagsStore(selectSoftDeleteEnabled);
   const showRecentlyDeleted =
@@ -3402,14 +3398,19 @@ function KnowledgeBasePageContent() {
 
         {selectedCount === 0 && (
           <>
+            {/* The chat composer's own column (its width and 16px side gutter) so the dock, once open, lines up with
+                it; it sits above the pagination row. */}
             <Flex
               justify="center"
+              className="chat-column-gutter"
               style={{
+                ...chatContentColumnStyle(),
+                paddingLeft: undefined,
+                paddingRight: undefined,
                 position: 'absolute',
-                bottom: 64,
+                bottom: 'var(--space-9)',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                width: 'min(800px, calc(100% - 48px))',
                 zIndex: 20,
                 pointerEvents: 'none',
               }}
