@@ -20,6 +20,7 @@ from app.config.constants.arangodb import (
     AccessRule,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
 )
@@ -168,6 +169,13 @@ class JiraDataCenterPermissionsMixin:
         results across the org), give the configuring user direct READ access
         so they can still discover their own data.
         """
+        if status == HttpStatusCode.UNAUTHORIZED.value and not await self._stop_if_signed_out():
+            # The sign-in may be dead: it must not replace stored access with the owner's alone.
+            self.logger.warning(
+                "%s for %s returned 401 and Jira could not confirm the sign-in; keeping the project's stored access.",
+                stage, project_key,
+            )
+            return None
         if self.creator_email:
             self.logger.warning(
                 "%s for %s returned %s — configuring user lacks Administer "
@@ -467,6 +475,8 @@ class JiraDataCenterPermissionsMixin:
 
             return permissions
 
+        except ReconnectRequiredError:
+            raise
         except Exception as e:
             self.logger.error(f"Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
             return None

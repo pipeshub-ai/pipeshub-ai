@@ -173,6 +173,13 @@ COPY --from=frontend-build /out ./backend/dist/public
 COPY backend/python/app/ /app/python/app/
 COPY backend/python/harness_core/ /app/python/harness_core/
 COPY backend/python/harness_engines/ /app/python/harness_engines/
+# The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
+# `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it
+# could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and
+# pipeshub/ into the repository layout engine-build.sh reads.
+COPY deployment/sandbox-images/ /app/engine-src/deployment/sandbox-images/
+# .dockerignore drops Dockerfiles and *.md everywhere: fail here, not at the first --enable-engines, if it drops one.
+RUN sh /app/engine-src/deployment/sandbox-images/check-build-files.sh /app/python/harness_engines
 
 # Bytecode for the app's own code, built here: the code is root-owned and the services run as uid 1000, so none can
 # write __pycache__, and every process compiled every module it imports on every start. That cost each service its
@@ -207,9 +214,10 @@ ENV NODE_LOG_FILES=false
 LABEL ai.pipeshub.sandbox-plane.version="2"
 
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
-# and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness.
+# and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
+# the engine image build files under /app/engine-src.
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

@@ -46,6 +46,7 @@ describe('agent harness internal routes', () => {
     const routes = router.stack.filter((layer: any) => layer.route);
     expect(routes.map((layer: any) => layer.route.path)).to.deep.equal([
       '/metrics',
+      '/engine-readiness',
       '/runs/:runId/audit',
       '/runs/claim',
       '/runs/:runId/claim',
@@ -60,6 +61,7 @@ describe('agent harness internal routes', () => {
     }
     expect(calls).to.deep.equal([
       'scrape:secret',
+      'worker:secret',
       'worker:secret',
       'worker:secret',
       'worker:secret',
