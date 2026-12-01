@@ -2115,6 +2115,26 @@ class TestCreatePermissionFromPrincipal:
         assert perm is None
 
     @pytest.mark.asyncio
+    async def test_user_key_that_is_a_username_is_not_logged(self, caplog) -> None:
+        # On Data Center the principal id is the user key, which can be the username (docs/logging.md).
+        from tests.support.log_capture import assert_not_logged
+
+        caplog.set_level(logging.DEBUG, logger="test.confluence.coverage")
+        c = _conn()
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
+        c.data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
+        pseudo_group = MagicMock()
+        pseudo_group.source_user_group_id = "jsmith"
+        c._create_pseudo_group = AsyncMock(return_value=pseudo_group)
+
+        assert await c._create_permission_from_principal("user", "jsmith", PermissionType.READ) is None
+        perm = await c._create_permission_from_principal(
+            "user", "jsmith", PermissionType.READ, create_pseudo_group_if_missing=True
+        )
+        assert perm is not None and perm.entity_type == EntityType.GROUP
+        assert_not_logged([r for r in caplog.records if r.levelno == logging.DEBUG], "jsmith")
+
+    @pytest.mark.asyncio
     async def test_user_not_found_create_pseudo(self):
         c = _conn()
         c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)

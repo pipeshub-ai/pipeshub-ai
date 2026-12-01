@@ -102,9 +102,10 @@ async def _answered(read: Awaitable[_T]) -> _T:
         raise PermissionVerificationUnavailableError(unavailable_message()) from exc
 
 
-async def resolve_user_key(graph_provider: IGraphDBProvider, user_id: str) -> str | None:
-    """The user's graph key; None when no such user exists. Raises when the lookup fails."""
-    user = await _answered(get_caller_user(graph_provider, user_id, raise_on_error=True))
+async def resolve_user_key(graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> str | None:
+    """The user's graph key in ``org_id`` (a person in two orgs has a node in each); None when no such user exists.
+    Raises when the lookup fails."""
+    user = await _answered(get_caller_user(graph_provider, user_id, raise_on_error=True, org_id=org_id))
     return (user.get("_key") or user.get("id")) if user else None
 
 
@@ -420,7 +421,7 @@ async def outside_connection(
     ids = [i for i in dict.fromkeys(node_ids) if i]
     if connection_sources is None or not ids:
         return set()
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set(ids)
     bound: dict[str, Any] = {}
@@ -450,7 +451,7 @@ async def groups_outside_connection(
     """
     if connection_sources is None or not groups:
         return set()
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set(groups)
     bound: dict[str, Any] = {}
@@ -476,7 +477,7 @@ async def connection_coverage(
         SelectionTooLargeError, PermissionVerificationUnavailableError: see
             ``resolve_selection_scope``.
     """
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return frozenset(), frozenset()
     bound: dict[str, Any] = {}
@@ -610,7 +611,7 @@ async def connection_named_nodes(
         SelectionTooLargeError, PermissionVerificationUnavailableError: see
             ``resolve_selection_scope``.
     """
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return []
     bound: dict[str, Any] = {}
@@ -662,7 +663,7 @@ async def prepare_turn_scope(
         if connection_sources is not None and names_below_apps(connection_sources) and named:
             # Whole apps named under a limit of folders or files: record those the limit
             # reaches, as a selection would, for the tools that work per app.
-            user_key = await resolve_user_key(graph_provider, user_id)
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             limit = await connection_bound_scope(graph_provider, user_key, org_id, turn) if user_key else None
             turn[SELECTION_APPS_FILTER_KEY] = sorted(named & limit.connector_ids) if limit is not None else []
         return turn
@@ -670,7 +671,7 @@ async def prepare_turn_scope(
     # with no app to work on, that means nothing, never everything.
     turn[STRICT_SCOPE_FILTER_KEY] = True
     bind(PROJECT_BOUND_FILTER_KEYS, project_sources)
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     scope = (await resolve_request_scopes(graph_provider, user_key, org_id, turn))[0] if user_key else None
     if scope is not None and not scope.is_empty:
         if require_vector_ready:
@@ -703,7 +704,7 @@ async def unreadable_scope_error(
     Distinct from a search that finds no hits.
     """
     if has_selection(filters):
-        user_key = await resolve_user_key(graph_provider, user_id)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
         # Memoized: prepare_turn_scope resolved the same selection a moment ago.
