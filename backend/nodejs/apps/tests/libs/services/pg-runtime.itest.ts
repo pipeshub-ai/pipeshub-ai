@@ -204,13 +204,19 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
     it('in the caller\'s unit, an entry that expires during the unit reads as absent and a set-if-absent replaces it', async () => {
       const s = new PostgresDistributedKeyValueStore<unknown>(SER, DE)
       await ensurePgRuntime().withUow({ preOrg: true, write: true }, async (tx) => {
-        // a short-lived entry, as the Python store writes one with a ttl
+        // an entry with an expiry (as the Python store writes one with a ttl), live when written
         await tx.query(
           `/* pipeshub:test.kv.ttl */ INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
-           VALUES ($1, $2, clock_timestamp() + interval '200 milliseconds', now())`,
+           VALUES ($1, $2, now() + interval '1 hour', now())`,
           [`${p}ttl`, SER(1)])
         expect(await s.getKey(`${p}ttl`)).to.equal(1)
-        await sleep(400)
+        // then it expires during the unit: after the unit began, before the next statement
+        await tx.query(`/* pipeshub:test.kv.wait */ SELECT pg_sleep(0.05)`)
+        const expired = await tx.query(
+          `/* pipeshub:test.kv.expire */ UPDATE platform.kv_entries SET expires_at = statement_timestamp() - interval '1 millisecond'
+           WHERE key = $1 AND expires_at > now()`,
+          [`${p}ttl`])
+        expect(expired.rowCount).to.equal(1)
         expect(await s.getKey(`${p}ttl`)).to.equal(null)
         expect(await s.listKeysInDirectory(p)).to.deep.equal([])
         let err: unknown
