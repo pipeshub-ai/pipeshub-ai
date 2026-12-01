@@ -6114,8 +6114,9 @@ components:
           description: |
             Present only when `success` is false. Either the provider's own error code
             (when the `error` query parameter was sent) or one of `missing_params`,
-            `invalid_state`, `expired_state`, `caller_mismatch`, `instance_not_found`, `client_config_changed`,
-            `token_exchange_failed`.
+            `invalid_state`, `expired_state`, `caller_mismatch`, `agent_access_revoked`, `instance_not_found`,
+            `server_changed` (the server's connection settings changed, or the server was removed, while the
+            sign-in was in progress), `client_config_changed`, `token_exchange_failed`, `credentials_not_saved`.
           example: invalid_state
         errorMessage:
           type: string
@@ -74353,7 +74354,11 @@ paths:
       description: |
         Exchanges the authorization code. The state is single-use and bound to the session
         that started the authorization. Failures are a 200 with `success: false`, so the popup
-        can show them.
+        can show them. A sign-in is not saved when the server's connection settings changed, or
+        the server was removed, while it was in progress. Two limits: a change saved at the same
+        moment as the sign-in can go unnoticed, because the configuration store has no
+        compare-and-set; and a sign-in started before this check existed records no settings, so
+        only a change made after the callback first reads the server is caught.
       operationId: handleMcpOAuthCallback
       security:
         - bearerAuth: []
