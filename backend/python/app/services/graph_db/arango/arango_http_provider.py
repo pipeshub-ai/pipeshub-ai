@@ -27316,7 +27316,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         LET accessible_apps = (
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
-                // The request org's apps only: the person's node may be another org's, holding that org's edges.
+                // The request org's apps only (_aql_app_of_org), then a limited one for whom its limit admits.
                 FILTER app != null AND {_aql_app_of_org("app", "@org_id")}
                 FILTER app.accessLimit == null OR {_aql_limit_admits("app", "userDoc")}
                 // A hidden KB (a project's linked collection) is reachable

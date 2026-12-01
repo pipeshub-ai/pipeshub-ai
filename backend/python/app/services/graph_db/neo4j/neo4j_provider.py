@@ -9366,7 +9366,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE ((size($source_ids) = 0 AND coalesce(app.isHidden, false) = false)
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
-              // The request org's apps only: the person's node may be another org's, holding that org's edges.
+              // The request org's apps only (_cypher_app_of_org), then a limited one for whom its limit admits.
               AND __APP_OF_ORG__
               AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
             RETURN collect(app {.id, .name, .type, .permissionModel}) AS apps
