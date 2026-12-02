@@ -1,6 +1,6 @@
 'use client';
 
-import { extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
+import { busyMessage, extractApiErrorCode, extractApiErrorDetails, extractApiErrorMessage } from './api-error';
 
 /**
  * What a person reads when a streamed request (chat, agent chat) fails. The
@@ -75,12 +75,6 @@ export class StreamDroppedError extends StreamError {
   }
 }
 
-export function busyStreamMessage(retryAfterSeconds?: number): string {
-  return retryAfterSeconds
-    ? `PipesHub is busy right now. Please try again in ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}.`
-    : 'PipesHub is busy right now. Please try again in a few seconds.';
-}
-
 // Server text that is a raw error rather than a sentence for the user: an exception's class name (`KeyError`,
 // `TypeError: …`), a stack or traceback, a JS failure about `undefined`/`null`, a socket or axios status line, raw
 // JSON, a bare status number, or a quoted key at the end (`KeyError: 'orgId'`). A sentence that merely contains a
@@ -153,7 +147,7 @@ export async function streamHttpError(
   const serverMessage = status === 429 && readable && GENERIC_RATE_LIMIT.test(readable) ? null : readable;
   if (serverMessage) return new StreamError(serverMessage, status, code, { details, reasonCode, serverText: true });
   if (status === 429 || status === 503 || status === 504) {
-    return fail(busyStreamMessage(retryAfterSeconds(response)), reasonCode);
+    return fail(busyMessage(retryAfterSeconds(response)), reasonCode);
   }
   if (status === 403) return fail(messages.forbidden);
   return fail(messages.unavailable);

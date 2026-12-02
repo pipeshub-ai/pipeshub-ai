@@ -279,6 +279,13 @@ describe('StorageController local-storage lock', () => {
   it('does not serialize work on an object store', async () => {
     expect(await overlap(controllerOn('s3'))).to.deep.equal(['move-start', 'purge-start', 'purge-end', 'move-end'])
   })
+
+  it('treats an empty saved storage type as local storage', async () => {
+    const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
+    const keyValueStore = { get: sinon.stub().resolves(JSON.stringify({ storageType: '' })) }
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, keyValueStore as any, 'secret')
+    expect(await overlap(controller)).to.deep.equal(['move-start', 'move-end', 'purge-start', 'purge-end'])
+  })
 })
 
 describe('StorageController.moveTreeLocal large trees', () => {

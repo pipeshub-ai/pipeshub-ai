@@ -7,6 +7,7 @@ Layout, one key per record so concurrent admin writes never race on a shared lis
   /services/api-toolsets/oauth-clients/{instanceId}             -> the admin's OAuth app (authorization code)
   /services/api-toolsets/oauth-states/{sha256(state)}           -> a sign-in in progress
   /services/api-toolsets/oauth-state-claims/{sha256(state)}     -> single-use claim of that sign-in
+  /services/api-toolsets/refresh-locks/{instanceId}/{ownerId}   -> held while one process refreshes that credential
 """
 import hashlib
 
@@ -38,6 +39,10 @@ def get_credentials_prefix(instance_id: str) -> str:
 
 def get_credentials_path(instance_id: str, owner_id: str) -> str:
     return f"{API_TOOLSETS_ROOT}/credentials/{instance_id}/{owner_id}"
+
+
+def get_refresh_lock_path(instance_id: str, owner_id: str) -> str:
+    return f"{API_TOOLSETS_ROOT}/refresh-locks/{instance_id}/{owner_id}"
 
 
 def get_oauth_client_path(instance_id: str) -> str:

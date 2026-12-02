@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { i18n } from '@/lib/i18n';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import {
   CHAT_STREAM_ERROR_MESSAGES,
   STREAM_ERROR_MESSAGES,
@@ -25,6 +27,18 @@ describe('streamHttpError', () => {
     expect(err).toBeInstanceOf(StreamError);
     expect(err.message).toBe('PipesHub is busy right now. Please try again in 12 seconds.');
     expect(err.message).not.toContain('429');
+  });
+
+  it("asks the user to wait in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
+    try {
+      const timed = await streamHttpError(jsonResponse(503, {}, { 'Retry-After': '5' }), CHAT_STREAM_ERROR_MESSAGES);
+      expect(timed.message).toBe(deDE.apiError.busyIn_other.replace('{{count}}', '5'));
+      const bare = await streamHttpError(jsonResponse(504, {}), CHAT_STREAM_ERROR_MESSAGES);
+      expect(bare.message).toBe(deDE.apiError.busy);
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
   });
 
   it('says the session expired on a 401', async () => {

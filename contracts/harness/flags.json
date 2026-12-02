@@ -134,13 +134,14 @@
       ],
       "parse": "trimmed, case-insensitive; unset or blank: no backend (fail closed, SandboxUnavailableError); an unknown value is refused, never guessed",
       "changedBy": "operator (install.sh wizard, Compose .env, Helm config.sandboxMode)",
-      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority)",
+      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority); the coding-engine setup checks read blank or an unknown value as code execution off, and e2b or local as no sandbox broker, without asking the broker (sandboxModeGap)",
       "dimension": "operator.SANDBOX_MODE",
       "readers": {
         "python": [
           "backend/python/app/agent_loop_lib/sandbox/coding/settings.py"
         ],
         "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/models.ts",
           "backend/nodejs/apps/src/modules/agent-harness/composition.ts",
           "backend/nodejs/apps/src/modules/agent-harness/transport/internal-listener.ts"
         ]
