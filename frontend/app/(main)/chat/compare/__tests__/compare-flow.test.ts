@@ -418,6 +418,22 @@ describe('choosing', () => {
     await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
     expect(turn()?.chooseError).toBe('failed');
   });
+
+  it("keeps the server's reason for a refused choice, so the columns can say why", async () => {
+    enableCompare();
+    await runToCompletion();
+    fakeApi({
+      'POST /api/v1/conversations/conv-1/compare/choose': {
+        status: 403,
+        data: { error: { code: 'HTTP_FORBIDDEN', message: 'Only the owner of this chat can keep an answer', requestId: 'req-c1' } },
+      },
+    });
+    await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
+    expect(turn()).toMatchObject({
+      chooseError: 'failed',
+      chooseReason: 'Only the owner of this chat can keep an answer. Reference: req-c1',
+    });
+  });
 });
 
 describe('leaving the comparison', () => {

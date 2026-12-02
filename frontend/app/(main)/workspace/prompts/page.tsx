@@ -15,6 +15,7 @@ import {
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsSaveBar } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { PromptsApi } from './api';
@@ -262,11 +263,13 @@ export default function PromptsPage() {
         title: t('workspace.prompts.toasts.saved'),
         description: t('workspace.prompts.toasts.savedDescription'),
       });
-    } catch {
+    } catch (err: unknown) {
+      if (isUntoldFailure(err)) return;
+      // Our own toast replaces the API client's, so it carries the server's reason and reference, with Try again.
       addToast({
         variant: 'error',
         title: t('workspace.prompts.toasts.saveError'),
-        description: t('workspace.prompts.toasts.saveErrorDescription'),
+        description: describeFailure(err, t('errorToast.somethingWentWrongDescription')),
         action: { label: t('action.tryAgain'), onClick: handleSave },
       });
     } finally {

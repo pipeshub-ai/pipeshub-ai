@@ -551,9 +551,10 @@ class SalesforcePermissionsMixin:
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay."""
+        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
+            self.kept_unread_access = True
             return
         permissions = [
             Permission(email=u["Email"], type=PermissionType.READ, entity_type=EntityType.USER)
