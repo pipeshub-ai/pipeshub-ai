@@ -8506,8 +8506,8 @@ class DataSourceEntitiesProcessor:
     async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:
         """Delete every permission edge on these records themselves, whoever holds it (what a record inherits stays), a
         batch of records at a time, as ``remove_user_grants_from_records`` reads them. Returns how many went. A failed
-        read raises, so nothing is left unremoved unreported."""
-        if not record_ids:
+        read raises, so nothing is left unremoved unreported. Unlicensed (``skips_permission_writes``), nothing goes."""
+        if not record_ids or await self.skips_permission_writes(connector_id):
             return 0
         removed = 0
         try:
@@ -8541,11 +8541,12 @@ class DataSourceEntitiesProcessor:
     ) -> int:
         """Delete the one permission edge a principal (``USER``, ``GROUP`` or ``PERSON``, by its node id) holds on the
         connector's record itself, for a revocation the source announced before its new state is read. Other holders'
-        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises."""
+        edges and what the record inherits stay. Returns how many edges went (0 or 1). A failed read or write raises.
+        Unlicensed (``skips_permission_writes``), nothing goes."""
         collection = self._PRINCIPAL_COLLECTIONS.get(principal_type)
         if collection is None:
             raise ValueError(f"unsupported principal type: {principal_type}")
-        if not principal_id:
+        if not principal_id or await self.skips_permission_writes(connector_id):
             return 0
         # Dropped even when the write raised: on Neo4j without explicit transactions the delete may have committed.
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
