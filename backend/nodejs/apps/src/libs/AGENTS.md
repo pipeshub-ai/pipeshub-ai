@@ -77,7 +77,7 @@ flowchart LR
 - **Service calls go only to registered bases** (#6192). `upstreamFetch` used to pass any URL to `fetch`, and `buildUrl` checked only the scheme and credentials. One check (`checkUpstreamUrl`) now covers commands and raw callers, and a command is refused before its retry loop instead of being retried.
 - **A refused minted credential is a 502, marked at the call site.** Only the call site knows which credential it sent, so it passes `{ credential: 'service' }`. Rejected: marking the command or the token (the mapper never sees either), guessing from the answer's text, and making every 401/403 a 502 unless marked (about 190 calls send the caller's own bearer, and a missed one would hide a real expired session).
 - **The default instance retries reads only** (#6290). Retrying every method resent writes the upstream had already applied.
-- **Service commands resend reads, and writes only when the connection was refused.** `fetchWithRetry` retried every method, so a write whose answer was lost was applied again. A refused connection is still retried, because nothing was sent.
+- **Service commands resend reads, and writes only when the connection was refused** (#7058). `fetchWithRetry` retried every method, so a write whose answer was lost was applied again. A refused connection is still retried, because nothing was sent.
 
 ## Changing this code
 
