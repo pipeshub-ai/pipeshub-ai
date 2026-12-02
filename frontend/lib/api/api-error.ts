@@ -1,5 +1,6 @@
 import { AxiosError, isAxiosError } from 'axios';
 import { adminRefusals } from './admin-refusals';
+import { i18n } from '@/lib/i18n';
 
 export enum ErrorType {
   AUTHENTICATION_ERROR = 'AUTHENTICATION_ERROR',
@@ -194,9 +195,7 @@ function retryAfterSeconds(error: AxiosError): number | undefined {
 }
 
 export function busyMessage(retryAfter?: number): string {
-  return retryAfter
-    ? `PipesHub is busy right now. Please try again in ${retryAfter} second${retryAfter === 1 ? '' : 's'}.`
-    : 'PipesHub is busy right now. Please try again in a few seconds.';
+  return retryAfter ? i18n.t('apiError.busyIn', { count: retryAfter }) : i18n.t('apiError.busy');
 }
 
 function isAxiosRequestCancelled(error: AxiosError): boolean {
@@ -209,21 +208,21 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
     if (isAxiosRequestCancelled(error)) {
       return {
         type: ErrorType.REQUEST_CANCELLED,
-        message: 'Request was cancelled.',
+        message: i18n.t('apiError.cancelled'),
         originalError: error,
       };
     }
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
       return {
         type: ErrorType.TIMEOUT_ERROR,
-        message: 'Request timed out. Please try again.',
+        message: i18n.t('apiError.timedOut'),
         originalError: error,
       };
     }
 
     return {
       type: ErrorType.NETWORK_ERROR,
-      message: 'Network error. Please check your connection.',
+      message: i18n.t('apiError.network'),
       originalError: error,
     };
   }
@@ -249,7 +248,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 401:
         return {
           type: ErrorType.AUTHENTICATION_ERROR,
-          message: message || 'Session expired. Please sign in again.',
+          message: message || i18n.t('apiError.sessionExpired'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -258,7 +257,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 403:
         return {
           type: ErrorType.AUTHORIZATION_ERROR,
-          message: message || 'You do not have permission to perform this action.',
+          message: message || i18n.t('apiError.forbidden'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -270,7 +269,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
           bodyDetails && typeof bodyDetails === 'object' ? { ...bodyDetails } : {};
         return {
           type: ErrorType.NOT_FOUND,
-          message: message || 'The requested resource was not found.',
+          message: message || i18n.t('apiError.notFound'),
           statusCode: status,
           details:
             bodyStatus || data?.accessNotices
@@ -290,10 +289,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
         return {
           type: ErrorType.VALIDATION_ERROR,
           message:
-            message ||
-            (status === 413
-              ? 'The upload is too large. Try a smaller file or fewer files.'
-              : 'Invalid request. Please check your input.'),
+            message || (status === 413 ? i18n.t('apiError.uploadTooLarge') : i18n.t('apiError.invalidRequest')),
           statusCode: status,
           details: data?.errors ? { errors: data.errors } : bodyDetails,
           originalError: error,
@@ -302,7 +298,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 409:
         return {
           type: ErrorType.CONFLICT,
-          message: message || 'A conflict occurred. Please try again.',
+          message: message || i18n.t('apiError.conflict'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -373,7 +369,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       case 502:
         return {
           type: ErrorType.SERVER_ERROR,
-          message: message || 'Server error. Please try again later.',
+          message: message || i18n.t('apiError.serverError'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
@@ -382,7 +378,7 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
       default:
         return {
           type: ErrorType.UNKNOWN_ERROR,
-          message: message || 'An unexpected error occurred.',
+          message: message || i18n.t('apiError.unexpected'),
           statusCode: status,
           details: bodyDetails,
           originalError: error,
