@@ -30,6 +30,7 @@ from app.config.constants.arangodb import ProgressStatus
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+QUEUED_AT = "queuedAtTimestamp"
 FIRST_QUEUED_AT = "firstQueuedAt"
 FAILED_AT = "failedAt"
 INDEXING_ATTEMPTS = "indexingAttempts"
@@ -131,7 +132,8 @@ def reference(
     s: Mapping[str, Any] = stored or {}
     if kind is WriteKind.STATUS_VAR:
         if status in _QUEUE_STATUSES:
-            kind = WriteKind.QUEUE
+            # A status written from a variable that puts the record in line also sets the clock the stranded sweep ages it from.
+            return {**reference(stored, WriteKind.QUEUE, now), QUEUED_AT: now}
         elif status == _FAILED:
             kind = WriteKind.FAILED
         else:
@@ -295,6 +297,7 @@ def aql_parts(
             f"(_open ? {{ firstQueuedAt: _fill, indexingAttempts: BIT_OR((IS_NUMBER({d}.indexingAttempts) ? {d}.indexingAttempts : 0) + 1, 0) }}"
             f" : {{ firstQueuedAt: _start, indexingAttempts: 1 }})"
         )
+        patch = f"MERGE({patch}, {{ waitingMarker: null }})"        # the attempt's status is IN_PROGRESS: the record has left the waiting set
         if rev is not None:
             patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ pageCount: null }} : {{}})"
         return lets, patch
@@ -304,7 +307,9 @@ def aql_parts(
         return "", "{ firstQueuedAt: null }"
     if kind is WriteKind.STATUS_VAR:
         patch = (
-            f"({status} IN {_q(_QUEUE_STATUSES)} ? {queue} : ({status} == '{_FAILED}' ? {{ failedAt: {now} }} : {{}}))"
+            # waitingMarker is the key of the sweep's sparse index on ArangoDB: true while the record waits, null once it has left
+            f"({status} IN {_q(_QUEUE_STATUSES)} ? MERGE({queue}, {{ queuedAtTimestamp: {now}, waitingMarker: true }}) : "
+            f"({status} == '{_FAILED}' ? {{ failedAt: {now}, waitingMarker: null }} : {{ waitingMarker: null }}))"
         )
         return lets, patch
     raise ValueError(f"unknown write kind {kind!r}")
@@ -377,7 +382,7 @@ def cypher_parts(
     if kind is WriteKind.STATUS_VAR:
         return with_clause, (
             f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END }} "
+            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
             f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now} }} ELSE {{}} END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
@@ -455,7 +460,7 @@ def sql_patch(
         return "jsonb_build_object('firstQueuedAt', null)"
     if kind is WriteKind.STATUS_VAR:
         return (
-            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN {queue} "
+            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN ({queue}) || jsonb_build_object('queuedAtTimestamp', ({now})::bigint) "
             f"WHEN {status} = '{_FAILED}' THEN jsonb_build_object('failedAt', {now}) ELSE '{{}}'::jsonb END"
         )
     raise ValueError(f"unknown write kind {kind!r}")

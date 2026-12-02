@@ -71,6 +71,7 @@ from app.modules.indexing.named_entity_persist_retry import (
 )
 from app.modules.indexing.named_entity_sweep import run_named_entity_sweep_loop
 from app.modules.indexing.rate_limit_deferral import (
+    DEFERRAL_PENDING_FIELD,
     deferral_due,
     is_deferred_until_later,
 )
@@ -94,6 +95,10 @@ from app.modules.indexing.recovery_metrics import (
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
+)
+from app.modules.indexing.waiting_backfill import (
+    BackfillState,
+    backfill_waiting_markers,
 )
 from app.modules.parsers.pdf.docling_processor import (
     set_resource_governor as set_docling_processor_governor,
@@ -2059,6 +2064,26 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+# Per organisation: where the waiting-marker backfill is (waiting_backfill.py). A cycle that finishes with nothing to repair, twice in a row, is what lets the
+# legacy walk go quiet when the operator has turned it off. The count is a hint, not proof that no replica of an earlier release is writing: a sporadic older writer
+# can leave two cycles clean. The operator's precondition (every replica runs a release that keeps the marker) is the gate; turn the walk off only after it; the first cycle after a start always runs, so a restart cannot hide an unmarked record.
+_BACKFILL_STATES: dict[str, BackfillState] = {}
+_BACKFILL_CLEAN_CYCLES: dict[str, int] = {}
+
+
+def waiting_backfill_pages_per_pass() -> int:
+    try:
+        return max(0, int(os.environ.get("STRANDED_WAITING_BACKFILL_PAGES", "5")))
+    except ValueError:
+        return 5
+
+
+def stranded_legacy_walk_enabled() -> bool:
+    """Whether the stranded-record sweep still walks the whole waiting set of each connector, besides the seeks of the indexes that hold only the records it can
+    send. On until the waiting marker and the queue times are backfilled and no replica of an older release is writing (the retirement gate); the seeks run either way."""
+    return os.environ.get("STRANDED_SWEEP_LEGACY_WALK", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
 # The fields of a waiting record a republish claim is made against: the status the scan read it in, its back-off state, and the time it was
 # last put back in line (a re-queue stamps that and leaves the others as they were).
 _CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount", "queuedAtTimestamp")
@@ -2374,6 +2399,88 @@ async def _republish_stranded_records(
             if walk.index_not_ready:
                 return          # the index is missing or populating: this walk is skipped for the pass
 
+    split_said = False
+    walk_forced_said: list[bool] = []
+
+    async def _backfill_some() -> None:
+        """A few pages of the waiting-marker backfill per pass, then the cycle's result: two cycles in a row that repaired nothing end the legacy walk's duty."""
+        budget = waiting_backfill_pages_per_pass()
+        if budget <= 0:
+            return
+        nonlocal connector_ids
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+        state = _BACKFILL_STATES.setdefault(org_id, BackfillState())
+        active = [c for c in connector_ids if await _is_active(c)]
+        await backfill_waiting_markers(graph_provider, logger, org_id, active, state, page_size=page_size, max_pages=budget, now_ms=pass_started_ms)
+        if state.cycle_done(active):
+            state.restart()
+            _BACKFILL_CLEAN_CYCLES[org_id] = _BACKFILL_CLEAN_CYCLES.get(org_id, 0) + 1 if state.last_cycle_repaired == 0 else 0
+            logger.info(
+                "Waiting-marker backfill cycle finished: %s record(s) repaired; %s clean cycle(s) in a row. This count is a hint only: the legacy walk may be turned off "
+                "(STRANDED_SWEEP_LEGACY_WALK) once every replica runs a release that keeps the marker, which no count can show.",
+                state.last_cycle_repaired, _BACKFILL_CLEAN_CYCLES[org_id],
+            )
+
+    async def _pages_split(status_value: str, seen: set[str]) -> AsyncGenerator[list[dict], None]:
+        """The records of the org waiting in ``status_value`` that the rule can send, read from the indexes that hold only them: those queued at or before the age cutoff
+        (per connector), those whose rate-limit wait has ended (per org), and the uploads the sweep may re-send (per connector). Each read is a seek whose cost is its own
+        page. A record already yielded this pass (``seen``) is not yielded again. A record without the waiting marker, or whose queue time is not a number, is in none of
+        them: ``_pages_in_status`` finds those while the legacy walk is on. An index that is not usable ends the reads of this kind for the pass, said once."""
+        nonlocal connector_ids, split_said
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+
+        async def walk(kind: str, connector_id: str | None, bound: float) -> AsyncGenerator[list[dict], None]:
+            nonlocal split_said
+            cursor: tuple[float, str] | None = None
+            while True:
+                try:
+                    page = await graph_provider.get_waiting_split_page(org_id, kind, status_value, connector_id, bound, cursor, page_size)
+                except GraphIndexNotReady:
+                    if not split_said:
+                        split_said = True
+                        logger.warning("The index of the %s waiting records is not usable; its reads are skipped this pass", kind)
+                    return
+                except Exception as exc:
+                    logger.warning("Could not read the %s waiting records%s; leaving them for the next pass: %s", kind,
+                                   f" of connector {connector_id}" if connector_id else "", type(exc).__name__)
+                    return
+                fresh = [r for r in page if (r.get("_key") or r.get("id")) not in seen]
+                seen.update(r.get("_key") or r.get("id") for r in fresh)
+                if fresh:
+                    yield fresh
+                if getattr(page, "rows_read", len(page)) < page_size or not getattr(page, "last_key", None):
+                    return
+                cursor = (getattr(page, "last_clock", None) or 0, page.last_key)
+
+        for connector_id in connector_ids:
+            if not await _is_active(connector_id):
+                continue
+            for kind, bound in (("due", float(cutoff_ms)), ("upload", 0.0)):
+                async for rows in walk(kind, connector_id, bound):
+                    yield rows
+        async for rows in walk("deferral", None, float(pass_started_ms)):
+            yield rows
+
+    async def _pages_waiting(status_value: str) -> AsyncGenerator[list[dict], None]:
+        """The waiting records the loop below looks at: the legacy walk of the whole waiting set while it is on (``stranded_legacy_walk_enabled``), then the seeks of
+        ``_pages_split`` for what the walk did not yield. With the walk off, the seeks alone: the cost of a pass is the size of what can be sent, not of what waits."""
+        if stranded_legacy_walk_enabled() or _BACKFILL_CLEAN_CYCLES.get(org_id, 0) < 2:
+            # The walk yields every waiting record of the connectors, so the seeks, which read subsets of them, would only repeat it: nothing is kept between pages.
+            if not stranded_legacy_walk_enabled() and not walk_forced_said:
+                walk_forced_said.append(True)
+                logger.warning(
+                    "STRANDED_SWEEP_LEGACY_WALK is off but the walk of the waiting records is still running for this organisation: two backfill cycles in a row have not yet "
+                    "repaired nothing (STRANDED_WAITING_BACKFILL_PAGES is %s; 0 disables the backfill, which then never lets the walk go quiet).",
+                    waiting_backfill_pages_per_pass(),
+                )
+            async for rows in _pages_in_status(status_value):
+                yield rows
+            return
+        async for rows in _pages_split(status_value, set()):
+            yield rows
+
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
 
@@ -2419,9 +2526,14 @@ async def _republish_stranded_records(
                 if len(page) < page_size or not after_key:
                     break
 
+    try:
+        await _backfill_some()
+    except Exception as exc:                  # the backfill is an addition: a failure of it must not stop the sweep
+        logger.warning("Waiting-marker backfill failed this pass: %s", type(exc).__name__)
+
     for status_value, pages in (
-        (ProgressStatus.QUEUED.value, _pages_in_status(ProgressStatus.QUEUED.value)),
-        (ProgressStatus.NOT_STARTED.value, _pages_in_status(ProgressStatus.NOT_STARTED.value)),
+        (ProgressStatus.QUEUED.value, _pages_waiting(ProgressStatus.QUEUED.value)),
+        (ProgressStatus.NOT_STARTED.value, _pages_waiting(ProgressStatus.NOT_STARTED.value)),
         (ProgressStatus.AUTO_INDEX_OFF.value, _pages_parked_while_off()),
     ):
         parked_while_off = status_value == ProgressStatus.AUTO_INDEX_OFF.value
@@ -2471,8 +2583,9 @@ async def _republish_stranded_records(
                             record_key,
                             event_type,
                             payload,
-                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms()},
-                            undo={"lastRepublishedAt": record.get("lastRepublishedAt")},
+                            # The wait is acted on: the flag goes with the claim (retryNotBefore stays, it is the handler's own state).
+                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms(), DEFERRAL_PENDING_FIELD: None},
+                            undo={"lastRepublishedAt": record.get("lastRepublishedAt"), DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)},
                         ):
                             rate_limited_resent += 1
                     continue
@@ -2566,13 +2679,17 @@ async def _republish_stranded_records(
                     record_key,
                     event_type,
                     payload,
+                    # A wait flag the record still carries (it was queued again after its wait, so the age rule sends it now) goes with this send: the deferral seek
+                    # reads the records that carry it, and would read this one on every pass.
                     claim={
                         "lastRepublishedAt": get_epoch_timestamp_in_ms(),
                         "republishCount": republishes + 1,
+                        **({DEFERRAL_PENDING_FIELD: None} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
                     undo={
                         "lastRepublishedAt": record.get("lastRepublishedAt"),
                         "republishCount": republishes,
+                        **({DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
                 ):
                     republished += 1

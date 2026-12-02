@@ -116,6 +116,9 @@ async def test_postgres_page_finishes_with_the_plain_statement_when_a_chunk_ends
     calls: list[tuple[str, str, int]] = []
 
     class _Tx:
+        async def execute(self, sql: str, *args: object) -> str:      # the read runs with sorting off for its transaction
+            return "SET"
+
         async def fetch(self, sql: str, *args: object) -> list[dict]:
             if "records_waiting_page" in sql:
                 connector, status, after, take = args

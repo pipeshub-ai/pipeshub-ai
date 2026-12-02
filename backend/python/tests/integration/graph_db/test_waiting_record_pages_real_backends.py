@@ -6,9 +6,11 @@ of its leg. The PostgreSQL half is ``postgres/test_waiting_record_pages_pg.py``,
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import time
 from typing import Any
 
 import pytest
@@ -20,7 +22,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
     RECORDS,
     World,
-    analyze_as_owner,
+    leaves_autovacuum_off,
     record_doc,
     world,
 )
@@ -136,6 +138,355 @@ async def test_a_republish_claim_on_the_page_snapshot_applies_once_and_not_again
         # A row a writer moved to another status since the page was read is refused.
         assert await world.provider.update_node(moved, RECORDS, {"indexingStatus": COMPLETED})
         assert await world.provider.update_node_fields_if_match(moved, RECORDS, claim, snapshot) is False
+
+
+async def test_a_record_carries_the_two_flags_and_the_clear_removes_the_pending_one_on_any_store(world: World) -> None:  # noqa: F811
+    """The fields are accepted by each store's schema (strict on ArangoDB and PostgreSQL), read back as written, and a ``None`` removes the pending flag."""
+    store = world
+    c = store.connector("flags")
+    key = store.key("flagged")
+    await store.seed([record_doc(key, store.org, c, "QUEUED")])
+    with for_org(store.org, job="test"):
+        assert await store.provider.update_node(key, RECORDS, {"deferralPending": True, "retryNotBefore": 5, "strandRepublish": True})
+        doc = await store.provider.get_document(key, RECORDS)
+        assert doc["deferralPending"] is True and doc["strandRepublish"] is True and doc["retryNotBefore"] == 5
+        assert await store.provider.update_node_fields_if_match(key, RECORDS, {"deferralPending": None}, {"deferralPending": True})
+        doc = await store.provider.get_document(key, RECORDS)
+        assert not doc.get("deferralPending") and doc["retryNotBefore"] == 5 and doc["strandRepublish"] is True
+
+
+async def test_every_provider_write_that_puts_a_record_in_line_sets_the_clock_the_sweep_ages_it_from(world: World) -> None:  # noqa: F811
+    """The three status writers of the provider that move records to NOT_STARTED (a Force reindex's clear, a connector's reset, the move out of
+    AUTO_INDEX_OFF) and the one to QUEUED stamp ``queuedAtTimestamp``: a waiting row without it is outside the due index of every store."""
+    c = world.connector("clock")
+    names = ["by-ids", "by-connector", "by-cas", "to-queued"]
+    keys = {n: world.key(n) for n in names}
+    await world.seed([
+        record_doc(keys["by-ids"], world.org, c, COMPLETED),
+        record_doc(keys["by-connector"], world.org, c, COMPLETED),
+        record_doc(keys["by-cas"], world.org, c, ProgressStatus.AUTO_INDEX_OFF.value),
+        record_doc(keys["to-queued"], world.org, c, ProgressStatus.AUTO_INDEX_OFF.value),
+    ])
+    before = int(time.time() * 1000) - 1
+    p = world.provider
+    with for_org(world.org, job="test"):
+        await p.update_indexing_status_for_record_ids([keys["by-ids"]], NOT_STARTED)
+        # the connector's reset takes the records not excluded; only the one record of the connector still COMPLETED is left for it to reach
+        await p.reset_indexing_status_for_connector(c, NOT_STARTED, exclude_statuses=[ProgressStatus.AUTO_INDEX_OFF.value, NOT_STARTED])
+        assert await p.compare_and_set_indexing_status([keys["by-cas"]], ProgressStatus.AUTO_INDEX_OFF.value, NOT_STARTED) == [keys["by-cas"]]
+        assert await p.compare_and_set_indexing_status([keys["to-queued"]], ProgressStatus.AUTO_INDEX_OFF.value, QUEUED) == [keys["to-queued"]]
+        for name, want in (("by-ids", NOT_STARTED), ("by-connector", NOT_STARTED), ("by-cas", NOT_STARTED), ("to-queued", QUEUED)):
+            doc = await p.get_document(keys[name], RECORDS)
+            assert doc["indexingStatus"] == want, name
+            assert isinstance(doc.get("queuedAtTimestamp"), (int, float)) and doc["queuedAtTimestamp"] >= before, (name, doc.get("queuedAtTimestamp"))
+
+
+async def _entering(p, org: str, writer: str, key: str, c: str, status: str) -> None:
+    """One provider write of ``status`` on the record ``key`` of connector ``c``, by the entry point ``writer`` names."""
+    if writer == "update_node":
+        assert await p.update_node(key, RECORDS, {"indexingStatus": status})
+    elif writer == "batch_update_nodes":
+        assert await p.batch_update_nodes([{"id": key, "indexingStatus": status}], RECORDS)
+    elif writer == "batch_upsert_nodes":
+        assert await p.batch_upsert_nodes([{**record_doc(key, org, c, status), "_key": key}], RECORDS)
+    elif writer == "update_node_fields_if_match":
+        assert await p.update_node_fields_if_match(key, RECORDS, {"indexingStatus": status}, {"orgId": org})
+    elif writer == "update_nodes_fields_if_match":
+        assert await p.update_nodes_fields_if_match(RECORDS, [(key, {"indexingStatus": status}, {"orgId": org})]) == [key]
+    elif writer == "update_node_if_match":
+        assert await p.update_node_if_match(key, RECORDS, {**record_doc(key, org, c, status), "contentRev": "rev1"}, "orgId", org)
+    elif writer == "update_node_fields_if":
+        from app.services.graph_db.conditions import Cond
+
+        assert await p.update_node_fields_if(key, RECORDS, {"indexingStatus": status}, [Cond("orgId", "eq", org)])
+    elif writer == "compare_and_set_record_fields":
+        assert await p.compare_and_set_record_fields([key], "rev1", {"indexingStatus": status}) == [key]
+    elif writer == "update_record_fields_for_ids":
+        assert await p.update_record_fields_for_ids([key], {"indexingStatus": status}) == 1
+    elif writer == "update_indexing_status_for_record_ids":
+        await p.update_indexing_status_for_record_ids([key], status)
+    elif writer == "compare_and_set_indexing_status":
+        current = (await p.get_document(key, RECORDS))["indexingStatus"]
+        assert await p.compare_and_set_indexing_status([key], current, status) == [key]
+    elif writer == "reset_indexing_status_for_connector":
+        await p.reset_indexing_status_for_connector(c, status)
+    elif writer == "write_attempt_start":
+        assert status == ProgressStatus.IN_PROGRESS.value
+        assert await p.write_attempt_start(key, {"indexingStatus": status})
+    else:
+        raise AssertionError(writer)
+
+
+# Every provider entry point that can write a record's status. The sweep's due index holds a record only while it carries the waiting marker, so each
+# must set it when the status written is a waiting one and remove it for any other: a record that waits without the marker is never found by the due seek.
+MARKER_WRITERS = [
+    "update_node", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match", "update_nodes_fields_if_match",
+    "update_record_fields_for_ids", "update_indexing_status_for_record_ids", "compare_and_set_indexing_status", "reset_indexing_status_for_connector",
+    "update_node_if_match", "update_node_fields_if", "compare_and_set_record_fields",
+]
+
+
+@pytest.mark.parametrize("writer", MARKER_WRITERS)
+async def test_a_status_write_keeps_the_waiting_marker_exactly_while_the_record_waits(world: World, writer: str) -> None:  # noqa: F811
+    c = world.connector("marker")
+    key = world.key("marked")
+    await world.seed([record_doc(key, world.org, c, COMPLETED, contentRev="rev1")])
+    p = world.provider
+    with for_org(world.org, job="test"):
+        assert await world.waiting_marked(key) in (False, None)
+        await _entering(p, world.org, writer, key, c, QUEUED)
+        assert await world.waiting_marked(key) in (True, None), f"{writer}: QUEUED set no marker"
+        await _entering(p, world.org, writer, key, c, COMPLETED) if writer != "reset_indexing_status_for_connector" else await p.update_node(key, RECORDS, {"indexingStatus": COMPLETED})
+        assert await world.waiting_marked(key) in (False, None), f"{writer}: COMPLETED left the marker"
+        await _entering(p, world.org, writer, key, c, NOT_STARTED)
+        assert await world.waiting_marked(key) in (True, None), f"{writer}: NOT_STARTED set no marker"
+
+
+async def test_a_record_taken_for_an_attempt_leaves_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("marker")
+    key = world.key("attempt")
+    await world.seed([record_doc(key, world.org, c, QUEUED)])
+    with for_org(world.org, job="test"):
+        await world.provider.update_node(key, RECORDS, {"indexingStatus": QUEUED})            # marks a record seeded without the write path
+        assert await world.waiting_marked(key) in (True, None)
+        await _entering(world.provider, world.org, "write_attempt_start", key, c, ProgressStatus.IN_PROGRESS.value)
+        assert await world.waiting_marked(key) in (False, None)
+
+
+async def test_a_record_restored_from_the_trash_into_a_waiting_status_carries_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("restore")
+    key = world.key("restored")
+    await world.seed([record_doc(key, world.org, c, COMPLETED, isDeleted=True, deleteBatchId="b1")])
+    with for_org(world.org, job="test"):
+        assert await world.waiting_marked(key) in (False, None)
+        restored = await world.provider.restore_records(
+            [{"id": key, "set": {"indexingStatus": NOT_STARTED, "queuedAtTimestamp": int(time.time() * 1000)}}], "b1", connector_id=c
+        )
+        assert restored == [key]
+        assert await world.waiting_marked(key) in (True, None)
+
+
+async def test_a_queued_duplicate_promoted_with_its_twin_leaves_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("dup")
+    ref, dup = world.key("ref"), world.key("dup")
+    await world.seed([
+        record_doc(ref, world.org, c, COMPLETED, md5Checksum="md5-dup", virtualRecordId="vr-dup"),
+        record_doc(dup, world.org, c, QUEUED, md5Checksum="md5-dup"),
+    ])
+    with for_org(world.org, job="test"):
+        await world.provider.update_node(dup, RECORDS, {"indexingStatus": QUEUED})        # a record queued through the write path carries the marker
+        assert await world.waiting_marked(dup) in (True, None)
+        promoted = await world.provider.update_queued_duplicates_status(ref, COMPLETED, "vr-dup")
+        assert promoted == 1, "the duplicate was not found: the case does not exercise the promotion"
+        assert (await world.provider.get_document(dup, RECORDS))["indexingStatus"] == COMPLETED
+        assert await world.waiting_marked(dup) in (False, None), "the promoted copy kept the waiting marker"
+
+
+async def test_a_record_created_if_absent_in_a_waiting_status_carries_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("cina")
+    key = world.key("created")
+    with for_org(world.org, job="test"):
+        assert await world.provider.create_node_if_absent(key, RECORDS, {**record_doc(key, world.org, c, QUEUED), "_key": key})
+        assert await world.waiting_marked(key) in (True, None)
+
+
+async def _walk_split(w: World, kind: str, status: str, connector: str | None, bound: float, limit: int) -> list[str]:
+    keys: list[str] = []
+    cursor = None
+    with for_org(w.org, job="test"):
+        while True:
+            page = await w.provider.get_waiting_split_page(w.org, kind, status, connector, bound, cursor, limit)
+            keys += [d["_key"] for d in page]
+            if page.rows_read < limit or not page.last_key:
+                return keys
+            cursor = (page.last_clock or 0, page.last_key)
+
+
+async def test_the_three_split_seeks_return_what_their_reference_does_in_order_for_any_page_size(world: World) -> None:  # noqa: F811
+    """The seeks read the marker, the clock and the flags that the providers keep; the reference (tests/support/waiting_split_reference.py) reads the same facts
+    from the records. Each page size walks every page, so a cursor that repeats or skips a row at a clock tie shows."""
+    from tests.support.waiting_split_reference import split_page
+
+    c1, c2 = world.connector("sa"), world.connector("sb")
+    now = int(time.time() * 1000)
+    rows: list[dict] = []
+
+    def add(name: str, connector: str, status: str, **extra: object) -> None:
+        rows.append(record_doc(world.key(name), world.org, connector, status, **extra))
+
+    for i in range(7):
+        add(f"tie{i}", c1, QUEUED, queuedAtTimestamp=now - 5000)                 # equal clocks: the id breaks the tie
+    for i in range(5):
+        add(f"old{i}", c1, QUEUED, queuedAtTimestamp=now - 9000 - i)
+    add("young", c1, QUEUED, queuedAtTimestamp=now + 5000)                       # past the bound
+    add("ns", c1, NOT_STARTED, queuedAtTimestamp=now - 7000)
+    add("other-connector", c2, QUEUED, queuedAtTimestamp=now - 7000)
+    if world.store != "arango":                                                   # its schema refuses a text clock; Neo4j and PostgreSQL still hold them
+        add("text-clock", c1, QUEUED, queuedAtTimestamp="123")                   # a legacy clock: in none of the due seeks
+    add("no-clock", c1, QUEUED)
+    add("done", c1, COMPLETED, queuedAtTimestamp=now - 7000, deferralPending=True, retryNotBefore=now - 10, strandRepublish=True)    # not waiting: in no seek
+    for i in range(4):
+        add(f"wait{i}", c1, QUEUED, queuedAtTimestamp=now - 8000, deferralPending=True, retryNotBefore=now - 100 - (i % 2))        # ends tie at i%2
+    add("wait-later", c2, QUEUED, queuedAtTimestamp=now - 8000, deferralPending=True, retryNotBefore=now + 600_000)
+    add("spent", c1, QUEUED, queuedAtTimestamp=now - 8000, retryNotBefore=now - 100)                                              # no flag
+    for i in range(5):
+        add(f"up{i}", c1, NOT_STARTED, strandRepublish=True)
+    add("up-other", c2, NOT_STARTED, strandRepublish=True)
+    await world.seed(rows)
+    with for_org(world.org, job="test"):              # the markers come from the provider's own write path, as they do in service
+        for row in rows:
+            # A write that queues a record carries its queue time (the run rule stamps it), and the marker's clock is that time. A row without a numeric one
+            # is a legacy row: unmarked, in none of the due seeks.
+            clock = row.get("queuedAtTimestamp")
+            if row["indexingStatus"] in (QUEUED, NOT_STARTED) and isinstance(clock, (int, float)):
+                assert await world.provider.update_node(row["id"], RECORDS, {"indexingStatus": row["indexingStatus"], "queuedAtTimestamp": clock})
+    docs = [{**{k: v for k, v in r.items() if k != "id"}, "_key": r["id"]} for r in rows]
+    for kind, connector, status in (("due", c1, QUEUED), ("due", c1, NOT_STARTED), ("due", c2, QUEUED), ("deferral", None, QUEUED), ("upload", c1, NOT_STARTED), ("upload", c2, NOT_STARTED)):
+        want = [d["_key"] for d in split_page(docs, world.org, kind, status, connector, float(now), None, 1000)]
+        assert want, f"{kind} {connector} {status}: the world has none, the case would pass for any seek"
+        for limit in (1, 3, 4, 1000):
+            got = await _walk_split(world, kind, status, connector, float(now), limit)
+            assert got == want, (kind, connector, status, limit, got, want)
+
+
+async def test_the_backfill_marks_legacy_waiting_rows_so_the_due_seek_finds_them_and_leaves_other_rows_alone(world: World) -> None:  # noqa: F811
+    from app.modules.indexing.waiting_backfill import (
+        BackfillState,
+        backfill_waiting_markers,
+    )
+
+    c = world.connector("legacy")
+    now = int(time.time() * 1000)
+    old = now - 7_200_000
+    legacy = {"unmarked": {"queuedAtTimestamp": old}, "no-clock": {"updatedAtTimestamp": old - 5}}
+    if world.store != "arango":                     # its schema refuses a text clock
+        legacy["text-clock"] = {"queuedAtTimestamp": str(old - 9)}
+    rows = [record_doc(world.key(k), world.org, c, QUEUED, **v) for k, v in legacy.items()]
+    rows.append(record_doc(world.key("done"), world.org, c, COMPLETED, queuedAtTimestamp=old))
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        before = await _walk_split(world, "due", QUEUED, c, float(now), 100)
+        assert world.store == "postgres" and len(before) >= 1 or before == [], "legacy rows are in the due seek before the backfill"
+        state = BackfillState()
+        while not state.cycle_done([c]):
+            await backfill_waiting_markers(world.provider, __import__("logging").getLogger("bf"), world.org, [c], state, page_size=2, max_pages=3, now_ms=now)
+        after = await _walk_split(world, "due", QUEUED, c, float(now), 100)
+        assert sorted(after) == sorted(world.key(k) for k in legacy), after
+        for k in legacy:
+            assert await world.waiting_marked(world.key(k)) in (True, None)
+        done = await world.provider.get_document(world.key("done"), RECORDS)
+        assert done["indexingStatus"] == COMPLETED and await world.waiting_marked(world.key("done")) in (False, None)
+        doc = await world.provider.get_document(world.key("no-clock"), RECORDS)
+        assert doc["queuedAtTimestamp"] == old - 5          # from its updatedAt
+
+
+async def test_the_backfill_keeps_a_pending_rate_limit_wait_due_on_every_store(world: World) -> None:  # noqa: F811
+    """A record an earlier release queued with a wait pending has no deferralPending, or has no queue time and an update time after the end of the wait. The backfill
+    sets the flag and holds the repaired clock below the end of the wait, so the deferral seek finds the record and the rule still reads its wait as due."""
+    from app.modules.indexing.rate_limit_deferral import deferral_due
+    from app.modules.indexing.waiting_backfill import (
+        BackfillState,
+        backfill_waiting_markers,
+    )
+
+    c = world.connector("wait")
+    now = int(time.time() * 1000)
+    ended = now - 1000
+    rows = [
+        record_doc(world.key("flagless"), world.org, c, QUEUED, queuedAtTimestamp=ended - 7_200_000, retryNotBefore=ended),
+        record_doc(world.key("noclock"), world.org, c, QUEUED, retryNotBefore=ended, updatedAtTimestamp=now - 100),
+    ]
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        assert await _walk_split(world, "deferral", QUEUED, None, float(now), 100) == []
+        state = BackfillState()
+        while not state.cycle_done([c]):
+            await backfill_waiting_markers(world.provider, __import__("logging").getLogger("bf"), world.org, [c], state, page_size=5, max_pages=3, now_ms=now)
+        assert sorted(await _walk_split(world, "deferral", QUEUED, None, float(now), 100)) == sorted([world.key("flagless"), world.key("noclock")])
+        for name in ("flagless", "noclock"):
+            doc = await world.provider.get_document(world.key(name), RECORDS)
+            assert doc["deferralPending"] is True and deferral_due(doc, now) is True, (name, doc.get("queuedAtTimestamp"), doc.get("retryNotBefore"))
+
+
+async def test_a_connector_saving_a_waiting_record_again_does_not_move_its_due_time(world: World) -> None:  # noqa: F811
+    """A save of a record in the status it already has carries no queue time. The due seek must still find it at its original queue time (on ArangoDB the seek reads
+    the marker, which a save must not move to the time of the save): otherwise a lost record of a connector that syncs more often than the age cutoff is never due."""
+    c = world.connector("resave")
+    key = world.key("resaved")
+    t0 = int(time.time() * 1000) - 7_200_000
+    await world.seed([record_doc(key, world.org, c, QUEUED)])
+    with for_org(world.org, job="test"):
+        assert await world.provider.update_node(key, RECORDS, {"indexingStatus": QUEUED, "queuedAtTimestamp": t0})
+        assert await _walk_split(world, "due", QUEUED, c, float(t0 + 1), 100) == [key]
+        for _ in range(2):                                   # the connector's sync saves the unchanged record: status, no queue time
+            assert await world.provider.batch_upsert_nodes([{**record_doc(key, world.org, c, QUEUED), "_key": key, "recordName": "renamed"}], RECORDS)
+        doc = await world.provider.get_document(key, RECORDS)
+        assert doc["queuedAtTimestamp"] == t0 and doc["recordName"] == "renamed"
+        assert await _walk_split(world, "due", QUEUED, c, float(t0 + 1), 100) == [key], "the save moved the record's due time"
+
+
+async def test_a_walk_whose_page_ends_on_a_row_at_the_bound_still_reads_the_rest_of_that_clock_on_every_store(world: World) -> None:  # noqa: F811
+    """Three due rows share the bound's clock, the page holds two: the second page starts at a cursor whose clock is the bound, so nothing lies after it within the bound. On ArangoDB
+    that empty range made the optimizer drop the index and the forced hint fail, which ended the walk with the third row unread until the next pass."""
+    c = world.connector("atbound")
+    bound = int(time.time() * 1000) - 3_600_000
+    rows = [record_doc(world.key(f"b{i}"), world.org, c, QUEUED, queuedAtTimestamp=bound - 5) for i in range(1)]
+    rows += [record_doc(world.key(f"t{i}"), world.org, c, QUEUED, queuedAtTimestamp=bound) for i in range(3)]
+    rows += [record_doc(world.key("late"), world.org, c, QUEUED, queuedAtTimestamp=bound + 1)]
+    await world.seed(rows)
+    with for_org(world.org, job="test"):
+        for r in rows:
+            assert await world.provider.update_node(r["id"], RECORDS, {"indexingStatus": QUEUED, "queuedAtTimestamp": r["queuedAtTimestamp"]})
+    want = [world.key("b0"), *sorted(world.key(f"t{i}") for i in range(3))]
+    for limit in (1, 2, 3):
+        assert await _walk_split(world, "due", QUEUED, c, float(bound), limit) == want, limit
+
+
+async def test_many_due_rows_of_one_clock_are_walked_once_each_and_a_deep_page_costs_a_page(world: World) -> None:  # noqa: F811
+    """Three thousand due rows share one queue time (a bulk import). Every store returns each once, in order; on Neo4j a page deep into the tie costs what the first does:
+    the cursor starts the seek at (clock, id), so the rows already consumed are not read again and discarded."""
+    c = world.connector("ties")
+    bound = int(time.time() * 1000) - 3_600_000
+    clock = bound - 1_000
+    keys = [world.key(f"t{i:05d}") for i in range(3000)]
+    await world.seed([record_doc(k, world.org, c, QUEUED, queuedAtTimestamp=clock) for k in keys])
+    if world.store != "postgres":
+        # The due index is keyed on a marker (the RecordWaiting label, the waitingMarker flag) which the provider's own write path sets (a raw seed does not).
+        with for_org(world.org, job="test"):
+            assert await world.provider.mark_waiting_records(world.org, [(k, float(clock)) for k in keys]) == len(keys)
+    assert await _walk_split(world, "due", QUEUED, c, float(bound), 100) == sorted(keys)
+    if world.store != "neo4j":
+        return
+    from app.services.graph_db.neo4j.neo4j_provider import waiting_split_query
+
+    async def hits(after: str) -> int:
+        n, _ops = await neo4j_profile(
+            world, waiting_split_query("due", hinted=True, branch="at_clock"),
+            connector_id=c, status=QUEUED, bound=float(bound), clock=float(clock), after=after, org_id=world.org, limit=100,
+        )
+        return n
+
+    first, deep = await hits(""), await hits(keys[2850])
+    assert deep <= first * 1.5 + 50, f"a page 2,850 rows into the tie read {deep} db hits, the first page {first}"
+    # Also an absolute bound: a read that costs the whole tie on every page would pass the comparison (the first page would cost as much).
+    assert max(first, deep) <= 12 * 100 + 100, f"a due page read {first} / {deep} db hits for 100 rows"
+
+    # The same for the deferral seek: three thousand rate-limit waits that end at one time.
+    ends = bound - 2_000
+    wait_keys = [world.key(f"w{i:05d}") for i in range(3000)]
+    await world.seed([record_doc(k, world.org, c, QUEUED, queuedAtTimestamp=clock, retryNotBefore=ends, deferralPending=True) for k in wait_keys])
+    assert sorted(await _walk_split(world, "deferral", QUEUED, None, float(bound), 100)) == sorted(wait_keys)
+
+    async def deferral_hits(after: str) -> int:
+        n, _ops = await neo4j_profile(
+            world, waiting_split_query("deferral", hinted=True, branch="at_clock"),
+            status=QUEUED, bound=float(bound), clock=float(ends), after=after, org_id=world.org, limit=100,
+        )
+        return n
+
+    first_d, deep_d = await deferral_hits(""), await deferral_hits(sorted(wait_keys)[2850])
+    assert deep_d <= first_d * 1.5 + 50, f"a deferral page 2,850 rows into the tie read {deep_d} db hits, the first page {first_d}"
+    assert max(first_d, deep_d) <= 12 * 100 + 100, f"a deferral page read {first_d} / {deep_d} db hits for 100 rows"
 
 
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
@@ -264,17 +615,17 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         # the partial index (its partitions' indexes) counted within the transaction that calls the function tell whether the page was served from it.
         # (On a few hundred rows the planner's own cost choice is a scan: the world needs the size at which an index is the plan.)
         await world.seed([record_doc(world.key(f"f{i:06d}"), world.org, world.connector(f"c{i % 7}"), COMPLETED) for i in range(30_000)])
-        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
+        async with leaves_autovacuum_off(world):          # as the owner: the connectors login's ANALYZE is refused; autovacuum comes back on leaving
 
-        async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
-            await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
-            rows = await tx.fetch("SELECT coalesce(sum(pg_stat_get_xact_numscans(oid)), 0)::bigint AS n FROM pg_class WHERE relkind = 'i' AND relname LIKE '%nodes_record_waiting'")
-            return int(rows[0]["n"])
+            async def served_by_the_partial_index(tx: Any) -> int:  # noqa: ANN401
+                await tx.fetch("SELECT node_id FROM graph.records_waiting_page($1, 'QUEUED', '', 100)", c)
+                rows = await tx.fetch("SELECT coalesce(sum(pg_stat_get_xact_numscans(oid)), 0)::bigint AS n FROM pg_class WHERE relkind = 'i' AND relname LIKE '%nodes_record_waiting'")
+                return int(rows[0]["n"])
 
-        with for_org(world.org, job="test"):
-            assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
-        buffers = await postgres_buffers(world, c, None)
-        assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
+            with for_org(world.org, job="test"):
+                assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
+            buffers = await postgres_buffers(world, c, None)
+            assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
 
 
 async def explained_buffers(tx: Any, connector: str, after: str | None) -> int:  # noqa: ANN401
@@ -292,6 +643,7 @@ async def postgres_buffers(world: World, connector: str, after: str | None, call
     on the partitioned table also reads its catalog entries (about 2,400 buffers with two partitions, 3,700 with four hundred, whatever the
     statement), so calls spread over the pool's connections would measure that load and not the page."""
     async def measure(tx: Any) -> list[int]:  # noqa: ANN401
+        await tx.execute("/* pipeshub:graph.waiting_read_plan */ SET LOCAL enable_sort = off")      # the provider's own call path: the read runs with sorting off
         return [await explained_buffers(tx, connector, after) for _ in range(calls + 1)][1:]
 
     with for_org(world.org, job="test"):
@@ -349,7 +701,6 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
             for _ in range(20):
                 await world.page(world.org, c, QUEUED, world.key("w01000"), 100)
             return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
-        await analyze_as_owner(world)          # as the owner: the connectors login's ANALYZE is refused with a warning, so the statistics were whatever autovacuum left
         return float(await postgres_buffers(world, c, world.key("w01000")))      # warm, the least of three calls of one session: a cold read cannot widen the bound
 
     async def main_cost() -> float:
@@ -360,26 +711,31 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
                                       s=QUEUED, o=world.org, k=1000)
         return float(hits)
 
-    await world.seed(waiting + filler(small, 0))
-    before = await cost()
-    old_before = await main_cost() if world.store == "neo4j" else 0.0
-    await world.seed(filler(large - small, small))
-    after = await cost()
-    if world.store == "neo4j":
-        old_after = await main_cost()
-        assert old_after >= old_before * 3, f"main's page was expected to grow with the store ({old_before} -> {old_after})"
-    print(f"\nwaiting-page cost on {world.store}: {before} at {small} records, {after} at {large}" + (f"; main's page {old_before} -> {old_after}" if world.store == "neo4j" else ""))
-    if world.store == "arango":
-        assert after <= max(before * 3, 15.0), (before, after)        # wall time, generous: only a store-sized cost would fail it
-    elif world.store == "postgres":
-        # An absolute bound per page, from the page size: one entry and one heap row per record of the page (a few buffers each, shared by the rows that fit
-        # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
-        # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
-        # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
-        report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
-        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
-    else:
-        assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
+    async with contextlib.AsyncExitStack() as stack:
+        if world.store == "postgres":
+            # The statistics of the table say it is nearly empty when the load starts, and nothing analyzes it after (as right after a bulk load, before the next
+            # autovacuum): the plan of the page must not depend on them.
+            await stack.enter_async_context(leaves_autovacuum_off(world))          # as the owner: the connectors login's ANALYZE is refused; autovacuum comes back on leaving
+        await world.seed(waiting + filler(small, 0))
+        before = await cost()
+        old_before = await main_cost() if world.store == "neo4j" else 0.0
+        await world.seed(filler(large - small, small))
+        after = await cost()
+        if world.store == "neo4j":
+            old_after = await main_cost()
+            assert old_after >= old_before * 3, f"main's page was expected to grow with the store ({old_before} -> {old_after})"
+        print(f"\nwaiting-page cost on {world.store}: {before} at {small} records, {after} at {large}" + (f"; main's page {old_before} -> {old_after}" if world.store == "neo4j" else ""))
+        if world.store == "arango":
+            assert after <= max(before * 3, 15.0), (before, after)        # wall time, generous: only a store-sized cost would fail it
+        elif world.store == "postgres":
+            # An absolute bound per page, from the page size: one entry and one heap row per record of the page (a few buffers each, shared by the rows that fit
+            # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
+            # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
+            # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
+            report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
+            assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
+        else:
+            assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
 
 
 # ---- a page bigger than the vetted function's, and a connector id the function refuses --------------------------------------------------
