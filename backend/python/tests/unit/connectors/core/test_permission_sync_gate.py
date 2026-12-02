@@ -16,6 +16,7 @@ import pytest
 
 from app.config.constants.arangodb import (
     AccessLimit,
+    AccessRule,
     AppStatus,
     CollectionNames,
     Connectors,
@@ -370,6 +371,22 @@ async def test_a_record_group_keeps_its_stored_grants_and_is_written() -> None:
 
     tx_store.batch_upsert_record_groups.assert_awaited()
     tx_store.replace_edges_to.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_record_group_keeps_its_access_rule() -> None:
+    proc, tx_store = _gate_processor(UNLICENSED)
+    tx_store.replace_edges_to = AsyncMock()
+    stored = RecordGroup(id="rg-1", external_group_id="g1", name="Space", group_type="CONFLUENCE_SPACES",
+                         connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR, access_rule=AccessRule.RESTRICTED)
+    tx_store.get_record_group_by_external_id = AsyncMock(return_value=stored)
+    group = RecordGroup(external_group_id="g1", name="Space", group_type="CONFLUENCE_SPACES",
+                        connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR)   # OPEN by default
+
+    await proc.on_new_record_groups([(group, [])])
+
+    written = tx_store.batch_upsert_record_groups.await_args.args[0][0]
+    assert written.access_rule is AccessRule.RESTRICTED, "an unlicensed sync does not open a restricted group"
 
 
 @pytest.mark.asyncio
