@@ -55,11 +55,15 @@ class FakeGraph:
             raise ConnectionError("graph down")
         return copy.deepcopy(self.user) if user_id == USER else None
 
-    async def check_agent_permission(self, agent_key: str, user_key: str, org_id: str) -> dict[str, Any] | None:
+    async def check_agent_permission(
+        self, agent_key: str, user_key: str, org_id: str, *, raise_on_error: bool = False, **_: Any  # noqa: ANN401
+    ) -> dict[str, Any] | None:
         self.permission_checked_for = user_key
         return {"can_edit": True, "can_view": True} if agent_key == AGENT and org_id == ORG else None
 
-    async def get_agent(self, agent_key: str, org_id: str) -> dict[str, Any] | None:
+    async def get_agent(
+        self, agent_key: str, org_id: str, *, raise_on_error: bool = False, **_: Any  # noqa: ANN401
+    ) -> dict[str, Any] | None:
         return {"_key": AGENT, "isServiceAccount": True} if agent_key == AGENT else None
 
     async def get_document(self, key: str, collection: str, raise_on_error: bool = False, **_: Any) -> Any:  # noqa: ANN401

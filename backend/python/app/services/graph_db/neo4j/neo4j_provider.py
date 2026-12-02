@@ -29020,7 +29020,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             for row in result or []
         ]
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
 
@@ -29108,11 +29108,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return decode_agent_json_fields(agent)
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_agent")
             return None
 
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         try:
             agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
@@ -29170,6 +29172,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return None
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="check_agent_permission")
             return None
@@ -29279,6 +29283,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         sort_order: str | None = None,
         is_deleted: bool = False,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict] | dict[str, Any]:
         """Get agents accessible to a user (individual + org) with optional pagination and search."""
         try:
@@ -29438,6 +29444,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             }
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_all_agents")
             return []
 
@@ -30132,7 +30140,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return {"success": False, "reason": f"Internal error: {str(e)}"}
 
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """Get all agent templates accessible to a user via individual or team access"""
         try:
             template_label = collection_to_label(CollectionNames.AGENT_TEMPLATES.value)
@@ -30229,11 +30237,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return templates
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """Get a template by ID with user permissions"""
         try:
             template_label = collection_to_label(CollectionNames.AGENT_TEMPLATES.value)
@@ -30259,6 +30269,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             # Get user's teams - need userId (external ID) for team lookup
             user_team_ids = []
+            team_failure: Exception | None = None
             if user_result:
                 try:
                     user_dict = dict(user_result[0]["u"])
@@ -30279,8 +30290,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         )
                         user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
                 except Exception as e:
-                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                            op="get_template", step="user_teams")
+                    if raise_on_error:
+                        team_failure = e  # raised below only when the user's own grant does not answer
+                    else:
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                                op="get_template", step="user_teams")
                     # Continue without teams - individual permission check will still work
 
             # Check individual user permissions on the template
@@ -30313,6 +30327,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 template["can_share"] = row["role"] in ["OWNER", "ORGANIZER"]
                 template["can_view"] = True
                 return template
+
+            if team_failure is not None:
+                raise team_failure
 
             # Check team permissions
             if user_team_ids:
@@ -30349,6 +30366,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return None
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
 

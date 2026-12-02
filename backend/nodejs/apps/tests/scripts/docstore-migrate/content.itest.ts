@@ -172,6 +172,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('counts: what was copied, and what was left out, add up', async () => {
       expect(await count('content.documents')).to.equal(3);
       expect(await count('content.project_members')).to.equal(3);
+      const prompts = (await stack.admin((c) => c.query('SELECT org_id, created_by, title, content, visibility FROM content.prompts ORDER BY title'))).rows as Array<Record<string, unknown>>;
+      expect(prompts.map((p) => [p.title, p.visibility, p.org_id, p.created_by])).to.deep.equal([
+        ['Mine', 'private', String(ORG_B), String(USER_2)],
+        ['Weekly bugs', 'org', String(ORG_A), String(USER_1)],
+      ]);
+      expect(prompts[1]!.content).to.equal((docs.prompts![0] as { content: string }).content);
       expect(await count('platform.notifications')).to.equal(4);
       expect(await count('platform.mail_log')).to.equal(2);
       expect(await count('oauth.access_tokens')).to.equal(3);

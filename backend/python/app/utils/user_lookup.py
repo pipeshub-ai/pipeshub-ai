@@ -164,6 +164,23 @@ async def check_record_access_or_503(
         raise _database_unreachable(e) from e
 
 
+async def check_agent_permission_or_503(
+    graph_provider: IGraphDBProvider, agent_id: str, user_key: str, org_id: str
+) -> dict[str, Any] | None:
+    """The caller's access to the agent, or None when they have none; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.check_agent_permission(agent_id, user_key, org_id, raise_on_error=True))
+
+
+async def get_agent_or_503(graph_provider: IGraphDBProvider, agent_id: str, org_id: str | None = None) -> dict[str, Any] | None:
+    """The live agent, or None when there is none; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.get_agent(agent_id, org_id, raise_on_error=True))
+
+
+async def get_template_or_503(graph_provider: IGraphDBProvider, template_id: str, user_key: str) -> dict[str, Any] | None:
+    """The template with the user's access, or None; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.get_template(template_id, user_key, raise_on_error=True))
+
+
 def raise_if_unavailable(cause: BaseException) -> None:
     """Raise the 503 (with Retry-After) for a failure the store could not answer just now (``error_class.retry_later``), so
     the web app asks again by itself; any other failure returns, for the caller's own 500."""

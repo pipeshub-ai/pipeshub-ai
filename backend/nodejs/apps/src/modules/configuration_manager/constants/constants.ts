@@ -187,6 +187,13 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
   },
   {
+    key: 'ENABLE_PROMPT_LIBRARY',
+    label: 'Enable Prompt Library (Beta)',
+    description:
+      'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
+    defaultEnabled: false,
+  },
+  {
     key: 'ENABLE_SKILLS',
     label: 'Enable Skills (Beta)',
     description:

@@ -185,3 +185,13 @@ async def test_a_bug_behind_the_same_catch_all_stays_its_500(row: str, monkeypat
     assert status == 500, body
     assert "retry-after" not in headers
     assert detail in str(body), f"the bug reached another branch: {body!r}"
+
+
+async def test_the_kafka_clients_own_error_behind_reindex_is_answered_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """aiokafka's error derives from neither ``ConnectionError`` nor ``TimeoutError``: the classifier names it."""
+    from aiokafka.errors import KafkaConnectionError
+
+    status, headers, body = await _answer(_reindex(KafkaConnectionError("broker down"), monkeypatch))
+
+    assert (status, headers.get("retry-after")) == (503, "5"), body
+    assert "start reindexing this connector" in str(body)

@@ -3,12 +3,11 @@
 import { asArray } from '@/lib/utils/safe';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios from 'axios';
 import { Box, Button, Flex, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
-import { extractApiErrorMessage, processError } from '@/lib/api/api-error';
+import { oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -30,26 +29,6 @@ interface ConsentData {
   app: { name: string; description?: string; isDynamic?: boolean; knowledgeLimit?: KnowledgeLimit };
   scopes: ScopeInfo[];
   user: { email: string; name?: string };
-}
-
-function errorMessageFromUnknown(err: unknown): string {
-  if (axios.isAxiosError(err)) {
-    const data = err.response?.data;
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'error_description' in data &&
-      typeof (data as { error_description?: string }).error_description ===
-        'string'
-    ) {
-      return (data as { error_description: string }).error_description;
-    }
-    const fromBody = extractApiErrorMessage(data);
-    if (fromBody) return fromBody;
-    return processError(err).message;
-  }
-  if (err instanceof Error) return err.message;
-  return 'An error occurred';
 }
 
 export function OAuthDeviceView() {
@@ -97,7 +76,7 @@ export function OAuthDeviceView() {
         setError(t('oauthConsent.noData'));
       }
     } catch (err) {
-      setError(errorMessageFromUnknown(err));
+      setError(oauthErrorMessage(err, t('common.errorOccurred')));
     } finally {
       setLoading(false);
     }
@@ -124,7 +103,7 @@ export function OAuthDeviceView() {
       );
       setDone(consent);
     } catch (err) {
-      setError(errorMessageFromUnknown(err));
+      setError(oauthErrorMessage(err, t('common.errorOccurred')));
     } finally {
       setSubmitting(false);
     }

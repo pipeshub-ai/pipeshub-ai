@@ -172,6 +172,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
     AdminRoute("DELETE", "/api/v1/personal-access-tokens/admin/:tokenId", admin="invalid"),
+    # Publishing is an admin's; a member is refused before the prompt is looked up.
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -497,6 +500,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
                 "the agent harness is off on this stack"),
     SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
                 "the agent harness is off for the test org"),
+    # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
+    SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
+                "the prompt library is off for the test org"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the
