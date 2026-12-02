@@ -8222,7 +8222,14 @@
           "models": "你的組織的 AI 模型都不能用於：{{engines}}。",
           "labs": "Labs 中的 Agent harness 已關閉。"
         },
-        "unknown": "暫時無法檢查。這不是失敗；點擊重新檢查再試一次。",
+        "unknown": "暫時無法檢查。點擊重新檢查再試一次。",
+        "reason": {
+          "code_execution_off": "此伺服器已關閉程式碼執行，因此程式設計引擎沒有沙箱。請依下方的解決方式開啟，或聯絡伺服器管理員。",
+          "no_sandbox_broker": "此伺服器不透過沙箱 broker 執行程式碼，而程式設計引擎需要它。",
+          "needs_engine_sandbox": "需要先有引擎沙箱。",
+          "broker_unreachable": "無法連線沙箱 broker。點擊重新檢查再試一次。如果此伺服器從未設定過程式設計引擎，由伺服器管理員透過 ./install.sh --enable-engines 開啟。",
+          "broker_unreachable_short": "無法連線沙箱 broker。點擊重新檢查再試一次。"
+        },
         "copyCommand": "複製指令",
         "copied": "指令已複製",
         "copyFailed": "無法複製指令。請選取後自行複製。",

@@ -17,6 +17,7 @@ import {
   type RuleStatus,
   type SetupCheck,
   type SetupFix,
+  type SetupReasonCode,
   type SetupState,
 } from './types';
 
@@ -132,6 +133,12 @@ function toCodingEngineOption(value: unknown): CodingEngineOption | null {
 
 const SETUP_CHECK_IDS: readonly SetupCheck['id'][] = ['engine_sandbox', 'engine_runs', 'isolation', 'images', 'models', 'labs'];
 const FIX_KINDS: readonly SetupFix['kind'][] = ['server_command', 'app_link', 'doc_link'];
+const REASON_CODES: readonly SetupReasonCode[] = [
+  'code_execution_off',
+  'no_sandbox_broker',
+  'needs_engine_sandbox',
+  'broker_unreachable',
+];
 
 /** A state this build does not know reads as `unknown`: never as ok, never as a failure. */
 const toSetupState = (value: unknown): SetupState =>
@@ -142,6 +149,9 @@ function toSetupCheck(value: unknown): SetupCheck | null {
   const id = SETUP_CHECK_IDS.find((known) => known === value.id);
   if (id === undefined) return null;
   const check: SetupCheck = { id, state: toSetupState(value.state) };
+  // A reason this build does not know is dropped: the row then reads by its state alone.
+  const reasonCode = REASON_CODES.find((known) => known === value.reasonCode);
+  if (reasonCode !== undefined) check.reasonCode = reasonCode;
   if (Array.isArray(value.engines)) {
     check.engines = value.engines
       .filter(isObject)

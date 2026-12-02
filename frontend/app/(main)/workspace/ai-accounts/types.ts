@@ -91,3 +91,4 @@ export type SetupCheck = EngineSetup['checks'][number];
 export type SetupCheckId = SetupCheck['id'];
 export type SetupState = SetupCheck['state'];
 export type SetupFix = NonNullable<SetupCheck['fix']>;
+export type SetupReasonCode = NonNullable<SetupCheck['reasonCode']>;
