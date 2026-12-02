@@ -14,11 +14,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.sources.github.connector import GitHubPersonalProjectsSync, GithubConnector
-from app.connectors.sources.github import connector as personal_mod
 from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.sources.github import connector as personal_mod
+from app.connectors.sources.github.connector import (
+    GithubConnector,
+    GitHubPersonalProjectsSync,
+)
 from app.models.permission import EntityType, Permission, PermissionType
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

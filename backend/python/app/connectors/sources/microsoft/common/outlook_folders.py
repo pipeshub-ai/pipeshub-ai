@@ -3,6 +3,7 @@ Outlook Personal and Outlook (team) connectors."""
 
 import functools
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from email.utils import parseaddr, quote
 from logging import Logger
 from typing import Any, NamedTuple
 
@@ -34,11 +35,12 @@ from app.connectors.sources.microsoft.common.outlook_constants import (
 from app.connectors.sources.microsoft.common.sign_in_errors import (
     describe_sign_in_error,
 )
-from app.models.entities import AppUser, FileRecord, RecordType
+from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
 _PREFER_IMMUTABLE_IDS = f'IdType="{IMMUTABLE_ID_TYPE}"'
@@ -127,6 +129,34 @@ _UNSYNCED_ATTACHMENT_TYPES = {
     "#microsoft.graph.itemAttachment": "an attached mail or event",
     "#microsoft.graph.referenceAttachment": "a link to a cloud file",
 }
+
+
+def mail_sender(recipient: object) -> str:
+    """A Graph ``from`` as '"Name" <address>' (the address alone when it has no name), '' when none.
+
+    The name is kept so record_people can label the author; it parses this form, as for Gmail's
+    raw From header."""
+    email_address = getattr(recipient, "email_address", None)
+    address = (getattr(email_address, "address", None) or "").strip()
+    if not address:
+        return ""
+    name = (getattr(email_address, "name", None) or "").strip()
+    if not name or name.casefold() == address.casefold():
+        return address
+    return f'"{quote(name)}" <{address}>'
+
+
+def mail_author(sender: str | None) -> SourcePerson | None:
+    """The author of a mail's attachment: the person who sent the mail (``sender`` as mail_sender makes it)."""
+    name, address = parseaddr(sender or "")
+    if "@" not in address:
+        return None
+    return SourcePerson(email=address.strip().lower(), display_name=name or None)
+
+
+def mail_sent_at(message: Message) -> int | None:
+    """When the mail was written: sent time, else received time; a draft has only its creation time."""
+    return datetime_to_epoch_ms(message.sent_date_time or message.received_date_time or message.created_date_time)
 
 
 def unsynced_attachment_kind(attachment: object) -> str | None:

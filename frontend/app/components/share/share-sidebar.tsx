@@ -25,15 +25,29 @@ import {
   getShareRoleLabels,
   ShareFeedbackShownError,
   type ShareAdapter,
+  type ShareEntityType,
   type SharedMember,
   type ShareTeam,
   type ShareUser,
   type ShareSelection,
+  type ShareSelectionCheck,
   type ShareRole,
   type ShareSubmission,
 } from './types';
-import { LottieLoader } from '../ui/lottie-loader';
+import { ListSkeleton } from '../ui/list-skeleton';
+import { useDeferredLoading } from '../ui/use-deferred-loading';
 import { toast } from '@/lib/store/toast-store';
+
+/** What the remove confirmation names when the adapter gives no item name. */
+const REMOVE_TARGET_KEYS: Partial<Record<ShareEntityType, string>> = {
+  collection: 'shareSidebar.removeTarget.collection',
+  conversation: 'shareSidebar.removeTarget.conversation',
+  search: 'shareSidebar.removeTarget.search',
+  connector: 'shareSidebar.removeTarget.connector',
+  agent: 'shareSidebar.removeTarget.agent',
+  project: 'shareSidebar.removeTarget.project',
+  artifact: 'shareSidebar.removeTarget.artifact',
+};
 
 interface ShareSidebarProps {
   open: boolean;
@@ -43,6 +57,8 @@ interface ShareSidebarProps {
   onShareSuccess?: () => void;
   /** Optional content rendered above the members list (e.g. org-wide toggle). */
   headerContent?: React.ReactNode;
+  /** Typed into the people search each time the sidebar opens. */
+  initialSearch?: string;
 }
 
 export function ShareSidebar({
@@ -51,6 +67,7 @@ export function ShareSidebar({
   adapter,
   onShareSuccess,
   headerContent,
+  initialSearch,
 }: ShareSidebarProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
@@ -106,7 +123,37 @@ export function ShareSidebar({
 
   // Loading
   const [isLoading, setIsLoading] = useState(false);
+  const loadingPeople = useDeferredLoading(isLoading);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // The adapter's pre-share check of what is picked; the latest answer wins.
+  const [checks, setChecks] = useState<Record<string, ShareSelectionCheck>>({});
+  const [isChecking, setIsChecking] = useState(false);
+  const checkSelection = adapter.checkSelection;
+  useEffect(() => {
+    if (!checkSelection || selectedItems.length === 0) {
+      setChecks({});
+      setIsChecking(false);
+      return;
+    }
+    let current = true;
+    setIsChecking(true);
+    checkSelection(selectedItems)
+      .then((next) => current && setChecks(next))
+      .catch(() =>
+        current &&
+        setChecks(
+          Object.fromEntries(
+            selectedItems.map((s) => [s.id, { status: 'blocked' as const, message: t('shareSidebar.checkFailed') }])
+          )
+        )
+      )
+      .finally(() => current && setIsChecking(false));
+    return () => {
+      current = false;
+    };
+  }, [checkSelection, selectedItems, t]);
+  const blockedByCheck = isChecking || Object.values(checks).some((c) => c.status === 'blocked');
 
   // Reset state when sidebar closes
   useEffect(() => {
@@ -120,6 +167,11 @@ export function ShareSidebar({
     // paginated.reset is stable; omit from deps to avoid reset loops on every render
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    if (open && initialSearch) updateSearchQuery(initialSearch);
+    // Only the moment of opening matters; later typing in the field must not be overwritten.
+  }, [open, initialSearch]);
 
   // Fetch non-user data when sidebar opens (paginated users are handled by the hook)
   useEffect(() => {
@@ -344,16 +396,13 @@ export function ShareSidebar({
     [adapter, existingMembers, onShareSuccess, t]
   );
 
+  // Removing access always asks first, showing who loses what.
   const handleRemoveMember = useCallback(
     (memberId: string, memberType: 'user' | 'team') => {
-      if (!adapter.confirmBeforeRemove) {
-        void removeMemberNow(memberId, memberType);
-        return;
-      }
       const member = existingMembers.find((m) => m.id === memberId && m.type === memberType);
       if (member && !member.isCurrentUser) setPendingRemoval(member);
     },
-    [adapter.confirmBeforeRemove, existingMembers, removeMemberNow]
+    [existingMembers]
   );
 
   // Team created callback
@@ -372,6 +421,8 @@ export function ShareSidebar({
 
   // Create-team form state (when currentView === 'create-team')
   const createFormRef = useRef<CreateTeamFormHandle>(null);
+  /** What had focus when the drawer opened (its page's Share button, say), to give it back on close. */
+  const openerRef = useRef<HTMLElement | null>(null);
   const [createFormState, setCreateFormState] = useState<CreateTeamFormState>({
     isValid: false,
     isSubmitting: false,
@@ -380,6 +431,18 @@ export function ShareSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content
+        // The drawer opens from its page, not from a trigger of its own: it gives focus back to what had it then.
+        onOpenAutoFocus={() => {
+          openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        }}
+        onCloseAutoFocus={(e) => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) {
+            e.preventDefault();
+            opener.focus();
+          }
+        }}
         onPointerDownOutside={(e) => {
           // Prevent dialog from closing while a portaled role dropdown is open.
           if (isRoleDropdownOpen) {
@@ -398,7 +461,7 @@ export function ShareSidebar({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
+          animation: 'slideInFromRight var(--motion-surface) var(--motion-ease)',
         }}
       >
         <VisuallyHidden>
@@ -513,15 +576,15 @@ export function ShareSidebar({
                 {adapter.sidebarTitle}
               </Text>
               <IconButton
-                aria-label={t('common.close')}
                 variant="ghost"
                 // Radix ghost buttons pull out by their padding; keep the header's own inset
                 style={{ margin: 0 }}
                 color="gray"
                 size="2"
                 onClick={() => onOpenChange(false)}
+                aria-label={t('common.close')}
               >
-                <MaterialIcon name="close" size={16} color="var(--slate-11)" />
+                <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
               </IconButton>
             </Flex>
 
@@ -543,6 +606,61 @@ export function ShareSidebar({
                 }
                 onEmailSubmit={handleEmailSubmit}
               />
+              {checkSelection && selectedItems.length > 0 && (
+                <Flex
+                  direction="column"
+                  gap="1"
+                  aria-live="polite"
+                  // Bounded so a long list scrolls here and never pushes Share and Cancel out of the drawer.
+                  style={{ marginTop: 8, maxHeight: 160, overflowY: 'auto' }}
+                >
+                  {selectedItems.map((s) => {
+                    const check = checks[s.id];
+                    const color =
+                      check?.status === 'blocked'
+                        ? 'var(--red-11)'
+                        : check?.status === 'warning'
+                          ? 'var(--amber-11)'
+                          : 'var(--accent-11)';
+                    return (
+                      <Flex key={s.id} direction="column" style={{ minWidth: 0 }}>
+                        <Text size="1" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+                          {s.name || s.email}
+                        </Text>
+                        <Text size="1" style={{ color: check ? color : 'var(--slate-11)' }}>
+                          {check
+                            ? (check.message ??
+                              t(
+                                check.status === 'blocked'
+                                  ? 'shareSidebar.checkBlocked'
+                                  : check.status === 'warning'
+                                    ? 'shareSidebar.checkWarning'
+                                    : 'shareSidebar.checkOk'
+                              ))
+                            : t('shareSidebar.checking')}
+                        </Text>
+                      </Flex>
+                    );
+                  })}
+                </Flex>
+              )}
+              {adapter.notice && (
+                <Flex
+                  align="start"
+                  gap="2"
+                  style={{
+                    marginTop: 8,
+                    padding: '8px 10px',
+                    borderRadius: 'var(--radius-2)',
+                    background: 'var(--amber-a3)',
+                  }}
+                >
+                  <MaterialIcon name="info" size={16} color="var(--amber-11)" />
+                  <Text size="1" style={{ color: 'var(--slate-12)' }}>
+                    {adapter.notice}
+                  </Text>
+                </Flex>
+              )}
             </Box>
 
             {/* Scrollable body */}
@@ -557,30 +675,53 @@ export function ShareSidebar({
             >
               {headerContent}
 
-              {isLoading ? (
-                <Flex align="center" justify="center" style={{ padding: '40px 0' }}>
-                  <LottieLoader variant="loader" size={32} showLabel />
-                </Flex>
-              ) : (
+              {loadingPeople.visible ? (
+                <ListSkeleton
+                  variant="two-line"
+                  glyphSize={32}
+                  glyphShape="circle"
+                  appearDelayMs={0}
+                  exiting={loadingPeople.exiting}
+                  statusLabel={t('shareSidebar.loadingPeople')}
+                />
+              ) : isLoading ? null : (
                 <>
-                  {/* Suggested teams */}
+                  {/* Suggested teams. Creating a team sits on this row, not in the
+                      footer, so the footer keeps one secondary and one primary. */}
+                  {adapter.supportsTeams && (
+                    <Flex
+                      align="center"
+                      justify={filteredTeams.length > 0 ? 'between' : 'end'}
+                      gap="2"
+                      style={{ marginTop: 'var(--space-2)', marginBottom: 'var(--space-2)' }}
+                    >
+                      {filteredTeams.length > 0 && (
+                        <Text
+                          size="1"
+                          weight="medium"
+                          style={{
+                            color: 'var(--text-secondary)',
+                            letterSpacing: '0.05em',
+                          }}
+                        >
+                          {t('shareSidebar.suggestedTeams')}
+                        </Text>
+                      )}
+                      <Button
+                        variant="ghost"
+                        color="gray"
+                        size="1"
+                        onClick={() => setCurrentView('create-team')}
+                      >
+                        <span aria-hidden="true" style={{ display: 'inline-flex' }}>
+                          <MaterialIcon name="add" size={14} color="var(--emerald-11)" />
+                        </span>
+                        {t('shareSidebar.createNewTeam')}
+                      </Button>
+                    </Flex>
+                  )}
                   {adapter.supportsTeams && filteredTeams.length > 0 && (
                     <>
-                      <Text
-                        size="1"
-                        weight="medium"
-                        style={{
-                          color: 'var(--slate-11)',
-                          marginTop: 8,
-                          marginBottom: 8,
-                          display: 'block',
-                          // textTransform: 'uppercase',
-                          letterSpacing: '0.05em',
-                          fontStyle: 'normal',
-                        }}
-                      >
-                        {t('shareSidebar.suggestedTeams')}
-                      </Text>
                       {filteredTeams.map((team) => (
                         <ShareableRow
                           key={team.id}
@@ -738,29 +879,17 @@ export function ShareSidebar({
                 color="gray"
                 size="2"
                 onClick={() => onOpenChange(false)}
-                // style={{borderRadius: 'var(--radius-2)', border: '1px solid var(--slate-a8)'}}
               >
                 {t('action.cancel')}
               </Button>
-
-              {adapter.supportsTeams && (
-                <Button
-                  variant="outline"
-                  size="2"
-                  onClick={() => setCurrentView('create-team')}
-                >
-                  {t('shareSidebar.createNewTeam')}
-                </Button>
-              )}
 
               <LoadingButton
                 variant="solid"
                 size="2"
                 onClick={handleShare}
-                disabled={selectedItems.length === 0 || selectedItems.some((s) => s.isInvalid)}
+                disabled={selectedItems.length === 0 || selectedItems.some((s) => s.isInvalid) || blockedByCheck}
                 loading={isSubmitting}
                 loadingLabel={t('shareSidebar.sharing')}
-                style={selectedItems.length > 0 && !isSubmitting && !selectedItems.some((s) => s.isInvalid) ? { backgroundColor: 'var(--emerald-10)' } : undefined}
               >
                 {t('action.share')}
               </LoadingButton>
@@ -768,14 +897,58 @@ export function ShareSidebar({
           </Flex>
         )}
         <AlertDialog.Root open={pendingRemoval !== null} onOpenChange={(next) => !next && setPendingRemoval(null)}>
-          <AlertDialog.Content style={{ maxWidth: '24rem' }}>
+          <AlertDialog.Content style={{ maxWidth: '26rem' }}>
             <AlertDialog.Title size="3">{t('shareSidebar.removeConfirmTitle')}</AlertDialog.Title>
             <AlertDialog.Description size="2">
-              {t('shareSidebar.removeConfirmDescription', { name: pendingRemoval?.name ?? t('shareSidebar.member') })}
+              {t(
+                pendingRemoval?.type === 'team'
+                  ? 'shareSidebar.removeConfirmTeamDescription'
+                  : 'shareSidebar.removeConfirmDescription',
+                {
+                  name: pendingRemoval?.name ?? t('shareSidebar.member'),
+                  target: adapter.entityName
+                    ? t('shareSidebar.removeTargetNamed', { entityName: adapter.entityName })
+                    : t(REMOVE_TARGET_KEYS[adapter.entityType] ?? 'shareSidebar.removeTarget.default'),
+                }
+              )}
             </AlertDialog.Description>
+            {pendingRemoval && (
+              <Flex
+                direction="column"
+                gap="2"
+                mt="3"
+                data-testid="remove-access-member"
+                style={{
+                  padding: 'var(--space-3)',
+                  border: '1px solid var(--olive-3)',
+                  borderRadius: 'var(--radius-3)',
+                  background: 'var(--olive-2)',
+                }}
+              >
+                <ShareableRow
+                  type={pendingRemoval.type === 'user' ? 'member' : 'team'}
+                  name={pendingRemoval.name}
+                  subtitle={
+                    pendingRemoval.type === 'team'
+                      ? pendingRemoval.memberCount != null
+                        ? t('shareSidebar.memberCount', { count: pendingRemoval.memberCount })
+                        : t('shareSidebar.team')
+                      : pendingRemoval.email
+                  }
+                  avatarUrl={pendingRemoval.avatarUrl}
+                />
+                {adapter.supportsRoles && (pendingRemoval.type === 'user' || adapter.teamsHaveRoles) && (
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {t('shareSidebar.removeConfirmCurrentAccess', {
+                      role: (adapter.roleOptions?.labels ?? roleLabels)[pendingRemoval.role]?.label ?? pendingRemoval.role,
+                    })}
+                  </Text>
+                )}
+              </Flex>
+            )}
             <Flex gap="2" justify="end" mt="4">
               <AlertDialog.Cancel>
-                <Button variant="soft" color="gray">
+                <Button variant="outline" color="gray">
                   {t('action.cancel')}
                 </Button>
               </AlertDialog.Cancel>

@@ -92,6 +92,50 @@ describe('stream-lifecycle', () => {
       expect(onAbandon.calledOnce).to.be.true
     })
 
+    it('a run no browser watches (a schedule\'s turn) is detached from the start and stopped at its cap', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      handle.bindStream(new Readable({ read() {} }))
+      expect(handle.isClientDisconnected()).to.be.true
+      clock.tick(CAP_MS - 1)
+      expect(onAbandon.called).to.be.false
+      clock.tick(1)
+      expect(handle.isAborted()).to.be.true
+      expect(onAbandon.calledOnce).to.be.true
+      // A close later (the turn's own end) arms nothing again.
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+      expect(onAbandon.calledOnce).to.be.true
+    })
+
+    it('a detached run whose stream never opened is never stopped later over its recorded failure', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      handle.dispose()
+      clock.tick(CAP_MS * 2)
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+      expect(onAbandon.called).to.be.false
+      expect(handle.isAborted()).to.be.false
+    })
+
+    it('a detached run that finishes before its cap is never stopped', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      const stream = new Readable({ read() {} })
+      handle.bindStream(stream)
+      stream.destroy()
+      clock.tick(CAP_MS * 2)
+      expect(handle.isAborted()).to.be.false
+      expect(onAbandon.called).to.be.false
+    })
+
     it('does not abandon a run whose stream already ended', () => {
       const clock = sinon.useFakeTimers()
       const res = createMockRes()
@@ -270,6 +314,31 @@ describe('stream-lifecycle', () => {
       const acc = new StreamedContentAccumulator()
       acc.feedTextMessageContent({ runId: 'run-1', delta: 123 as unknown as string })
       expect(acc.getText()).to.equal('')
+    })
+  })
+
+  describe('abort (server-initiated stop)', () => {
+    it('aborts the signal and destroys the bound stream without calling it a client disconnect', () => {
+      const handle = attachUpstreamAbort(createMockRes())
+      const stream = new Readable({ read() {} })
+      handle.bindStream(stream)
+
+      handle.abort()
+
+      expect(handle.signal.aborted).to.equal(true)
+      expect(handle.isAborted()).to.equal(true)
+      expect(handle.isClientDisconnected()).to.equal(false)
+      expect(stream.destroyed).to.equal(true)
+    })
+
+    it('destroys a stream that is bound after the abort', () => {
+      const handle = attachUpstreamAbort(createMockRes())
+      handle.abort()
+      const stream = new Readable({ read() {} })
+
+      handle.bindStream(stream)
+
+      expect(stream.destroyed).to.equal(true)
     })
   })
 })
